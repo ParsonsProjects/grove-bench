@@ -78,6 +78,9 @@ function layOut(container: HTMLElement, rowHeight = 100): HTMLElement {
     const height = this === el ? 500 : rowHeight * span;
     return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) };
   });
+  // At its end, where a thread opens: a scroll from there is one up.
+  el.scrollTop = Math.max(0, el.scrollHeight - 500);
+  el.dispatchEvent(new Event('scroll'));
   return el;
 }
 
@@ -627,6 +630,13 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
       Object.defineProperty(el, key, { configurable: true, writable: true, value });
     }
   }
+  /** The reader scrolls up from the end, to the top. */
+  function scrollUp(el: HTMLElement, scrollHeight = 2000) {
+    measure(el, { scrollTop: scrollHeight - 500, scrollHeight, clientHeight: 500 });
+    el.dispatchEvent(new Event('scroll'));
+    measure(el, { scrollTop: 0, scrollHeight, clientHeight: 500 });
+    el.dispatchEvent(new Event('scroll'));
+  }
   const scroller = (container: HTMLElement) => container.querySelector<HTMLElement>('.overflow-y-auto')!;
 
   it('jumps to the bottom when shown, over the offset the browser restores', () => {
@@ -642,8 +652,7 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
   it('leaves a reader who scrolled up where they are', async () => {
     const { container, findByTitle } = render(OutputPanel, { sessionId: SID });
     const el = scroller(container);
-    measure(el, { scrollTop: 0, scrollHeight: 2000, clientHeight: 500 });
-    el.dispatchEvent(new Event('scroll'));
+    scrollUp(el);
     await findByTitle('Scroll to bottom');
     resized();
     expect(el.scrollTop).toBe(0);
@@ -657,8 +666,7 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
     const { container, findByTitle } = render(OutputPanel, { sessionId: SID });
     const el = scroller(container);
     await vi.waitFor(() => expect(container.querySelector('[data-msg-id="m10"]')).not.toBeNull());
-    measure(el, { scrollTop: 0, scrollHeight: 5000, clientHeight: 500 });
-    el.dispatchEvent(new Event('scroll'));
+    scrollUp(el, 5000);
     await findByTitle('Scroll to bottom');
 
     messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'reply 60', uuid: 'a60' } as never);
@@ -710,6 +718,116 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
     messageStore.pendingJumpBySession = {};
   });
 
+  /** A thread at its end, 2000px tall in a 500px view. */
+  function atEnd() {
+    const view = render(OutputPanel, { sessionId: SID });
+    const el = scroller(view.container);
+    measure(el, { scrollTop: 1500, scrollHeight: 2000, clientHeight: 500 });
+    el.dispatchEvent(new Event('scroll'));
+    const scrollTo = async (scrollTop: number, scrollHeight = el.scrollHeight) => {
+      measure(el, { scrollTop, scrollHeight, clientHeight: 500 });
+      el.dispatchEvent(new Event('scroll'));
+      await tick();
+    };
+    return { ...view, el, scrollTo, following: () => view.queryByTitle('Scroll to bottom') === null };
+  }
+
+  it('goes on following when much comes at once', async () => {
+    const { scrollTo, following } = atEnd();
+    // The scroll to the last end, told of once the thread has grown again.
+    await scrollTo(1700, 3000);
+    expect(following()).toBe(true);
+  });
+
+  it('goes on following when the oldest message drawn goes as one comes', async () => {
+    const { scrollTo, following } = atEnd();
+    messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'more', uuid: 'a9' } as never);
+    await tick();
+    // The browser keeps the messages in view in place: up by the one gone.
+    await scrollTo(1300);
+    expect(following()).toBe(true);
+  });
+
+  it('stops following on a wheel up, before it has moved', async () => {
+    const { el, scrollTo, following } = atEnd();
+    await fireEvent.wheel(el, { deltaY: -4 });
+    expect(following()).toBe(false);
+    // The last of following the output before it.
+    await scrollTo(1500);
+    await scrollTo(1496);
+    expect(following()).toBe(false);
+
+    await fireEvent.wheel(el, { deltaY: 4 });
+    await scrollTo(1498);
+    expect(following()).toBe(true);
+  });
+
+  it('goes on following on a wheel up in a block that scrolls itself', async () => {
+    const { el, following } = atEnd();
+    const block = document.createElement('pre');
+    el.append(block);
+    measure(block, { scrollTop: 40, scrollHeight: 900, clientHeight: 300 });
+    await fireEvent.wheel(block, { deltaY: -100 });
+    expect(following()).toBe(true);
+    // At its top, the thread scrolls.
+    measure(block, { scrollTop: 0 } as never);
+    await fireEvent.wheel(block, { deltaY: -100 });
+    expect(following()).toBe(false);
+  });
+
+  it('leaves the scrollbar to a reader dragging it up as output comes', async () => {
+    const { el, following } = atEnd();
+    await fireEvent.mouseDown(el);
+    // Dragged, and output comes before the scroll is told of.
+    measure(el, { scrollTop: 1420, scrollHeight: 2300, clientHeight: 500 });
+    resized();
+    await tick();
+    expect(el.scrollTop).toBe(1420);
+    expect(following()).toBe(false);
+  });
+
+  describe('in a jump', () => {
+    beforeEach(() => {
+      Element.prototype.scrollIntoView = vi.fn();
+      vi.spyOn(messageStore, 'loadOlderUntil').mockResolvedValue();
+      vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('u1');
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      messageStore.pendingJumpBySession = {};
+    });
+    /** Jump to the message, `top` px into the thread. */
+    async function jump(el: HTMLElement, top: number) {
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const y = this === el ? 0 : top - el.scrollTop;
+        return { top: y, height: this === el ? 500 : 100 } as DOMRect;
+      });
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '' });
+      await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+      await tick();
+    }
+
+    it("doesn't follow again as its scroll leaves the end", async () => {
+      const { el, scrollTo, following } = atEnd();
+      await jump(el, 700);
+      await scrollTo(1499);
+      await scrollTo(1450);
+      expect(following()).toBe(false);
+      // It gets there, and the reader scrolls back near the end.
+      await scrollTo(500);
+      el.dispatchEvent(new Event('scrollend'));
+      await scrollTo(1450);
+      expect(following()).toBe(true);
+    });
+
+    it('follows again once it ends at the very end, also when it needs no scroll', async () => {
+      const { el, following } = atEnd();
+      await jump(el, 1900);
+      expect(following()).toBe(true);
+    });
+  });
+
   it('stays at the bottom when a thread image loads after the scroll', async () => {
     messageStore.messagesBySession = {
       [SID]: [{ kind: 'user', id: 'u1', text: 'look', images: [{ name: 'shot.png', dataUrl: 'data:image/png;base64,AA' }] }],
@@ -733,8 +851,7 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
     const el = scroller(container);
     // Let the scroll the first render queued happen before the reader moves.
     await new Promise((r) => requestAnimationFrame(r));
-    measure(el, { scrollTop: 0, scrollHeight: 2000, clientHeight: 500 });
-    el.dispatchEvent(new Event('scroll'));
+    scrollUp(el);
     await findByTitle('Scroll to bottom');
     await fireEvent.load(getByRole('img', { name: 'shot.png' }));
     await new Promise((r) => requestAnimationFrame(r));
@@ -744,8 +861,7 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
   it('ignores scroll events while hidden', async () => {
     const { container, findByTitle, getByTitle } = render(OutputPanel, { sessionId: SID });
     const el = scroller(container);
-    measure(el, { scrollTop: 0, scrollHeight: 2000, clientHeight: 500 });
-    el.dispatchEvent(new Event('scroll'));
+    scrollUp(el);
     await findByTitle('Scroll to bottom');
     measure(el, { scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
     el.dispatchEvent(new Event('scroll'));
@@ -1374,10 +1490,13 @@ describe("OutputPanel: a hidden conversation's chat", () => {
     messageStore.messagesBySession = { [SID]: replies(5) as never };
     const { container, findByTitle, queryByTitle } = render(OutputPanel, { sessionId: SID });
     const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
-    for (const [key, value] of Object.entries({ scrollTop: 0, scrollHeight: 2000, clientHeight: 500 })) {
-      Object.defineProperty(el, key, { configurable: true, writable: true, value });
+    // Up from the end, to the top.
+    for (const scrollTop of [1500, 0]) {
+      for (const [key, value] of Object.entries({ scrollTop, scrollHeight: 2000, clientHeight: 500 })) {
+        Object.defineProperty(el, key, { configurable: true, writable: true, value });
+      }
+      el.dispatchEvent(new Event('scroll'));
     }
-    el.dispatchEvent(new Event('scroll'));
     await findByTitle('Scroll to bottom');
     store.activeSessionId = 'another';
     await tick();
@@ -1405,10 +1524,13 @@ describe("OutputPanel: a hidden conversation's chat", () => {
     messageStore.messagesBySession = { [SID]: replies(5) as never };
     const { container, findByTitle } = render(OutputPanel, { sessionId: SID });
     const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
-    for (const [key, value] of Object.entries({ scrollTop: 0, scrollHeight: 2000, clientHeight: 500 })) {
-      Object.defineProperty(el, key, { configurable: true, writable: true, value });
+    // Up from the end, to the top.
+    for (const scrollTop of [1500, 0]) {
+      for (const [key, value] of Object.entries({ scrollTop, scrollHeight: 2000, clientHeight: 500 })) {
+        Object.defineProperty(el, key, { configurable: true, writable: true, value });
+      }
+      el.dispatchEvent(new Event('scroll'));
     }
-    el.dispatchEvent(new Event('scroll'));
     await findByTitle('Scroll to bottom');
     store.activeSessionId = 'another';
     await tick();

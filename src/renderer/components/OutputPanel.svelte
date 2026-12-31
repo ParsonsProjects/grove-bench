@@ -101,7 +101,8 @@
 
   // ─── Lazy loading: only render recent messages, load older on demand ───
   const PAGE_SIZE = 50;
-  /** Within this many px of the bottom, the view follows new output. */
+  /** Scrolled down to within this many px of the bottom, the view follows
+   *  new output. */
   const FOLLOW_PX = 100;
   let visibleCount = $state(PAGE_SIZE);
   // The fill (fillView): a thread too short to scroll reads on by itself.
@@ -463,6 +464,8 @@
   // (drawing above would stop it short of it): the reader's next wheel,
   // click, touch or key goes on.
   let jumpScrolling = false;
+  /** Where the jump under way scrolls to (-1: it hasn't begun to). */
+  let jumpTop = -1;
 
   async function loadOlderOnScroll() {
     if (jumpScrolling || renderCap !== Infinity || held) return;
@@ -567,10 +570,42 @@
     jumpScrolling = false;
   }
 
-  /** The lowest scrollTop since a key scrolled up while following: not
-   *  following again until the reader is back at the very end. An arrow key
-   *  moves less than FOLLOW_PX, so new output would undo every press. */
-  let keyedUpTo: number | null = null;
+  /** Scroll to a row, or to a passage in one. New output isn't followed
+   *  from here, or the next of it would snap back to the bottom. */
+  function jumpTo(target: Element | Range) {
+    const el = scrollContainer;
+    if (!el) return;
+    shouldAutoScroll = false;
+    jumpScrolling = true;
+    const row = target instanceof Element;
+    const { top, height } = target.getBoundingClientRect();
+    // A row goes in the middle, a passage a third of the way down.
+    const above = row ? (el.clientHeight - height) / 2 : el.clientHeight / 3;
+    const to = el.scrollTop + top - el.getBoundingClientRect().top - above;
+    jumpTop = Math.max(0, Math.min(to, el.scrollHeight - el.clientHeight));
+    if (row) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    else el.scrollTo({ top: jumpTop, behavior: 'smooth' });
+    // There already: no scroll comes, nor its end.
+    if (Math.abs(jumpTop - el.scrollTop) < 1) jumpOver();
+  }
+
+  /** A jump has got where it was going. At the very end, new output is
+   *  followed again. */
+  function jumpOver() {
+    endJumpScroll();
+    handleScroll();
+  }
+
+  function handleScrollEnd() {
+    // Not the end of a scroll from before the jump.
+    if (jumpScrolling && scrollContainer && Math.abs(scrollContainer.scrollTop - jumpTop) < 2) jumpOver();
+  }
+
+  /** The lowest scrollTop since a key or the wheel scrolled up while
+   *  following: not following again until the reader is back at the very end,
+   *  or wheels down near it. Known from the press, not its scroll, which new
+   *  output would undo before it got anywhere. */
+  let movedUpTo: number | null = null;
 
   function handleScrollerKey(e: KeyboardEvent) {
     endJumpScroll();
@@ -583,12 +618,15 @@
       scrollToBottom();
       return;
     }
-    if (scrollContainer.scrollTop <= 0) return;
     // Space on a control presses it.
     const up = e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home'
       || (e.key === ' ' && e.shiftKey && e.target === scrollContainer);
-    if (!up) return;
-    keyedUpTo = scrollContainer.scrollTop;
+    if (up) readerScrollsUp(scrollContainer);
+  }
+
+  function readerScrollsUp(el: HTMLElement) {
+    if (el.scrollTop <= 0) return;
+    movedUpTo = el.scrollTop;
     shouldAutoScroll = false;
   }
 
@@ -597,6 +635,33 @@
   function readerMoved() {
     endJumpScroll();
     maybeClearHighlight();
+  }
+
+  function handleWheel(e: WheelEvent) {
+    readerMoved();
+    const el = scrollContainer;
+    // Ctrl zooms, Shift scrolls sideways.
+    if (!el || e.ctrlKey || e.shiftKey || e.deltaY === 0) return;
+    if (e.deltaY > 0) movedUpTo = null;
+    else if (shouldAutoScroll && !scrollsUpInside(e.target, el)) readerScrollsUp(el);
+  }
+
+  /** Whether a block in the thread with a scrollbar of its own (a command's
+   *  output) takes a wheel up at `target`. */
+  function scrollsUpInside(target: EventTarget | null, el: HTMLElement): boolean {
+    for (let node = target instanceof Element ? target : null; node && node !== el; node = node.parentElement) {
+      if (node.scrollTop > 0 && node.scrollHeight > node.clientHeight) return true;
+    }
+    return false;
+  }
+
+  /** The mouse is down on the thread's scrollbar (or the space around its
+   *  rows): a move up is the reader's, whatever came meanwhile. */
+  let dragging = false;
+
+  function handleMouseDown(e: MouseEvent) {
+    readerMoved();
+    dragging = e.target === scrollContainer;
   }
 
   // Message search state — results come from the main-process full-history
@@ -641,16 +706,17 @@
   async function showMessage(target: string) {
     const id = await revealMessage(target);
     currentMatchId = id;
-    // Stop following new output, or the next streamed chunk snaps back to the
-    // bottom before the smooth scroll has moved far enough to say so itself.
+    // Not following new output, nor drawing above, from here to the scroll.
     shouldAutoScroll = false;
     jumpScrolling = true;
+    jumpTop = -1;
     requestAnimationFrame(() => {
       const el = scrollContainer?.querySelector(`[data-msg-id="${id}"]`);
       // A folded note: unfold it, or there is nothing to scroll to.
       const fold = el?.closest<HTMLDetailsElement>('details[data-notes]');
       if (fold) fold.open = true;
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (el) jumpTo(el);
+      else endJumpScroll();
     });
   }
 
@@ -1007,10 +1073,7 @@
       fold.open = true;
       await tick();
     }
-    shouldAutoScroll = false;
-    jumpScrolling = true;
-    const top = range.getBoundingClientRect().top - el.getBoundingClientRect().top;
-    el.scrollTo({ top: el.scrollTop + top - el.clientHeight / 3, behavior: 'smooth' });
+    jumpTo(range);
   }
 
   /** Draw the message a comment is on, as a jump to a bookmark does, and
@@ -1120,7 +1183,7 @@
         // Not if the reader scrolled up since (a page drawing in batches
         // asks for this on every batch).
         if (shouldAutoScroll && scrollContainer) {
-          scrollContainer.scrollTop = scrollContainer.scrollHeight;
+          toEnd(scrollContainer);
           // New output may still leave it too short to scroll.
           if (hasOlderMessages || hasUnloadedEvents) void fillView();
         }
@@ -1141,7 +1204,7 @@
     if (!el || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (el.clientHeight === 0) return;
-      if (shouldAutoScroll) el.scrollTop = el.scrollHeight;
+      if (shouldAutoScroll) toEnd(el);
       void fillView();
     });
     observer.observe(el);
@@ -1175,7 +1238,7 @@
     const observer = new ResizeObserver(() => {
       if (!scrollContainer || scrollContainer.clientHeight === 0) return;
       queueHeight = node.offsetHeight;
-      if (shouldAutoScroll) scrollContainer.scrollTop = scrollContainer.scrollHeight;
+      if (shouldAutoScroll) toEnd(scrollContainer);
       void fillView();
     });
     observer.observe(node);
@@ -1190,9 +1253,23 @@
     if (!(e.target instanceof HTMLImageElement)) return;
     requestAnimationFrame(() => {
       if (shouldAutoScroll && scrollContainer && scrollContainer.clientHeight > 0) {
-        scrollContainer.scrollTop = scrollContainer.scrollHeight;
+        toEnd(scrollContainer);
       }
     });
+  }
+
+  /** Where the view last was, and the thread it was over: a scroll up of the
+   *  same thread is the reader's. */
+  let last: { top: number; height: number; drawn: ChatMessage[] | null } = { top: 0, height: 0, drawn: null };
+
+  function toEnd(el: HTMLElement) {
+    // Dragged up since: this would take the scrollbar back.
+    if (dragging && el.scrollTop <= last.top - 1) {
+      shouldAutoScroll = false;
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
+    last = { top: el.scrollTop, height: el.scrollHeight, drawn: messages };
   }
 
   function handleScroll() {
@@ -1201,18 +1278,29 @@
     // Hidden: no layout, so this says nothing about where the user is.
     if (clientHeight === 0) return;
     const below = scrollHeight - scrollTop - clientHeight;
-    if (keyedUpTo !== null) {
-      const back = below < 2 && scrollTop > keyedUpTo;
-      keyedUpTo = back ? null : Math.min(keyedUpTo, scrollTop);
+    const moved = scrollTop - last.top;
+    const sameThread = scrollHeight === last.height && messages === last.drawn;
+    last = { top: scrollTop, height: scrollHeight, drawn: messages };
+    if (movedUpTo !== null) {
+      const back = below < 2 && scrollTop > movedUpTo;
+      movedUpTo = back ? null : Math.min(movedUpTo, scrollTop);
     }
-    shouldAutoScroll = keyedUpTo === null && below < FOLLOW_PX;
+    // A jump's own scroll passes near the end without going there.
+    if (jumpScrolling) return;
+    // Only the reader's scroll up stops it, or getting to the end starts it.
+    // Not how far off the end is: when much comes at once, the scroll to
+    // where the end was finds the new end far below.
+    if (movedUpTo !== null) shouldAutoScroll = false;
+    else if (below < 2 || (moved > 0 && below < FOLLOW_PX)) shouldAutoScroll = true;
+    else if (moved <= -1 && (sameThread || dragging)) shouldAutoScroll = false;
     if (!shouldAutoScroll && scrollTop < clientHeight) void loadOlderOnScroll();
   }
 
   function scrollToBottom() {
     if (scrollContainer) {
+      dragging = false;
       followLatest();
-      scrollContainer.scrollTop = scrollContainer.scrollHeight;
+      toEnd(scrollContainer);
       // The button goes.
       void keepFocus(() => scrollContainer);
     }
@@ -1224,11 +1312,14 @@
    *  the session. Only on a deliberate return (sending, Scroll to bottom):
    *  a jump's smooth scroll passes near the bottom and would lose its target. */
   function followLatest() {
+    endJumpScroll();
     shouldAutoScroll = true;
-    keyedUpTo = null;
+    movedUpTo = null;
     visibleCount = Math.max(PAGE_SIZE, filledCount);
   }
 </script>
+
+<svelte:window onmouseup={() => { dragging = false; }} />
 
 {#if searchOpen}
   <MessageSearchBar {sessionId} onclose={closeSearch} onjump={handleJump} />
@@ -1249,11 +1340,12 @@
   class:flex-col={arrival !== null}
   bind:this={scrollContainer}
   onscroll={handleScroll}
+  onscrollend={handleScrollEnd}
   onloadcapture={followImageLoad}
   onerrorcapture={followImageLoad}
-  onmousedown={readerMoved}
+  onmousedown={handleMouseDown}
   onclick={openCommentAt}
-  onwheel={readerMoved}
+  onwheel={handleWheel}
   onkeydown={handleScrollerKey}
   ontouchstart={endJumpScroll}
 >
