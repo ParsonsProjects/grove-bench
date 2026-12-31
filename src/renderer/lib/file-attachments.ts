@@ -130,18 +130,31 @@ export function validateFileSize(file: { name: string; size: number }, kind: Att
   return null;
 }
 
+/** A file name before its extension, and the extension with its dot. */
+function splitExtension(name: string): [base: string, ext: string] {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+}
+
 /** Make `name` unique against `taken` by appending a counter before the
  *  extension: image.png → image-2.png → image-3.png. A title has none, only
  *  dots of its own. */
 export function uniquifyFileName(name: string, taken: Set<string>, { isTitle = false } = {}): string {
   if (!taken.has(name)) return name;
-  const dot = isTitle ? -1 : name.lastIndexOf('.');
-  const base = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : '';
+  const [base, ext] = isTitle ? [name, ''] : splitExtension(name);
   for (let i = 2; ; i++) {
     const candidate = `${base}-${i}${ext}`;
     if (!taken.has(candidate)) return candidate;
   }
+}
+
+/** The files attached from ones called `name`: that one, and beside it those
+ *  uniquifyFileName gave a counter. */
+function attachedFrom(name: string, attached: readonly AttachedFile[]): AttachedFile[] {
+  if (!attached.some((f) => f.name === name)) return [];
+  const [base, ext] = splitExtension(name);
+  return attached.filter((f) => f.name === name
+    || (f.name.startsWith(`${base}-`) && f.name.endsWith(ext) && /^\d+$/.test(f.name.slice(base.length + 1, f.name.length - ext.length))));
 }
 
 export interface ProcessFilesOptions {
@@ -208,7 +221,7 @@ export function processFiles(
     promises.push(readFile(file, kind === 'text' ? 'text' : 'dataUrl').then((read) => {
       if (read === null) {
         skipped.push(`${file.name} (could not be read)`);
-      } else if (!options.renameDuplicates && existing.some((f) => f.name === file.name && (f.type === 'text' ? f.content : f.dataUrl) === read)) {
+      } else if (!options.renameDuplicates && attachedFrom(file.name, existing).some((f) => (f.type === 'text' ? f.content : f.dataUrl) === read)) {
         // The same file again: one is enough.
       } else if (kind === 'text') {
         result.push({ name, content: read, type: 'text' });

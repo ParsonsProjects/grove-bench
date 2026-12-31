@@ -276,6 +276,18 @@ describe('processFiles', () => {
     expect((await processFiles([makeFile('a.png', 'one', 'image/png')], [shot])).files).toEqual([]);
   });
 
+  it('attaches the second of two same-named files once too', async () => {
+    const first = { name: 'index.ts', content: 'a', type: 'text' as const };
+    const second = { name: 'index-2.ts', content: 'b', type: 'text' as const };
+    const again = makeFile('index.ts', 'b', 'text/typescript');
+    expect((await processFiles([again], [first, second])).files).toEqual([]);
+    expect((await processFiles([again], [first, second], { renameDuplicates: true })).files.map((f) => f.name)).toEqual(['index-3.ts']);
+    expect((await processFiles([makeFile('index.ts', 'c', 'text/typescript')], [first, second])).files.map((f) => f.name)).toEqual(['index-3.ts']);
+    // Names of their own, whatever they hold.
+    expect((await processFiles([again], [second])).files.map((f) => f.name)).toEqual(['index.ts']);
+    expect((await processFiles([again], [first, { ...second, name: 'index-old.ts' }])).files.map((f) => f.name)).toEqual(['index-2.ts']);
+  });
+
   it('processes multiple files of mixed types', async () => {
     const files = [
       makeFile('app.ts', 'code', 'text/typescript'),
