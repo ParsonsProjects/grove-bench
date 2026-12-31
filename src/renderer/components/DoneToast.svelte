@@ -52,7 +52,10 @@
 {#if done}
   <!-- Placed by the toast stack in App.svelte. -->
   <div role="status" {@attach hold(done)} class="animate-in flex max-w-full items-center gap-3 bg-popover border border-border shadow-xl pl-3 pr-1.5 py-1.5 text-xs text-foreground">
-    <span class="truncate">{done.what} {done.threads.length === 1 ? done.threads[0].label : `${done.threads.length} threads`}</span>
+    <span class="flex min-w-0 gap-1.5">
+      <span class="shrink-0">{done.what}</span>
+      <span dir="auto" class="truncate">{done.threads.length === 1 ? done.threads[0].label : `${done.threads.length} threads`}</span>
+    </span>
     {#if done.until !== undefined}<span class="shrink-0 text-muted-foreground">until {formatSnoozeTime(done.until, Date.now())}</span>{/if}
     <Button size="xs" variant="subtle-primary" onclick={undo} aria-keyshortcuts={shortcut ? 'Control+Shift+T' : undefined}>Undo</Button>
     {#if shortcut}<Kbd keys="Ctrl+Shift+T" class="pr-1.5" />{/if}

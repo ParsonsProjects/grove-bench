@@ -257,7 +257,7 @@
                 class="absolute -translate-x-1/2 flex items-center gap-1.5 max-w-32 px-1.5 py-0.5 bg-card border border-border text-caption leading-3.5 text-foreground whitespace-nowrap"
                 style="left: {seat.tagX}px; top: {seat.tagY}px"
               >
-                <span class="truncate">{seat.name}</span>
+                <span dir="auto" class="truncate">{seat.name}</span>
               </span>
               {#if seat.callout}
                 <span

@@ -36,11 +36,11 @@
     <span class="shrink-0">Project</span>
     <Segmented.Root bind:value={() => linkedStore.shown(sessionId) ?? OWN_PROJECT, (v) => pick(v as string)} aria-label="Project" class="min-w-0">
       <Segmented.Item value={OWN_PROJECT} title="{thread?.repoPath ?? ''}: this thread's own project" class="min-w-0">
-        <span class="truncate">{store.repoDisplayName(thread?.repoPath ?? '')}</span>
+        <span dir="auto" class="truncate">{store.repoDisplayName(thread?.repoPath ?? '')}</span>
       </Segmented.Item>
       {#each linked as repo (repo)}
         <Segmented.Item value={repo} title="{repo}: {linkedNote}" class="min-w-0">
-          <span class="truncate">{store.repoDisplayName(repo)}</span>
+          <span dir="auto" class="truncate">{store.repoDisplayName(repo)}</span>
         </Segmented.Item>
       {/each}
     </Segmented.Root>

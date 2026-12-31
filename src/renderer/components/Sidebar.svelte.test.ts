@@ -1595,6 +1595,17 @@ describe('Sidebar groups', () => {
   const groupEl = (id: string) => document.querySelector(`[data-view-group="${id}"]`) as HTMLElement;
   const make = (name: string, ids: string[]) => groupStore.create(name, ids)!;
 
+  it('cuts off a name in a right-to-left script at its end', async () => {
+    store.sessions = store.sessions.map((s) => ({ ...s, displayName: 'إصلاح تسجيل الدخول' }));
+    make('تسجيل الدخول', ['api1', 'web1']);
+    await renderSidebar();
+    // The ellipsis goes at the end of the text's own direction.
+    for (const el of [...screen.getAllByText('إصلاح تسجيل الدخول'), screen.getByText('تسجيل الدخول')]) {
+      expect(el).toHaveClass('truncate');
+      expect(el).toHaveAttribute('dir', 'auto');
+    }
+  });
+
   it('offers no New Group until the saved groups are read', async () => {
     groupStore.ready = false;
     render(Sidebar);

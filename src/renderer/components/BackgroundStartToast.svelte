@@ -24,7 +24,11 @@
 {#if started && thread}
   <!-- Placed by the toast stack in App.svelte. -->
   <div role="status" {@attach hold(started)} class="animate-in flex max-w-full items-center gap-3 bg-popover border border-border shadow-xl pl-3 pr-1.5 py-1.5 text-xs text-foreground">
-    <span class="truncate">Started {thread.displayName || 'the thread'} in the background</span>
+    <span class="flex min-w-0 gap-1.5">
+      <span class="shrink-0">Started</span>
+      <span dir="auto" class="truncate">{thread.displayName || 'the thread'}</span>
+      <span class="shrink-0">in the background</span>
+    </span>
     <Button size="xs" variant="subtle-primary" onclick={() => { store.activeSessionId = thread.id; }}>Open</Button>
   </div>
 {/if}

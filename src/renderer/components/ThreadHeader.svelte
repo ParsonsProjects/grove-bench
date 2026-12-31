@@ -121,7 +121,7 @@
 <StatusBarSkills {sessionId} bind:count={skillCount} bind:enabled={skillsOn} bind:suggestions={skillSuggestions} />
 
 <header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
-  <h1 class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
+  <h1 dir="auto" class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
   <ThreadProjects {sessionId} {onopen} />
   <div class="ml-auto flex items-center gap-0.5 shrink-0">
     {#if covered}
@@ -219,7 +219,7 @@
       {/snippet}
       <dl class="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 px-2 py-1.5 text-xs">
         <dt class="text-muted-foreground">Project</dt>
-        <dd class="truncate" title={session?.repoPath}>{project}</dd>
+        <dd dir="auto" class="truncate" title={session?.repoPath}>{project}</dd>
         {#if session?.branch}
           <dt class="text-muted-foreground">Branch</dt>
           <dd class="break-all">{session.branch}</dd>

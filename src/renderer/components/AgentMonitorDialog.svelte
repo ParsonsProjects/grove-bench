@@ -172,7 +172,7 @@
                   {@render selectButton(sel, t.title)}
                   <span class="pointer-events-none flex min-w-0 items-center gap-2">
                     <StatusDot state={t.state} />
-                    <span class="truncate font-medium">{t.title}</span>
+                    <span dir="auto" class="truncate font-medium">{t.title}</span>
                     {#if t.agent}<span class="shrink-0 text-caption text-muted-foreground">{t.agent}</span>{/if}
                   </span>
                   <span class="pointer-events-none min-w-0"><AgentMonitorDoing doing={t.doing} idle={AGENT_SPRITES[t.state].label} /></span>

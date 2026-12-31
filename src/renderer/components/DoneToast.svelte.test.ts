@@ -28,7 +28,9 @@ describe('DoneToast', () => {
     store.sessions = [{ id: 's1', branch: 'b', repoPath: '/repo', status: 'stopped' }] as never;
     threadActionsStore.finished = done();
     render(DoneToast);
-    expect(screen.getByText('Done with Fix the login')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Done with Fix the login');
+    // By itself, so one in a right-to-left script is cut off at its end.
+    expect(screen.getByText('Fix the login')).toHaveAttribute('dir', 'auto');
     await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(store.activeSessionId).toBe('s1');
     expect(threadActionsStore.finished).toBeNull();
@@ -57,7 +59,7 @@ describe('DoneToast', () => {
       snoozeStore.resetForTests({ s1: 5 }, true);
       threadActionsStore.finished = { what: 'Snoozed', threads: [thread('s1', { wasOpen, wasUnread: true })], until: 5 };
       render(DoneToast);
-      expect(screen.getByText('Snoozed Fix the login')).toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveTextContent('Snoozed Fix the login');
       expect(screen.queryByText('Ctrl+Shift+T')).toBeNull();
       await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
       expect(snoozeStore.has('s1')).toBe(false);
@@ -76,7 +78,7 @@ describe('DoneToast', () => {
     snoozeStore.resetForTests({}, true);
     threadActionsStore.finished = { what: 'Closed', threads: [thread('s1', { wasOpen: false, wasUnread: true, snoozedUntil: 5 })] };
     render(DoneToast);
-    expect(screen.getByText('Closed Fix the login')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Closed Fix the login');
     // Which would open it.
     expect(screen.queryByText('Ctrl+Shift+T')).toBeNull();
     await undo();
@@ -92,7 +94,7 @@ describe('DoneToast', () => {
     store.sessions = ['s1', 's2', 's3'].map((id) => ({ id, branch: id, repoPath: '/repo', status: 'stopped' })) as never;
     threadActionsStore.finished = { what: 'Closed', threads: [thread('s1', { wasOpen: false }), thread('s2'), thread('gone', { wasOpen: false })] };
     render(DoneToast);
-    expect(screen.getByText('Closed 3 threads')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Closed 3 threads');
     await undo();
     expect(store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id)).toEqual(['s1', 's2']);
     expect(store.activeSessionId).toBe('s2');

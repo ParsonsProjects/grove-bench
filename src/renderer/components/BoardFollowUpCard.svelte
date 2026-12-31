@@ -48,7 +48,7 @@
   <span class="flex items-center gap-1.5 min-w-0 text-caption text-muted-foreground">
     {#if showProject}
       {#if projectColor}<span class="w-1.5 h-1.5 shrink-0" style="background-color: {projectColor}" aria-hidden="true"></span>{/if}
-      <span class="truncate max-w-[45%] shrink-0">{projectName}</span>
+      <span dir="auto" class="truncate max-w-[45%] shrink-0">{projectName}</span>
       <span class="text-muted-foreground/40" aria-hidden="true">·</span>
     {/if}
     <span class="truncate min-w-0" title={about}>

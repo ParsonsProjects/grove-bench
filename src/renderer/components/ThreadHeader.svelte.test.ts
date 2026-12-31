@@ -61,7 +61,7 @@ describe('ThreadHeader', () => {
     store.sessions[0].displayName = 'Fix the login';
     const onopen = vi.fn();
     const { rerender } = render(ThreadHeader, props({ onopen }));
-    expect(screen.getByRole('heading', { name: 'Fix the login' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Fix the login' })).toHaveAttribute('dir', 'auto');
     for (const [name, tab] of [['Changes', 'changes'], ['Terminal', 'terminal'], ['Preview', 'preview']]) {
       await fireEvent.click(screen.getByRole('button', { name }));
       expect(onopen).toHaveBeenLastCalledWith(tab);

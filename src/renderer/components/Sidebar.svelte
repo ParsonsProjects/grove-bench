@@ -1881,7 +1881,7 @@
               data-ship-state={stage.state}
             />
           {/if}
-          <span class="text-sm truncate min-w-0 flex-1">{label}</span>
+          <span dir="auto" class="text-sm truncate min-w-0 flex-1">{label}</span>
           {#if todoStore.has(session.id)}
             <span class="shrink-0 flex text-foreground/80" role="img" aria-label="To do" title="To do (right-click to clear)" data-row-todo><TodoMark /></span>
           {/if}
@@ -1906,7 +1906,7 @@
         {#if ask && opts.doing}
           <div class="w-full {markColumn.indent} mt-1 min-w-0">
             <span
-              class="block truncate px-1.5 py-0.5 text-caption text-foreground/90 {ask.tone === 'waiting' ? 'bg-status-attention/15' : 'bg-status-error/10'}"
+              dir="auto" class="block truncate px-1.5 py-0.5 text-caption text-foreground/90 {ask.tone === 'waiting' ? 'bg-status-attention/15' : 'bg-status-error/10'}"
               data-row-ask={ask.tone}
             >{ask.text}</span>
           </div>
@@ -2210,7 +2210,7 @@
         >
           <span class="w-full flex items-center gap-2 min-w-0">
             <span class="{markColumn.lead} shrink-0 flex"><span class="w-2 h-2 shrink-0 border border-dashed border-muted-foreground"></span></span>
-            <span class="text-sm truncate min-w-0 flex-1 italic text-muted-foreground">{draftTitle(draft.text)}</span>
+            <span dir="auto" class="text-sm truncate min-w-0 flex-1 italic text-muted-foreground">{draftTitle(draft.text)}</span>
             <span class="text-micro text-muted-foreground shrink-0">draft</span>
           </span>
           {#if store.repos.length > 1 || draftGroup}
@@ -2496,7 +2496,7 @@
                   {/if}
                 </span>
                 <div class="min-w-0 flex-1">
-                  <div class="text-sm text-foreground truncate">{item.label}</div>
+                  <div dir="auto" class="text-sm text-foreground truncate">{item.label}</div>
                   <div class="text-xs text-muted-foreground truncate" title={item.error}>
                     {item.project} ·
                     {#if item.state === 'removing'}
@@ -2582,7 +2582,7 @@
                 onchange={(e) => cleanupSelection[session.id] = e.currentTarget.checked}
               />
               <div class="min-w-0 flex-1">
-                <div class="text-sm text-foreground truncate" title={session.branch}>
+                <div dir="auto" class="text-sm text-foreground truncate" title={session.branch}>
                   {sessionRowLabel(session)}
                 </div>
                 <div class="text-xs text-muted-foreground">

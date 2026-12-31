@@ -272,7 +272,7 @@
     >
       <ChevronRightIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       <span class="text-primary select-none" aria-hidden="true">&gt;</span>
-      <span class="flex-1 min-w-0 truncate text-muted-foreground">{promptLine}</span>
+      <span dir="auto" class="flex-1 min-w-0 truncate text-muted-foreground">{promptLine}</span>
       {#if edited.length}
         <span class="shrink-0 inline-flex items-center gap-1 text-caption text-muted-foreground" title={filesChanged}>
           <span class="sr-only">{filesChanged}</span><StepIcon kind="edit" class="text-primary" /><span aria-hidden="true">{edited.length}</span>
