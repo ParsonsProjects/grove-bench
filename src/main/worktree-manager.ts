@@ -1533,6 +1533,13 @@ export class WorktreeManager {
     return Object.keys(manifest).filter((id) => !manifest[id].pendingRemoval);
   }
 
+  /** threadIds, for who can't wait. Null when the manifest hasn't been read
+   *  yet, so that is never taken for no threads. */
+  threadIdsNow(): string[] | null {
+    const { manifest } = this;
+    return manifest && Object.keys(manifest).filter((id) => !manifest[id].pendingRemoval);
+  }
+
   /** Drop the direct threads of a project being removed. With its folder not
    *  found they aren't listed, so the user can't delete them one by one, and
    *  left behind they would bring the project back at the next launch. */

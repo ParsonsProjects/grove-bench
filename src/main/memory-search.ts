@@ -216,6 +216,25 @@ export function parseArchiveName(name: string): { originalPath: string; archived
   };
 }
 
+/** The path of the archived copy of a note, the newest when there are more,
+ *  or null: for an agent that asks for a note by the name it had. */
+export function archivedCopy(repoPath: string, relativePath: string): { path: string; archivedAt: string } | null {
+  const key = memory.memoryPathKey(relativePath);
+  let names: string[];
+  try {
+    names = fs.readdirSync(path.join(memory.getMemoryDir(repoPath), memory.ARCHIVE_DIR));
+  } catch {
+    return null; // no archive yet
+  }
+  const copies = names
+    .map(name => ({ name, ...parseArchiveName(name) }))
+    // A __ in a name reads as a / there (parseArchiveName)
+    .filter(c => c.originalPath.toLowerCase() === key.replace(/__/g, '/'))
+    .sort((a, b) => a.archivedAt.localeCompare(b.archivedAt));
+  const newest = copies.at(-1);
+  return newest ? { path: `${memory.ARCHIVE_DIR}/${newest.name}`, archivedAt: newest.archivedAt } : null;
+}
+
 // ─── The index ───
 
 interface IndexedFile {

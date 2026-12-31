@@ -7,6 +7,7 @@ import { perfLine } from './perf-log.js';
 import { formatBytes } from './freeze-log.js';
 import * as memory from './memory.js';
 import * as settings from './settings.js';
+import { worktreeManager } from './worktree-manager.js';
 import { backgroundAgentFor, backgroundModelFor, namedBackgroundModel } from './background-tasks.js';
 import { effectiveCompactTimeoutSeconds } from '../shared/compact-timeout.js';
 import { extractJsonObject } from './extract-json.js';
@@ -247,13 +248,29 @@ function archiveNote(repoPath: string, relativePath: string): boolean {
   }
 }
 
+/** A thread's own note: its plan (sessions/plan-<id>.md) or what auto-save
+ *  keeps of it (sessions/<id>-<branch>.md). */
+const OWN_NOTE = /^sessions\/(?:plan-)?([0-9a-f]{8})(?:-.*)?\.md$/i;
+
+/** The thread notes that may be archived: not the own notes of a thread that
+ *  still exists, however old they are and however many, as it may go on from
+ *  them any day. All own notes stay while it isn't known which threads do. */
+function archivableNotes(repoPath: string): MemoryEntry[] {
+  const threads = worktreeManager.threadIdsNow();
+  return memory.listMemoryFiles(repoPath, 'sessions').filter((e) => {
+    const thread = OWN_NOTE.exec(e.relativePath)?.[1].toLowerCase();
+    return thread === undefined || (threads !== null && !threads.includes(thread));
+  });
+}
+
 /**
  * Archive the thread notes beyond the cap, those touched longest ago first
  * (`touchedAt`, so a note just rewritten with an old date isn't one of them).
- * Runs without an LLM. Returns the paths of archived notes.
+ * Those of threads that still exist don't count. Runs without an LLM. Returns
+ * the paths of archived notes.
  */
 export function pruneSessionNotes(repoPath: string, keep: number = memory.MAX_SESSION_NOTES): string[] {
-  const archived = memory.listMemoryFiles(repoPath, 'sessions')
+  const archived = archivableNotes(repoPath)
     .sort((a, b) => (Date.parse(b.touchedAt) || 0) - (Date.parse(a.touchedAt) || 0))
     .slice(keep)
     .map(e => e.relativePath)
@@ -269,13 +286,13 @@ export function pruneSessionNotes(repoPath: string, keep: number = memory.MAX_SE
 /**
  * Archive thread notes not updated for SESSION_NOTE_MAX_AGE_DAYS, then keep at
  * most MAX_SESSION_NOTES of the rest. Thread notes hold one piece of work, so
- * they expire; lasting knowledge belongs in the other folders. Runs without an
- * LLM after every memory auto-save and when a thread starts. Returns the paths
- * of archived notes.
+ * they expire once its thread is gone; lasting knowledge belongs in the other
+ * folders. Runs without an LLM after every memory auto-save and when a thread
+ * starts. Returns the paths of archived notes.
  */
 export function expireSessionNotes(repoPath: string, now: number = Date.now()): string[] {
   const cutoff = now - memory.SESSION_NOTE_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
-  const expired = memory.listMemoryFiles(repoPath, 'sessions')
+  const expired = archivableNotes(repoPath)
     .filter(e => Date.parse(e.touchedAt) < cutoff)
     .map(e => e.relativePath)
     .filter(p => archiveNote(repoPath, p));

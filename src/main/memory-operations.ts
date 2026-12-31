@@ -1,5 +1,5 @@
 import * as memory from './memory.js';
-import { searchMemory } from './memory-search.js';
+import { archivedCopy, searchMemory } from './memory-search.js';
 import { stampUpdatedAt } from '../shared/memory-file.js';
 import type { MemoryOperations } from './adapters/types.js';
 
@@ -36,8 +36,16 @@ export function memoryOperationsFor(repoPath: string, seen: Map<string, string>)
     list: () => memory.listMemoryFiles(repoPath),
     read: (relativePath) => {
       const content = memory.readMemoryFile(repoPath, relativePath);
-      if (content !== null) seen.set(memory.memoryPathKey(relativePath), content);
-      return content;
+      if (content !== null) {
+        seen.set(memory.memoryPathKey(relativePath), content);
+        return content;
+      }
+      // Its thread went, or it is an old one: say where it is, rather than
+      // that there is no such file.
+      const copy = archivedCopy(repoPath, relativePath);
+      const text = copy && memory.readMemoryFile(repoPath, copy.path);
+      if (!copy || text === null) return null;
+      return `(This note was archived${copy.archivedAt ? ` on ${copy.archivedAt.slice(0, 10)}` : ''} and is now ${copy.path}. It may be out of date. If you still need it, write it to ${relativePath} again.)\n\n${text}`;
     },
     write: (relativePath, content) => {
       memory.checkMemoryPath(repoPath, relativePath);

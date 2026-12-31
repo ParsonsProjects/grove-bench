@@ -29,10 +29,12 @@ export const MAX_SYSTEM_PROMPT_BYTES = 16 * 1024;
  *  listed in the index, like every other folder. */
 export const FULL_CONVENTIONS_BYTES = 6 * 1024;
 
-/** Thread notes (sessions/) older than this are archived. */
+/** Thread notes (sessions/) older than this are archived, except the own
+ *  notes of a thread that still exists (memory-compact.ts). */
 export const SESSION_NOTE_MAX_AGE_DAYS = 30;
 
-/** Thread notes kept at most, newest first. */
+/** Thread notes kept at most besides those, and listed in the index at most,
+ *  newest first. */
 export const MAX_SESSION_NOTES = 20;
 
 /** Longest description an index line shows. */
@@ -452,6 +454,9 @@ export interface MemoryPromptPlan {
   unloaded: string[];
   /** Files past the budget: the agent finds them only with memory_list. */
   unlisted: string[];
+  /** How many thread notes were left out as older than the MAX_SESSION_NOTES
+   *  newest, so many threads don't fill the prompt with their notes. */
+  olderNotes: number;
   /** Bytes the full files and index lines take in the prompt. */
   bytes: number;
 }
@@ -504,14 +509,19 @@ const bytesOf = (text: string) => Buffer.byteLength(text, 'utf-8');
 
 export function planMemoryPrompt(repoPath: string, files: MemoryEntry[] = listMemoryFiles(repoPath)): MemoryPromptPlan {
   const entries = [...files].sort(byIndexOrder);
-  const plan: MemoryPromptPlan = { full: [], indexed: [], unloaded: [], unlisted: [], bytes: 0 };
+  const plan: MemoryPromptPlan = { full: [], indexed: [], unloaded: [], unlisted: [], olderNotes: 0, bytes: 0 };
 
   // Rules the agent must know to read, so ahead of the rest: the end of the
   // index is what the budget cuts.
   const unloaded: MemoryEntry[] = [];
   const toIndex: MemoryEntry[] = [];
   let fullBytes = 0;
+  let notes = 0;
   for (const entry of entries) {
+    if (isSessionNote(entry) && ++notes > MAX_SESSION_NOTES) {
+      plan.olderNotes++;
+      continue;
+    }
     if (!isConventions(entry)) {
       toIndex.push(entry);
       continue;
@@ -616,8 +626,9 @@ export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thre
     }
     if (lasting.length > 0) index += (unloaded.length > 0 ? '\n\nOther files:\n' : '\n\n') + lasting.map(i => i.line).join('\n');
     if (notes.length > 0) {
-      index += `\n\nThread notes (sessions/, archived after ${SESSION_NOTE_MAX_AGE_DAYS} days):\n`
+      index += `\n\nThread notes (sessions/, archived after ${SESSION_NOTE_MAX_AGE_DAYS} days once their thread is gone):\n`
         + notes.map(i => i.line).join('\n');
+      if (plan.olderNotes > 0) index += `\n(${plan.olderNotes} older ${plan.olderNotes === 1 ? 'one' : 'ones'} not listed; memory_search finds them)`;
     }
     if (plan.unlisted.length > 0) {
       index += `\n\n${plan.unlisted.length} more ${plan.unlisted.length === 1 ? 'file is' : 'files are'} not listed here; memory_search finds them by topic and memory_list shows every file.`;
@@ -651,7 +662,7 @@ WHERE THINGS GO:
 - repo/: overview, tech stack, project structure.
 - conventions/: rules to always follow (naming, patterns, user corrections). Up to ${FULL_CONVENTIONS_BYTES / 1024} KB of them load in full into every thread, so keep them short.
 - architecture/: data flow, modules and decisions that last and span features.
-- sessions/: notes about one feature, task, bug or investigation, and plans. They are archived after ${SESSION_NOTE_MAX_AGE_DAYS} days (at most ${MAX_SESSION_NOTES} are kept), so anything specific to one piece of work goes here, not in architecture/.
+- sessions/: notes about one feature, task, bug or investigation, and plans. They are archived after ${SESSION_NOTE_MAX_AGE_DAYS} days once their thread is gone (at most ${MAX_SESSION_NOTES} of those are kept), so anything specific to one piece of work goes here, not in architecture/.
 - Memory files use markdown with YAML frontmatter: title and description (one line, under 100 characters, shown in the index so future threads know when to read the file). Grove sets updatedAt itself.
 
 PLANS & TODO LISTS — When working on multi-step tasks or plans:

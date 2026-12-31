@@ -28,6 +28,10 @@ vi.mock('./logger.js', () => ({
 
 vi.mock('./perf-log.js', () => ({ perfLine: vi.fn() }));
 
+/** The threads there are; null while that isn't known. */
+const threads = vi.hoisted(() => ({ ids: [] as string[] | null }));
+vi.mock('./worktree-manager.js', () => ({ worktreeManager: { threadIdsNow: () => threads.ids } }));
+
 /** Make listing all memory files throw, as a disk gone mid-run would. */
 const listing = vi.hoisted(() => ({ throws: false }));
 vi.mock('./memory.js', async (importOriginal) => {
@@ -113,6 +117,7 @@ afterEach(() => {
   cancelCompaction(REPO);
   vi.useRealTimers();
   listing.throws = false;
+  threads.ids = [];
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -216,6 +221,19 @@ describe('memory prompt', () => {
     expect(stats.promptBytes).toBeLessThanOrEqual(stats.budgetBytes);
     expect(prompt).toContain(`${stats.unlistedFiles.length} more files are not listed here; memory_search finds them`);
     for (const p of stats.unlistedFiles) expect(prompt).not.toContain(`- ${p}:`);
+  });
+
+  it('lists the 20 newest thread notes, and says how many more there are', () => {
+    for (let i = 0; i < 23; i++) writeMemory(`sessions/n-${i}.md`, `N${i}`, 'x', new Date(Date.parse('2026-01-01') + i * 60_000).toISOString());
+
+    const prompt = memory.getMemoryForSystemPrompt(REPO);
+
+    expect(prompt).toContain('- sessions/n-22.md: N22');
+    expect(prompt).toContain('- sessions/n-3.md: N3');
+    expect(prompt).not.toContain('- sessions/n-2.md: N2');
+    expect(prompt).toContain('(3 older ones not listed; memory_search finds them)');
+    // Not for want of room, which is what the panel's warning is about
+    expect(memory.getMemoryStats(REPO).unlistedFiles).toEqual([]);
   });
 
   it('counts files and what the prompt holds', () => {
@@ -408,6 +426,38 @@ describe('expireSessionNotes', () => {
     const archived = fs.readdirSync(path.join(memoryDir(), '_pruned-sessions'));
     expect(archived).toHaveLength(57);
     expect(archived.filter(n => n.endsWith('plan.md'))).toHaveLength(2);
+  });
+
+  /** A note last written `days` ago. */
+  function noteFrom(relPath: string, days: number): void {
+    writeMemory(relPath, relPath, 'note', new Date(NOW - days * DAY).toISOString());
+    age(relPath, days);
+  }
+
+  it('keeps the plan and the note of a thread that still exists, however old', () => {
+    threads.ids = ['ab12cd34'];
+    for (const id of ['ab12cd34', 'ffff0000']) {
+      noteFrom(`sessions/plan-${id}.md`, 90);
+      noteFrom(`sessions/${id}.md`, 90);
+      noteFrom(`sessions/${id}-fix-login.md`, 90);
+    }
+    expect(expireSessionNotes(REPO, NOW).sort()).toEqual([
+      'sessions/ffff0000-fix-login.md', 'sessions/ffff0000.md', 'sessions/plan-ffff0000.md',
+    ]);
+  });
+
+  it("keeps a live thread's plan past 20 newer notes, which don't make room for it either", () => {
+    threads.ids = ['ab12cd34'];
+    noteFrom('sessions/plan-ab12cd34.md', 2);
+    for (let i = 0; i < 20; i++) noteFrom(`sessions/s-${i}.md`, 1);
+    expect(expireSessionNotes(REPO, NOW)).toEqual([]);
+  });
+
+  it("keeps every thread's own notes while it isn't known which threads there are", () => {
+    threads.ids = null;
+    noteFrom('sessions/plan-ab12cd34.md', 90);
+    noteFrom('sessions/release.md', 90);
+    expect(expireSessionNotes(REPO, NOW)).toEqual(['sessions/release.md']);
   });
 
   it('then keeps at most 20 notes', () => {

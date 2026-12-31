@@ -105,6 +105,24 @@ describe('an agent writing and deleting memory', () => {
     expect(memory.readMemoryFile(REPO, 'conventions/a.md')).toMatch(/^---\ntitle: A\nupdatedAt: "20.*"\n---\n\nrule 2$/);
   });
 
+  it('reads an archived note by its old name, saying where it is now', () => {
+    const archive = path.join(memory.getMemoryDir(REPO), '_pruned-sessions');
+    fs.mkdirSync(archive, { recursive: true });
+    fs.writeFileSync(path.join(archive, '1775001600000-sessions__fix.md'), 'older');
+    fs.writeFileSync(path.join(archive, '1780000000000-sessions__fix.md-2'), 'step 3 is next');
+    fs.writeFileSync(path.join(archive, '1790000000000-sessions__other-fix.md'), 'another');
+    const agent = thread();
+
+    const text = agent.read('sessions/fix.md');
+    expect(text).toContain('step 3 is next');
+    expect(text).toContain('archived on 2026-05-28');
+    expect(text).toContain('_pruned-sessions/1780000000000-sessions__fix.md-2');
+    expect(agent.read('sessions/none.md')).toBeNull();
+
+    agent.write('sessions/fix.md', 'step 4 is next');
+    expect(agent.read('sessions/fix.md')).toBe('step 4 is next');
+  });
+
   it("still refuses paths that aren't an agent's to change", () => {
     fs.mkdirSync(path.join(memory.getMemoryDir(REPO), '_pruned-sessions'), { recursive: true });
     fs.writeFileSync(path.join(memory.getMemoryDir(REPO), '_pruned-sessions', '1-sessions__a.md'), 'old');

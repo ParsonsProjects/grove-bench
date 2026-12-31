@@ -1647,7 +1647,9 @@ describe('manifest safety', () => {
       b: { repoPath: '/b', branch: 'main', createdAt: 1, direct: true },
       going: { repoPath: '/b', branch: 'x', createdAt: 1, pendingRemoval: true },
     }));
+    expect(manager.threadIdsNow()).toBeNull();
     expect(await manager.threadIds()).toEqual(['a', 'b']);
+    expect(manager.threadIdsNow()).toEqual(['a', 'b']);
     expect(mockGit).not.toHaveBeenCalled();
   });
 
