@@ -532,10 +532,12 @@ export interface ApiKeyDescriptor {
   /** Page where the user can create a key. */
   helpUrl: string;
   /** How using a key is paid for, shown under the field, e.g. that it is
-   *  billed separately from a subscription. */
+   *  billed separately from a subscription, and what it does to the sign-in
+   *  the agent has. */
   billingNote?: string;
   /** ACP agents: the sign-in method to ask for with the saved key when the
-   *  agent turns a session down (Gemini CLI's 'gemini-api-key'). The key
+   *  agent turns a session down or is set to another method, once the key is
+   *  known to work (Gemini CLI's 'gemini-api-key'). The key
    *  goes in the request's `_meta['api-key']`. */
   authMethodId?: string;
 }

@@ -957,6 +957,20 @@ describe('SettingsPanel Claude sign-in', () => {
     expect(within(group).getByTestId('sign-in-state')).toHaveTextContent('Using the saved API key.');
     expect(within(group).queryByRole('group', { name: 'Sign-in command' })).not.toBeInTheDocument();
     expect(within(group).getByLabelText('Anthropic API key')).toBeVisible();
+    expect(group).toHaveTextContent('While saved, it is used instead of a CLI sign-in.');
+  });
+
+  it("doesn't say a saved key is used when it couldn't be checked", async () => {
+    store.prerequisites = { git: { available: true }, agents: { 'claude-code': { ...signedOut.agents['claude-code'], apiKey: { ...apiKey, saved: true, unverified: true } } } };
+    await openAgentSection();
+    await screen.findByRole('combobox', { name: 'Claude Agent default model' });
+    // Settings looks again when it opens: a thread may have found out more.
+    await waitFor(() => expect(mockGroveBench.checkPrerequisites).toHaveBeenCalled());
+
+    const group = claudeGroup();
+    expect(within(group).getByTestId('sign-in-badge')).toHaveTextContent('Key not checked');
+    expect(within(group).getByTestId('sign-in-state')).toHaveTextContent("An API key is saved, but Grove Bench couldn't check it yet.");
+    expect(group).not.toHaveTextContent('it is used instead');
   });
 });
 

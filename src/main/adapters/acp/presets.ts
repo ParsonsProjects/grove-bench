@@ -51,7 +51,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
       envVar: 'GEMINI_API_KEY',
       label: 'Gemini API key',
       helpUrl: 'https://aistudio.google.com/apikey',
-      billingNote: 'Billed by Google through the Gemini API, separately from any Google AI subscription. If Gemini CLI was set to sign in another way, Grove switches it to this key, and Gemini CLI remembers that.',
+      billingNote: 'Billed by Google through the Gemini API, separately from any Google AI subscription. Using a key signs Gemini CLI out of Google on this computer, in your own terminal too. To sign in again after removing the key, run "gemini" in a terminal, press Esc when it asks for a key and pick how to sign in.',
       authMethodId: 'gemini-api-key',
     },
     verifyApiKey: (key) => verifyGeminiKey(key),

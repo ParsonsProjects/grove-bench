@@ -207,17 +207,20 @@ export interface AgentPrerequisiteStatus {
   apiKey?: {
     label: string;
     helpUrl: string;
-    /** How using a key is paid for, shown under the field. */
+    /** How using a key is paid for, and what it does to the agent's own
+     *  sign-in, shown under the field. */
     billingNote?: string;
-    /** A key is saved. While saved it is used instead of any CLI sign-in. */
+    /** A key is saved. While saved it is used instead of any CLI sign-in,
+     *  but see unverified. */
     saved: boolean;
     /** The OS can encrypt a key. Without it no key can be saved. */
     canStore: boolean;
     /** The provider refused the saved key the last time it was used. Cleared
      *  when a key is saved or removed. */
     rejected?: boolean;
-    /** The key was saved without being checked: the provider couldn't be
-     *  reached. It is checked for real by the first conversation. */
+    /** The key couldn't be checked: the provider couldn't be reached. The
+     *  next conversation finds out. Until then an agent that would lose its
+     *  own sign-in (Gemini CLI) keeps to that. */
     unverified?: boolean;
   };
   /** Present when the user can sign in with the provider's CLI instead of a

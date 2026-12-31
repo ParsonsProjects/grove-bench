@@ -110,7 +110,11 @@ Code: `src/main/adapters/acp/`.
   used over the agent's other sign-ins. Gemini CLI keeps to the sign-in in
   its own settings, so when that isn't the key's (`signInMethod`), or it
   turns the session down, Grove calls `authenticate` with the key's method
-  (`gemini-api-key`), which Gemini CLI remembers. OpenCode uses a key it
+  (`gemini-api-key`), which Gemini CLI remembers. That also deletes the
+  Google sign-in it had, so when it is set to another method the key is
+  checked first (`verifyApiKey`): refused, the start fails and says so;
+  couldn't be checked, it goes on with Gemini CLI's own sign-in, the thread
+  says so, and the next start tries again. OpenCode uses a key it
   saved itself over the variable, so the inline config names Grove's.
 - **Install**: Grove never installs anything. A missing agent shows its
   install command with a copy button: the ACP Registry's when it lists an

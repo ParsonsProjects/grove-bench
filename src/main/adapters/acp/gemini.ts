@@ -12,7 +12,8 @@
  * down if it no longer works (the old Google sign-in). So the adapter asks it
  * to sign in with method 'gemini-api-key', passing the key in
  * `_meta['api-key']`. Gemini CLI then saves that choice in its own settings,
- * so it is asked once, not at every start (Gemini CLI 0.74.1,
+ * so it is asked once, not at every start, and it deletes the Google sign-in
+ * it had, so the key is checked before (Gemini CLI 0.74.1,
  * acpSessionManager.ts and `authenticate` in acpRpcDispatcher.ts).
  */
 import { groveToolOf } from '../../../shared/grove-tools.js';

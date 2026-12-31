@@ -110,7 +110,9 @@
         agentGroups = groups;
         if (!lookedOnOpen) {
           lookedOnOpen = true;
-          if (waitsForSignIn()) void prerequisitesStore.refresh();
+          // A thread may have found out about a saved key since the last look.
+          const keySaved = groups.some((a) => store.prerequisites?.agents[a.id]?.apiKey?.saved);
+          if (keySaved || waitsForSignIn()) void prerequisitesStore.refresh();
         }
       }
     } catch {

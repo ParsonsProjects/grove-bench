@@ -13,6 +13,7 @@ import type { AdapterConfig, AdapterEvent, AgentQueryHandle, MessageFile, Permis
 
 vi.mock('../../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
 const savedKeys = vi.hoisted(() => new Map<string, string>());
+const keyChecks = vi.hoisted((): Array<[string, boolean | null]> => []);
 // The real server, which a test can hold up.
 vi.mock('../grove-mcp-http.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../grove-mcp-http.js')>();
@@ -20,6 +21,7 @@ vi.mock('../grove-mcp-http.js', async (importOriginal) => {
 });
 vi.mock('../../credentials.js', () => ({
   getApiKey: (id: string) => savedKeys.get(id) ?? null,
+  noteKeyCheck: (id: string, accepted: boolean | null) => { keyChecks.push([id, accepted]); },
   openSecret: (stored: string) => (stored.startsWith('enc:') ? stored.slice(4) : null),
 }));
 /** The real call, which a test can count or make fail. */
@@ -79,6 +81,7 @@ beforeEach(() => {
   registry.clear();
   models.clear();
   savedKeys.clear();
+  keyChecks.length = 0;
   cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-test-'));
 });
 
@@ -1205,6 +1208,72 @@ describe('AcpAdapter', () => {
     const refused: AdapterEvent[] = [];
     for await (const e of (await adapter.start(config())).events) refused.push(e);
     expect(refused.find((e) => e.type === 'error')).toMatchObject({ auth: true, keyRejected: true });
+  }, SPAWNS_TIMEOUT_MS);
+
+  it('leaves the agent the sign-in it has unless the saved key works', async () => {
+    let answer: boolean | null = null;
+    let setTo = 'google';
+    const verifyApiKey = vi.fn(async () => answer);
+    const adapter = new AcpAdapter({
+      ...def('othersignin'),
+      apiKey: { envVar: 'FAKE_KEY_VAR', label: 'Fake key', helpUrl: 'https://example.com', authMethodId: 'fake-api-key' },
+      signInMethod: () => setTo,
+      verifyApiKey,
+      keyMayBeRefused: (e) => e.code === 400,
+    });
+    savedKeys.set('fake-acp', 'good-key');
+    const start = async () => {
+      const handle = await adapter.start(config());
+      const seen = await until(handle, 'system_init');
+      handle.sendMessage({ text: 'env' });
+      seen.push(...await until(handle, 'result'));
+      const reply = seen.find((e) => e.type === 'assistant_text') as { text: string };
+      return { handle, seen, keySignedIn: (JSON.parse(reply.text) as { keySignedIn: boolean }).keySignedIn };
+    };
+
+    // It couldn't be checked: the thread says so, and a turn that fails on
+    // the agent's own sign-in isn't the key's fault.
+    const own = await start();
+    expect(own.keySignedIn).toBe(false);
+    expect(own.seen.find((e) => e.type === 'status')).toMatchObject({ level: 'warning', message: expect.stringMatching(/^Grove Bench couldn't check the saved Fake key, so Fake Agent uses its own sign-in for now\./) });
+    own.handle.sendMessage({ text: 'http-400' });
+    expect((await until(own.handle, 'result')).some((e) => e.type === 'error')).toBe(false);
+    own.handle.close();
+    expect(keyChecks).toEqual([['fake-acp', null]]);
+
+    // Refused: the thread and Settings say so, and nothing is switched.
+    answer = false;
+    const refused: AdapterEvent[] = [];
+    for await (const e of (await adapter.start(config())).events) refused.push(e);
+    expect(refused.find((e) => e.type === 'error')).toMatchObject({ auth: true, keyRejected: true, message: expect.stringMatching(/^The saved Fake key was refused, so Fake Agent keeps its own sign-in\./) });
+    expect(await adapter.checkSignIn!()).toMatchObject({ signedIn: false });
+    expect(keyChecks.slice(1)).toEqual([['fake-acp', false], ['fake-acp', false]]);
+
+    answer = true;
+    const switched = await start();
+    expect(switched.keySignedIn).toBe(true);
+    expect(switched.seen.some((e) => e.type === 'status')).toBe(false);
+    switched.handle.close();
+    // Once switched, a start doesn't ask the provider again.
+    setTo = 'fake-api-key';
+    verifyApiKey.mockClear();
+    (await start()).handle.close();
+    expect(verifyApiKey).not.toHaveBeenCalled();
+  }, SPAWNS_TIMEOUT_MS);
+
+  it('blames the agent\'s own sign-in when that is refused and the saved key could not be checked', async () => {
+    const adapter = new AcpAdapter({
+      ...def('keyauth'),
+      apiKey: { envVar: 'FAKE_KEY_VAR', label: 'Fake key', helpUrl: 'https://example.com', authMethodId: 'fake-api-key' },
+      signInMethod: () => 'google',
+      verifyApiKey: async () => null,
+    });
+    savedKeys.set('fake-acp', 'good-key');
+    const events: AdapterEvent[] = [];
+    for await (const e of (await adapter.start(config())).events) events.push(e);
+    const error = events.find((e) => e.type === 'error');
+    expect(error).toMatchObject({ auth: true, message: expect.stringMatching(/no longer supported.*couldn't check the saved Fake key/) });
+    expect(error).not.toHaveProperty('keyRejected');
   }, SPAWNS_TIMEOUT_MS);
 
   it('flags a saved key its provider refuses in the middle of a thread, after one check', async () => {

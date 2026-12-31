@@ -38,7 +38,7 @@ import { RunningCost } from '../running-cost.js';
 import { runProcess, spawnProcess } from '../../process-host.js';
 import { runInAgentHost } from '../../process-host-run.js';
 import type { HostedProcess } from '../../process-host-spawn.js';
-import { getApiKey, openSecret } from '../../credentials.js';
+import { getApiKey, noteKeyCheck, openSecret } from '../../credentials.js';
 import { refreshWindowsPath } from '../../windows-path.js';
 import { logger } from '../../logger.js';
 import { textCallUsageLine } from '../../token-usage-log.js';
@@ -406,6 +406,14 @@ function isAuthRequired(e: unknown): e is JsonRpcError {
   return e instanceof JsonRpcError && e.code === RPC_ERRORS.authRequired;
 }
 
+/** The provider refused the saved key when Grove asked. The message says all
+ *  there is to say. */
+class SavedKeyRefused extends JsonRpcError {
+  constructor(def: AcpAgentDefinition) {
+    super(RPC_ERRORS.authRequired, `The saved ${def.apiKey!.label} was refused, so ${def.displayName} keeps its own sign-in. Save another key in Settings > Agents, or remove this one to use that sign-in, then try again.`);
+  }
+}
+
 /**
  * Run a session request (new, resume, load), signed in with the key saved in
  * Grove. The key reaches the agent in its environment variable, which is
@@ -413,14 +421,27 @@ function isAuthRequired(e: unknown): e is JsonRpcError {
  * asked to sign in with the key, if it offers that method (Gemini CLI's
  * 'gemini-api-key'): first when it says it is set to another one, which it
  * would use without a word, else once it turns the request down.
+ *
+ * Switching can take away the sign-in it has, so the key is checked first
+ * when that can be done. One that couldn't be checked isn't used:
+ * `onOwnSignIn` hears that the request goes ahead on the agent's own.
  */
-async function withKeySignIn<T>(rpc: JsonRpcConnection, def: AcpAgentDefinition, init: AcpInitializeResponse | null, request: () => Promise<T>): Promise<T> {
+async function withKeySignIn<T>(rpc: JsonRpcConnection, def: AcpAgentDefinition, init: AcpInitializeResponse | null, request: () => Promise<T>, onOwnSignIn?: () => void): Promise<T> {
   const methodId = def.apiKey?.authMethodId;
   const key = methodId && init?.authMethods?.some((m) => m?.id === methodId) ? getApiKey(def.id) : null;
   if (!key) return request();
   const signIn = () => rpc.request('authenticate', { methodId, _meta: { 'api-key': key } });
   const setTo = def.signInMethod?.(process.env);
   if (setTo && setTo !== methodId) {
+    if (def.verifyApiKey) {
+      const accepted = await def.verifyApiKey(key);
+      noteKeyCheck(def.id, accepted);
+      if (accepted === false) throw new SavedKeyRefused(def);
+      if (accepted === null) {
+        onOwnSignIn?.();
+        return request();
+      }
+    }
     await signIn();
     return request();
   }
@@ -546,7 +567,7 @@ export class AcpAdapter implements AgentAdapter {
 
   /** The sign-in message for a refusal from the agent. */
   authFailure(e: JsonRpcError): string {
-    return this.signInHelp(e.message);
+    return e instanceof SavedKeyRefused ? e.message : this.signInHelp(e.message);
   }
 
   /** Remember what a session start (or a check) found out about sign-in,
@@ -915,6 +936,9 @@ class AcpQuery {
   private mcpOff: string | null = null;
   /** The user's yeses to Grove's tools, until the calls they were for come. */
   private readonly approvals: GroveApprovals;
+  /** The agent runs on its own sign-in though a key is saved, as that
+   *  couldn't be checked (withKeySignIn): a refusal isn't about the key. */
+  private ownSignIn = false;
   /** The user stopped the turn: until the next, nothing more is allowed. */
   private stopped = false;
   /** Grove's tool servers as the agent is told about them (also for /clear). */
@@ -1073,6 +1097,7 @@ class AcpQuery {
       slashCommands: this.commands,
       ...(this.mcp ? { mcpServers: this.mcpStatus().map(({ name, status }) => ({ name, status })) } : {}),
     });
+    if (this.ownSignIn) this.sayOnce(this.ownSignInNote());
     if (this.mcp && this.mcpOff) this.sayOnce(`${this.mcpOff} Grove Bench's tools are off in this thread.`);
     this.noteMode();
   }
@@ -1158,9 +1183,20 @@ class AcpQuery {
   /** A session request, signing in with the saved key if the agent asks.
    *  An answer means the agent is signed in, which the adapter remembers. */
   private async signedIn<T>(request: () => Promise<T>): Promise<T> {
-    const result = await withKeySignIn(this.rpc!, this.def, this.init, request);
+    this.ownSignIn = false;
+    const result = await withKeySignIn(this.rpc!, this.def, this.init, request, () => { this.ownSignIn = true; });
     this.adapter.recordSignIn(true);
     return result;
+  }
+
+  private ownSignInNote(): string {
+    const { displayName, apiKey } = this.def;
+    return `Grove Bench couldn't check the saved ${apiKey!.label}, so ${displayName} uses its own sign-in for now. The key is tried again the next time ${displayName} starts.`;
+  }
+
+  /** Whether a sign-in failure is the saved key's. */
+  private keyRejected(): boolean {
+    return !!this.def.apiKey && !this.ownSignIn && getApiKey(this.def.id) !== null;
   }
 
   /** The folders outside cwd a session request carries
@@ -1269,12 +1305,11 @@ class AcpQuery {
     if (this.closing) return;
     if (isAuthRequired(e)) {
       this.adapter.recordSignIn(false, e.message);
-      const message = this.adapter.authFailure(e);
+      const message = `${this.adapter.authFailure(e)}${this.ownSignIn ? ` ${this.ownSignInNote()}` : ''}`;
       logger.error(`[${this.def.id}] ${message}`);
       // A saved key is used over any other sign-in, so it is the one turned
       // down: flag it so new conversations ask for another.
-      const keyRejected = !!this.def.apiKey && getApiKey(this.def.id) !== null;
-      this.events.push({ type: 'error', message, auth: true, ...(keyRejected ? { keyRejected: true } : {}) });
+      this.events.push({ type: 'error', message, auth: true, ...(this.keyRejected() ? { keyRejected: true } : {}) });
       void this.shutdown();
       return;
     }
@@ -1366,8 +1401,7 @@ class AcpQuery {
         // Signed out mid-conversation: say so where the UI offers a fix.
         this.adapter.recordSignIn(false, refusal.message);
         error = this.adapter.authFailure(refusal);
-        const keyRejected = !!this.def.apiKey && getApiKey(this.def.id) !== null;
-        this.emit({ type: 'error', message: error, auth: true, ...(keyRejected ? { keyRejected: true } : {}) });
+        this.emit({ type: 'error', message: error, auth: true, ...(this.keyRejected() ? { keyRejected: true } : {}) });
         shown = true;
       } else {
         error = errorText(e);
@@ -1401,7 +1435,7 @@ class AcpQuery {
    *  only its provider saying so counts. */
   private async keyRefusal(e: unknown): Promise<JsonRpcError | null> {
     const { def } = this;
-    if (!(e instanceof JsonRpcError) || !def.keyMayBeRefused?.(e, this.models?.current ?? '')) return null;
+    if (this.ownSignIn || !(e instanceof JsonRpcError) || !def.keyMayBeRefused?.(e, this.models?.current ?? '')) return null;
     const key = def.apiKey ? getApiKey(def.id) : null;
     return key && await def.verifyApiKey?.(key) === false ? e : null;
   }
