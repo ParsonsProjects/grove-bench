@@ -58,6 +58,7 @@ src/
     job-attempts.ts    # Counts failed tries of an automatic job per thread, afresh when something else does the job
     credentials.ts     # Encrypted API key storage (safeStorage), and encrypting values kept in settings.json
     logger.ts          # File-based logging
+    app-log.ts         # The newest part of the app log, for the App log dialog
     rotating-log.ts    # Size-rotated log file (app log and performance.log share it)
     freeze-log.ts      # Main-process stalls, slow window frames (100 ms+), process launches, timed work, GC pauses, agent output, process CPU
     perf-*.ts          # performance.log, step timings (new/resume/wake), health line, traces

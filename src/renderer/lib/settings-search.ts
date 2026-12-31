@@ -15,7 +15,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'mcp', grove: 'Tool shed', label: 'MCP servers', description: 'Servers that give agents extra tools.' },
   { id: 'plugins', grove: 'Seed packets', label: 'Plugins', description: 'Add and manage plugins.' },
   { id: 'privacy', grove: 'Hedges', label: 'Privacy', description: 'Usage data, crash reports and online lookups.' },
-  { id: 'diagnostics', grove: 'Field notes', label: 'Diagnostics', description: 'The performance log and traces, for tracking down slowness.' },
+  { id: 'diagnostics', grove: 'Field notes', label: 'Diagnostics', description: 'The app log, and the performance log and traces, for when something fails or is slow.' },
 ] as const;
 
 export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]['id'];
@@ -109,6 +109,8 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: 'crash-reports', section: 'privacy', label: 'Send crash reports', keywords: 'errors' },
   { id: 'online-catalogs', section: 'privacy', label: 'Look up agents and models online', keywords: 'acp registry models.dev network download catalog' },
 
+  { id: 'app-log', section: 'diagnostics', label: 'Read the app log', keywords: 'error debug logs viewer problem folder' },
+  { id: 'log-level', section: 'diagnostics', label: 'What the app log keeps', keywords: 'log level debug info warnings errors verbose' },
   { id: 'performance-log', section: 'diagnostics', label: 'Performance log', keywords: 'slow lag freeze logs folder' },
   { id: 'performance-trace', section: 'diagnostics', label: 'Record a performance trace', keywords: 'trace profile perfetto slow lag freeze' },
 ];

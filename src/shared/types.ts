@@ -2661,6 +2661,11 @@ export interface GroveBenchAPI {
   /** Show the performance log, or the last trace saved, in the file manager. */
   showPerformanceFile(which: 'log' | 'trace'): Promise<void>;
 
+  /** The newest part of the app log. */
+  readAppLog(): Promise<AppLogPart>;
+  /** Show the app log in the file manager. */
+  showAppLog(): Promise<void>;
+
   // Taskbar attention badge
   /** Overlay `count` on the taskbar icon (Windows overlay icon, macOS dock
    *  badge, Linux badge count). `dataUrl` is a renderer-drawn PNG used for the
@@ -2866,6 +2871,18 @@ export interface SettingsLeftOut {
   notSaving: boolean;
 }
 
+/** How much the app log keeps: everything, no debug lines, or warnings and
+ *  errors only. */
+export const LOG_LEVELS = ['debug', 'info', 'warn'] as const;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+/** The newest part of the app log (main/app-log.ts). */
+export interface AppLogPart {
+  text: string;
+  /** Older lines are on disk that aren't in `text`. */
+  more: boolean;
+}
+
 export interface GroveBenchSettings {
   // Permission & Security
   toolAllowRules: ToolRule[];
@@ -2978,6 +2995,8 @@ export interface GroveBenchSettings {
   projectSettings: Record<string, ProjectSettings>;
   theme: 'system' | 'dark' | 'light';
   alwaysOnTop: boolean;
+  /** The least serious lines written to the app log. Default 'debug'. */
+  logLevel: LogLevel;
 
   // Updates
   /** Download new versions in the background as soon as they're found; they
@@ -3635,6 +3654,8 @@ export const IPC = {
   PERF_RECORD_TRACE: 'perf:recordTrace',
   /** Show the performance log, or the last trace, in the file manager. */
   PERF_SHOW_FILE: 'perf:showFile',
+  APP_LOG_READ: 'appLog:read',
+  APP_LOG_SHOW: 'appLog:show',
   WIN_SET_ATTENTION_BADGE: 'win:setAttentionBadge',
   /** Main → renderer: show the spell check menu for a misspelled word. */
   SPELLCHECK_MENU: 'spellcheck:menu',

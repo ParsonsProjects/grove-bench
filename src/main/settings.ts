@@ -4,11 +4,11 @@ import path from 'node:path';
 import { app, BrowserWindow, nativeTheme } from 'electron';
 import { NIGHT, PAPER } from '../shared/brand.js';
 import { z } from 'zod';
-import { CLOSE_WINDOW_ACTIONS, SUBMODULE_SETUPS, TERMINAL_SHELLS, type GroveBenchSettings, type SettingsLeftOut } from '../shared/types.js';
+import { CLOSE_WINDOW_ACTIONS, LOG_LEVELS, SUBMODULE_SETUPS, TERMINAL_SHELLS, type GroveBenchSettings, type SettingsLeftOut } from '../shared/types.js';
 import { effectiveCompactTimeoutSeconds } from '../shared/compact-timeout.js';
 import { isRecord, migrateRaw, stampSchemaVersion, type Migration, type RawRecord } from './persisted-state.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
-import { logger } from './logger.js';
+import { logger, setLogLevel } from './logger.js';
 import { withAgentIds } from './adapters/acp/agent-ids.js';
 import { PLAIN_MODEL_JOBS, PLAIN_MODEL_PROVIDERS } from '../shared/plain-model.js';
 
@@ -57,6 +57,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   projectSettings: {},
   theme: 'system',
   alwaysOnTop: false,
+  logLevel: 'debug',
 
   // Updates
   autoDownloadUpdates: true,
@@ -345,6 +346,7 @@ const settingsSchema = z.object({
     copyFiles: z.array(z.string()).optional(),
   }), 'settings of the project', "all projects' own settings"),
   theme: z.enum(['system', 'dark', 'light']).catch(DEFAULT_SETTINGS.theme),
+  logLevel: z.enum(LOG_LEVELS).catch(DEFAULT_SETTINGS.logLevel),
   alwaysOnTop: z.boolean().catch(DEFAULT_SETTINGS.alwaysOnTop),
 
   autoDownloadUpdates: z.boolean().catch(DEFAULT_SETTINGS.autoDownloadUpdates),
@@ -408,6 +410,7 @@ const SINGLE_SETTINGS: Record<SingleSetting, string> = {
   branchNamingRule: 'Branch naming rule',
   theme: 'Theme',
   alwaysOnTop: 'Always on top',
+  logLevel: 'What the app log keeps',
   autoDownloadUpdates: 'Download updates automatically',
   groveCharacters: 'Show grove characters',
   boardView: 'Board',
@@ -634,6 +637,7 @@ export function applyImmediateEffects(win: BrowserWindow | null, settings: Grove
   // Sets prefers-color-scheme, which picks the renderer's palette
   // (globals.css), along with native menus and Preview pages.
   nativeTheme.themeSource = settings.theme;
+  setLogLevel(settings.logLevel);
   if (win && !win.isDestroyed()) {
     win.setAlwaysOnTop(settings.alwaysOnTop);
     win.setBackgroundColor(windowBackground());

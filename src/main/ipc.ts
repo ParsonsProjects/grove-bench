@@ -47,7 +47,8 @@ import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsR
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { shouldAnnounce, showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
-import { logger } from './logger.js';
+import { appLogPath, logger } from './logger.js';
+import { readAppLog } from './app-log.js';
 import { terminalManager } from './terminal.js';
 import { foundShells, shellToStart } from './terminal-shell.js';
 import { previewManager } from './preview.js';
@@ -3216,10 +3217,7 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.PERF_RECORD_TRACE, () => recordTrace());
 
-  ipcMain.handle(IPC.PERF_SHOW_FILE, async (_event, which: unknown) => {
-    // Paths come from here, never from the renderer.
-    const file = which === 'trace' ? lastTracePath() : which === 'log' ? perfLogPath() : null;
-    if (!file) return;
+  async function showInFolder(file: string): Promise<void> {
     try {
       await fs.access(file);
       shell.showItemInFolder(file);
@@ -3227,7 +3225,16 @@ export function registerHandlers() {
       // Not written yet: open the folder it will be in.
       await shell.openPath(path.dirname(file));
     }
+  }
+
+  ipcMain.handle(IPC.PERF_SHOW_FILE, async (_event, which: unknown) => {
+    // Paths come from here, never from the renderer.
+    const file = which === 'trace' ? lastTracePath() : which === 'log' ? perfLogPath() : null;
+    if (file) await showInFolder(file);
   });
+
+  ipcMain.handle(IPC.APP_LOG_READ, () => readAppLog());
+  ipcMain.handle(IPC.APP_LOG_SHOW, () => showInFolder(appLogPath()));
 
   // ─── OS notifications ───
 

@@ -68,6 +68,7 @@
   import { previewStore } from './stores/preview.svelte.js';
   import { backgroundAgentStore } from './stores/background-agent.svelte.js';
   import { linkedStore } from './stores/linked.svelte.js';
+  import { appLogStore } from './stores/appLog.svelte.js';
   import { diskSpaceStore } from './stores/diskSpace.svelte.js';
   import { announcer } from './stores/announcer.svelte.js';
   import { windowTitle } from './lib/window-title.js';
@@ -97,6 +98,7 @@
   const loadLinkProjectDialog = lazyComponent(() => import('./components/LinkProjectDialog.svelte'));
   // New follow-up, from the + in the Follow-ups drawer or the board.
   const loadFollowUpDialog = lazyComponent(() => import('./components/FollowUpDialog.svelte'));
+  const loadAppLogDialog = lazyComponent(() => import('./components/AppLogDialog.svelte'));
   const loadDiskSpaceDialog = lazyComponent(() => import('./components/DiskSpaceDialog.svelte'));
   const loadUsageDialog = lazyComponent(() => import('./components/UsageDialog.svelte'));
   const loadSkillsPanel = lazyComponent(() => import('./components/SkillsPanel.svelte'));
@@ -1011,6 +1013,12 @@
 {#if diskSpaceStore.open}
   {#await loadDiskSpaceDialog() then DiskSpaceDialog}
     <DiskSpaceDialog />
+  {/await}
+{/if}
+
+{#if appLogStore.open}
+  {#await loadAppLogDialog() then AppLogDialog}
+    <AppLogDialog />
   {/await}
 {/if}
 

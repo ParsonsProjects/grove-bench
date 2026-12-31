@@ -151,6 +151,7 @@ const SETTINGS = {
   branchNamingRule: '',
   projectSettings: {},
   theme: 'dark',
+  logLevel: 'debug',
   alwaysOnTop: false,
   autoDownloadUpdates: true,
   repoColors: {},
@@ -765,6 +766,20 @@ const api: Record<string, unknown> = {
   getConversationGoals: async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, demoGoal(id)])),
   getDefaultBranch: async () => 'main',
   projectCopyFiles: async (_repo: string, patterns: string[] | null) => ({ patterns: patterns ?? ['.env', '.env.local', '.env.development', '.npmrc', '.nvmrc'], files: ['.env', ...(patterns?.some((p) => p.includes('*')) ? ['apps/web/.env', 'apps/api/.env'] : [])], tracked: 1, more: false, unignored: patterns?.some((p) => p.includes('*')) ? ['apps/api/.env'] : [] }),
+  readAppLog: async () => {
+    const t = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000).toISOString();
+    return { more: true, text: [
+      `[${t(90_000)}] [INFO] Grove Bench started`,
+      `[${t(3000)}] [DEBUG] [idle] s-perf: kept awake, a turn is running`,
+      `[${t(1800)}] [INFO] [token-usage] commit-message: 1,204 in, 46 out`,
+      `[${t(620)}] [WARN] Background worktree sweep failed: Error: EBUSY: resource busy or locked, rmdir 'C:\\wt\\a1b2' [code EBUSY]`,
+      `[${t(60)}] [ERROR] Could not read the PR's checks: Error: gh exited with code 1`,
+      '    at readChecks (main.js:41210:15)',
+      '    at async PrStore.refresh (main.js:41388:9)',
+      `[${t(5)}] [DEBUG] [idle] s-perf: asleep after 30 minutes`,
+      '',
+    ].join('\n') };
+  },
   threadDiskUsage: async (id: string) => {
     await new Promise((r) => setTimeout(r, 300));
     const mb = 1024 * 1024;

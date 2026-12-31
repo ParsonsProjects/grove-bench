@@ -3,6 +3,8 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 import { mockGroveBench } from '../../__mocks__/setup.js';
 import DiagnosticsSettings from './DiagnosticsSettings.svelte';
+import { appLogStore } from '../../stores/appLog.svelte.js';
+import { settingsStore } from '../../stores/settings.svelte.js';
 import { perfTraceStore } from '../../stores/perfTrace.svelte.js';
 
 beforeEach(() => {
@@ -15,6 +17,23 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('DiagnosticsSettings', () => {
+  it('opens the app log in place of Settings', async () => {
+    settingsStore.panelOpen = true;
+    render(DiagnosticsSettings);
+    await fireEvent.click(screen.getByRole('button', { name: 'Show app log' }));
+    expect(appLogStore.open).toBe(true);
+    expect(settingsStore.panelOpen).toBe(false);
+    appLogStore.hide();
+  });
+
+  it('sets what the app log keeps', async () => {
+    render(DiagnosticsSettings);
+    expect(screen.getByRole('radio', { name: 'Everything' })).toBeChecked();
+    await fireEvent.click(screen.getByRole('radio', { name: 'Warnings and errors' }));
+    expect(settingsStore.draft.logLevel).toBe('warn');
+    settingsStore.draft.logLevel = 'debug';
+  });
+
   it('shows the performance log in the file manager', async () => {
     render(DiagnosticsSettings);
     await fireEvent.click(screen.getByRole('button', { name: 'Show performance log' }));
