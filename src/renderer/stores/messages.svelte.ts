@@ -371,6 +371,17 @@ function nextId(): string {
   return `msg_${++msgCounter}_${Date.now()}`;
 }
 
+/** A steer that didn't reach the agent, as a queued message. */
+function queuedSteer(s: SteerItem): QueuedMessage {
+  return {
+    id: nextId(),
+    displayText: s.displayText,
+    outgoing: s.outgoing,
+    ...(s.typed ? { typed: s.typed } : {}),
+    ...(s.about ? { about: s.about } : {}),
+  };
+}
+
 /** A user message from the text as sent to the agent, plus its images and
  *  other files. */
 function userMessage(sent: string, images?: ThreadImage[], attachments?: ThreadFile[], sentAt?: number): ChatUserMessage {
@@ -1329,7 +1340,13 @@ class MessageStore {
     if (this.getQueue(sessionId).some((m) => m.first)) forgetFirstMessage(sessionId);
     this.queuedBySession = { ...this.queuedBySession, [sessionId]: items };
     if (items.length === 0) this.unpauseQueue(sessionId);
-    saveQueue(sessionId, $state.snapshot<QueuedMessage[]>(items));
+    this.saveWaiting(sessionId);
+  }
+
+  /** Save the queue, behind any steer still in its hold: it hasn't gone. */
+  private saveWaiting(sessionId: string) {
+    const held = this.getSteers(sessionId).filter((s) => s.phase === 'holding').map((s) => queuedSteer(s));
+    saveQueue(sessionId, $state.snapshot<QueuedMessage[]>([...held, ...this.getQueue(sessionId)]));
   }
 
   isQueuePaused(sessionId: string): boolean {
@@ -1652,6 +1669,7 @@ class MessageStore {
 
   private setSteers(sessionId: string, steers: SteerItem[]) {
     this.steersBySession = { ...this.steersBySession, [sessionId]: steers };
+    this.saveWaiting(sessionId);
   }
 
   /** Steer a message into the running turn. It waits TAKE_BACK_MS, which
@@ -1745,14 +1763,7 @@ class MessageStore {
       this.steerTimers.delete(id);
     }
     this.setSteers(sessionId, this.getSteers(sessionId).filter((s) => !ids.has(s.id)));
-    const items: QueuedMessage[] = steers.map((s) => ({
-      id: nextId(),
-      displayText: s.displayText,
-      outgoing: s.outgoing,
-      ...(s.typed ? { typed: s.typed } : {}),
-      ...(s.about ? { about: s.about } : {}),
-      ...(opts.notRead ? { notRead: true, steerUuid: s.id } : {}),
-    }));
+    const items = steers.map((s): QueuedMessage => ({ ...queuedSteer(s), ...(opts.notRead ? { notRead: true, steerUuid: s.id } : {}) }));
     this.setQueue(sessionId, [...items, ...this.getQueue(sessionId)]);
     if (opts.pause) this.pauseQueue(sessionId);
     this.flushQueue(sessionId);

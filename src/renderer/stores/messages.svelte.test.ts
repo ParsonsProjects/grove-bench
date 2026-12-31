@@ -4511,6 +4511,31 @@ describe('a turn that ends with a steer in its hold', () => {
   const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
   const sent = () => vi.mocked(mockGroveBench.sendMessage).mock.calls.map(([, text]) => text);
 
+  it('saves it meanwhile, ahead of the queue, in case Grove Bench closes', () => {
+    const saved = () => (loadQueues()[SID] ?? []).map((m) => [m.outgoing, m.typed?.text]);
+    say('go');
+    say('queued');
+    messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer', typed: { text: 'steer', attachments: [] } });
+    expect(saved()).toEqual([['steer', 'steer'], ['queued', undefined]]);
+
+    messageStore.takeBackSteer(SID, messageStore.getSteers(SID)[0].id);
+    expect(saved()).toEqual([['queued', undefined]]);
+  });
+
+  it('no longer saves it once the agent has it', async () => {
+    vi.useFakeTimers();
+    try {
+      mockGroveBench.steerMessage.mockResolvedValueOnce('steered');
+      say('go');
+      messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' });
+      expect(loadQueues()[SID]).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(TAKE_BACK_MS);
+      expect(loadQueues()[SID]).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('holds the steer when the turn failed, as it does the queue', () => {
     say('go');
     messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' });
