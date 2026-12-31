@@ -29,6 +29,12 @@ describe('sessionSubtitle', () => {
     expect(sessionSubtitle({ ...base, isRunning: true })).toEqual({ text: 'Working…', tone: 'working' });
   });
 
+  it("says a new thread's first message hasn't been sent, unless it is at work", () => {
+    const base = { activity: IDLE, pendingTool: null, lastText: null, firstPrompt: null, firstUnsent: true };
+    expect(sessionSubtitle({ ...base, isRunning: false })).toEqual({ text: "Your first message hasn't been sent", tone: 'waiting' });
+    expect(sessionSubtitle({ ...base, isRunning: true })?.tone).toBe('working');
+  });
+
   it('says a turn failed, unless the thread is at work again', () => {
     const base = { activity: IDLE, pendingTool: null, lastText: 'Running the suite.', firstPrompt: null, failed: true };
     expect(sessionSubtitle({ ...base, isRunning: false })).toEqual({ text: 'Ended with an error', tone: 'failed' });

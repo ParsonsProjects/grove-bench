@@ -3718,6 +3718,16 @@ describe('outgoing message queue', () => {
       expect(loadQueues()[SID]?.map((m) => m.outgoing)).toEqual(['fix it']);
     });
 
+    it('is still the first message once edited, or merged with another', () => {
+      messageStore.editQueuedMessage(SID, first.id);
+      messageStore.submitMessage(SID, { displayText: 'fix it now', outgoing: 'fix it now' });
+      expect(messageStore.getQueue(SID)).toMatchObject([{ outgoing: 'fix it now', first: true }]);
+
+      messageStore.queuedBySession = { [SID]: [...messageStore.getQueue(SID), { id: '2', displayText: 'later', outgoing: 'later' }] };
+      expect(messageStore.mergeQueue(SID)).toBe(true);
+      expect(messageStore.getQueue(SID)).toMatchObject([{ first: true }]);
+    });
+
     it('leaves the queue when the history shows main had it after all', () => {
       messageStore.submitMessage(SID, { displayText: 'and this', outgoing: 'and this' });
       messageStore.queuedBySession = { [SID]: [first, { id: '2', displayText: 'later', outgoing: 'later' }] };

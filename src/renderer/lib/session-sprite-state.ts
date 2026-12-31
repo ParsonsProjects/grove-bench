@@ -8,11 +8,21 @@ import { agentSpriteState, type AgentSpriteState } from './agent-sprite.js';
 import { lastTurnFailed } from './turns.js';
 import { sessionRepoColor } from './session-repo-color.js';
 
+/** Whether an open thread's first message waits in its paused queue: Grove
+ *  Bench, or the thread, was closed before the agent had it. You may well
+ *  think the agent is on it. Other queues a restart paused wait quietly. */
+export function firstMessageUnsent(sessionId: string): boolean {
+  if (!messageStore.isQueuePaused(sessionId) || messageStore.getIsRunning(sessionId)) return false;
+  const session = store.sessions.find((s) => s.id === sessionId);
+  return !!session && store.isOpenTab(session) && messageStore.getQueue(sessionId).some((m) => m.first);
+}
+
 /** Whether nothing goes on in a thread until you do something: answer its
- *  agent, or say what to do with a turn cut off when Grove Bench stopped.
- *  The sidebar, the board, the taskbar badge and Done all go by this. */
+ *  agent, say what to do with a turn cut off when Grove Bench stopped, or
+ *  send its first message. The sidebar, the board, the taskbar badge and
+ *  Done all go by this. */
 export function threadWaitsForYou(sessionId: string): boolean {
-  return messageStore.needsInput(sessionId) || threadCutOff(sessionId) !== null;
+  return messageStore.needsInput(sessionId) || threadCutOff(sessionId) !== null || firstMessageUnsent(sessionId);
 }
 
 /** Whether an open thread's last turn ended with an error. It stays so until

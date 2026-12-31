@@ -117,6 +117,8 @@ export interface SubtitleInput {
   /** Its last turn was cut off when Grove Bench stopped, and waits for
    *  Continue or Dismiss (shared/cut-off.ts). */
   cutOff?: boolean;
+  /** Its first message waits to be sent (firstMessageUnsent). */
+  firstUnsent?: boolean;
   /** Its last turn ended with an error (threadFailed). */
   failed?: boolean;
   /** Its agent couldn't start: why, or '' when nothing says (startErrorText). */
@@ -126,7 +128,7 @@ export interface SubtitleInput {
 /**
  * One-line context subtitle for a sidebar session row, most urgent first:
  * waiting-for-approval > an agent that couldn't start > a cut-off turn >
- * live activity > background agents > a failed turn > last message > first prompt.
+ * an unsent first message > live activity > background agents > a failed turn > last message > first prompt.
  * Returns null when there is nothing meaningful to show.
  */
 export function sessionSubtitle(input: SubtitleInput): SessionSubtitle | null {
@@ -144,6 +146,7 @@ export function sessionSubtitle(input: SubtitleInput): SessionSubtitle | null {
   }
 
   if (input.cutOff && !input.isRunning) return { text: 'Cut off when Grove Bench closed', tone: 'waiting' };
+  if (input.firstUnsent && !input.isRunning) return { text: "Your first message hasn't been sent", tone: 'waiting' };
 
   if (input.isRunning) {
     const { activity, toolName, toolSummary } = input.activity;

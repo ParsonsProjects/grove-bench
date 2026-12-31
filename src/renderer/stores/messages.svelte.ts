@@ -439,6 +439,7 @@ function queuedSteer(s: SteerItem): QueuedMessage {
 function editedItem(was: QueuedMessage, now: Omit<QueuedMessage, 'id'>): QueuedMessage {
   return {
     ...now, id: was.id,
+    ...(was.first ? { first: true } : {}),
     ...(was.about && !now.isCommand ? { about: was.about } : {}),
     ...(was.turnedAway && !now.isCommand ? { turnedAway: was.turnedAway } : {}),
   };
@@ -1866,6 +1867,7 @@ class MessageStore {
         attachments: queue.flatMap((m) => m.typed?.attachments ?? []),
       },
       ...(refs.length > 0 ? { refs } : {}),
+      ...(queue.some((m) => m.first) ? { first: true } : {}),
       ...(queue.some((m) => m.notRead) ? { notRead: true } : {}),
       ...(about.length > 0 ? { about } : {}),
       ...(turnedAway.length > 0 ? { turnedAway } : {}),

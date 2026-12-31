@@ -4,7 +4,7 @@ import { messageStore } from '../stores/messages.svelte.js';
 import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { backgroundAgentRunning } from './thread-working.js';
-import { threadFailed } from './session-sprite-state.js';
+import { firstMessageUnsent, threadFailed } from './session-sprite-state.js';
 import {
   sessionSubtitle,
   pendingPermissionTool,
@@ -18,8 +18,8 @@ import {
 
 /**
  * The line under a thread's name, in its sidebar row and on its board card:
- * waiting-reason > an agent that couldn't start > a cut-off turn > live
- * activity > background agents > a failed turn > last/first message.
+ * waiting-reason > an agent that couldn't start > a cut-off turn > an
+ * unsent first message > live activity > background agents > a failed turn > last/first message.
  */
 export function threadSubtitle(session: { id: string; status: SessionStatus }): SessionSubtitle | null {
   const msgs = messageStore.getMessages(session.id);
@@ -37,7 +37,7 @@ export function threadSubtitle(session: { id: string; status: SessionStatus }): 
   const firstPrompt = quiet && !lastText ? ((loaded ? firstPromptSnippet(msgs) : null) ?? (preview?.firstPrompt || null)) : null;
   const pendingToolView = pendingTool ? pendingPermissionView(msgs) : undefined;
   const cutOff = !isRunning && threadCutOff(session.id) !== null;
-  return sessionSubtitle({ isRunning, activity: messageStore.getActivity(session.id), pendingTool, pendingToolView, pendingAsk: pendingTool ? pendingAsk(msgs) : null, cutOff, backgroundAgents, failed, startError, lastText, firstPrompt });
+  return sessionSubtitle({ isRunning, activity: messageStore.getActivity(session.id), pendingTool, pendingToolView, pendingAsk: pendingTool ? pendingAsk(msgs) : null, cutOff, firstUnsent: firstMessageUnsent(session.id), backgroundAgents, failed, startError, lastText, firstPrompt });
 }
 
 /** The subtitle's colour: blue while working, amber while it waits on you,
