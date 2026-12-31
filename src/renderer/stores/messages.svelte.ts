@@ -1,6 +1,6 @@
 import type { AgentEvent, AgentSystemInfo, ControlDescriptor, CutOffReason, FileAttachment, ImageAttachment, MadeFile, McpElicitationRequest, McpElicitationResponse, McpServerInfo, PermissionDecision, PermissionMode, SessionControls, StoredFile, StoredImage, ThreadTurnState } from '../../shared/types.js';
 import { CONTROL_IDS, DEFAULT_DENY_MESSAGE, subagentParent } from '../../shared/types.js';
-import { attachedFilesFromSent, type SentBlock } from '../../shared/prompt-text.js';
+import { attachedFilesFromSent, mergeSent, type SentBlock } from '../../shared/prompt-text.js';
 import { userMessageLabel } from '../lib/message-label.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { notifyOs } from '../lib/os-notify.js';
@@ -1565,7 +1565,7 @@ class MessageStore {
     const merged: QueuedMessage = {
       id: nextId(),
       displayText: join(queue.map((m) => m.displayText)),
-      outgoing: join(queue.map((m) => m.outgoing)),
+      outgoing: mergeSent(queue.map((m) => m.outgoing)),
       ...(images.length > 0 ? { images } : {}),
       ...(files.length > 0 ? { files } : {}),
       typed: {

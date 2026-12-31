@@ -4439,6 +4439,54 @@ describe('switching agents with messages queued', () => {
   });
 });
 
+describe('a merged message with attached files and @ references', () => {
+  const block = (path: string, content: string) => `<file path="${path}" length="${content.length}">\n${content}\n</file>`;
+  const text = (name: string, content: string) => ({ name, content, type: 'text' as const });
+  const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+
+  /** Two queued messages, each with a file attached and an @ reference, the
+   *  second one to a file of the same name as the first one's attachment. */
+  function mergeTwo() {
+    messageStore.submitMessage(SID, { displayText: 'go', outgoing: 'go' });
+    messageStore.submitMessage(SID, {
+      displayText: '[log.txt] see @a.ts', outgoing: `${block('log.txt', 'BOOM')}\n${block('a.ts', 'let a')}\n\nsee @a.ts`,
+      typed: { text: 'see @a.ts', attachments: [text('log.txt', 'BOOM')] },
+    });
+    messageStore.submitMessage(SID, {
+      displayText: '[notes.md] and @log.txt', outgoing: `${block('notes.md', 'a </file> b')}\n${block('log.txt', 'now')}\n\nand @log.txt`,
+      typed: { text: 'and @log.txt', attachments: [text('notes.md', 'a </file> b')] },
+    });
+    expect(messageStore.mergeQueue(SID)).toBe(true);
+  }
+  const files = [{ path: 'log.txt', content: 'BOOM' }, { path: 'notes.md', content: 'a </file> b' }];
+  const typed = 'see @a.ts\n\nand @log.txt';
+
+  it('shows what was typed and the files as attachments, and gives the agent every block', () => {
+    mergeTwo();
+    messageStore.ingestEvent(SID, ended);
+
+    const shown = messageStore.getMessages(SID).findLast((m) => m.kind === 'user') as ChatUserMessage;
+    expect(shown.text).toBe(typed);
+    expect(shown.files).toEqual(files);
+    expect(vi.mocked(mockGroveBench.sendMessage).mock.calls.at(-1)![1]).toBe(
+      [block('log.txt', 'BOOM'), block('notes.md', 'a </file> b'), block('a.ts', 'let a'), block('log.txt', 'now')].join('\n') + `\n\n${typed}`);
+  });
+
+  it('comes back whole after a rewind, and in Edit', async () => {
+    mergeTwo();
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    const attached = files.map((f) => text(f.path, f.content));
+    expect([messageStore.getDraft(SID), messageStore.getAttachments(SID)]).toEqual([typed, attached]);
+    messageStore.cancelQueuedEdit(SID);
+
+    messageStore.ingestEvent(SID, ended);
+    messageStore.ingestEvent(SID, { type: 'user_message', text: vi.mocked(mockGroveBench.sendMessage).mock.calls.at(-1)![1], uuid: 'u-merged' });
+    messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'u-merged' });
+    await vi.waitFor(() => expect(messageStore.getDraft(SID)).toBe(typed));
+    expect(messageStore.getAttachments(SID)).toEqual(attached);
+  });
+});
+
 describe('undoing a queue change after something else happened', () => {
   const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
   const failed: AgentEvent = { type: 'result', subtype: 'error_during_execution', isError: true, errors: ['401'] };

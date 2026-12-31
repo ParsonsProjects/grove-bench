@@ -66,11 +66,11 @@ function leadingBlock(text: string): (SentBlock & { tag: 'file' | 'folder'; end:
 
 /** Split a sent message into its leading content blocks (in order) and the
  *  typed text after them. */
-function splitSentPrompt(sent: string): { blocks: SentBlock[]; typed: string } {
-  const blocks: SentBlock[] = [];
+function splitSentPrompt(sent: string): { blocks: (SentBlock & { tag: 'file' | 'folder' })[]; typed: string } {
+  const blocks: (SentBlock & { tag: 'file' | 'folder' })[] = [];
   let typed = sent;
   for (let b = leadingBlock(typed); b; b = leadingBlock(typed)) {
-    blocks.push({ path: b.path, content: b.content });
+    blocks.push({ tag: b.tag, path: b.path, content: b.content });
     typed = typed.slice(b.end);
   }
   return { blocks, typed };
@@ -131,7 +131,12 @@ export function stripFileContext(sent: string): string {
  */
 export function attachedFilesFromSent(sent: string): { files: SentBlock[]; typed: string } {
   const { blocks, typed } = splitSentPrompt(sent);
-  if (blocks.length === 0) return { files: [], typed };
+  return { files: blocks.slice(0, attachedCount(blocks, typed)).map(({ path, content }) => ({ path, content })), typed };
+}
+
+/** How many of a sent message's blocks are attached files. */
+function attachedCount(blocks: readonly SentBlock[], typed: string): number {
+  if (blocks.length === 0) return 0;
   // The editor adds one block per @-reference after the attached files. Take
   // them off the end by count, so an attached file with the same name as a
   // reference stays.
@@ -144,7 +149,26 @@ export function attachedFilesFromSent(sent: string): { files: SentBlock[]; typed
     refs.set(blocks[end - 1].path, left - 1);
     end--;
   }
-  return { files: blocks.slice(0, end), typed };
+  return end;
+}
+
+/**
+ * Several messages as sent, joined into one in the order the editor builds
+ * one: every attached file, then every @-reference, then the typed texts with
+ * a blank line between them. Joined as they are, the later ones' blocks would
+ * read as typed text.
+ */
+export function mergeSent(sents: readonly string[]): string {
+  const files: string[] = [];
+  const refs: string[] = [];
+  const texts: string[] = [];
+  for (const sent of sents) {
+    const { blocks, typed } = splitSentPrompt(sent);
+    const attached = attachedCount(blocks, typed);
+    blocks.forEach((b, i) => (i < attached ? files : refs).push(buildContentBlock(b.tag, b.path, b.content)));
+    if (typed.trim()) texts.push(typed);
+  }
+  return [[...files, ...refs].join('\n'), ...texts].filter(Boolean).join('\n\n');
 }
 
 /** A typed prompt with its attachment names as a leading "[a.ts, b.png] "
