@@ -857,6 +857,20 @@ describe('AcpAdapter', () => {
       }
     }, SPAWNS_TIMEOUT_MS);
 
+    it('says when the agent turned the prompt down, not when it was stopped or a limit or connection failed it', async () => {
+      const { handle, turn, stopped } = await open();
+      expect((await turn('refuse')).at(-1)).toMatchObject({ promptDropped: true, promptRefused: true });
+      expect((await turn('http-400')).at(-1)).toMatchObject({ promptDropped: true, promptRefused: true });
+      // "No quota left".
+      for (const ended of [await turn('fail'), await stopped(), await turn('echo')]) expect(ended.at(-1)).not.toHaveProperty('promptRefused');
+      handle.close();
+      const passing = await open({ passingError: (e) => e.code === 400 });
+      const last = (await passing.turn('http-400')).at(-1);
+      expect(last).toMatchObject({ promptDropped: true });
+      expect(last).not.toHaveProperty('promptRefused');
+      passing.handle.close();
+    }, SPAWNS_TIMEOUT_MS);
+
     it('takes them as read once an agent that keeps such prompts has begun its answer', async () => {
       const { handle, turn, stopped } = await open({ keepsUnfinishedPrompts: true });
       expect((await turn('fail')).at(-1)).toMatchObject({ promptDropped: true });

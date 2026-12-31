@@ -8,6 +8,9 @@ import { goalInputFromEvents } from './session-goal.js';
 const switched = (transcript: boolean, fromName = 'Claude Agent', toName = 'Gemini CLI'): Extract<AgentEvent, { type: 'agent_changed' }> =>
   ({ type: 'agent_changed', from: 'claude-code', to: 'gemini-cli', fromName, toName, transcript });
 
+/** Half of a character that takes two. */
+const HALF = /\p{Surrogate}/u;
+
 describe('pendingHandoff', () => {
   it('is the last switch that asked for a transcript, until the new agent replies', () => {
     const events: AgentEvent[] = [{ type: 'user_message', text: 'hi' }, switched(true), { type: 'status', message: 'Switched' }];
@@ -189,6 +192,12 @@ describe('handoffNote', () => {
     expect(text.length).toBeLessThan(HANDOFF_DEFAULT_CHARS);
   });
 
+  it('cuts between whole characters', () => {
+    for (const lead of ['', 'a']) {
+      expect(handoffTranscript([{ type: 'user_message', text: `${lead}${'😀'.repeat(40_000)}` }], switched(true))).not.toMatch(HALF);
+    }
+  });
+
   it('cuts the files attached to a message before what was typed, the longest first', () => {
     const typed = `Find out why it fails. ${'Mind the retries. '.repeat(100)}Then fix it.`;
     const sent = [buildContentBlock('file', 'app.log', 'log '.repeat(25_000)), buildContentBlock('file', 'notes.md', 'short notes'), typed].join('\n\n');
@@ -337,6 +346,16 @@ describe('readThread', () => {
       offset = next ? Number(next[1]) : undefined;
     }
     expect(got).toBe(long);
+  });
+
+  it('gives a long read in parts of whole characters', () => {
+    const long = `a${'😀'.repeat(THREAD_READ_CHARS)}`;
+    const history: AgentEvent[] = [{ type: 'user_message', text: long }, switched(true)];
+    const first = readThread(history, {});
+    expect(first).not.toMatch(HALF);
+    const next = Number(/offset: (\d+)\]$/.exec(first)![1]);
+    expect(readThread(history, { offset: next })).not.toMatch(HALF);
+    expect(next).toBe(THREAD_READ_CHARS - 1);
   });
 
   it('is only for an agent the user agreed to send the transcript to', () => {

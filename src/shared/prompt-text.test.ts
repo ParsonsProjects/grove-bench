@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { attachedFilesFromSent, buildContentBlock, displayTextFromSent, parseSentPrompt, stripFileContext, userEventParts, userEventText } from './prompt-text.js';
+import { attachedFilesFromSent, buildContentBlock, cutSentBlocks, cutWhole, displayTextFromSent, parseSentPrompt, stripFileContext, userEventParts, userEventText } from './prompt-text.js';
+
+/** Half of a character that takes two. */
+const HALF = /\p{Surrogate}/u;
 
 describe('parseSentPrompt', () => {
   it('reads past a closing tag inside the file content, using its length', () => {
@@ -25,6 +28,19 @@ describe('parseSentPrompt', () => {
   it('leaves text without leading blocks untouched', () => {
     expect(parseSentPrompt('fix <file path="a.ts"> handling')).toEqual({ paths: [], typed: 'fix <file path="a.ts"> handling' });
     expect(parseSentPrompt('plain prompt')).toEqual({ paths: [], typed: 'plain prompt' });
+  });
+});
+
+describe('cutWhole', () => {
+  it('never leaves half a character', () => {
+    expect(cutWhole('ab😀c', 3)).toBe('ab');
+    expect(cutWhole('ab😀c', 4)).toBe('ab😀');
+    expect(cutWhole('abc', 2)).toBe('ab');
+    expect(cutWhole('abc', 9)).toBe('abc');
+  });
+
+  it('is how a file attached to a message is cut', () => {
+    for (const max of [40, 41]) expect(cutSentBlocks(buildContentBlock('file', 'a.txt', '😀'.repeat(50)), max, 'how').blocks).not.toMatch(HALF);
   });
 });
 

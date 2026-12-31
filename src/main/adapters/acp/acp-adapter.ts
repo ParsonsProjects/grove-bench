@@ -91,6 +91,10 @@ export interface AcpAgentDefinition {
    *  its provider refused the key, for an agent that reports that like any
    *  other failure. The key is then checked with verifyApiKey. */
   keyMayBeRefused?(e: JsonRpcError, model: string): boolean;
+  /** Whether a turn failed with `e` for a reason that passes (a busy or
+   *  unreachable service), for an agent whose errors say so by more than
+   *  their text (PASSING_ERROR). The same prompt may do next time. */
+  passingError?(e: JsonRpcError): boolean;
   /** Variables computed for each process from the environment it is about to
    *  start with (a fresh secret, config merged over the user's). `savedKey`
    *  says whether `apiKey` came from Grove's saved key; `groveServers` are
@@ -398,6 +402,10 @@ async function initializeAgent(rpc: JsonRpcConnection, displayName: string): Pro
   }
   return init;
 }
+
+/** Errors about the connection to the model or a limit on use, not about
+ *  what was sent. The codes are Node's. */
+const PASSING_ERROR = /\b(fetch failed|unable to connect|network error|socket hang up|connection (error|reset|refused|closed|timed out)|rate limit|quota|overloaded|ECONN[A-Z]+|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)\b/i;
 
 function isAuthRequired(e: unknown): e is JsonRpcError {
   return e instanceof JsonRpcError && e.code === RPC_ERRORS.authRequired;
@@ -1329,6 +1337,8 @@ class AcpQuery {
     let error: string | null = null;
     /** The error was already shown, as an error the UI offers a fix for. */
     let shown = false;
+    /** It failed for a reason that isn't the prompt. */
+    let passing = false;
     /** The tokens this turn used, when the agent reports them with its reply. */
     let turnTokens: TokenCounts | null = null;
     try {
@@ -1351,6 +1361,7 @@ class AcpQuery {
       if (this.closing) return;
       const refusal = isAuthRequired(e) ? e : await this.keyRefusal(e);
       if (this.closing) return;
+      passing = !!refusal || !(e instanceof JsonRpcError) || PASSING_ERROR.test(errorText(e)) || !!this.def.passingError?.(e);
       if (refusal) {
         // Signed out mid-conversation: say so where the UI offers a fix.
         this.adapter.recordSignIn(false, refusal.message);
@@ -1381,6 +1392,7 @@ class AcpQuery {
       isError: failed,
       ...(reason && !shown ? { errors: [reason] } : {}),
       ...(dropped ? { promptDropped: true } : {}),
+      ...(dropped && !passing && stopReason !== 'cancelled' ? { promptRefused: true } : {}),
       durationMs: Date.now() - started,
       ...this.turnFigures(turnTokens, failed),
     });

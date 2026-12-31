@@ -7732,6 +7732,50 @@ describe('AgentSessionManager.switchAgent', () => {
       await sessionManager.destroySession('sw-due-ended');
     });
 
+    it('goes on without it once the agent has turned it down twice, and says so', async () => {
+      const id = 'sw-due-refused';
+      const { other, says, send } = await switched(id);
+      const refused = () => result({ subtype: 'error', isError: true, promptDropped: true, promptRefused: true });
+      const said = () => sessionManager.getEventHistory(id).flatMap((e) => (e.type === 'status' && e.message.includes('turned down') ? [e.message] : []));
+      await send('/review');
+      await says(refused()); // a command, which had no transcript
+      await send('one');
+      await says(result({ subtype: 'error', isError: true, promptDropped: true })); // a connection that failed
+      await send('two');
+      await says(refused());
+      await send('three');
+      expect(said()).toEqual([]);
+      await says(refused());
+      await vi.waitFor(() => expect(said()).toEqual([expect.stringContaining('switch to another agent and back')]));
+      await send('four');
+
+      const sent = texts(other);
+      expect(sent.slice(1, 4).every((t) => NOTE.test(t))).toBe(true);
+      expect(sent[4]).toBe('four');
+
+      // Another switch and back sends it again.
+      await sessionManager.switchAgent(id, 'mock', { transcript: false });
+      await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBe(mockAdapter.lastHandle));
+      await sessionManager.switchAgent(id, 'other', { transcript: true });
+      await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBe(other.lastHandle));
+      await send('five');
+      expect(texts(other).at(-1)).toMatch(NOTE);
+      await sessionManager.destroySession(id);
+    });
+
+    it("doesn't count a turn the user stopped as turned down", async () => {
+      const id = 'sw-due-stopped';
+      const { other, says, send } = await switched(id);
+      for (const text of ['one', 'two']) {
+        await send(text);
+        await sessionManager.interruptQuery(id);
+        await says(result({ isError: true, promptDropped: true, promptRefused: true }));
+      }
+      await send('three');
+      expect(texts(other).at(-1)).toMatch(NOTE);
+      await sessionManager.destroySession(id);
+    });
+
     it('sends it after a command the agent answered, and with text that only looks like one', async () => {
       const { other, says, send } = await switched('sw-due-command');
       await says({ type: 'system_init', sessionId: 'p', model: 'm', tools: [], slashCommands: ['review'] });

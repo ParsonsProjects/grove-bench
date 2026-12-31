@@ -17,7 +17,7 @@ import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
 import { subagentParent } from '../shared/types.js';
 import { changesFiles, toolViewOf } from '../shared/tool-view.js';
-import { cutSentBlocks, userEventText } from '../shared/prompt-text.js';
+import { cutSentBlocks, cutWhole, userEventText } from '../shared/prompt-text.js';
 import { ownEventIndexes, withoutSession } from './agent-conversation.js';
 
 /** The longest transcript for a model whose context size isn't known, in
@@ -97,13 +97,25 @@ const REPLIES: ReadonlySet<AgentEvent['type']> = new Set(['assistant_text', 'ass
 
 /** The switch whose transcript the agent is still due: the last agent_changed,
  *  when it asked for one, until a turn shows that the agent got it and kept it
- *  (`tookTranscript`), whatever was sent or lost meanwhile. */
+ *  (`tookTranscript`), whatever was sent or lost meanwhile. Not once it has
+ *  turned it down too often. */
 export function pendingHandoff(history: readonly AgentEvent[]): { index: number; event: AgentChanged } | null {
   const index = history.findLastIndex((e) => e.type === 'agent_changed');
   const event = history[index] as AgentChanged | undefined;
-  if (!event?.transcript) return null;
+  if (!event?.transcript || gaveUpTranscript(history)) return null;
   if (!event.tracked) return unansweredSwitch(history);
   return neverTook(history, index) ? { index, event } : null;
+}
+
+/** How often an agent may turn down the message with the transcript. More
+ *  tries would keep it from hearing anything the user says. */
+const TRANSCRIPT_TRIES = 2;
+
+/** Whether the agent has turned down the transcript it was due as often as it
+ *  may since the last switch. It is due again after the next one. */
+export function gaveUpTranscript(history: readonly AgentEvent[]): boolean {
+  const index = history.findLastIndex((e) => e.type === 'agent_changed');
+  return index !== -1 && history.slice(index).filter((e) => e.type === 'result' && e.refusedTranscript).length >= TRANSCRIPT_TRIES;
 }
 
 /** Whether the agent the switch at `index` brought was to get the transcript,
@@ -204,7 +216,7 @@ function cutTo(m: ThreadMessage, max: number): string {
   if (m.text.length <= max) return m.text;
   const how = `thread_read with from: ${m.n} gives all of it`;
   const { blocks, typed } = cutSentBlocks(m.text, max, how);
-  return blocks + (typed.length > max ? `${typed.slice(0, max)} [cut here: ${how}]` : typed);
+  return blocks + (typed.length > max ? `${cutWhole(typed, max)} [cut here: ${how}]` : typed);
 }
 
 /** Where in `history` the agent the switch at `index` brought back stopped
@@ -354,8 +366,9 @@ export function readThread(history: readonly AgentEvent[], { from = 1, to = Infi
     }
     // One too long for a call of its own is given in parts.
     if (out.length === 0) {
-      out.push(line(m, text.slice(0, THREAD_READ_CHARS)));
-      out.push(`[Message ${m.n} goes on: call thread_read with from: ${m.n}, offset: ${(m.n === from ? offset : 0) + THREAD_READ_CHARS}]`);
+      const part = cutWhole(text, THREAD_READ_CHARS);
+      out.push(line(m, part));
+      out.push(`[Message ${m.n} goes on: call thread_read with from: ${m.n}, offset: ${(m.n === from ? offset : 0) + part.length}]`);
     } else {
       out.push(`[More: call thread_read with from: ${m.n}]`);
     }

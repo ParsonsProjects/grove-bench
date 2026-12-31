@@ -9,7 +9,7 @@ import { errorMessage } from '../shared/error-message.js';
 import { applyRateLimit } from '../shared/usage.js';
 import { listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
 import { agentAfter, sessionToReturnTo, withoutCutSessions, withoutSession } from './agent-conversation.js';
-import { answering, canReadThread, clearedHistory, eventsSinceAgentChange, handoffNote, instructionsDue, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { answering, canReadThread, clearedHistory, eventsSinceAgentChange, gaveUpTranscript, handoffNote, instructionsDue, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { attachmentsFolder, imagePath, pruneAttachments, removeAttachments, saveFiles, saveImages, storeMadeFiles, storeToolImages } from './attachments.js';
 import { TurnFiles } from './turn-files.js';
 import { toolViewOf } from '../shared/tool-view.js';
@@ -1303,20 +1303,24 @@ class AgentSessionManager {
     this.runHeldRestart(session);
   }
 
-  /** Whether the turn that ends with `event` gave the agent the transcript it
-   *  was due, and the agent kept it. A turn that failed or was stopped shows
-   *  that only once the agent had begun to answer. */
-  private tookTranscript(session: ManagedSession, handle: AgentQueryHandle, event: Extract<AgentEvent, { type: 'result' }>): boolean {
+  /** Mark on `event`, a turn's result, whether the turn gave the agent the
+   *  transcript it was due and the agent kept it, or turned it down. A turn
+   *  that failed or was stopped shows that it was kept only once the agent
+   *  had begun to answer. */
+  private markTranscript(session: ManagedSession, handle: AgentQueryHandle, event: Extract<AgentEvent, { type: 'result' }>): void {
     const sent = session.handoffSent;
-    if (sent?.handle !== handle) return false;
+    if (sent?.handle !== handle) return;
     if (sent.behindTurn) {
       sent.behindTurn = false;
-      return false;
+      return;
     }
     session.handoffSent = undefined;
-    if (event.promptDropped) return false;
-    const cutShort = event.isError || session.interrupting || this.stoppedRuns.has(handle);
-    return !cutShort || answering(session.eventHistory);
+    const stopped = session.interrupting || this.stoppedRuns.has(handle);
+    if (event.promptDropped) {
+      if (event.promptRefused && !stopped) event.refusedTranscript = true;
+    } else if (!(event.isError || stopped) || answering(session.eventHistory)) {
+      event.tookTranscript = true;
+    }
   }
 
   /** A turn's result from `handle`'s run: list the files the turn made, count
@@ -1332,7 +1336,7 @@ class AgentSessionManager {
     const { id } = session;
     // When the turn ended, for the Usage dialog's ranges.
     event.at ??= Date.now();
-    if (this.tookTranscript(session, handle, event)) event.tookTranscript = true;
+    this.markTranscript(session, handle, event);
     let logged!: () => void;
     const logging = new Promise<void>((resolve) => { logged = resolve; });
     session.resultLogging = logging;
@@ -1379,6 +1383,12 @@ class AgentSessionManager {
         emit({ ...event, isError: false, errors: undefined });
       } else {
         emit(event);
+        if (event.refusedTranscript && gaveUpTranscript(session.eventHistory)) {
+          emit({
+            type: 'status',
+            message: `${session.adapter.displayName} turned down the message with the transcript twice, so your next message goes without it. To send the transcript again, switch to another agent and back.`,
+          });
+        }
         // Save what the turn taught to memory, in the background. One that
         // failed or was stopped waits for the next that finishes, which reads
         // it too.
