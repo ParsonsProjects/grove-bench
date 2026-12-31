@@ -24,7 +24,7 @@ To change one, click its priority (next to **Delete** here, or on the right of i
 
 ## Adding one yourself
 
-Click **+** at the top of the list (or in the board's Follow-ups column) to open **New follow-up**. Write what needs doing, and if you like the details a thread with none of your context needs to start: where, why, and what done looks like. Pick its **Priority** (it starts at **Normal**). With more than one project, pick the one it belongs to (it starts in the project of the thread you're in). Click **Add follow-up**, or press `Ctrl+Enter` in the details. **Cancel** or `Esc` closes it without adding anything.
+Click **+** at the top of the list (or in the board's Follow-ups column) to open **New follow-up**. Write what needs doing, and if you like the details a thread with none of your context needs to start: where, why, and what done looks like. Pick its **Priority** (it starts at **Normal**). With more than one project, pick the one it belongs to (it starts in the one picked over the thread list, or else in the project of the thread you're in). Click **Add follow-up**, or press `Ctrl+Enter` in the details. **Cancel** or `Esc` closes it without adding anything, and asks first if you typed something.
 
 One you add works like an agent's: start a thread from it, and that thread's agent marks it done. If the project already has an open follow-up with the same title, Grove Bench says so and doesn't add it twice. A done or closed one with the same title doesn't stop you: you can add it again.
 

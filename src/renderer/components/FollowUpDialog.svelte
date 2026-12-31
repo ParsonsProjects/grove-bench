@@ -5,6 +5,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
   import { Textarea } from '$lib/components/ui/textarea/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { followUpsStore } from '../stores/followUps.svelte.js';
@@ -17,6 +18,7 @@
     type FollowUpPriority,
   } from '../../shared/follow-ups.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
+  import { moveFocus } from '../lib/return-focus.js';
 
   /**
    * Add a follow-up by hand: work you want a later thread to pick up. Agents
@@ -46,8 +48,30 @@
       details = '';
       priority = 'normal';
       message = null;
+      asking = false;
     });
   });
+
+  const typed = $derived(!!title.trim() || !!details.trim());
+  /** Closing would drop what was typed: Cancel, Escape, the X and a click
+   *  outside ask before it does. */
+  let asking = $state(false);
+  let askedFrom: Element | null = null;
+
+  function requestClose() {
+    if (asking) return;
+    if (!typed) {
+      followUpsStore.closeAdd();
+      return;
+    }
+    askedFrom = document.activeElement === document.body ? null : document.activeElement;
+    asking = true;
+  }
+
+  function keepEditing() {
+    asking = false;
+    void moveFocus(() => askedFrom, () => document.getElementById('follow-up-title'));
+  }
 
   const canAdd = $derived(!!title.trim() && !!repo);
 
@@ -83,8 +107,17 @@
 </script>
 
 {#if asked}
-  <Dialog.Root open onOpenChange={(o) => { if (!o) followUpsStore.closeAdd(); }}>
-    <Dialog.Content class="sm:max-w-lg">
+  <!-- Bound through functions, so a close it holds back to ask leaves it open. -->
+  <Dialog.Root bind:open={() => true, (o) => { if (!o) requestClose(); }}>
+    <Dialog.Content
+      class="sm:max-w-lg"
+      onEscapeKeydown={(e: KeyboardEvent) => {
+        // A second Escape answers the question with Cancel.
+        if (!asking) return;
+        e.preventDefault();
+        keepEditing();
+      }}
+    >
       <Dialog.Header>
         <Dialog.Title>New follow-up</Dialog.Title>
         <Dialog.Description>
@@ -146,10 +179,14 @@
           <p class="text-xs {message.tone === 'danger' ? 'text-destructive' : 'text-status-attention'}" role="status">{message.text}</p>
         {/if}
       </form>
-      <Dialog.Footer>
-        <Button variant="secondary" size="sm" onclick={() => followUpsStore.closeAdd()}>Cancel</Button>
-        <Button type="submit" form="new-follow-up" size="sm" disabled={!canAdd} busy={saving}>Add follow-up</Button>
-      </Dialog.Footer>
+      {#if asking}
+        <Confirm size="sm" class="justify-end" message="Discard what you typed?" confirm="Discard" onconfirm={() => followUpsStore.closeAdd()} oncancel={keepEditing} />
+      {:else}
+        <Dialog.Footer>
+          <Button variant="secondary" size="sm" onclick={requestClose}>Cancel</Button>
+          <Button type="submit" form="new-follow-up" size="sm" disabled={!canAdd} busy={saving}>Add follow-up</Button>
+        </Dialog.Footer>
+      {/if}
     </Dialog.Content>
   </Dialog.Root>
 {/if}
