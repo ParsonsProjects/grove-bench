@@ -1195,6 +1195,63 @@ describe('OutputPanel: scrolling up loads older messages', () => {
   });
 });
 
+describe('OutputPanel: another view', () => {
+  /** Thirty turns: a prompt, four steps and an answer each. */
+  const turns = (): ChatMessage[] => Array.from({ length: 30 }, (_, t) => [
+    { kind: 'user', id: `u${t}`, text: `prompt ${t}` },
+    ...Array.from({ length: 4 }, (_, i) => ({ kind: 'tool_call', id: `t${t}-${i}`, toolName: 'Read', toolInput: { file_path: 'a.ts' }, toolUseId: `tu${t}-${i}`, uuid: '', pending: false, result: 'x' })),
+    { kind: 'text', id: `a${t}`, text: `answer ${t}`, uuid: `ua${t}` },
+  ] as ChatMessage[]).flat();
+  const topOf = (el: HTMLElement, id: string) => el.querySelector(`[data-msg-id="${id}"]`)!.getBoundingClientRect().top;
+
+  async function readingAt(id: string, mode: 'detailed' | 'summary' | 'focus') {
+    store.activeSessionId = SID;
+    messageStore.setViewMode(SID, mode);
+    messageStore.messagesBySession = { [SID]: turns() };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await vi.waitFor(() => expect(container.querySelector('[data-msg-id="a25"]')).not.toBeNull());
+    // The older ones too.
+    const more = screen.queryAllByRole('button', { name: /^(Show all|↑ Load)/ }).at(-1);
+    if (more) await fireEvent.click(more);
+    await vi.waitFor(() => expect(container.querySelector('[data-msg-id="u0"]')).not.toBeNull());
+    const el = layOut(container, 200);
+    el.scrollTop += topOf(el, id) + 20;
+    el.dispatchEvent(new Event('scroll'));
+    await tick();
+    expect(topOf(el, id)).toBe(-20);
+    return el;
+  }
+  const show = async (mode: 'detailed' | 'summary' | 'focus') => {
+    messageStore.setViewMode(SID, mode);
+    await tick();
+    await tick();
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps the message at the top of the view where it was', async () => {
+    const el = await readingAt('a12', 'detailed');
+    for (const mode of ['summary', 'focus', 'detailed'] as const) {
+      await show(mode);
+      expect(topOf(el, 'a12')).toBe(-20);
+    }
+  });
+
+  it('goes to the last message before one it leaves out', async () => {
+    const el = await readingAt('t12-2', 'detailed');
+    await show('summary');
+    // The step is folded into its turn.
+    expect(topOf(el, 'u12')).toBe(0);
+  });
+
+  it('stays at the end when it was there', async () => {
+    const el = await readingAt('a12', 'summary');
+    await fireEvent.click(screen.getByTitle('Scroll to bottom'));
+    await tick();
+    await show('detailed');
+    expect(el.scrollTop).toBeGreaterThanOrEqual(el.scrollHeight - 500);
+  });
+});
+
 describe('OutputPanel: a thread too short to scroll reads on', () => {
   /** Drawn a batch per frame: about half a second here, more on a busy machine. */
   const DRAWN = { timeout: 5000 };

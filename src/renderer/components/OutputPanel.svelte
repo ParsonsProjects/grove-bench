@@ -1183,6 +1183,51 @@
     });
   });
 
+  // ─── Another view, at the same place ───
+  // The rows are other ones, of other heights, so the browser would leave
+  // the reader at the same number of pixels, over other messages. Before
+  // drawing, to see the message at the top of the view first.
+  // Not state: only this effect reads it.
+  let drawnMode: MessageViewMode | undefined;
+  $effect.pre(() => {
+    const mode = viewMode;
+    untrack(() => {
+      if (drawnMode !== undefined && mode !== drawnMode) void keepPlaceInView();
+      drawnMode = mode;
+    });
+  });
+
+  async function keepPlaceInView() {
+    const el = scrollContainer;
+    if (!el || el.clientHeight === 0) return;
+    if (shouldAutoScroll) {
+      await tick();
+      if (shouldAutoScroll) toEnd(el);
+      return;
+    }
+    const viewTop = el.getBoundingClientRect().top;
+    const seen = [...el.querySelectorAll<HTMLElement>('[data-msg-id]')].find((m) => m.getBoundingClientRect().bottom > viewTop);
+    const at = seen ? thread.findIndex((m) => m.id === seen.dataset.msgId) : -1;
+    if (!seen || at < 0) return;
+    const before = seen.getBoundingClientRect().top - viewTop;
+    // The view may leave the message out: the last one before it, then.
+    const upTo = new Set(thread.slice(0, at + 1).map((m) => m.id));
+    const nearest = Math.max(0, filteredMessages.findLastIndex((m) => upTo.has(m.id)));
+    drawAll();
+    visibleCount = Math.max(PAGE_SIZE, filteredMessages.length - nearest);
+    await tick();
+    // Nor is all of it drawn: a turn's steps are folded.
+    const rows = new Map([...el.querySelectorAll<HTMLElement>('[data-msg-id]')].map((m) => [m.dataset.msgId, m]));
+    const shown = filteredMessages.slice(0, nearest + 1).findLast((m) => rows.has(m.id));
+    const message = rows.get(shown?.id);
+    const row = message?.closest<HTMLElement>('details[data-notes]:not([open])') ?? message;
+    if (!row) return;
+    const { top, height } = row.getBoundingClientRect();
+    // As far down as it was, if it's the same one, with some of it in view.
+    const to = shown?.id === seen.dataset.msgId ? Math.max(before, Math.min(0, FOLLOW_PX - height)) : 0;
+    el.scrollTop += top - viewTop - to;
+  }
+
   $effect(() => {
     // Hidden, there's nothing to scroll: the observer below pins it on showing.
     if (!paneShown) return;
