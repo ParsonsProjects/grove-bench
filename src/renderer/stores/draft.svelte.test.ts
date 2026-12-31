@@ -60,6 +60,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.mocked(crypto.randomUUID).mockRestore();
+  messageStore.destroySession('new1');
   draftStore.discard();
   groupStore.groups = [];
   store.repos = [];
