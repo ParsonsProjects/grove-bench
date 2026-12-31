@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { AcpAdapter, CHOICES_TIMEOUT_MS, EXIT_OUTPUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
+import { AcpAdapter, CHOICES_TIMEOUT_MS, EXIT_OUTPUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, VERSION_RETRY_MS, type AcpAgentDefinition } from './acp-adapter.js';
 import { isRunning } from '../../__mocks__/process-trees.js';
 import { ACP_PRESETS } from './presets.js';
 import { HostedProcess } from '../../process-host-spawn.js';
@@ -1147,12 +1147,32 @@ describe('AcpAdapter', () => {
     expect(await adapter.checkPrerequisites()).toMatchObject(wanted);
     expect(run).toHaveBeenCalledTimes(1);
 
-    // One that can't say still counts as installed.
-    run.mockRejectedValueOnce(new Error('timed out'));
-    const silent = await new AcpAdapter({ ...def(), command: 'node', testedVersion: '1.2.3' }).checkPrerequisites();
-    expect(silent).toMatchObject({ available: true, testedVersion: '1.2.3' });
-    expect(silent).not.toHaveProperty('version');
     run.mockRestore();
+  }, SPAWNS_TIMEOUT_MS);
+
+  it('asks an agent that did not say its version again, but not at every check', async () => {
+    const run = vi.spyOn(agentHost, 'run').mockRejectedValueOnce(new Error('timed out'));
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const adapter = new AcpAdapter({ ...def(), command: 'node', testedVersion: '1.2.3' });
+      // It still counts as installed. Checks at the same time share the answer.
+      for (const silent of await Promise.all([adapter.checkPrerequisites(), adapter.checkPrerequisites()])) {
+        expect(silent).toMatchObject({ available: true, testedVersion: '1.2.3' });
+        expect(silent).not.toHaveProperty('version');
+      }
+      now += VERSION_RETRY_MS - 1;
+      expect(await adapter.checkPrerequisites()).not.toHaveProperty('version');
+      expect(run).toHaveBeenCalledTimes(1);
+      now += 1;
+      expect(await adapter.checkPrerequisites()).toMatchObject({ version: process.versions.node });
+      now += VERSION_RETRY_MS;
+      await adapter.checkPrerequisites();
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+      run.mockRestore();
+    }
   }, SPAWNS_TIMEOUT_MS);
 
   it('uses the saved key when the agent is set to another sign-in that works, and asks only then', async () => {

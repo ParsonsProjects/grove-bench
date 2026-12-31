@@ -158,6 +158,9 @@ const STARTUP_TIMEOUT_MS = 60_000;
 export const CHOICES_TIMEOUT_MS = 20_000;
 /** How long the agent gets to say its version. */
 const VERSION_TIMEOUT_MS = 5_000;
+/** How long before one that didn't say is asked again: Settings and the
+ *  window's focus can check often, and it may hang each time. */
+export const VERSION_RETRY_MS = 60_000;
 /** How long the agent gets to connect to Grove's servers before the MCP list
  *  says it hasn't. */
 const MCP_CONNECT_MS = 20_000;
@@ -714,8 +717,9 @@ export class AcpAdapter implements AgentAdapter {
     };
   }
 
-  /** The installed version, asked once for each program file found. */
-  private installed: { file: string; version: string | null } | null = null;
+  /** The installed version, asked once for each program file found, or
+   *  again after VERSION_RETRY_MS (`until`) when it didn't say. */
+  private installed: { file: string; version: Promise<string | null>; until: number } | null = null;
 
   /** The version Grove is tested with and the one installed, for an agent
    *  where that matters (testedVersion). */
@@ -724,19 +728,26 @@ export class AcpAdapter implements AgentAdapter {
     if (!testedVersion) return {};
     // An update writes the file again.
     const file = `${program} ${fs.statSync(program, { throwIfNoEntry: false })?.mtimeMs ?? ''}`;
-    if (this.installed?.file !== file) {
-      let version: string | null = null;
-      try {
-        const { stdout } = await runInAgentHost(this.def.command, ['--version'], {
-          env: lookupEnv(this.def), extendEnv: false, timeout: VERSION_TIMEOUT_MS, idempotent: true, findCommand: true,
-        });
-        version = /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? null;
-      } catch (e) {
-        logger.debug(`[${this.id}] could not read its version:`, e);
-      }
-      this.installed = { file, version };
+    if (this.installed?.file !== file || Date.now() >= this.installed.until) {
+      const asked = { file, version: this.askVersion(), until: Infinity };
+      this.installed = asked;
+      void asked.version.then((version) => { if (!version) asked.until = Date.now() + VERSION_RETRY_MS; });
     }
-    return { testedVersion, ...(this.installed.version ? { version: this.installed.version } : {}) };
+    const version = await this.installed.version;
+    return { testedVersion, ...(version ? { version } : {}) };
+  }
+
+  /** What the program says its version is, or null. */
+  private async askVersion(): Promise<string | null> {
+    try {
+      const { stdout } = await runInAgentHost(this.def.command, ['--version'], {
+        env: lookupEnv(this.def), extendEnv: false, timeout: VERSION_TIMEOUT_MS, idempotent: true, findCommand: true,
+      });
+      return /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? null;
+    } catch (e) {
+      logger.debug(`[${this.id}] could not read its version:`, e);
+      return null;
+    }
   }
 
   /** Sign-in as last found out: turned down, let in by the last check, or
