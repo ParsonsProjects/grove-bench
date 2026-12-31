@@ -7,7 +7,7 @@ import { subagentParent, type AgentEvent, type MemoryEntry } from '../shared/typ
 import { stampUpdatedAt } from '../shared/memory-file.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { backgroundAgentFor, backgroundModelFor } from './background-tasks.js';
-import { plainModelFor, type TextSource } from './plain-model.js';
+import { plainModelAttemptKey, plainModelFor, type TextSource } from './plain-model.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
 import { extractJsonObject } from './extract-json.js';
 
@@ -45,7 +45,13 @@ const MAX_MESSAGE_CHARS = 4000;
 const MIN_KEPT_SHARE = 0.25;
 /** Files shorter than this may shrink freely. */
 const SHRINK_CHECK_CHARS = 200;
-const EXTRACTION_TIMEOUT_MS = 60_000;
+/** As long as the gap between two saves: a large memory and a long transcript
+ *  can take a slow agent more than a minute, and a save cut off is paid for. */
+const EXTRACTION_TIMEOUT_MS = 3 * 60_000;
+/** A thread's saves stop after this many failed in a row (Failures). */
+export const MAX_FAILED_SAVES = 3;
+/** Longest part of an error the thread's notice quotes. */
+const MAX_REASON_CHARS = 200;
 /** Full text of existing memory files the extraction is shown, at most. The
  *  others are listed by path, title and description, so a large memory
  *  doesn't go out in full with every save. */
@@ -88,6 +94,18 @@ interface LastSave {
 
 const threads = new Map<string, ThreadSaves>();
 
+/** Saves of a thread that failed in a row, on one agent or model API and its
+ *  model: another one starts afresh. */
+interface Failures {
+  who: string;
+  count: number;
+  /** How many saves had worked there, in any thread, at the last failure. */
+  worked: number;
+}
+
+const failures = new Map<string, Failures>();
+const workedOn = new Map<string, number>();
+
 function savesOf(sessionId: string): ThreadSaves {
   let saves = threads.get(sessionId);
   if (!saves) threads.set(sessionId, saves = { running: null, queue: [], deferred: null, last: null });
@@ -97,6 +115,8 @@ function savesOf(sessionId: string): ThreadSaves {
 /** Test hook: clear all tracking state. */
 export function _resetForTests(): void {
   for (const id of [...threads.keys()]) cancelAutoSave(id);
+  failures.clear();
+  workedOn.clear();
 }
 
 // ─── Helpers ───
@@ -423,20 +443,14 @@ interface Extraction {
 }
 
 /** The model's reply, without the entries that aren't in the format asked
- *  for, so one bad entry doesn't cost the rest. Null when none of it is. */
-function parseExtraction(reply: string): ExtractionResult | null {
+ *  for, so one bad entry doesn't cost the rest. Throws when none of it is. */
+function parseExtraction(reply: string): ExtractionResult {
   // The first balanced object, so fences or trailing commentary don't waste
   // the whole extraction.
   const jsonText = extractJsonObject(reply);
-  if (!jsonText) {
-    logger.warn(`[memory-autosave] No JSON object in extraction response (${reply.length} chars)`);
-    return null;
-  }
+  if (!jsonText) throw new Error('its answer was not in the format asked for');
   const raw = JSON.parse(jsonText) as { files?: unknown; sessionNote?: unknown };
-  if (!Array.isArray(raw.files) && !raw.sessionNote) {
-    logger.warn('[memory-autosave] Invalid extraction result structure');
-    return null;
-  }
+  if (!Array.isArray(raw.files) && !raw.sessionNote) throw new Error('its answer was not in the format asked for');
   const files = (Array.isArray(raw.files) ? raw.files : []).flatMap((entry: unknown) => {
     const parsed = extractionFile.safeParse(entry);
     if (!parsed.success) logger.warn('[memory-autosave] Left out an invalid entry of the extraction');
@@ -445,32 +459,37 @@ function parseExtraction(reply: string): ExtractionResult | null {
   return { files, sessionNote: extractionNote.catch({ shouldSave: false, content: '' }).parse(raw.sessionNote) };
 }
 
+/** Who reads the thread: the model API the user gave the job to, or the
+ *  thread's agent. Null when that agent is gone or can't write text. */
+function extractorFor({ adapterType }: AutoSaveOptions): TextSource | null {
+  const source: TextSource | null = plainModelFor('memoryNotes') ?? backgroundAgentFor(adapterType);
+  if (source?.generateText) return source;
+  logger.info(`[memory-autosave] The agent "${adapterType}" is gone or can't write text, so nothing is saved`);
+  return null;
+}
+
+/** That source and its model, for counting its failures. */
+const whoIs = (source: TextSource) => plainModelAttemptKey('memoryNotes') || JSON.stringify([source.id, backgroundModelFor(source)]);
+
+/** Throws when there is no usable answer, with the reason as the thread's
+ *  notice puts it. */
 async function runExtraction(
-  { repoPath, events, sessionId, adapterType }: AutoSaveOptions,
+  source: TextSource,
+  { repoPath, events, sessionId }: AutoSaveOptions,
   from: number,
   sessionNotePath: string,
   cancelled: AbortSignal,
-): Promise<Extraction | null> {
-  const adapter: TextSource | null | undefined = plainModelFor('memoryNotes') ?? backgroundAgentFor(adapterType);
-  if (!adapter) {
-    logger.info(`[memory-autosave] The agent "${adapterType}" is gone, so extraction is skipped`);
-    return null;
-  }
+): Promise<Extraction> {
+  // Only what the agent doing the extraction took part in (agent-handoff.ts).
+  const transcript = transcriptOf(eventsSinceAgentChange(events.slice(from)));
+  const context = selectExtractionContext(repoPath, transcript, memoryFilesTouched(eventsSinceAgentChange(events)), sessionNotePath);
 
-  // If the adapter doesn't support text generation, skip extraction
-  if (!adapter.generateText) {
-    logger.info(`[memory-autosave] Adapter "${adapter.id}" does not support generateText — skipping extraction`);
-    return null;
-  }
+  logger.info(`[memory-autosave] Running extraction for session ${sessionId} (${events.length - from} new of ${events.length} events)`);
 
+  const timeoutMs = Math.max(EXTRACTION_TIMEOUT_MS, source.textTimeoutMs ?? 0);
+  const timeout = AbortSignal.timeout(timeoutMs);
   try {
-    // Only what the agent doing the extraction took part in (agent-handoff.ts).
-    const transcript = transcriptOf(eventsSinceAgentChange(events.slice(from)));
-    const context = selectExtractionContext(repoPath, transcript, memoryFilesTouched(eventsSinceAgentChange(events)), sessionNotePath);
-
-    logger.info(`[memory-autosave] Running extraction for session ${sessionId} (${events.length - from} new of ${events.length} events)`);
-
-    const reply = await adapter.generateText(
+    const reply = await source.generateText!(
       buildExtractionPrompt(context, sessionNotePath),
       `<conversation>\n${transcript}\n</conversation>\n\nExtract memories from the conversation above. Respond with JSON only.`,
       {
@@ -479,18 +498,39 @@ async function runExtraction(
         // and Windows can't delete a folder a process runs in.
         cwd: repoPath,
         purpose: 'memory save',
-        abortSignal: AbortSignal.any([cancelled, AbortSignal.timeout(Math.max(EXTRACTION_TIMEOUT_MS, adapter.textTimeoutMs ?? 0))]),
-        model: backgroundModelFor(adapter),
+        abortSignal: AbortSignal.any([cancelled, timeout]),
+        model: backgroundModelFor(source),
         // Most of the request otherwise, and none of it is worth saving again.
         instructionFiles: false,
       },
     );
-    const result = parseExtraction(reply);
-    return result && { result, context };
+    return { result: parseExtraction(reply), context };
   } catch (err) {
-    if (!cancelled.aborted) logger.error(`[memory-autosave] Extraction failed: ${err}`);
-    return null;
+    if (timeout.aborted) throw new Error(`it took longer than ${timeoutMs / 60_000} minutes`, { cause: err });
+    throw err;
   }
+}
+
+/** Whether saves of this thread have failed too often on `who` to go on. One
+ *  that worked there since, in another thread, is worth one more try: the
+ *  trouble may be over. If that fails too, it is this thread's own. */
+function hasGivenUp(sessionId: string, who: string): boolean {
+  const failed = failures.get(sessionId);
+  if (failed?.who !== who || failed.count < MAX_FAILED_SAVES) return false;
+  return failed.count > MAX_FAILED_SAVES || (workedOn.get(who) ?? 0) === failed.worked;
+}
+
+/** Count a failed save, and tell the thread when it is the last one tried. */
+function saveFailed({ sessionId, onGivenUp }: AutoSaveOptions, source: TextSource, who: string, err: unknown): void {
+  const before = failures.get(sessionId);
+  const count = (before?.who === who ? before.count : 0) + 1;
+  failures.set(sessionId, { who, count, worked: workedOn.get(who) ?? 0 });
+  if (count !== MAX_FAILED_SAVES) return;
+  const reason = cut((err instanceof Error ? err.message : String(err)).trim().split('\n')[0], MAX_REASON_CHARS).replace(/\.$/, '');
+  const fix = plainModelAttemptKey('memoryNotes')
+    ? 'press Try it for the model API in Settings > Tending until it works'
+    : `pick another background model for ${source.displayName} in Settings > Agents, or give memory notes to a model API in Settings > Tending`;
+  onGivenUp?.(`Saving this thread to memory failed ${count} times in a row, so Grove Bench stopped trying. The last time: ${reason || 'no reason given'}. To start it again, ${fix}, or restart Grove Bench. The thread itself is fine.`);
 }
 
 /**
@@ -548,40 +588,27 @@ function applyExtraction(repoPath: string, { result, context }: Extraction, sess
   return { written, conflict };
 }
 
-// ─── Heuristic fallback (no API call) ───
+// ─── Notes that say nothing ───
 
-/**
- * Save minimal session metadata from event history without making an API call.
- * Used when the extraction fails and the thread has no note yet. None of the
- * user's own words: no model has left out the keys and passwords in them.
- */
-function saveSessionMetadata({ repoPath, sessionId, events, branchName }: AutoSaveOptions, sessionPath: string): void {
-  const userMessages = events.filter(e => e.type === 'user_message');
-  const resultEvents = events.filter(e => e.type === 'result');
+/** What a failed save used to leave: the turns, cost and message counts. */
+const EMPTY_NOTE = /^---\r?\ntitle: "Session:? .*"\r?\nupdatedAt: ".*"\r?\n---\s+- \*\*Turns\*\*: \d+\r?\n- \*\*Cost\*\*: \$\S+\r?\n- \*\*Messages\*\*: \d+ user messages, \d+ total events\s*$/;
 
-  if (userMessages.length === 0) return;
+const cleanedProjects = new Set<string>();
 
-  const lastResult = resultEvents[resultEvents.length - 1];
-  const cost = lastResult && 'totalCostUsd' in lastResult ? lastResult.totalCostUsd : undefined;
-  const turns = lastResult && 'numTurns' in lastResult ? lastResult.numTurns : userMessages.length;
-
-  const title = branchName ? `Session: ${branchName}` : `Session ${sessionId.slice(0, 8)}`;
-
-  const content = `---
-title: "${title}"
-updatedAt: "${new Date().toISOString()}"
----
-
-- **Turns**: ${turns}
-- **Cost**: $${cost?.toFixed(4) ?? 'unknown'}
-- **Messages**: ${userMessages.length} user messages, ${events.length} total events
-`;
-
-  try {
-    memory.writeMemoryFile(repoPath, sessionPath, content);
-    logger.info(`[memory-autosave] Saved session metadata: ${sessionPath}`);
-  } catch (err) {
-    logger.warn(`[memory-autosave] Failed to save session metadata: ${err}`);
+/** Delete the notes in sessions/ that say nothing (EMPTY_NOTE): only so many
+ *  notes are kept, and each took the place of a real one. Once a project and
+ *  run, as none are written any more. */
+export function deleteEmptyNotes(repoPath: string): void {
+  if (cleanedProjects.has(repoPath)) return;
+  cleanedProjects.add(repoPath);
+  for (const { relativePath } of memory.listMemoryFiles(repoPath, 'sessions')) {
+    try {
+      if (!EMPTY_NOTE.test(memory.readMemoryFile(repoPath, relativePath) ?? '')) continue;
+      memory.deleteMemoryFile(repoPath, relativePath);
+      logger.info(`[memory-autosave] Deleted ${relativePath}, which only had counts in it`);
+    } catch (err) {
+      logger.warn(`[memory-autosave] Could not check or delete ${relativePath}: ${err}`);
+    }
   }
 }
 
@@ -601,6 +628,9 @@ export interface AutoSaveOptions {
   onSaved?: (filesWritten: string[], savedTo: number) => void;
   /** Called when a save read the thread and found nothing to write. */
   onNothingNew?: (savedTo: number) => void;
+  /** Called when saves of this thread have failed too often, so it isn't
+   *  tried again: what to tell the user. */
+  onGivenUp?: (message: string) => void;
 }
 
 /**
@@ -713,16 +743,19 @@ async function requestSave(opts: AutoSaveOptions, now: boolean): Promise<void> {
     }
   }
 
+  const source = extractorFor(opts);
+  if (!source || hasGivenUp(sessionId, whoIs(source))) return;
+
   if (saves.deferred) clearTimeout(saves.deferred.timer);
   saves.deferred = null;
   try {
-    await runAutoSave(saves, opts);
+    await runAutoSave(saves, opts, source);
   } catch (err) {
     logger.error(`[memory-autosave] Auto-save failed for session ${sessionId}: ${err}`);
   }
 }
 
-async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions): Promise<void> {
+async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions, source: TextSource): Promise<void> {
   const { sessionId, repoPath, events, branchName } = opts;
   const controller = saves.running = new AbortController();
   // Set up front so a failing extraction doesn't re-run every turn.
@@ -736,17 +769,20 @@ async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions): Promise<v
 
   try {
     const notePath = sessionNotePathFor(repoPath, sessionId, branchName);
-    const extraction = await runExtraction(opts, last.savedTo, notePath, controller.signal);
-    // Rewound, deleted or handed to another agent meanwhile, or turned off.
-    if (controller.signal.aborted || settings.getSettings().memoryAutoSave === false) return;
-
-    if (!extraction) {
-      // Extraction failed or was unavailable: keep at least a heuristic
-      // session note so the work isn't lost, but never overwrite a richer
-      // note a previous successful extraction already wrote.
-      if (memory.readMemoryFile(repoPath, notePath) === null) saveSessionMetadata(opts, notePath);
+    const who = whoIs(source);
+    let extraction: Extraction;
+    try {
+      extraction = await runExtraction(source, opts, last.savedTo, notePath, controller.signal);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      logger.error(`[memory-autosave] Extraction failed: ${err}`);
+      saveFailed(opts, source, who, err);
       return;
     }
+    failures.delete(sessionId);
+    workedOn.set(who, (workedOn.get(who) ?? 0) + 1);
+    // Rewound, deleted or handed to another agent meanwhile, or turned off.
+    if (controller.signal.aborted || settings.getSettings().memoryAutoSave === false) return;
 
     const { written, conflict } = applyExtraction(repoPath, extraction, notePath);
     if (!conflict) last.savedTo = last.seen;

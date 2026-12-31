@@ -11,6 +11,7 @@ import type { AgentEvent } from '../shared/types.js';
 
 const adapter = vi.hoisted(() => ({
   id: 'mock',
+  displayName: 'Mock Agent',
   generateText: vi.fn<(...args: unknown[]) => Promise<string>>(),
 }));
 
@@ -27,9 +28,9 @@ const mockMemory = vi.hoisted(() => ({
   FULL_CONVENTIONS_BYTES: 6 * 1024,
 }));
 
-const appSettings = vi.hoisted(() => ({ memoryAutoSave: true, backgroundModels: {} }))
+const appSettings = vi.hoisted((): { memoryAutoSave: boolean; backgroundModels: Record<string, string> } => ({ memoryAutoSave: true, backgroundModels: {} }));
 const plainModel = vi.hoisted((): { source: unknown } => ({ source: null }));
-vi.mock('./plain-model.js', () => ({ plainModelFor: () => plainModel.source }));;
+vi.mock('./plain-model.js', () => ({ plainModelFor: () => plainModel.source, plainModelAttemptKey: () => (plainModel.source ? 'api' : '') }));
 vi.mock('./settings.js', () => ({ getSettings: () => appSettings }));
 vi.mock('./memory.js', () => mockMemory);
 vi.mock('./memory-compact.js', () => ({ expireSessionNotes: vi.fn(() => []) }));
@@ -49,6 +50,7 @@ import {
   _resetForTests,
   MIN_SAVE_INTERVAL_MS,
   MIN_NEW_EVENTS,
+  MAX_FAILED_SAVES,
 } from './memory-autosave.js';
 
 const EMPTY_RESULT = '{"files":[],"sessionNote":{"shouldSave":false,"content":""}}';
@@ -87,6 +89,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   _resetForTests();
   appSettings.memoryAutoSave = true;
+  appSettings.backgroundModels = {};
   adapterRegistry.get.mockReturnValue(adapter);
   adapterRegistry.getDefault.mockReturnValue(adapter);
   adapter.generateText.mockResolvedValue(EMPTY_RESULT);
@@ -307,27 +310,8 @@ describe('extraction response handling', () => {
     expect(saved).toEqual([['repo/overview.md']]);
   });
 
-  it('falls back to a heuristic session note when the response is not JSON', async () => {
+  it('writes nothing when the response is not JSON', async () => {
     adapter.generateText.mockResolvedValue('Sorry, I cannot help with that.');
-    await triggerTurnAutoSave(opts(makeEvents(3)).o);
-
-    expect(mockMemory.writeMemoryFile).toHaveBeenCalledTimes(1);
-    const [, relPath, content] = mockMemory.writeMemoryFile.mock.calls[0];
-    expect(relPath).toBe('sessions/s1-feat.md');
-    expect(content).toContain('Session: feat');
-  });
-
-  it("keeps the user's words out of that note, as no model has left keys out of them", async () => {
-    adapter.generateText.mockRejectedValue(new Error('offline'));
-    const events = [{ type: 'user_message', text: 'Deploy with the key sk-fake-1234' } as unknown as AgentEvent, ...makeEvents(3)];
-    await triggerTurnAutoSave(opts(events).o);
-    expect(mockMemory.writeMemoryFile).toHaveBeenCalledTimes(1);
-    expect(mockMemory.writeMemoryFile.mock.calls[0][2]).not.toMatch(/sk-fake|Deploy|msg 0/);
-  });
-
-  it('does not overwrite an existing session note with the fallback', async () => {
-    adapter.generateText.mockResolvedValue('garbage');
-    mockMemory.readMemoryFile.mockReturnValue('---\ntitle: rich note\n---\n');
     await triggerTurnAutoSave(opts(makeEvents(3)).o);
 
     expect(mockMemory.writeMemoryFile).not.toHaveBeenCalled();
@@ -346,6 +330,92 @@ describe('extraction response handling', () => {
     const other = opts(makeEvents(3), 's2');
     await triggerTurnAutoSave(other.o);
     expect(other.saved).toEqual([['sessions/s2-feat.md']]);
+  });
+});
+
+describe('saves that keep failing', () => {
+  /** A thread whose saves are told apart from the others' by `told`. */
+  function thread(sessionId = 's1') {
+    const events = makeEvents(3);
+    const told: string[] = [];
+    const o = { ...opts(events, sessionId).o, onGivenUp: (message: string) => { told.push(message); } };
+    /** `n` more turns, each long enough and late enough to be saved. */
+    const turns = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        vi.setSystemTime(Date.now() + MIN_SAVE_INTERVAL_MS + 1);
+        events.push(...makeEvents(1, MIN_NEW_EVENTS));
+        await triggerTurnAutoSave(o);
+      }
+    };
+    return { told, turns };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    adapter.generateText.mockRejectedValue(new Error('model not found.\nat Client.request'));
+  });
+
+  it('stop after a few, and the thread says so once', async () => {
+    const { told, turns } = thread();
+    await turns(MAX_FAILED_SAVES - 1);
+    expect(told).toEqual([]);
+    await turns(10);
+    expect(adapter.generateText).toHaveBeenCalledTimes(MAX_FAILED_SAVES);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain('The last time: model not found.');
+    expect(told[0]).not.toContain('Client.request');
+    expect(told[0]).toContain('another background model for Mock Agent in Settings > Agents');
+    expect(mockMemory.writeMemoryFile).not.toHaveBeenCalled();
+  });
+
+  it('start again with another background model', async () => {
+    const { told, turns } = thread();
+    await turns(5);
+    appSettings.backgroundModels = { mock: 'other-model' };
+    await turns(10);
+    expect(adapter.generateText).toHaveBeenCalledTimes(MAX_FAILED_SAVES * 2);
+    expect(told).toHaveLength(2);
+  });
+
+  it('start again with the job on a model API, whose own trouble has its own advice', async () => {
+    const { told, turns } = thread();
+    await turns(5);
+    const generateText = vi.fn(async () => { throw new Error("Ollama didn't answer in time."); });
+    plainModel.source = { id: 'plain-model', displayName: 'Ollama', generateText };
+    try {
+      await turns(5);
+    } finally {
+      plainModel.source = null;
+    }
+    expect(generateText).toHaveBeenCalledTimes(MAX_FAILED_SAVES);
+    expect(told[1]).toContain('Try it');
+  });
+
+  it('are counted in a row: one that works starts the count again', async () => {
+    const { told, turns } = thread();
+    await turns(MAX_FAILED_SAVES - 1);
+    adapter.generateText.mockResolvedValueOnce(EMPTY_RESULT);
+    await turns(1);
+    await turns(MAX_FAILED_SAVES - 1);
+    expect(told).toEqual([]);
+    expect(adapter.generateText).toHaveBeenCalledTimes(MAX_FAILED_SAVES * 2 - 1);
+  });
+
+  it('get one more try when a save of another thread worked, and no more if that fails', async () => {
+    const { told, turns } = thread();
+    const other = thread('s2');
+    await turns(5);
+    adapter.generateText.mockResolvedValueOnce(EMPTY_RESULT);
+    await other.turns(1);
+    adapter.generateText.mockClear();
+    await turns(5);
+    expect(adapter.generateText).toHaveBeenCalledTimes(1);
+    adapter.generateText.mockResolvedValueOnce(EMPTY_RESULT);
+    await other.turns(1);
+    adapter.generateText.mockClear();
+    await turns(5);
+    expect(adapter.generateText).not.toHaveBeenCalled();
+    expect(told).toHaveLength(1);
   });
 });
 
@@ -423,6 +493,16 @@ describe('when a save runs', () => {
     expect(saved).toEqual([]);
     expect(mockMemory.writeMemoryFile).not.toHaveBeenCalled();
     expect(adapter.generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a slow model as long as the gap between two saves', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      await triggerTurnAutoSave(opts(makeEvents(3)).o);
+      expect(timeout).toHaveBeenCalledWith(MIN_SAVE_INTERVAL_MS);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("runs in the project's folder, without the instruction files", async () => {

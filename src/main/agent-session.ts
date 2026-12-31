@@ -536,6 +536,7 @@ class AgentSessionManager {
     );
     this.saveMode(id, effectivePermissionMode);
     // Archive expired thread notes first, so the memory index never lists them.
+    memoryAutosave.deleteEmptyNotes(repoPath);
     memoryCompact.expireSessionNotes(repoPath);
     // Path rules, linked projects, project memory, caveman mode and the
     // user's own addition.
@@ -1303,6 +1304,7 @@ class AgentSessionManager {
       adapterType: session.adapter.id,
       onSaved: (filesWritten, savedTo) => line(savedTo, filesWritten),
       onNothingNew: (savedTo) => line(savedTo),
+      onGivenUp: (message) => (this.sessions.get(id) ?? session).emit?.({ type: 'status', level: 'warning', message }),
     };
   }
 

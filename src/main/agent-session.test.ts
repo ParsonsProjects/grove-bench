@@ -105,6 +105,7 @@ vi.mock('./memory-autosave.js', () => ({
   triggerAutoSave: vi.fn(),
   triggerTurnAutoSave: vi.fn().mockResolvedValue(undefined),
   cancelAutoSave: vi.fn(),
+  deleteEmptyNotes: vi.fn(),
 }));
 
 vi.mock('./git.js', () => ({
@@ -1379,8 +1380,10 @@ describe('AgentSessionManager event processing', () => {
     it('notes how far a save read, but not for a history that was cleared meanwhile', async () => {
       const { save, turn } = await start('test-turn-save-mark');
       await turn();
-      const { onSaved, onNothingNew } = save.mock.calls[0][0];
+      const { onSaved, onNothingNew, onGivenUp } = save.mock.calls[0][0];
       const history = () => sessionManager.getEventHistory('test-turn-save-mark');
+      onGivenUp!('Saving failed');
+      expect(history().at(-1)).toEqual({ type: 'status', level: 'warning', message: 'Saving failed' });
       onNothingNew!(2);
       expect(history().at(-1)).toEqual({ type: 'memory_autosave', status: 'skipped', savedTo: 2 });
 
