@@ -30,6 +30,7 @@
   import { keepFocus } from '../lib/return-focus.js';
   import { heldFocus, nearestLeft, pickerHasEscape, type HeldFocus } from '../lib/list-focus.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
+  import { nameList } from '../lib/name-list.js';
   import { followUpEndedBranch, followUpPriority, followUpPrompt, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
   import CopyButton from './CopyButton.svelte';
   import FollowUpPriorityPicker from './FollowUpPriorityPicker.svelte';
@@ -447,11 +448,19 @@
       {#if followUpsStore.notice}
         <Notice tone={followUpsStore.notice.tone} class="mb-2 break-words">{followUpsStore.notice.text}</Notice>
       {/if}
-
+      {#if followUpsStore.copies.length > 0}
+        <Notice tone="warning" title="Some follow-ups couldn't be read" layout="stacked" class="mb-2">
+          {#snippet actions()}
+            <Button variant="subtle" size="2xs" onclick={() => run(() => window.groveBench.openFollowUpsCopy())} title="Show the copy in File Explorer">Open folder</Button>
+            <Button variant="quiet" size="2xs" onclick={() => run(() => followUpsStore.dismissCopies())}>Dismiss</Button>
+          {/snippet}
+          <p class="wrap-anywhere">The file they were in is damaged, or another version of Grove Bench saved it. It is kept as it was: {nameList(followUpsStore.copies)}</p>
+        </Notice>
+      {/if}
 
       {#if !followUpsStore.ready && followUpsStore.loadFailed}
         <Notice tone="danger" class="break-words">
-          Couldn't read your follow-ups. Another program may be holding the file.
+          Couldn't read your follow-ups. Another program may be holding the file, or the disk may be full.
           {#snippet actions()}
             <Button variant="link" size="2xs" onclick={() => void followUpsStore.load()}>Try again</Button>
           {/snippet}

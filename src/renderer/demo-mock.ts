@@ -656,6 +656,7 @@ const api: Record<string, unknown> = {
   },
   listBookmarks: async () => [],
   listFollowUps: async () => structuredClone(demoFollowUps),
+  getFollowUpsCopies: async () => [],
   // Enough of follow-ups to try the drawer and the board's column: adding
   // one, starting a thread from one and marking one done show at once.
   onFollowUpsChanged: (callback: (change: FollowUpsChange) => void) => {

@@ -155,6 +155,9 @@ const api: GroveBenchAPI = {
 
   // Follow-ups
   listFollowUps: () => ipcRenderer.invoke(IPC.FOLLOW_UPS_LIST),
+  getFollowUpsCopies: () => ipcRenderer.invoke(IPC.FOLLOW_UPS_COPIES),
+  dismissFollowUpsCopies: () => ipcRenderer.invoke(IPC.FOLLOW_UPS_COPIES_DISMISS),
+  openFollowUpsCopy: () => ipcRenderer.invoke(IPC.FOLLOW_UPS_COPIES_OPEN),
   addFollowUp: (repoPath: string, title: string, details: string, priority?: import('../shared/follow-ups.js').FollowUpPriority) =>
     ipcRenderer.invoke(IPC.FOLLOW_UP_ADD, repoPath, title, details, priority),
   setFollowUpDone: (id: string, done: boolean) => ipcRenderer.invoke(IPC.FOLLOW_UP_SET_DONE, id, done),

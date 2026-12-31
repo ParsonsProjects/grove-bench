@@ -64,7 +64,7 @@ import { deleteSchedule, listSchedules, recordScheduleRun, saveSchedule } from '
 import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
 import { accountLinkDirs } from './session-skills.js';
-import { listProjects, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
+import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
 import { logRendererError } from './crash-handling.js';
 import { freezeLog } from './freeze-log.js';
 import { isThreadId } from './session-event-store.js';
@@ -3072,6 +3072,17 @@ export function registerHandlers() {
   // ─── Follow-ups ───
 
   ipcMain.handle(IPC.FOLLOW_UPS_LIST, () => followUps.listFollowUps());
+
+  const unseenFollowUpsCopies = () => {
+    const seen = new Set(loadSeenFollowUpsCopies());
+    return followUps.followUpsCopies().filter((copy) => !seen.has(copy));
+  };
+  ipcMain.handle(IPC.FOLLOW_UPS_COPIES, unseenFollowUpsCopies);
+  ipcMain.handle(IPC.FOLLOW_UPS_COPIES_DISMISS, () => saveSeenFollowUpsCopies(followUps.followUpsCopies()));
+  ipcMain.handle(IPC.FOLLOW_UPS_COPIES_OPEN, () => {
+    const copy = unseenFollowUpsCopies()[0];
+    if (copy) shell.showItemInFolder(copy);
+  });
 
   // Added by hand, from the Follow-ups drawer or the board. Nothing names
   // the thread it came from: it came from you.

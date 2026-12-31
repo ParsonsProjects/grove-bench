@@ -36,6 +36,9 @@ class FollowUpsStore {
   ready = $state(false);
   /** Every attempt to read it failed: the drawer offers to try again. */
   loadFailed = $state(false);
+  /** Copies main kept of a file it couldn't read in full, by path: the drawer
+   *  names them until dismissed. */
+  copies = $state<string[]>([]);
   drawerOpen = $state(false);
   /** When the drawer was last opened (dock.svelte: nextOpening). */
   opening = $state(0);
@@ -157,6 +160,8 @@ class FollowUpsStore {
           this.pending = [];
           this.ready = true;
           this.pruneCollapsed();
+          // Main makes one as it reads the list.
+          void this.loadCopies();
           return;
         }
       } catch (e) {
@@ -168,6 +173,20 @@ class FollowUpsStore {
       this.loadFailed = true;
       console.warn('[follow-ups] follow-ups.json stayed unreadable');
     }
+  }
+
+  /** The files main copied, if it couldn't make sense of what was saved. */
+  private async loadCopies(): Promise<void> {
+    try {
+      this.copies = await window.groveBench.getFollowUpsCopies();
+    } catch (e) {
+      console.warn("[follow-ups] couldn't ask for the copies kept:", e);
+    }
+  }
+
+  dismissCopies(): Promise<void> {
+    this.copies = [];
+    return window.groveBench.dismissFollowUpsCopies();
   }
 
   /** Open follow-ups in these projects, for the sidebar button's count. A

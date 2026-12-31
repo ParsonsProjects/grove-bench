@@ -77,4 +77,4 @@ An agent isn't limited to its own project's follow-ups. `followup_list` takes a 
 
 The list of open titles a new thread is given is still only its own project's.
 
-A project can have up to 100 open follow-ups. They are saved in `follow-ups.json` in Grove Bench's app data folder, not in your project, so they aren't committed or shared with your team.
+A project can have up to 100 open follow-ups. They are saved in `follow-ups.json` in Grove Bench's app data folder, not in your project, so they aren't committed or shared with your team. If something in that file can't be read (it is damaged, or another version of Grove Bench saved it), Grove Bench keeps what it can read and a copy of the file as it was, and the list says where the copy is.

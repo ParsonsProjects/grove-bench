@@ -7,8 +7,9 @@
  * adds it. An agent's tools reach every project's follow-ups, not only its
  * own thread's project (followUpOperationsFor).
  */
+import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { app } from 'electron';
 import {
   ALL_PROJECTS,
@@ -63,16 +64,50 @@ function validEntries(value: unknown): FollowUp[] {
     });
 }
 
-/** The saved list (empty when missing or damaged), or null when the file
- *  exists but can't be read right now. */
+/** Copy follow-ups.json beside itself, under a name its content gives: the
+ *  same file read at several launches makes one copy. Throws when it can't. */
+function keepCopy(): void {
+  const hash = createHash('sha1').update(fs.readFileSync(filePath())).digest('hex').slice(0, 8);
+  const copy = path.join(path.dirname(filePath()), `follow-ups-copy-${hash}.json`);
+  fs.copyFileSync(filePath(), copy);
+  logger.warn(`[follow-ups] not everything in follow-ups.json could be read; kept a copy at ${copy}`);
+}
+
+/** The copies kept of a file that couldn't be read in full, for the drawer to
+ *  name: a damaged one, or one another version saved in its own way. */
+export function followUpsCopies(): string[] {
+  const dir = path.dirname(filePath());
+  try {
+    return fs.readdirSync(dir).filter((f) => /^follow-ups-copy-[0-9a-f]{8}\.json$/.test(f)).map((f) => path.join(dir, f));
+  } catch {
+    return [];
+  }
+}
+
+/** The saved list (empty when missing), or null when the file exists but
+ *  can't be read right now. What can't be understood in it is left out, once
+ *  the file is copied: the next save replaces it. Null too while it can't be
+ *  copied, so that nothing is saved over it. */
 function readFile(): FollowUp[] | null {
   const read = readJsonFile(filePath());
   if (read.kind === 'unreadable') return null;
-  return read.kind === 'ok' ? validEntries(read.value) : [];
+  if (read.kind === 'missing') return [];
+  const value = read.kind === 'ok' ? read.value : null;
+  const entries = validEntries(value);
+  if (!Array.isArray(value) || entries.length < value.length) {
+    try {
+      keepCopy();
+    } catch (err) {
+      logger.warn('[follow-ups] could not copy follow-ups.json, so it is left alone:', err);
+      return null;
+    }
+  }
+  return entries;
 }
 
 /** Every project's follow-ups, oldest first, or null while the file can't be
- *  read (a passing lock), so "none" is never mistaken for the real list. */
+ *  read (a passing lock) or kept safe (readFile), so "none" is never mistaken
+ *  for the real list. */
 export function listFollowUps(): FollowUp[] | null {
   if (cached) return cached;
   const list = readFile();

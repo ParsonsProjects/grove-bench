@@ -30,6 +30,13 @@ describe('readJsonFile', () => {
     expect(readJsonFile(file)).toEqual({ kind: 'ok', value: { a: 1 } });
   });
 
+  it('reads one an editor saved with a byte order mark', async () => {
+    fs.writeFileSync(file, '\uFEFF{"a":1}');
+    expect(readJsonFile(file)).toEqual({ kind: 'ok', value: { a: 1 } });
+    expect(await readJsonFileAsync(file)).toEqual({ kind: 'ok', value: { a: 1 } });
+    expect(fs.readdirSync(dir)).toEqual(['state.json']);
+  });
+
   it('tells a missing file apart', () => {
     expect(readJsonFile(file)).toEqual({ kind: 'missing' });
   });

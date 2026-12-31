@@ -269,6 +269,9 @@ const mockGroveBench = {
   removeBookmark: vi.fn(() => Promise.resolve()),
   updateBookmark: vi.fn(() => Promise.resolve()),
   listFollowUps: vi.fn(() => Promise.resolve([] as import('../../shared/follow-ups.js').FollowUp[] | null)),
+  getFollowUpsCopies: vi.fn(() => Promise.resolve([] as string[])),
+  dismissFollowUpsCopies: vi.fn(() => Promise.resolve()),
+  openFollowUpsCopy: vi.fn(() => Promise.resolve()),
   addFollowUp: vi.fn((
     repoPath: string, title: string, details: string, priority?: import('../../shared/follow-ups.js').FollowUpPriority,
   ): Promise<{ followUp: import('../../shared/follow-ups.js').FollowUp; existing: boolean }> => Promise.resolve({

@@ -2190,6 +2190,12 @@ export interface GroveBenchAPI {
   // Follow-ups (shared/follow-ups.ts)
   /** Every project's follow-ups, or null while the file can't be read. */
   listFollowUps(): Promise<FollowUp[] | null>;
+  /** Copies kept of a follow-ups file that couldn't be read in full, by path,
+   *  until the user closes the message about them. */
+  getFollowUpsCopies(): Promise<string[]>;
+  dismissFollowUpsCopies(): Promise<void>;
+  /** Show one in File Explorer: they are all in one folder. */
+  openFollowUpsCopy(): Promise<void>;
   /** Add one by hand to a project. `existing` when an open one already has
    *  that title: it is returned and nothing is added. */
   addFollowUp(repoPath: string, title: string, details: string, priority?: FollowUpPriority): Promise<{ followUp: FollowUp; existing: boolean }>;
@@ -3603,6 +3609,9 @@ export const IPC = {
   BOOKMARK_REMOVE: 'bookmarks:remove',
   BOOKMARK_UPDATE: 'bookmarks:update',
   FOLLOW_UPS_LIST: 'followUps:list',
+  FOLLOW_UPS_COPIES: 'followUps:copies',
+  FOLLOW_UPS_COPIES_DISMISS: 'followUps:copiesDismiss',
+  FOLLOW_UPS_COPIES_OPEN: 'followUps:copiesOpen',
   /** Renderer → main: add one by hand (an agent adds one with followup_add). */
   FOLLOW_UP_ADD: 'followUps:add',
   /** Renderer → main: mark one done (true) or open it again (false). */
