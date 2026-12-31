@@ -89,13 +89,13 @@
           {@const color = getRepoColor(store.repos, g.repoPath, settingsStore.current.repoColors)}
           <div class="flex items-center gap-1.5 pl-4 pr-1 pt-1 text-caption text-muted-foreground min-w-0" data-review-project={g.repoPath}>
             <span class="w-2 h-2 shrink-0" style="background-color: {color}"></span>
-            <span class="truncate" title={g.repoPath}>{store.repoDisplayName(g.repoPath)}</span>
+            <span dir="auto" class="truncate" title={g.repoPath}>{store.repoDisplayName(g.repoPath)}</span>
           </div>
         {/if}
         {#each g.rows as { pr, hold } (pr.number)}
           <div class="flex items-center gap-2 pl-4 pr-1 py-1 hover:bg-sidebar-accent/50" data-review-request={pr.number}>
             <div class="min-w-0 flex-1">
-              <span class="block text-sm truncate" title="#{pr.number} {pr.title}">
+              <span dir="auto" class="block text-sm truncate" title="#{pr.number} {pr.title}">
                 {#if pr.url}
                   <button type="button" class="text-muted-foreground hover:text-link hover:underline" onclick={() => openOnGitHub(pr)} title="Open #{pr.number} on GitHub">#{pr.number}</button>
                 {:else}

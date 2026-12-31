@@ -148,12 +148,12 @@
             {#if color}
               <span class="inline-block w-2 h-2 shrink-0" style="background-color: {color}"></span>
             {/if}
-            <span class="truncate">{store.repoDisplayName(repo.repoPath)}</span>
+            <span dir="auto" class="truncate">{store.repoDisplayName(repo.repoPath)}</span>
           </div>
 
           {#each repo.sessions as session (session.sessionId)}
             <div class="ml-1 pl-2 border-l border-border/60">
-              <div class="text-caption text-muted-foreground mb-1 truncate">{session.sessionLabel}</div>
+              <div dir="auto" class="text-caption text-muted-foreground mb-1 truncate">{session.sessionLabel}</div>
 
               {#each session.bookmarks as b (b.id)}
                 <div

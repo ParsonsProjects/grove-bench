@@ -61,6 +61,9 @@
     if (settingsStore.current.showConversationGoal) void goalStore.loadMany(ids);
   });
 
+  /** The threads to find: not one being deleted. */
+  let threads = $derived(store.sessions.filter((s) => !store.deleting.has(s.id)));
+
   /** Each thread's place when the finder opened, most recent first: the list
    *  before a query, and the winner of a tie. Kept as it was, so a turn
    *  ending (which replaces store.sessions) doesn't move rows under the
@@ -74,15 +77,15 @@
   // text changes, not each time any conversation gets a message.
   let entriesKey = $derived.by(() => {
     const showGoals = settingsStore.current.showConversationGoal;
-    const ordered = [...store.sessions].sort((a, b) => (openedRank.get(a.id) ?? -1) - (openedRank.get(b.id) ?? -1));
+    const ordered = [...threads].sort((a, b) => (openedRank.get(a.id) ?? -1) - (openedRank.get(b.id) ?? -1));
     return JSON.stringify(ordered.map((s): FinderEntry => {
       const goal = goalStore.get(s.id);
       // The same plain text (and length) as the main-process preview, so a
       // conversation reads the same whether or not its messages are loaded.
-      const firstPrompt =
-        firstPromptSnippet(messageStore.getMessages(s.id), PROMPT_MAX_LEN) ||
-        sessionPreviewStore.get(s.id)?.firstPrompt ||
-        '';
+      // With only its newest ones loaded, the first of those isn't its first.
+      const loaded = firstPromptSnippet(messageStore.getMessages(s.id), PROMPT_MAX_LEN);
+      const preview = sessionPreviewStore.get(s.id)?.firstPrompt;
+      const firstPrompt = (messageStore.hasOlderEvents(s.id) ? preview || loaded : loaded || preview) || '';
       return {
         id: s.id,
         name: s.displayName || s.branch || 'New thread',
@@ -109,13 +112,18 @@
   });
 
   // ─── Cross-session content search (main-process, over full event histories) ───
-  let contentHits = $state<CrossSessionSearchHit[]>([]);
+  let foundHits = $state<CrossSessionSearchHit[]>([]);
+  // A thread can go while its hits are listed.
+  let contentHits = $derived(foundHits.filter((hit) => threads.some((s) => s.id === hit.sessionId)));
+  /** The query foundHits are for. The last one's stay in view while a new
+   *  one is searched for, so the list doesn't flicker, but open nothing. */
+  let hitsQuery = $state('');
   let contentLoading = $state(false);
   let reqToken = 0;
 
   // The threads to search. Kept as a string so session updates that don't
   // add or remove one (status, rename, a turn ending) don't re-run the search.
-  let searchedIds = $derived(JSON.stringify(store.sessions.map((s) => s.id).sort()));
+  let searchedIds = $derived(JSON.stringify(threads.map((s) => s.id).sort()));
 
   $effect(() => {
     const q = query.trim();
@@ -123,10 +131,10 @@
     // Newest first, so the capped hit list favours them. Read untracked: a
     // thread finishing a turn moves it up, and searching again then would
     // swap the hits under the highlighted row.
-    const ids = untrack(() => sortSessions(store.sessions, { key: 'age', dir: 'desc' }).map((s) => s.id));
+    const ids = untrack(() => sortSessions(threads, { key: 'age', dir: 'desc' }).map((s) => s.id));
     if (q.length < 2 || ids.length === 0) {
       reqToken++; // a search still in flight is for a query that's gone
-      contentHits = [];
+      foundHits = [];
       contentLoading = false;
       return;
     }
@@ -136,7 +144,11 @@
       try {
         const hits = await window.groveBench.searchAllEventHistory(ids, q, HITS_PER_CONVERSATION, MAX_CONTENT_HITS);
         if (token !== reqToken) return; // superseded by a newer query
-        contentHits = hits;
+        foundHits = hits;
+        hitsQuery = q;
+      } catch (e) {
+        if (token === reqToken) foundHits = []; // the last query's
+        throw e;
       } finally {
         if (token === reqToken) contentLoading = false;
       }
@@ -210,6 +222,7 @@
   }
 
   function selectHit(hit: CrossSessionSearchHit) {
+    if (hitsQuery !== query.trim()) return;
     store.activeSessionId = hit.sessionId;
     store.clearNeedsAttention(hit.sessionId);
     // Reuse the cross-session jump path (same one bookmarks use): the active
@@ -321,7 +334,7 @@
             >
               <ArrowRightIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span class="font-medium">{page.label}</span>
-              {#if page.project}<span class="truncate text-muted-foreground">{page.project}</span>{/if}
+              {#if page.project}<span dir="auto" class="truncate text-muted-foreground">{page.project}</span>{/if}
             </button>
           {/each}
         </div>
@@ -346,7 +359,7 @@
                 <StatusDot state={spriteStateOf(entry.id)} />
                 <span class="text-muted-foreground shrink-0"><HighlightedText text={entry.repoName} {query} words /></span>
                 <span class="text-muted-foreground/40 shrink-0">/</span>
-                <span class="font-medium truncate min-w-0"><HighlightedText text={entry.name} {query} words /></span>
+                <span dir="auto" class="font-medium truncate min-w-0"><HighlightedText text={entry.name} {query} words /></span>
                 {#if entry.branch}
                   <span class="flex items-center gap-1 min-w-0 shrink-[2] text-muted-foreground" title={entry.branch}>
                     <GitBranchIcon class="size-3 shrink-0" aria-hidden="true" />
@@ -393,7 +406,7 @@
                 <span class="text-muted-foreground/40 shrink-0">/</span>
                 <span class="font-medium truncate min-w-0">{src.label}</span>
               </div>
-              <span class="text-muted-foreground truncate min-w-0 max-w-full pl-3.5"><HighlightedText text={hit.snippet} {query} words={!!hit.wordsApart} /></span>
+              <span dir="auto" class="text-muted-foreground truncate min-w-0 max-w-full pl-3.5"><HighlightedText text={hit.snippet} {query} words={!!hit.wordsApart} /></span>
             </button>
           {/each}
         </div>

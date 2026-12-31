@@ -5,6 +5,8 @@ import { flushSync, tick } from 'svelte';
 import { IDLE_TURN, mockGroveBench } from '../__mocks__/setup.js';
 import type { ThreadTurnState } from '../../shared/types.js';
 import WorkspacePane from './WorkspacePane.svelte';
+// The pane loads it on demand: still loading as the last test ends, it fails the run.
+import './PreviewPanel.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
@@ -494,6 +496,47 @@ describe('WorkspacePane loading a new conversation', () => {
   });
 });
 
+describe('WorkspacePane opening a thread at a message', () => {
+  let scrolledTo: string[] = [];
+  beforeEach(() => {
+    store.sessions = [{ id: SID, branch: 'grove/x', repoPath: '/repo', status: 'running' }] as never;
+    store.activeSessionId = SID;
+    gitStatusStore.statusBySession = { [SID]: { entries: [] } };
+    scrolledTo = [];
+    Element.prototype.scrollIntoView = function (this: HTMLElement) { scrolledTo.push(this.dataset.msgId ?? ''); };
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    mockGroveBench.getEventHistoryPage.mockReset().mockResolvedValue({ events: [], totalCount: 0, startIndex: 0, turn: IDLE_TURN });
+  });
+
+  it('goes to one further back than the newest page', async () => {
+    const log = Array.from({ length: 700 }, (_, i) => ({ type: 'user_message', text: `message ${i}`, uuid: `u${i}` }));
+    mockGroveBench.getEventHistoryPage.mockImplementation((async (_id: string, limit: number, before = log.length) => {
+      const startIndex = Math.max(0, before - limit);
+      return { events: log.slice(startIndex, before), totalCount: log.length, startIndex, turn: IDLE_TURN };
+    }) as never);
+    // Asked for before the thread's pane is there, as the finder does.
+    messageStore.requestJump(SID, { eventIndex: 150, uuid: null, bookmarkId: '' });
+    render(WorkspacePane, { sessionId: SID });
+
+    await waitFor(() => expect(scrolledTo).toHaveLength(1));
+    expect(messageStore.getMessages(SID).find((m) => m.id === scrolledTo[0])).toMatchObject({ text: 'message 150' });
+    expect(messageStore.pendingJumpBySession[SID]).toBeUndefined();
+  });
+
+  it("says it couldn't when the history doesn't load, rather than wait", async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockGroveBench.getEventHistoryPage.mockRejectedValue(new Error('disk error'));
+    messageStore.requestJump(SID, { eventIndex: 150, uuid: null, bookmarkId: '' });
+    render(WorkspacePane, { sessionId: SID });
+
+    expect(await screen.findByText("Couldn't load the thread's history to find this message")).toBeInTheDocument();
+    await waitFor(() => expect(messageStore.pendingJumpBySession[SID]).toBeUndefined());
+    logged.mockRestore();
+  });
+});
+
 describe('WorkspacePane loading a running thread', () => {
   // After a window reload a thread mid-turn has the lastActiveAt it had before
   // the turn. One that finished while its pane loaded is in the page, so its
@@ -716,6 +759,20 @@ describe('WorkspacePane taking the turn state from main', () => {
     store.removeSession(SID);
     reopened.unmount();
     expect(messageStore.isAwaitingResponse(SID)).toBe(false);
+  });
+
+  it('comes back mid-turn after a render error without another one', async () => {
+    const midTurn = { midTurn: true, pendingPromptIds: [], agentLive: true };
+    const note = { type: 'assistant_text', text: 'Looking at the tests first', uuid: 'a1' };
+    const first = await load([prompt, note], midTurn);
+    // The pane comes back with the turn still drawn, then clears it to read
+    // the history again.
+    first.unmount();
+    live = undefined;
+    await load([prompt, note], midTurn);
+
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+    expect(await screen.findByText('Looking at the tests first')).toBeInTheDocument();
   });
 
   it('does not stay working on a prompt whose turn main finished before it answered the page', async () => {

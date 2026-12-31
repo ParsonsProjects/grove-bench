@@ -140,7 +140,7 @@
                 <AgentSprite state={sessionSpriteState(s)} seed={s.id} projectColor={sessionRepoColor(s.id)} scale={3} />
               </span>
             </span>
-            <span class="text-xs text-muted-foreground truncate max-w-full">{name}</span>
+            <span dir="auto" class="text-xs text-muted-foreground truncate max-w-full">{name}</span>
           </button>
         {/each}
       </div>

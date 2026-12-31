@@ -44,9 +44,10 @@ export interface AgentSpriteInput {
 export function agentSpriteState(s: AgentSpriteInput): AgentSpriteState {
   if (s.destroying) return 'removing';
   if (s.status === 'error') return 'error';
+  // Before the agent has started too: the project's settings are asked about first.
+  if (s.hasPending) return 'permission';
   if (s.status === 'starting') return 'starting';
   if (s.status === 'installing') return 'installing';
-  if (s.hasPending) return 'permission';
   if (s.isRunning || s.backgroundAgent) return 'working';
   if (s.failed) return 'error';
   if (s.needsAttention) return 'unread';

@@ -16,14 +16,18 @@ import { followUpsStore } from './stores/followUps.svelte.js';
 import { agentMonitorStore } from './stores/agentMonitor.svelte.js';
 import { commandPaletteStore } from './stores/commandPalette.svelte.js';
 import { previewStore } from './stores/preview.svelte.js';
+import { sessionPreviewStore } from './stores/sessionPreviews.svelte.js';
 import { snoozeStore } from './stores/snooze.svelte.js';
 import { TURN_SETTLE_MS } from './lib/turn-end.js';
 import { AGENTS_ENDED_MS } from './lib/os-notify.js';
 import { sessionSpriteState } from './lib/session-sprite-state.js';
 import { mockGroveBench } from './__mocks__/setup.js';
+import { threadActionsStore } from './stores/threadActions.svelte.js';
+import { groupStore } from './stores/groups.svelte.js';
+import type { SessionStatus } from '../shared/types.js';
 
 // Bridge calls the whole app makes that the shared mock doesn't define.
-const getOpenTabs = vi.fn(async (): Promise<string[]> => []);
+const getOpenTabs = vi.fn(async (): Promise<string[] | null> => []);
 Object.assign(mockGroveBench, {
   getOpenTabs,
   setOpenTabs: vi.fn(),
@@ -45,6 +49,111 @@ afterEach(() => {
   store.needsAttention = {};
   messageStore.isRunning = {};
   agentMonitorStore.open = false;
+});
+
+describe('App: closing a thread while its agent starts', () => {
+  type Start = { resolve: (r: { id: string }) => void; reject: (e: Error) => void };
+  let starts: Start[];
+
+  /** Two open threads restored, with `a` opened and its agent starting. */
+  async function openStarting() {
+    starts = [];
+    store.error = null;
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/repo']);
+    mockGroveBench.listWorktrees.mockResolvedValue(['a', 'b'].map((id) => (
+      { id, branch: `feat-${id}`, repoPath: '/repo', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 })));
+    mockGroveBench.listThreadIds.mockResolvedValue(['a', 'b']);
+    getOpenTabs.mockResolvedValue(['a', 'b']);
+    mockGroveBench.resumeSession.mockReset().mockImplementation(() => new Promise((resolve, reject) => { starts.push({ resolve, reject }); }));
+    mockGroveBench.closeSession.mockReset().mockResolvedValue(undefined);
+    vi.mocked(mockGroveBench.setOpenTabs).mockClear();
+    vi.mocked(mockGroveBench.onSessionStatus).mockClear();
+    render(App);
+    await vi.waitFor(() => expect(mockGroveBench.setOpenTabs).toHaveBeenCalled(), { timeout: 5000 });
+    store.activeSessionId = 'a';
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+  }
+  /** What main says of a thread, as every listener hears it. */
+  const status = (id: string, s: SessionStatus) => {
+    const calls = mockGroveBench.onSessionStatus.mock.calls as unknown as [(id: string, s: SessionStatus) => void][];
+    for (const [listener] of calls) listener(id, s);
+    flushSync();
+  };
+  const settle = async () => { await new Promise((r) => setTimeout(r)); flushSync(); };
+  const open = () => store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id);
+  const menuClose = async (id: string) => {
+    threadActionsStore.for(id).find((i) => i.label === 'Close Thread')!.action();
+    await settle();
+  };
+
+  afterEach(() => {
+    mockGroveBench.resumeSession.mockReset().mockResolvedValue({ id: '' });
+    mockGroveBench.listThreadIds.mockReset().mockResolvedValue([]);
+    mockGroveBench.listWorktrees.mockReset().mockResolvedValue([]);
+    threadActionsStore.finished = null;
+    groupStore.groups = [];
+    store.error = null;
+  });
+
+  it.each([
+    ['Done', async () => { threadActionsStore.finish('a'); await settle(); }],
+    ['the menu', () => menuClose('a')],
+  ] as const)('stays closed after %s, whatever the agent still reports', async (_how, close) => {
+    await openStarting();
+    await close();
+    expect(open()).toEqual(['b']);
+
+    status('a', 'running');
+    expect(open()).toEqual(['b']);
+    starts[0].resolve({ id: 'a' });
+    await settle();
+    status('a', 'stopped');
+    expect(open()).toEqual(['b']);
+    expect(vi.mocked(mockGroveBench.setOpenTabs).mock.lastCall![0]).toEqual(['b']);
+  });
+
+  it('says nothing when the start fails after the close', async () => {
+    await openStarting();
+    await menuClose('a');
+    starts[0].reject(new Error('Worktree a not found'));
+    await settle();
+    expect(store.error).toBeNull();
+    expect(open()).toEqual(['b']);
+  });
+
+  it('starts the agent again when it is opened again at once', async () => {
+    await openStarting();
+    await menuClose('a');
+    store.activeSessionId = 'a';
+    await vi.waitFor(() => expect(starts).toHaveLength(2));
+
+    // The first agent's end isn't the end of the thread opened again.
+    starts[0].resolve({ id: 'a' });
+    await settle();
+    expect(store.sessions.find((s) => s.id === 'a')?.status).toBe('stopped');
+    status('a', 'stopped');
+    starts[1].resolve({ id: 'a' });
+    await settle();
+    status('a', 'running');
+    expect(store.sessions.find((s) => s.id === 'a')?.status).toBe('running');
+    expect(starts).toHaveLength(2);
+    expect(open()).toEqual(['a', 'b']);
+  });
+
+  it('doesn\'t come back while it is being deleted', async () => {
+    await openStarting();
+    let deleted!: () => void;
+    mockGroveBench.destroySession.mockImplementationOnce(() => new Promise<void>((r) => { deleted = r; }));
+    store.destroyRequest = 'a';
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await vi.waitFor(() => expect(deleted).toBeDefined());
+    starts[0].resolve({ id: 'a' });
+    await settle();
+    expect(open()).toEqual(['b']);
+    deleted();
+    await vi.waitFor(() => expect(store.sessions.map((s) => s.id)).toEqual(['b']));
+  });
 });
 
 describe('App startup', () => {
@@ -85,6 +194,189 @@ describe('App startup', () => {
       expect(snoozeStore.all).toEqual({ later });
     } finally {
       snoozeStore.resetForTests();
+    }
+  });
+
+  /** Start the app on /api (one thread) and /web, whose threads `web` lists. */
+  async function launch({ tabs, unread = [], snoozed = {}, web, known }: {
+    tabs: string[]; unread?: string[]; snoozed?: Record<string, number>; web: string[] | 'missing'; known: string[] | Error;
+  }) {
+    const wt = (id: string, repoPath: string) => ({ id, branch: `feat-${id}`, repoPath, path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 });
+    const setOpenTabs = vi.mocked(mockGroveBench.setOpenTabs);
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/api', '/web']);
+    mockGroveBench.repoKind.mockImplementation((repo: string) => Promise.resolve(repo === '/web' && web === 'missing' ? 'missing' : 'git'));
+    mockGroveBench.listWorktrees.mockImplementation((repo: string) => Promise.resolve(repo === '/api' ? [wt('a', '/api')] : web === 'missing' ? [] : web.map((id) => wt(id, '/web'))));
+    mockGroveBench.listThreadIds.mockImplementation(() => (known instanceof Error ? Promise.reject(known) : Promise.resolve(known)));
+    getOpenTabs.mockResolvedValue(tabs);
+    mockGroveBench.getUnreadSessions.mockResolvedValue(unread);
+    mockGroveBench.getSnoozedSessions.mockResolvedValue(snoozed);
+    setOpenTabs.mockClear();
+    mockGroveBench.setUnreadSessions.mockClear();
+    const app = render(App);
+    await vi.waitFor(() => expect(setOpenTabs).toHaveBeenCalled(), { timeout: 5000 });
+    await vi.waitFor(() => expect(mockGroveBench.setUnreadSessions).toHaveBeenCalled());
+    flushSync();
+    const saved = {
+      tabs: setOpenTabs.mock.lastCall![0],
+      unread: mockGroveBench.setUnreadSessions.mock.lastCall![0],
+      snoozed: { ...snoozeStore.all },
+    };
+    const open = store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id).sort();
+    const flagged = store.sessions.filter((s) => store.isUnread(s)).map((s) => s.id);
+    return { saved, open, flagged, quit: () => {
+      app.unmount();
+      store.sessions = [];
+      store.repos = [];
+      store.missingRepos = [];
+      store.deferredResume = {};
+      store.needsAttention = {};
+      store.awayOpen = [];
+      store.awayUnread = [];
+      snoozeStore.resetForTests();
+    } };
+  }
+  function resetLaunch() {
+    mockGroveBench.repoKind.mockReset().mockResolvedValue('git');
+    mockGroveBench.listWorktrees.mockReset().mockResolvedValue([]);
+    mockGroveBench.listThreadIds.mockReset().mockResolvedValue([]);
+    mockGroveBench.getUnreadSessions.mockReset().mockResolvedValue([]);
+    mockGroveBench.getSnoozedSessions.mockReset().mockResolvedValue({});
+  }
+
+  it('brings threads back open, unread and snoozed after a launch without their project\'s folder', async () => {
+    // Ids of its own: a turn that ended in another test is still settling, and
+    // its end would end the snooze of a thread with the same id.
+    const later = Date.now() + 3_600_000;
+    try {
+      const without = await launch({ tabs: ['a', 'web-1', 'web-2'], unread: ['web-1'], snoozed: { 'web-2': later }, web: 'missing', known: ['a', 'web-1', 'web-2'] });
+      expect(without.open).toEqual(['a']);
+      expect(without.saved).toEqual({ tabs: ['a', 'web-1', 'web-2'], unread: ['web-1'], snoozed: { 'web-2': later } });
+      without.quit();
+
+      const back = await launch({ ...without.saved, web: ['web-1', 'web-2'], known: ['a', 'web-1', 'web-2'] });
+      expect(back.open).toEqual(['a', 'web-1', 'web-2']);
+      expect(back.flagged).toEqual(['web-1']);
+      expect(snoozeStore.all).toEqual({ 'web-2': later });
+      back.quit();
+    } finally {
+      resetLaunch();
+    }
+  });
+
+  it('keeps the unread flags when they could be read but the open threads couldn\'t', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/api']);
+    mockGroveBench.listWorktrees.mockResolvedValue(['open-1', 'open-2'].map((id) => (
+      { id, branch: `feat-${id}`, repoPath: '/api', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 })));
+    mockGroveBench.listThreadIds.mockResolvedValue(['open-1', 'open-2']);
+    // The file stops being locked just after the last ask for the open ones.
+    getOpenTabs.mockResolvedValue(null);
+    mockGroveBench.getUnreadSessions.mockResolvedValue(['open-1']);
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    mockGroveBench.setUnreadSessions.mockClear();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      render(App);
+      await vi.advanceTimersByTimeAsync(20_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+      flushSync();
+      store.markNeedsAttention('open-2');
+      flushSync();
+      expect(mockGroveBench.setUnreadSessions).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      store.openUnknown = false;
+      store.needsAttention = {};
+      resetLaunch();
+    }
+  });
+
+  it('asks again for the open and unread threads while they can\'t be read, and closes and saves nothing if they stay so', async () => {
+    const wt = (id: string) => ({ id, branch: `feat-${id}`, repoPath: '/api', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 });
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/api']);
+    mockGroveBench.listWorktrees.mockResolvedValue([wt('a'), wt('b')]);
+    mockGroveBench.listThreadIds.mockResolvedValue(['a', 'b']);
+    // Its agent outlived a renderer reload.
+    mockGroveBench.listSessions.mockResolvedValue([{ id: 'a', branch: 'feat-a', repoPath: '/api', status: 'running' }] as never);
+    getOpenTabs.mockResolvedValue(null);
+    mockGroveBench.getUnreadSessions.mockResolvedValue(null);
+    mockGroveBench.listThreadIds.mockClear();
+    mockGroveBench.closeSession.mockClear();
+    vi.mocked(mockGroveBench.setOpenTabs).mockClear();
+    mockGroveBench.setUnreadSessions.mockClear();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      render(App);
+      await vi.advanceTimersByTimeAsync(20_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(mockGroveBench.listThreadIds).toHaveBeenCalled(), { timeout: 5000 });
+      await new Promise((r) => setTimeout(r));
+      flushSync();
+      expect(getOpenTabs.mock.calls.length).toBeGreaterThan(1);
+      expect(store.sessions.map((s) => s.id).sort()).toEqual(['a', 'b']);
+      expect(store.openUnknown).toBe(true);
+      expect(mockGroveBench.closeSession).not.toHaveBeenCalled();
+      store.markNeedsAttention('b');
+      flushSync();
+      expect(mockGroveBench.setOpenTabs).not.toHaveBeenCalled();
+      expect(mockGroveBench.setUnreadSessions).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      store.openUnknown = false;
+      store.needsAttention = {};
+      mockGroveBench.listSessions.mockReset().mockResolvedValue([]);
+      resetLaunch();
+    }
+  });
+
+  it('lists the threads while the open ones can\'t be read yet, and opens those once they can', async () => {
+    const ids = ['late-open', 'late-opened-closed', 'late-closed'];
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/api']);
+    mockGroveBench.listWorktrees.mockResolvedValue(ids.map((id) => (
+      { id, branch: `feat-${id}`, repoPath: '/api', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 })));
+    mockGroveBench.listThreadIds.mockResolvedValue(ids);
+    let answer!: (ids: string[]) => void;
+    getOpenTabs.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    mockGroveBench.getUnreadSessions.mockResolvedValue(['late-open', 'late-opened-closed']);
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    vi.mocked(mockGroveBench.setOpenTabs).mockClear();
+    try {
+      render(App);
+      await vi.waitFor(() => expect(store.sessions.map((s) => s.id)).toEqual(ids), { timeout: 5000 });
+      // Not known to be closed, so nothing is deleted or saved for it.
+      expect(store.openUnknown).toBe(true);
+      expect(mockGroveBench.notifyRestoreComplete).not.toHaveBeenCalled();
+      // One the user opened and closed again meanwhile.
+      store.lastLeftAt.set('late-opened-closed', Date.now() + 60_000);
+
+      answer(['late-open', 'late-opened-closed']);
+      await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+      flushSync();
+      expect(store.openUnknown).toBe(false);
+      expect(store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id)).toEqual(['late-open']);
+      expect(store.needsAttention).toEqual({ 'late-open': true });
+      expect(vi.mocked(mockGroveBench.setOpenTabs).mock.lastCall![0]).toEqual(['late-open']);
+    } finally {
+      store.lastLeftAt.delete('late-opened-closed');
+      resetLaunch();
+    }
+  });
+
+  it('forgets threads that are gone for good, but none when it can\'t tell', async () => {
+    const later = Date.now() + 3_600_000;
+    try {
+      const unsure = await launch({ tabs: ['a', 'gone'], unread: ['gone'], snoozed: { gone: later }, web: [], known: new Error('locked') });
+      expect(unsure.saved).toEqual({ tabs: ['a', 'gone'], unread: ['gone'], snoozed: { gone: later } });
+      unsure.quit();
+      const sure = await launch({ ...unsure.saved, web: [], known: ['a'] });
+      expect(sure.saved).toEqual({ tabs: ['a'], unread: [], snoozed: {} });
+      sure.quit();
+    } finally {
+      resetLaunch();
     }
   });
 
@@ -132,6 +424,47 @@ describe('App startup', () => {
     await vi.waitFor(() => expect(mockGroveBench.closeSession).toHaveBeenCalledWith('old'));
     expect(mockGroveBench.closeSession).not.toHaveBeenCalledWith('new1');
     expect(store.sessions.find((s) => s.id === 'new1')?.status).toBe('running');
+  });
+
+  it.each([
+    ['stopped', 'on screen'], ['stopped', 'left again'],
+    ['running', 'on screen'], ['running', 'left again'],
+  ] as const)('keeps a closed thread, %s at first, opened while another project loads (%s)', async (was, then) => {
+    const id = `opened-${was}-${then.replace(' ', '-')}`;
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/repo', '/slow']);
+    mockGroveBench.listSessions.mockResolvedValueOnce(was === 'stopped' ? []
+      : [{ id, branch: 'feat-x', repoPath: '/repo', worktreePath: `/wt/${id}`, status: 'running', agentType: 'claude-code', createdAt: 1 }]);
+    let slow!: (threads: never[]) => void;
+    mockGroveBench.listWorktrees.mockImplementation((repo: string) => (repo === '/slow'
+      ? new Promise((r) => { slow = r; })
+      : Promise.resolve([{ id, branch: 'feat-x', repoPath: '/repo', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 }])));
+    getOpenTabs.mockResolvedValue([]);
+    mockGroveBench.resumeSession.mockResolvedValue({ id });
+    mockGroveBench.closeSession.mockClear();
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      render(App);
+      await vi.waitFor(() => { expect(store.sessions.map((s) => s.id)).toEqual([id]); expect(slow).toBeDefined(); }, { timeout: 5000 });
+      // Some time after the restore began.
+      const later = Date.now() + 1000;
+      now.mockReturnValue(later);
+      store.activeSessionId = id;
+      await vi.waitFor(() => expect(store.sessions[0].status).toBe('running'));
+      if (then === 'left again') store.activeSessionId = null;
+      flushSync();
+      slow([]);
+      await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+
+      expect(mockGroveBench.closeSession).not.toHaveBeenCalled();
+      expect(store.sessions[0].status).toBe('running');
+    } finally {
+      now.mockRestore();
+      store.lastLeftAt.delete(id);
+      mockGroveBench.listWorktrees.mockReset().mockResolvedValue([]);
+      mockGroveBench.resumeSession.mockReset().mockResolvedValue({ id: '' });
+    }
   });
 });
 
@@ -505,6 +838,33 @@ describe('App unread flag', () => {
     expect(mockGroveBench.setAttentionBadge).toHaveBeenLastCalledWith(1, null, 1);
   }));
 
+  it('counts a turn cut off when Grove Bench closed in open threads only, and lists only those', () => withBadge(true, async () => {
+    mockGroveBench.listRepos.mockResolvedValue(['/repo']);
+    mockGroveBench.listWorktrees.mockResolvedValue(['cut-a', 'cut-b', 'cut-closed'].map((id, i) => (
+      { id, branch: `feat-${id}`, repoPath: '/repo', path: `/wt/${id}`, createdAt: i, lastActiveAt: i }
+    )));
+    getOpenTabs.mockResolvedValue(['cut-a', 'cut-b']);
+    const preview = { firstPrompt: 'Run the tests', lastText: 'Running them', cutOff: { reason: 'update' as const, at: 5 } };
+    mockGroveBench.getSessionPreviews.mockResolvedValue({ 'cut-a': preview, 'cut-b': preview, 'cut-closed': preview });
+    // The toast slides in, which jsdom can't do.
+    const realAnimate = Element.prototype.animate;
+    Element.prototype.animate = vi.fn(() => ({ cancel: () => {}, currentTime: 0, onfinish: null }) as unknown as Animation);
+    try {
+      render(App);
+      const toast = await screen.findByTestId('cut-off-toast', {}, { timeout: 5000 });
+
+      expect(toast).toHaveTextContent('2 turns were cut off');
+      expect(toast).toHaveTextContent('feat-cut-b');
+      expect(toast).not.toHaveTextContent('feat-cut-closed');
+      expect(mockGroveBench.setAttentionBadge).toHaveBeenLastCalledWith(2, null, 2);
+    } finally {
+      cleanup();
+      Element.prototype.animate = realAnimate;
+      mockGroveBench.getSessionPreviews.mockResolvedValue({});
+      sessionPreviewStore.previews = {};
+    }
+  }));
+
   it('still tells the tray how many threads need attention with the badge turned off', () => withBadge(false, async () => {
     mockGroveBench.listRepos.mockResolvedValue([]);
     getOpenTabs.mockResolvedValue([]);
@@ -576,6 +936,22 @@ describe('App auto-resume', () => {
     await vi.waitFor(() => expect(store.sessions[0].status).toBe('running'));
     return onStatus;
   }
+
+  it('Ctrl+Shift+T passes over a thread being deleted', async () => {
+    await openStoppedConversation();
+    store.sessions = [...store.sessions, { id: 'older', branch: 'b', repoPath: '/repo', status: 'stopped' }, { id: 'going', branch: 'c', repoPath: '/repo', status: 'stopped' }] as any;
+    store.pushRecentlyClosed('older');
+    store.pushRecentlyClosed('going');
+    store.deleting = new Set(['going']);
+    mockGroveBench.resumeSession.mockClear();
+
+    await fireEvent.keyDown(window, { key: 'T', ctrlKey: true, shiftKey: true });
+    flushSync();
+
+    store.deleting = new Set();
+    expect(store.activeSessionId).toBe('older');
+    expect(mockGroveBench.resumeSession.mock.calls.map((call: unknown[]) => call[0])).toEqual(['older']);
+  });
 
   it('does not resume again in a loop when the resumed agent stops before connecting', async () => {
     const onStatus = await openStoppedConversation();

@@ -1,4 +1,5 @@
 import { subagentParent, type AgentEvent, type EventSearchHit, type SessionPreview } from '../shared/types.js';
+import { lastTurnFailedIn } from '../shared/last-turn.js';
 import { stripFileContext, userEventText } from '../shared/prompt-text.js';
 import { oneLine, plainSnippet } from '../shared/plain-text.js';
 import { isSlashCommand } from '../shared/slash-command.js';
@@ -29,6 +30,7 @@ export function eventKind(event: AgentEvent): string {
     case 'thinking':
       return 'thinking';
     case 'assistant_tool_use':
+    case 'tool_update':
     case 'tool_result':
       return 'tool';
     case 'permission_request':
@@ -59,6 +61,8 @@ export function searchableEventText(event: AgentEvent): string {
       return event.thinking;
     case 'assistant_tool_use':
       return `${event.toolName} ${flattenInput(event.toolInput)}`;
+    case 'tool_update':
+      return `${event.toolName ?? ''} ${flattenInput(event.toolInput)}`.trim();
     case 'tool_result':
       return event.content;
     case 'permission_request':
@@ -75,6 +79,19 @@ export function searchableEventText(event: AgentEvent): string {
     default:
       return '';
   }
+}
+
+/** Whether the turn that ended well at `i` gives as its result the reply just
+ *  before it, as Claude Code's do: one message, not to be found twice. */
+function repeatsReply(events: readonly AgentEvent[], i: number): boolean {
+  const end = events[i];
+  if (end.type !== 'result' || end.isError || end.errors?.length || !end.result) return false;
+  for (let k = i - 1; k >= 0; k--) {
+    const e = events[k];
+    if (e.type === 'result') return false;
+    if (e.type === 'assistant_text' && !subagentParent(e)) return e.text.trim() === end.result.trim();
+  }
+  return false;
 }
 
 /**
@@ -122,7 +139,8 @@ export function firstUserPrompt(events: AgentEvent[]): string | null {
  * Derive a lightweight conversation preview from a session's event history:
  * the first real user prompt (slash commands skipped) and the most recent
  * user/assistant text. User messages read as the chat shows them, not with
- * attached file content. Both empty when the history has no such events.
+ * attached file content. Both empty when the history has no such events. And
+ * whether its last turn failed.
  */
 export function extractSessionPreview(events: AgentEvent[]): SessionPreview {
   let firstPrompt = '';
@@ -152,7 +170,7 @@ export function extractSessionPreview(events: AgentEvent[]): SessionPreview {
     }
   }
 
-  return { firstPrompt, lastText };
+  return { firstPrompt, lastText, ...(lastTurnFailedIn(events) ? { failed: true } : {}) };
 }
 
 /** Escape a string for literal use in a RegExp. */
@@ -229,30 +247,46 @@ function makeHit(text: string, terms: readonly Term[], eventIndex: number, kind:
   return { eventIndex, kind, snippet: makeSnippet(normalized, from, to, lead) };
 }
 
+/** An event's text, as an index keeps it. */
+interface IndexedText {
+  text: string;
+  eventIndex: number;
+  kind: string;
+  /** For a tool call or an update to one: the index of the call's first
+   *  event. They are versions of one message, found once. */
+  call?: number;
+}
+
 /**
- * Up to `limit` hits over `count` texts, newest (highest index) first. In
- * words mode, events holding the query as typed come before those that only
- * hold its words apart (marked `wordsApart`), so the whole history is read
- * unless `limit` of the first kind turn up.
+ * Up to `limit` hits in `texts` (oldest first), newest first. In words mode,
+ * events holding the query as typed come before those that only hold its
+ * words apart (marked `wordsApart`), so the whole history is read unless
+ * `limit` of the first kind turn up. A call is found once, in its newest
+ * version of the better kind.
  */
-function collectHits(
-  query: CompiledQuery,
-  limit: number,
-  count: number,
-  at: (k: number) => { text: string; eventIndex: number; kind: string },
-): EventSearchHit[] {
+function collectHits(query: CompiledQuery, limit: number, texts: readonly IndexedText[]): EventSearchHit[] {
   const together: EventSearchHit[] = [];
   const apart: EventSearchHit[] = [];
-  for (let k = count - 1; k >= 0 && together.length < limit; k--) {
-    const { text, eventIndex, kind } = at(k);
-    if (!text) continue;
+  const calls = new Map<number, EventSearchHit>();
+  for (let k = texts.length - 1; k >= 0 && together.length < limit; k--) {
+    const { text, eventIndex, kind, call } = texts[k];
+    const newer = call === undefined ? undefined : calls.get(call);
+    if (newer && !newer.wordsApart) continue;
+    let hit: EventSearchHit | null = null;
     if (query.phrase.raw.test(text)) {
-      const hit = makeHit(text, [query.phrase], eventIndex, kind);
-      if (hit) together.push(hit);
-    } else if (query.words && apart.length < limit && query.words.every((w) => w.raw.test(text))) {
-      const hit = makeHit(text, query.words, eventIndex, kind);
-      if (hit) apart.push({ ...hit, wordsApart: true });
+      hit = makeHit(text, [query.phrase], eventIndex, kind);
+      if (hit) {
+        together.push(hit);
+        if (newer) apart.splice(apart.indexOf(newer), 1);
+      }
+    } else if (!newer && query.words && apart.length < limit && query.words.every((w) => w.raw.test(text))) {
+      hit = makeHit(text, query.words, eventIndex, kind);
+      if (hit) {
+        hit = { ...hit, wordsApart: true };
+        apart.push(hit);
+      }
     }
+    if (hit && call !== undefined) calls.set(call, hit);
   }
   return [...together, ...apart].slice(0, limit);
 }
@@ -263,13 +297,9 @@ function collectHits(
  * exactly that depth) and a snippet for the results dropdown.
  */
 export function searchEvents(events: readonly AgentEvent[], query: string, limit = 100, opts: EventSearchOptions = {}): EventSearchHit[] {
-  const compiled = compileQuery(query, opts);
-  if (!compiled) return [];
-  return collectHits(compiled, limit, events.length, (i) => ({
-    text: searchableEventText(events[i]),
-    eventIndex: i,
-    kind: eventKind(events[i]),
-  }));
+  const index = new EventSearchIndex();
+  index.append(events);
+  return index.search(query, limit, opts);
 }
 
 /** Hits holding the query as typed first, keeping each group's order. */
@@ -281,15 +311,15 @@ export function togetherFirst<T extends EventSearchHit>(hits: T[]): T[] {
  * Search text for one conversation, built once and reused across keystrokes:
  * each event's searchable text, so a query no longer re-parses the log or
  * re-extracts every event. Append-only, like the histories it mirrors.
- * Returns the same hits as searchEvents.
  */
 export class EventSearchIndex {
   /** Source events consumed so far; the next append starts here. */
   indexedCount = 0;
-  /** Per indexed event, oldest first. */
-  private texts: string[] = [];
-  private eventIndices: number[] = [];
-  private kinds: string[] = [];
+  /** Oldest first. */
+  private texts: IndexedText[] = [];
+  /** Each call by its id (the last one's, when an agent uses an id again):
+   *  its first event, and the text last indexed for it. */
+  private calls = new Map<string, { at: number; text: string }>();
   private chars = 0;
 
   /** Retained text size in chars. */
@@ -300,25 +330,27 @@ export class EventSearchIndex {
   /** Index events[indexedCount..]. */
   append(events: readonly AgentEvent[]): void {
     for (let i = this.indexedCount; i < events.length; i++) {
-      const text = searchableEventText(events[i]);
+      const event = events[i];
+      const text = repeatsReply(events, i) ? '' : searchableEventText(event);
+      let call: number | undefined;
+      if (event.type === 'assistant_tool_use' || event.type === 'tool_update') {
+        const known = event.type === 'tool_update' ? this.calls.get(event.toolUseId) : undefined;
+        // Agents send an update for a call's output too, with the same input.
+        if (known?.text.includes(text)) continue;
+        call = known?.at ?? i;
+        this.calls.set(event.toolUseId, { at: call, text });
+      }
       if (!text) continue;
-      this.texts.push(text);
-      this.eventIndices.push(i);
-      this.kinds.push(eventKind(events[i]));
+      this.texts.push({ text, eventIndex: i, kind: eventKind(event), ...(call !== undefined ? { call } : {}) });
       this.chars += text.length;
     }
     this.indexedCount = events.length;
   }
 
-  /** Newest-first hits, at most one per event. */
+  /** Newest-first hits, at most one per event and one per call. */
   search(query: string, limit = 100, opts: EventSearchOptions = {}): EventSearchHit[] {
     const compiled = compileQuery(query, opts);
-    if (!compiled) return [];
-    return collectHits(compiled, limit, this.texts.length, (k) => ({
-      text: this.texts[k],
-      eventIndex: this.eventIndices[k],
-      kind: this.kinds[k],
-    }));
+    return compiled ? collectHits(compiled, limit, this.texts) : [];
   }
 }
 

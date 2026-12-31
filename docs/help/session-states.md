@@ -14,12 +14,12 @@ With **Show grove characters** on, a small pixel agent shows the state instead, 
 
 | Color | Animation | State | Description |
 |-------|-----------|-------|-------------|
-| 🟠 Amber | Pulsing | **Waiting for you** | The agent is waiting for you to approve an action, answer a question, or say whether to go on past a limit. Also a thread whose turn was cut off when Grove Bench closed: the line under its name says **Cut off when Grove Bench closed** (see [Turns cut off](thread-tab.md#turns-cut-off)) |
+| 🟠 Amber | Pulsing | **Waiting for you** | The agent is waiting for you to approve an action, answer a question, or say whether to go on past a limit. It can ask before it has started, too: whether to use the project's own agent settings, say. Also a thread whose turn was cut off when Grove Bench closed: the line under its name says **Cut off when Grove Bench closed** (see [Turns cut off](thread-tab.md#turns-cut-off)), and a new thread whose first message is still here, as Grove Bench or the thread was closed before the agent had it: the line says **Your first message hasn't been sent** |
 | 🔵 Blue | Pulsing | **Working** | The agent is processing, reading files, or generating a response, or a background agent it started is still running. The row says which: **Background agent:** and its task. A background command such as a dev server doesn't count: it gets a badge of its own (see Background Commands below) |
 | 🔵 Blue | Pulsing | **Starting** | Thread is initializing |
 | 🔵 Blue | Pulsing | **Installing** | Dependencies are being installed |
 | 🟢 Green | Flashing | **Finished a turn** | The agent finished while you were in another thread, or you marked it unread. If a background agent was still running, it shows once that's done too |
-| 🔴 Red | None | **Error** | The thread's last turn ended with an error (the line under its name says **Ended with an error**), or its agent couldn't start, or stopped by itself in the middle of a turn (it crashed, say). It stays red until another turn runs |
+| 🔴 Red | None | **Error** | The thread's last turn ended with an error (the line under its name says **Ended with an error**), or its agent couldn't start (the line says why), or stopped by itself in the middle of a turn (it crashed, say). It stays red until another turn runs |
 | ⚪ Light gray | None | **Ready** | Thread is active and idle, waiting for input |
 | ⚫ Gray, hollow | None | **Sleeping** | Idle for a while, so its agent was shut down to save memory and CPU, still open from when Grove Bench last closed, or its agent stopped by itself while it had nothing to do. Still open; wakes when you open it |
 | ⚫ Gray, hollow | None | **Closed** | You closed the thread |

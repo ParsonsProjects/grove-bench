@@ -73,6 +73,41 @@ describe('restoreWorktrees', () => {
     expect(store.isMissingProject('/repo/a')).toBe(false);
   });
 
+  it('marks the threads that were open as it adds them, before slower projects are read', async () => {
+    store.repos = ['/repo/a', '/repo/slow'];
+    store.deferredResume = {};
+    mockGroveBench.listSessions.mockResolvedValueOnce([]);
+    let slow!: (threads: WorktreeInfo[]) => void;
+    mockGroveBench.listWorktrees.mockImplementation((repo: string) => (repo === '/repo/slow'
+      ? new Promise((r) => { slow = r; })
+      : Promise.resolve([makeWorktree({ id: 'open', branch: 'a' }), makeWorktree({ id: 'closed', branch: 'b' })])));
+    try {
+      const restoring = restoreWorktrees(new Set(['open']));
+      await vi.waitFor(() => expect(store.sessions).toHaveLength(2));
+      expect(store.sessions.map((s) => [s.id, store.isOpenTab(s)])).toEqual([['open', true], ['closed', false]]);
+      expect(store.stoppedSessionsOlderThan(-1).map((s) => s.id)).toEqual(['closed']);
+      await vi.waitFor(() => expect(slow).toBeDefined());
+      slow([]);
+      await restoring;
+    } finally {
+      mockGroveBench.listWorktrees.mockReset().mockResolvedValue([]);
+      store.deferredResume = {};
+    }
+  });
+
+  it('says when git couldn\'t be asked, or a project\'s threads couldn\'t be read', async () => {
+    store.repos = ['/repo/web', '/repo/api'];
+    mockGroveBench.listSessions.mockResolvedValueOnce([]);
+    mockGroveBench.listWorktrees
+      .mockResolvedValueOnce([makeWorktree({ id: 'w', branch: 'a', repoPath: '/repo/web', unchecked: true })])
+      .mockRejectedValueOnce(new Error('locked'));
+
+    await restoreWorktrees();
+
+    expect(store.sessions.map((s) => s.id)).toEqual(['w']);
+    expect(store.error).toBe("Git didn't answer for web, so the threads there are listed as they were last time. The threads in api couldn't be loaded. They are kept. Restart Grove Bench to try again.");
+  });
+
   it('restores a folder project without git and its conversations', async () => {
     store.repos = ['/notes'];
 

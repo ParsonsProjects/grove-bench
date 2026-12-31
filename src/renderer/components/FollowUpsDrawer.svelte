@@ -65,7 +65,7 @@
     return getRepoColor(store.repos, repoPath, settingsStore.current.repoColors);
   }
 
-  /** An open thread's name, or null for one that is closed or deleted. */
+  /** A thread's name, or null for one that is deleted. */
   function threadName(sessionId: string | undefined): string | null {
     if (!sessionId) return null;
     const s = store.sessions.find((x) => x.id === sessionId);
@@ -74,11 +74,7 @@
 
   /** The newest open thread started from it. */
   function startedThread(f: FollowUp): string | null {
-    const ids = f.startedSessionIds ?? [];
-    for (let i = ids.length - 1; i >= 0; i--) {
-      if (threadName(ids[i])) return ids[i];
-    }
-    return null;
+    return f.startedSessionIds?.findLast((id) => store.sessions.some((s) => s.id === id && store.isOpenTab(s))) ?? null;
   }
 
   /** What a project's done and closed list is called, from what is in it. */
@@ -329,7 +325,7 @@
       data-fold
     >
       <span class="w-1.5 h-1.5 shrink-0 bg-status-working" aria-hidden="true"></span>
-      <span class="truncate">{f.title}</span>
+      <span dir="auto" class="truncate">{f.title}</span>
     </button>
     <div class="flex items-center gap-1 min-w-0 text-micro text-muted-foreground">
       <!-- The thread's name is what gets cut short in a narrow drawer, not
@@ -341,7 +337,7 @@
         class="min-w-0 shrink justify-start text-micro"
         onclick={() => jumpTo(started)}
         title="Open the thread working on it: {threadName(started)}"
-      ><span class="truncate">{threadName(started)}</span></Button>
+      ><span dir="auto" class="truncate">{threadName(started)}</span></Button>
       <span class="ml-auto flex shrink-0 items-center gap-0.5">
         <Button
           variant="quiet"
@@ -486,7 +482,7 @@
             {#if color}
               <span class="inline-block w-2 h-2 shrink-0" style="background-color: {color}"></span>
             {/if}
-            <span class="truncate">{name}</span>
+            <span dir="auto" class="truncate">{name}</span>
             {#if project.open.length > 0}
               <Badge tone="muted" count>{project.open.length}</Badge>
             {/if}

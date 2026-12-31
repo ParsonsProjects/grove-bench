@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { viewportShiftX, keepInViewport, marginAboveBar, aboveBar } from './keep-in-viewport.js';
+import { viewportShiftX, keepInViewport, marginAboveBar, aboveBar, fitHeight } from './keep-in-viewport.js';
 
 describe('viewportShiftX', () => {
   it('leaves an element that fits where it is', () => {
@@ -117,5 +117,40 @@ describe('aboveBar', () => {
     const { node } = popoverIn(748, 766, { marked: false });
     aboveBar(node).destroy();
     expect(node.style.marginBottom).toBe('');
+  });
+});
+
+describe('fitHeight', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function popover(rect: { top: number; bottom: number }, windowHeight: number) {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(windowHeight);
+    const node = document.createElement('div');
+    vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(rect as DOMRect);
+    return node;
+  }
+
+  it('ends one below its anchor before the window does, and measures again on resize', () => {
+    const node = popover({ top: 184, bottom: 507 }, 400);
+    const action = fitHeight(node, { side: 'below' });
+    expect(node.style.maxHeight).toBe('208px');
+
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(600);
+    window.dispatchEvent(new Event('resize'));
+    expect(node.style.maxHeight).toBe('408px');
+    action.destroy();
+  });
+
+  it('starts one above its anchor inside the window', () => {
+    const node = popover({ top: -20, bottom: 300 }, 400);
+    fitHeight(node, { side: 'above' }).destroy();
+    expect(node.style.maxHeight).toBe('292px');
+  });
+
+  it('keeps a lower limit the popover has of its own', () => {
+    const node = popover({ top: 100, bottom: 500 }, 1000);
+    vi.spyOn(window, 'getComputedStyle').mockReturnValue({ maxHeight: '700px' } as CSSStyleDeclaration);
+    fitHeight(node, { side: 'below' }).destroy();
+    expect(node.style.maxHeight).toBe('700px');
   });
 });

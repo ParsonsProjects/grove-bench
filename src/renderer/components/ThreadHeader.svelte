@@ -13,7 +13,7 @@
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
   import { threadItemsStore } from '../stores/threadItems.svelte.js';
-  import { threadActionsStore } from '../stores/threadActions.svelte.js';
+  import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import { hasAgentReply } from '../lib/message-view.js';
   import { threadLabel } from '../lib/thread-label.js';
@@ -60,7 +60,14 @@
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
 
   let menuOpen = $state(false);
-  let actions = $derived(menuOpen ? threadActionsStore.for(sessionId) : []);
+  /** The goal and the thread's actions as the menu opened: a row that came or
+   *  went as the agent works would move the others under the pointer. */
+  let listed = $state.raw<{ actions: ThreadAction[]; goalOffer: typeof goalOffer; replied: boolean } | null>(null);
+
+  function toggleMenu() {
+    if (!menuOpen) listed = { actions: threadActionsStore.for(sessionId), goalOffer, replied };
+    menuOpen = !menuOpen;
+  }
 
   // ── The agent's tools ──
   let mcpCount = $state(0);
@@ -89,6 +96,11 @@
     action();
   }
 
+  /** One of the thread's own actions, unless it no longer applies. */
+  function runAction({ label, action }: ThreadAction) {
+    run(() => { if (threadActionsStore.for(sessionId).some((a) => a.label === label)) action(); });
+  }
+
   /** Tabbed out of: it closes, as it would lie over what has the keyboard.
    *  The view's own list, which is drawn over the page, is still part of it. */
   function menuFocusOut(e: FocusEvent) {
@@ -111,7 +123,7 @@
 <StatusBarSkills {sessionId} bind:count={skillCount} bind:enabled={skillsOn} bind:suggestions={skillSuggestions} />
 
 <header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
-  <h1 class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
+  <h1 dir="auto" class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
   <ThreadProjects {sessionId} {onopen} />
   <div class="ml-auto flex items-center gap-0.5 shrink-0">
     {#if covered}
@@ -197,7 +209,7 @@
           variant="quiet"
           size="sm"
           class="px-2 {menuOpen ? 'bg-accent text-foreground' : ''}"
-          onclick={() => { menuOpen = !menuOpen; }}
+          onclick={toggleMenu}
           aria-expanded={menuOpen}
           aria-haspopup="dialog"
           aria-label="About this thread"
@@ -209,7 +221,7 @@
       {/snippet}
       <dl class="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 px-2 py-1.5 text-xs">
         <dt class="text-muted-foreground">Project</dt>
-        <dd class="truncate" title={session?.repoPath}>{project}</dd>
+        <dd dir="auto" class="truncate" title={session?.repoPath}>{project}</dd>
         {#if session?.branch}
           <dt class="text-muted-foreground">Branch</dt>
           <dd class="break-all">{session.branch}</dd>
@@ -239,21 +251,21 @@
           </button>
         {/if}
       {/if}
-      {#if goalOffer}
+      {#if listed?.goalOffer}
         <div class={menuSeparator}></div>
-        {#if goalOffer === 'show'}
+        {#if listed.goalOffer === 'show'}
           <button type="button" class={menuItem()} onclick={() => runGoal(() => void goalStore.setHidden(sessionId, false))}>Show the thread goal</button>
         {:else}
           <button type="button" class={menuItem()} onclick={() => runGoal(() => { goalStore.editRequest = sessionId; })}>Add a goal…</button>
-          {#if replied}
+          {#if listed.replied}
             <button type="button" class={menuItem()} onclick={() => runGoal(() => void goalStore.refresh(sessionId))} title="Written by the agent from the thread so far (one background model call)">Write a goal from the thread</button>
           {/if}
         {/if}
       {/if}
       <!-- By place: two groups can share a name, and so their actions. -->
-      {#each actions as item, i (i)}
+      {#each listed?.actions ?? [] as item, i (i)}
         {#if item.separator || i === 0}<div class={menuSeparator}></div>{/if}
-        <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} disabled={item.disabled} title={item.title} onclick={() => run(item.action)}>{item.label}</button>
+        <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} disabled={item.disabled} title={item.title} onclick={() => runAction(item)}>{item.label}</button>
       {/each}
     </StatusBarPopover>
     </div>

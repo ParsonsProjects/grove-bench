@@ -64,3 +64,24 @@ export function aboveBar(node: HTMLElement, gap = 8) {
     },
   };
 }
+
+/** Svelte action for a popover above or below its anchor: no taller than the
+ *  room it has on that side, however small the window or high its zoom. A
+ *  lower height limit of its own stays. Something in it, or it, has to
+ *  scroll. Goes after aboveBar, which moves it. */
+export function fitHeight(node: HTMLElement, { side, margin = 8 }: { side: 'above' | 'below'; margin?: number }) {
+  const place = () => {
+    node.style.maxHeight = '';
+    const own = parseFloat(getComputedStyle(node).maxHeight);
+    const rect = node.getBoundingClientRect();
+    const room = side === 'below' ? window.innerHeight - margin - rect.top : rect.bottom - margin;
+    node.style.maxHeight = `${Number.isNaN(own) ? room : Math.min(own, room)}px`;
+  };
+  place();
+  window.addEventListener('resize', place);
+  return {
+    destroy() {
+      window.removeEventListener('resize', place);
+    },
+  };
+}

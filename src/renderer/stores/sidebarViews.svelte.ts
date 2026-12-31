@@ -14,6 +14,7 @@ import { pinStore } from './pins.svelte.js';
 import { prStore } from './pr.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { ViewsStore } from './views.svelte.js';
+import { readSaved } from './saved-thread-state.svelte.js';
 
 /**
  * The sidebar's views (docs/sidebar-views-plan.md), on the shared views
@@ -41,13 +42,10 @@ class SidebarViewsStore extends ViewsStore<SidebarView> {
     });
   }
 
-  protected override async loadMore(): Promise<void> {
-    try {
-      this.folds = (await window.groveBench.getSidebarViewFolds()) ?? {};
-    } catch (e) {
-      this.foldsReadFailed = true;
-      console.warn('[sidebar views] could not load the folded headings; they won\'t be saved until Grove Bench restarts:', e);
-    }
+  protected override async loadMore(retryMs?: number): Promise<void> {
+    const folds = await readSaved('folded headings', () => window.groveBench.getSidebarViewFolds(), retryMs);
+    if (folds) this.folds = folds;
+    this.foldsReadFailed = !folds;
   }
 
   protected override forget(id: string): void {

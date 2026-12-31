@@ -145,7 +145,7 @@
               <GitPullRequestIcon class="size-3 text-muted-foreground" aria-hidden="true" />
               {#if row.kind === 'pr'}
                 <span class="shrink-0 text-muted-foreground tabular-nums">#{row.pr.number}</span>
-                <span class="min-w-0 truncate text-foreground">{row.pr.title}</span>
+                <span dir="auto" class="min-w-0 truncate text-foreground">{row.pr.title}</span>
                 {#if row.pr.isDraft}<Badge tone="muted">Draft</Badge>{/if}
                 <span class="ms-auto shrink-0 text-muted-foreground">{row.pr.author}</span>
               {:else}

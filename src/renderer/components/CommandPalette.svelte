@@ -170,7 +170,7 @@
     {...rowActions(command)}
   >
     <span class="font-medium truncate min-w-0 {command.destructive ? 'text-destructive' : ''}"><HighlightedText text={command.label} {query} words /></span>
-    {#if command.project}<span class="truncate min-w-0 shrink-[2] text-muted-foreground"><HighlightedText text={command.project} {query} words /></span>{/if}
+    {#if command.project}<span dir="auto" class="truncate min-w-0 shrink-[2] text-muted-foreground"><HighlightedText text={command.project} {query} words /></span>{/if}
     <span class="ml-auto flex shrink-0 items-center gap-2">
       {#if command.current}<span class="text-muted-foreground text-micro">current</span>{/if}
       {#if command.shortcut}<Kbd keys={command.shortcut} />{/if}

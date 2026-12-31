@@ -60,10 +60,10 @@ import {
   loadTodoSessionIds, saveTodoSessionIds, loadPinnedSessionIds, savePinnedSessionIds, loadSnoozedSessions, saveSnoozedSessions,
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
-  loadTrashedThreads, saveTrashedThreads,
+  loadTrashedThreads, updateTrashedThreads, loadDailySpend, saveDailySpend,
   forgetProjectTrust, loadProjectTrust, saveProjectTrust,
   loadBoardViews, saveBoardViews,
-  loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds,
+  loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadCollapsedFollowUpProjects,
   appStateSaved, resetAppStateForTests,
 } from './app-state.js';
 
@@ -208,7 +208,7 @@ describe('field loads', () => {
     });
     loadAppState(); // the read
     const cloned = vi.spyOn(globalThis, 'structuredClone');
-    const tabs = loadOpenTabs();
+    const tabs = loadOpenTabs()!;
     expect(tabs).toEqual(['a']);
     expect(loadSessionSort()).toEqual({ key: 'age', dir: 'desc' });
     expect(loadSidebarWidth()).toBe(300);
@@ -220,13 +220,26 @@ describe('field loads', () => {
     expect(loadOpenTabs()).toEqual(['a']);
   });
 
-  it('give the defaults while the file can\'t be read', () => {
+  it('say so, or give the defaults, while the file can\'t be read', () => {
     useDisk({ schemaVersion: V, openTabIds: ['a'], collapsedRepos: { '/r': true }, sidebarWidth: 300, collapsedPanels: { sidebar: true } });
-    lockReads();
-    expect(loadOpenTabs()).toEqual([]);
+    const unlock = lockReads();
+    // What the renderer saves back whole: the defaults would replace it.
+    const whole = [loadOpenTabs, loadUnreadSessionIds, loadCollapsedPanels, loadSidebarViews, loadBoardViews, loadSidebarViewFolds, loadCollapsedFollowUpProjects, loadTrashedThreads];
+    expect(whole.map((load) => load())).toEqual(whole.map(() => null));
     expect(loadSessionSort()).toEqual({ key: 'name', dir: 'asc' });
     expect(loadSidebarWidth()).toBeNull();
-    expect(loadCollapsedPanels()).toEqual({});
+    unlock();
+    expect(loadOpenTabs()).toEqual(['a']);
+    expect(loadCollapsedPanels()).toEqual({ sidebar: true });
+  });
+
+  it('give the defaults when the file is damaged or not there yet', () => {
+    useDisk(undefined);
+    expect(loadOpenTabs()).toEqual([]);
+    resetAppStateForTests();
+    disk.files.set(FILE, '{ not json');
+    expect(loadOpenTabs()).toEqual([]);
+    expect(loadSidebarViews()!.activeId).toBe('open');
   });
 });
 
@@ -313,6 +326,76 @@ describe('saving', () => {
     expect(loadTrayIntroduced()).toBe(true);
   });
 
+  it('adds what is spent while the file can\'t be read to what it has for the day', async () => {
+    const file = useDisk({ schemaVersion: V, dailySpend: { day: '2026-05-01', usd: 12, allowanceUsd: 20 } });
+    const unlock = lockReads();
+    expect(loadDailySpend()).toBeNull();
+    saveDailySpend({ day: '2026-05-01', usd: 1 });
+    saveDailySpend({ day: '2026-05-01', usd: 3 });
+    expect(loadDailySpend()).toEqual({ day: '2026-05-01', usd: 3 });
+    unlock();
+    loadAppState(); // read by something else
+    expect(loadDailySpend()).toEqual({ day: '2026-05-01', usd: 15, allowanceUsd: 20 });
+    saveDailySpend({ day: '2026-05-01', usd: 16, allowanceUsd: 20 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await appStateSaved();
+    expect(file.get()?.dailySpend).toEqual({ day: '2026-05-01', usd: 16, allowanceUsd: 20 });
+  });
+
+  it('takes the day\'s spend from the file once it can be read, and not another day\'s', () => {
+    useDisk({ schemaVersion: V, dailySpend: { day: '2026-05-01', usd: 12 } });
+    const unlock = lockReads();
+    expect(loadDailySpend()).toBeNull();
+    unlock();
+    loadAppState();
+    expect(loadDailySpend()).toEqual({ day: '2026-05-01', usd: 12 });
+
+    resetAppStateForTests();
+    const again = lockReads();
+    saveDailySpend({ day: '2026-05-02', usd: 2 });
+    again();
+    loadAppState();
+    expect(loadDailySpend()).toEqual({ day: '2026-05-02', usd: 2 });
+  });
+
+  it('waits for a locked file once, not on every ask, and sees at once when it is free', () => {
+    useDisk({ openTabIds: ['a'], unreadSessionIds: ['a'], pinnedSessionIds: ['a'] });
+    const unlock = lockReads();
+    // Each wait holds up the main process.
+    const wait = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
+    try {
+      expect(loadOpenTabs()).toBeNull();
+      const first = wait.mock.calls.length;
+      expect(first).toBeGreaterThan(0);
+      for (let i = 0; i < 5; i++) {
+        for (const load of [loadOpenTabs, loadUnreadSessionIds, loadPinnedSessionIds, loadSidebarViews]) expect(load()).toBeNull();
+      }
+      rememberProject('/repo');
+      expect(wait).toHaveBeenCalledTimes(first);
+      // Quitting is the last chance to save, so that waits.
+      flushPendingSaves();
+      expect(wait).toHaveBeenCalledTimes(2 * first);
+
+      unlock();
+      expect(loadOpenTabs()).toEqual(['a']);
+    } finally {
+      wait.mockRestore();
+    }
+  });
+
+  it('keeps what it knew of the trash, and of dismissed suggestions, when it changes while unreadable', () => {
+    const old = { name: 'Fix login', repoPath: '/r', path: '/data/.trash/a', shownAt: 5 };
+    const added = { name: 'Tidy up', repoPath: '/r', path: '/data/.trash/b' };
+    const suggestion = (id: string) => ({ id, name: id, description: '', draftInstructions: '', rationale: '', evidence: [], sessionCount: 3 });
+    useDisk({ schemaVersion: V, trashedThreads: [old], skillSuggestions: { '/r': { suggestions: [], dismissedIds: ['d'], dismissedEvidence: ['e'], analyzedAt: 1 } } });
+    const unlock = lockReads();
+    updateTrashedThreads((all) => [...all, added]);
+    saveSkillSuggestionCache('/r', { suggestions: [suggestion('d'), suggestion('new')], dismissedIds: ['f'], dismissedEvidence: ['g'], analyzedAt: 2 });
+    unlock();
+    expect(loadTrashedThreads()).toEqual([old, added]);
+    expect(loadSkillSuggestionCache('/r')).toMatchObject({ suggestions: [{ id: 'new' }], dismissedIds: ['d', 'f'], dismissedEvidence: ['e', 'g'], analyzedAt: 2 });
+  });
+
   it('remembers the threads whose files are in the trash', async () => {
     useDisk(undefined);
     expect(loadTrashedThreads()).toEqual([]);
@@ -320,7 +403,7 @@ describe('saving', () => {
       { name: 'Fix login', repoPath: '/work/shop', path: '/data/.trash/a', shownAt: 5 },
       { name: 'Tidy up', repoPath: '/work/shop', path: '/data/.trash/b' },
     ];
-    saveTrashedThreads(threads);
+    updateTrashedThreads(() => threads);
     vi.advanceTimersByTime(500);
     await appStateSaved();
     resetAppStateForTests(); // the next launch
@@ -915,7 +998,7 @@ describe('Board views', () => {
 
   it('starts from the starter views, on the All view', () => {
     useDisk({ schemaVersion: V });
-    const state = loadBoardViews();
+    const state = loadBoardViews()!;
     expect(state.views.map((v) => v.id)).toEqual(['board-all', 'board-projects', 'board-groups']);
     expect(state.activeId).toBe(DEFAULT_BOARD_VIEW_ID);
     expect(state.views.every((v) => v.sort === 'unread-first')).toBe(true);
@@ -923,7 +1006,7 @@ describe('Board views', () => {
 
   it('carries an old layout over: its lanes pick the view, its sort goes on every starter', () => {
     useDisk({ schemaVersion: V, boardLayout: { lanes: 'group', sort: 'last-active' } });
-    const state = loadBoardViews();
+    const state = loadBoardViews()!;
     expect(state.activeId).toBe('board-groups');
     expect(state.views.map((v) => v.sort)).toEqual(['last-active', 'last-active', 'last-active']);
     expect(state.views.find((v) => v.id === 'board-groups')?.lanes).toBe('group');
@@ -959,7 +1042,7 @@ describe('Board views', () => {
 
   it('resets only the half of an old layout that is bad', () => {
     useDisk({ schemaVersion: V, boardLayout: { lanes: 'project', sort: 'sideways' } });
-    const state = loadBoardViews();
+    const state = loadBoardViews()!;
     expect(state.activeId).toBe('board-projects');
     expect(state.views[0].sort).toBe('unread-first');
   });
@@ -970,7 +1053,7 @@ describe('sidebar views', () => {
 
   it('starts from the starter views, in the old sections\' Name / Age order', () => {
     useDisk({ schemaVersion: V, sessionSort: { key: 'name', dir: 'asc' } });
-    const state = loadSidebarViews();
+    const state = loadSidebarViews()!;
     expect(state.activeId).toBe('open');
     expect(state.views.map((v) => v.id)).toEqual(['open', 'projects', 'groups', 'needs-me', 'pull-requests']);
     expect(state.views.map((v) => `${v.order} ${v.dir}`)).toEqual([
@@ -978,7 +1061,7 @@ describe('sidebar views', () => {
     ]);
     resetAppStateForTests();
     useDisk({ schemaVersion: V, sessionSort: { key: 'age', dir: 'asc' } });
-    expect(loadSidebarViews().views[0]).toMatchObject({ order: 'lastActive', dir: 'asc' });
+    expect(loadSidebarViews()!.views[0]).toMatchObject({ order: 'lastActive', dir: 'asc' });
   });
 
   it('saves views only when asked, with the rest of the state', async () => {
@@ -998,7 +1081,7 @@ describe('sidebar views', () => {
     const [, , , needsMe] = starterViews();
     const asShipped = { ...needsMe, filters: [{ field: 'status', op: 'is', values: ['unread', 'needs-you'] }] };
     useDisk({ schemaVersion: V, sidebarViews: { views: [asShipped, mine], activeId: 'needs-me' } });
-    expect(loadSidebarViews().views).toEqual([
+    expect(loadSidebarViews()!.views).toEqual([
       { ...asShipped, filters: [{ field: 'status', op: 'is', values: ['unread', 'needs-you', 'error'] }] },
       mine,
     ]);
@@ -1009,7 +1092,7 @@ describe('sidebar views', () => {
     ]) {
       resetAppStateForTests();
       useDisk({ schemaVersion: V, sidebarViews: { views: [{ ...needsMe, filters }], activeId: 'needs-me' } });
-      expect(loadSidebarViews().views[0].filters).toEqual(filters);
+      expect(loadSidebarViews()!.views[0].filters).toEqual(filters);
     }
   });
 
@@ -1019,7 +1102,7 @@ describe('sidebar views', () => {
     const groupByAfter = (schemaVersion: number, view: unknown) => {
       resetAppStateForTests();
       useDisk({ schemaVersion, sidebarViews: { views: [view, projects], activeId: 'open' } });
-      return loadSidebarViews().views[0];
+      return loadSidebarViews()!.views[0];
     };
     expect(groupByAfter(1, flat)).toEqual({ ...flat, groupBy: 'status' });
     // Taken off again since: it stays off.
@@ -1051,7 +1134,7 @@ describe('sidebar views', () => {
       { id: 'v', name: 'Duplicate id' },
       { name: 'No id' },
     ] } });
-    const { views, activeId } = loadSidebarViews();
+    const { views, activeId } = loadSidebarViews()!;
     expect(activeId).toBe('v');
     expect(views).toEqual([{
       id: 'v', name: 'Untitled view', icon: 'star',
@@ -1063,7 +1146,7 @@ describe('sidebar views', () => {
 
   it('falls back to the starter views when no saved view is usable', () => {
     useDisk({ schemaVersion: V, sidebarViews: { views: ['junk'], activeId: 'x' } });
-    expect(loadSidebarViews().views.map((v) => v.id)[0]).toBe('open');
+    expect(loadSidebarViews()!.views.map((v) => v.id)[0]).toBe('open');
     expect(validateAppState({ sidebarViews: 'nope' }).sidebarViews).toBeUndefined();
   });
 

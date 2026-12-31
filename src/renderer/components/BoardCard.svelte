@@ -82,13 +82,13 @@
     {:else}
       <StatusDot {state} />
     {/if}
-    <span class="flex-1 min-w-0 truncate text-xs font-medium text-foreground">{name}</span>
+    <span dir="auto" class="flex-1 min-w-0 truncate text-xs font-medium text-foreground">{name}</span>
     {#if unread}<Badge tone="success" variant="soft" aria-hidden="true">New</Badge>{/if}
   </span>
   <span class="flex items-center gap-1.5 min-w-0 w-full text-caption text-muted-foreground">
     {#if showProject}
       {#if projectColor}<span class="w-1.5 h-1.5 shrink-0" style="background-color: {projectColor}" aria-hidden="true"></span>{/if}
-      <span class="truncate max-w-[45%] shrink-0">{projectName}</span>
+      <span dir="auto" class="truncate max-w-[45%] shrink-0">{projectName}</span>
     {/if}
     {#if branch}
       <GitBranchIcon class="size-3 shrink-0" aria-hidden="true" />
@@ -96,7 +96,7 @@
     {/if}
   </span>
   {#if subtitle}
-    <span class="w-full truncate text-caption {SUBTITLE_TONE_CLASS[subtitle.tone]}">{subtitle.text}</span>
+    <span dir="auto" class="w-full truncate text-caption {SUBTITLE_TONE_CLASS[subtitle.tone]}">{subtitle.text}</span>
   {/if}
   {#if pr && prBadge}
     <span class="flex items-center gap-1.5 min-w-0 text-caption text-muted-foreground">
@@ -117,7 +117,7 @@
     data-board-card-follow-up={followUp.id}
   >
     <ListTodoIcon class="size-3 shrink-0" aria-hidden="true" />
-    <span class="truncate min-w-0">{followUp.title}</span>
+    <span dir="auto" class="truncate min-w-0">{followUp.title}</span>
     {#if followUpState === 'done'}<span class="shrink-0 text-status-unread">done</span>
     {:else if followUpState === 'closed'}<span class="shrink-0">closed</span>{/if}
   </button>

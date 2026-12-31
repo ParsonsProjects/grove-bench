@@ -59,7 +59,7 @@ describe('loading', () => {
   it('keeps the starter views when loading fails, and then saves nothing over the saved ones', async () => {
     views.resetForTests();
     mockGroveBench.getSidebarViews.mockRejectedValue(new Error('locked'));
-    await views.load();
+    await views.load(0);
     expect(views.views.map((v) => v.id)[0]).toBe('open');
     expect(views.ready).toBe(true);
     expect(views.readFailed).toBe(true);
@@ -72,12 +72,37 @@ describe('loading', () => {
     expect(mockGroveBench.setSidebarViewFolds).toHaveBeenCalled();
   });
 
+  it('asks again while the saved views can\'t be read, and saves changes once they are', async () => {
+    const mine = { ...starterViews()[0], id: 'mine', name: 'Mine' };
+    mockGroveBench.getSidebarViews.mockReset().mockResolvedValueOnce(null).mockResolvedValue({ views: [mine], activeId: 'mine' });
+    mockGroveBench.getSidebarViewFolds.mockReset().mockResolvedValueOnce(null).mockResolvedValue({ mine: { working: true } });
+    views.resetForTests();
+    await views.load(0);
+    expect(views.active.name).toBe('Mine');
+    expect(views.readFailed).toBe(false);
+    views.toggleFold('idle');
+    expect(mockGroveBench.setSidebarViewFolds).toHaveBeenLastCalledWith({ mine: { working: true, idle: true } });
+  });
+
+  it('saves neither views nor folds over ones that stayed unreadable', async () => {
+    mockGroveBench.getSidebarViews.mockResolvedValue(null);
+    mockGroveBench.getSidebarViewFolds.mockResolvedValue(null);
+    views.resetForTests();
+    await views.load(0);
+    expect(views.ready).toBe(true);
+    views.create('Mine');
+    views.toggleFold('idle');
+    expect(views.isFolded('idle')).toBe(true);
+    expect(mockGroveBench.setSidebarViews).not.toHaveBeenCalled();
+    expect(mockGroveBench.setSidebarViewFolds).not.toHaveBeenCalled();
+  });
+
   it('keeps the saved views when only the folded headings fail to load', async () => {
     const mine = { ...starterViews()[0], id: 'mine', name: 'Mine' };
     mockGroveBench.getSidebarViews.mockResolvedValue({ views: [mine], activeId: 'mine' });
     mockGroveBench.getSidebarViewFolds.mockRejectedValue(new Error('locked'));
     views.resetForTests();
-    await views.load();
+    await views.load(0);
     expect(views.active.name).toBe('Mine');
     views.toggleFold('idle');
     expect(views.isFolded('idle')).toBe(true);

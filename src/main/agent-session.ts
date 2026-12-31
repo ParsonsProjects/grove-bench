@@ -290,7 +290,11 @@ class AgentSessionManager {
    *  the pane and its input the moment it has an id, so sendMessage() waits
    *  on these instead of bouncing a prompt typed before the session exists. */
   private pendingSetups = new Map<string, Promise<void>>();
-  /** Cancels a pending setup, for setups that can stop part-way: a new
+  /** The same, but for a thread opened again after a close that waits for its
+   *  setup (trackReopen): that setup, and not the reopening, which waits for
+   *  the close itself. */
+  private setupSteps = new Map<string, Promise<void>>();
+  /** Cancels a setup in setupSteps, for setups that can stop part-way: a new
    *  thread's (a resume is only a moment). */
   private pendingSetupAborts = new Map<string, AbortController>();
   /** closeAll() is running: no agent starts. */
@@ -298,6 +302,10 @@ class AgentSessionManager {
   /** Sessions closeSession() is still shutting down, keyed by id. They are
    *  already out of `sessions`; reopening or destroying one waits on this. */
   private closing = new Map<string, Promise<void>>();
+  /** The last closeSession() of a thread still being set up, keyed by id,
+   *  until that setup has ended and its agent is gone. Opening the thread
+   *  again waits on this. */
+  private closesWaiting = new Map<string, Promise<void>>();
   private eventListeners = new Map<string, ((event: AgentEvent) => void)[]>();
 
   private events = new SessionEventStore();
@@ -355,7 +363,7 @@ class AgentSessionManager {
       if (event.type === 'usage' || event.type === 'result') this.noteContextUsage(session, event);
       else if ((event.type === 'status' && event.newConversation) || (event.type === 'agent_changed' && event.returned)) this.resetContextUsage(session);
 
-      this.deliver(session, event);
+      this.deliver(session, event, TRANSIENT_EVENT_TYPES.has(event.type) ? undefined : session.eventHistory.length - 1);
     };
     session.emit = emit;
     return emit;
@@ -444,8 +452,9 @@ class AgentSessionManager {
     }
   }
 
-  /** Pass an event to the session's listeners and its window. */
-  private deliver(session: ManagedSession, event: AgentEvent): void {
+  /** Pass an event to the session's listeners and its window, with its index
+   *  in the history when it is kept there. */
+  private deliver(session: ManagedSession, event: AgentEvent, index?: number): void {
     const { id } = session;
     // Notify registered listeners (used for progress events)
     const listeners = this.eventListeners.get(id);
@@ -457,7 +466,7 @@ class AgentSessionManager {
 
     const w = session.window;
     if (!w.isDestroyed()) {
-      w.webContents.send(`${IPC.AGENT_EVENT}:${id}`, event);
+      w.webContents.send(`${IPC.AGENT_EVENT}:${id}`, event, ...(index === undefined ? [] : [index]));
     }
   }
 
@@ -1608,13 +1617,35 @@ class AgentSessionManager {
    */
   trackPendingSetup(id: string, setup: Promise<unknown>, abort?: AbortController): void {
     const settled = setup.then(() => undefined, () => undefined);
-    this.pendingSetups.set(id, settled);
+    // Opened again during the step before this one: that stays what prompts,
+    // a close and a delete wait for, as it ends last.
+    const reopened = this.pendingSetups.get(id) !== this.setupSteps.get(id);
+    this.setupSteps.set(id, settled);
+    if (!reopened) this.pendingSetups.set(id, settled);
     if (abort) this.pendingSetupAborts.set(id, abort);
     else this.pendingSetupAborts.delete(id);
     void settled.then(() => {
-      if (this.pendingSetups.get(id) !== settled) return;
-      this.pendingSetups.delete(id);
-      if (this.pendingSetupAborts.get(id) === abort) this.pendingSetupAborts.delete(id);
+      if (this.pendingSetups.get(id) === settled) this.pendingSetups.delete(id);
+      if (this.setupSteps.get(id) !== settled) return;
+      this.setupSteps.delete(id);
+      this.pendingSetupAborts.delete(id);
+    });
+  }
+
+  /** What opening the thread again must wait for: it was closed while it was
+   *  still being set up, so the agent of that setup is yet to be stopped. */
+  waitingClose(id: string): Promise<void> | undefined {
+    return this.closesWaiting.get(id);
+  }
+
+  /** trackPendingSetup for a thread opened again after such a close. The
+   *  setup that close waits for keeps its place in setupSteps, where the
+   *  close finds it, and what stops it: a delete or a quit still can. */
+  trackReopen(id: string, setup: Promise<unknown>): void {
+    const settled = setup.then(() => undefined, () => undefined);
+    this.pendingSetups.set(id, settled);
+    void settled.then(() => {
+      if (this.pendingSetups.get(id) === settled) this.pendingSetups.delete(id);
     });
   }
 
@@ -3173,14 +3204,12 @@ class AgentSessionManager {
   closeSession(id: string, cutOff?: CutOffReason): Promise<void> {
     // Closed before it was up: say so, rather than leave the run waiting.
     perfSteps.fail(id, 'closed');
-    const inFlight = this.closing.get(id);
-    if (inFlight) return inFlight;
     const session = this.sessions.get(id);
     if (!session) {
       // Still being set up (new worktree, dependency install, resume): close
       // it once it exists, or setup would start an agent after the close.
       const setup = this.pendingSetups.get(id);
-      return setup ? setup.then(() => this.closeSession(id, cutOff)) : Promise.resolve();
+      return setup ? this.closeAfterSetup(id, setup, cutOff) : this.closing.get(id) ?? Promise.resolve();
     }
 
     // Out of the map at once so a reopen can't reattach to the dying agent;
@@ -3205,6 +3234,23 @@ class AgentSessionManager {
     return closed;
   }
 
+  /** Close a thread once `setup`, and any step that follows it, has ended.
+   *  Not one that opens the thread again: that waits for this close. */
+  private closeAfterSetup(id: string, setup: Promise<void>, cutOff?: CutOffReason): Promise<void> {
+    const closed = (async () => {
+      for (let step: Promise<void> | undefined = setup; step;) {
+        await step;
+        const next = this.sessions.has(id) ? undefined : this.setupSteps.get(id);
+        step = next !== step ? next : undefined;
+      }
+      if (this.sessions.has(id)) await this.closeSession(id, cutOff);
+    })().finally(() => {
+      if (this.closesWaiting.get(id) === closed) this.closesWaiting.delete(id);
+    });
+    this.closesWaiting.set(id, closed);
+    return closed;
+  }
+
   async destroySession(id: string): Promise<void> {
     perfSteps.fail(id, 'deleted');
     // Setup still running (new worktree, dependency install, resume): stop
@@ -3215,6 +3261,7 @@ class AgentSessionManager {
     // Nor does a project being added to it: its worktree goes too.
     await stopLinking(id);
     // A close still shutting the agent down finishes first.
+    await this.closesWaiting.get(id);
     await this.closing.get(id);
     const session = this.sessions.get(id);
     // No note is written to Project Memory here. It used to write a short
@@ -3560,7 +3607,7 @@ class AgentSessionManager {
     // After the text streamed before it, as emit does.
     this.flushStream(session);
     this.events.append(session, event);
-    this.deliver(session, event);
+    this.deliver(session, event, session.eventHistory.length - 1);
   }
 
   /** Start a search request (see SessionEventStore.beginSearch). Returns a
@@ -3788,7 +3835,7 @@ class AgentSessionManager {
     this.deliver(session, !target ? rewound : {
       ...rewound,
       message: { text: target.text, ...(target.images && { images: target.images }), ...(target.files && { files: target.files }) },
-    });
+    }, session.eventHistory.length - 1);
     // Rewinding to before a switch takes its marker out of the log, which is
     // what keeps the earlier agent's turns away from this agent's background
     // tasks (agent-handoff.ts): put it back, after the rewind point. Not when

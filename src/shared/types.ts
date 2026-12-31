@@ -55,6 +55,9 @@ export interface WorktreeInfo {
   /** Other projects the thread also works in, each through its own
    *  worktree (docs/linked-projects-plan.md). */
   linked?: LinkedCheckout[];
+  /** Git couldn't be asked about its worktree, so this is what Grove last
+   *  recorded of it. */
+  unchecked?: true;
 }
 
 /** Another project a thread works in besides its own: a worktree of that
@@ -694,6 +697,8 @@ export interface SessionPreview {
   firstPrompt: string;
   /** Most recent user/assistant text, whitespace-collapsed. */
   lastText: string;
+  /** Its last turn ended with an error (last-turn.ts). Present only when true. */
+  failed?: true;
   /** Its last turn was cut off and nothing has answered that yet (cut-off.ts). */
   cutOff?: CutOff;
 }
@@ -2074,6 +2079,9 @@ export interface GroveBenchAPI {
   // Worktree operations
   listWorktrees(repoPath: string): Promise<WorktreeInfo[]>;
   listRepos(): Promise<string[]>;
+  /** The id of every thread Grove has, one in a project whose folder isn't
+   *  there included. */
+  listThreadIds(): Promise<string[]>;
 
   // Branch operations
   /** Local and remote branch names (remote prefix stripped). Fetches first
@@ -2152,7 +2160,9 @@ export interface GroveBenchAPI {
   /** Save the turns since `since` (epoch ms; null for all time) to a CSV
    *  file the user picks; the path, or null if cancelled. */
   exportUsage(since: number | null): Promise<string | null>;
-  onAgentEvent(sessionId: string, callback: (event: AgentEvent) => void): () => void;
+  /** `index`: the event's place in the thread's history (as in
+   *  EventHistoryPage.startIndex), for one the history keeps. */
+  onAgentEvent(sessionId: string, callback: (event: AgentEvent, index?: number) => void): () => void;
   offAgentEvent(sessionId: string): void;
   getEventHistory(sessionId: string): Promise<AgentEvent[]>;
   /** Load the last `limit` events, optionally ending before `beforeIndex`,
@@ -2533,28 +2543,29 @@ export interface GroveBenchAPI {
   /** Show the copy of the file in File Explorer. */
   openSettingsCopy(): Promise<void>;
 
-  // App state persistence
-  getOpenTabs(): Promise<string[]>;
+  // App state persistence. What is saved back whole reads as null while
+  // app-state.json can't be read, and isn't saved until it could be.
+  getOpenTabs(): Promise<string[] | null>;
   setOpenTabs(ids: string[]): void;
   getSessionSort(): Promise<SessionSortState>;
   setSessionSort(sort: SessionSortState): void;
   /** The Board's saved views, or the starter Board views before any are
    *  saved (docs/sidebar-views-plan.md, phase 4). */
-  getBoardViews(): Promise<BoardViewsState>;
+  getBoardViews(): Promise<BoardViewsState | null>;
   setBoardViews(state: BoardViewsState): void;
   /** The sidebar's saved views, or the starter views before any are saved
    *  (docs/sidebar-views-plan.md). */
-  getSidebarViews(): Promise<SidebarViewsState>;
+  getSidebarViews(): Promise<SidebarViewsState | null>;
   setSidebarViews(state: SidebarViewsState): void;
   /** Headings folded in each sidebar view. */
-  getSidebarViewFolds(): Promise<SidebarViewFolds>;
+  getSidebarViewFolds(): Promise<SidebarViewFolds | null>;
   setSidebarViewFolds(folds: SidebarViewFolds): void;
   getSidebarWidth(): Promise<number | null>;
   setSidebarWidth(width: number): void;
-  getCollapsedPanels(): Promise<CollapsedPanels>;
+  getCollapsedPanels(): Promise<CollapsedPanels | null>;
   setCollapsedPanels(panels: CollapsedPanels): void;
   /** Projects folded in the Follow-ups drawer, by path. */
-  getCollapsedFollowUpProjects(): Promise<string[]>;
+  getCollapsedFollowUpProjects(): Promise<string[] | null>;
   setCollapsedFollowUpProjects(repoPaths: string[]): void;
   /** The saved groups, or null while app-state.json can't be read (a
    *  passing lock), so "none" is never mistaken for the real list. */
@@ -2562,7 +2573,7 @@ export interface GroveBenchAPI {
   setConversationGroups(groups: ConversationGroup[]): void;
   /** Sessions flagged unread (finished a turn / got a PR alert while not
    *  focused) when the app last ran, so the flag survives a restart. */
-  getUnreadSessions(): Promise<string[]>;
+  getUnreadSessions(): Promise<string[] | null>;
   setUnreadSessions(ids: string[]): void;
   /** Threads flagged To do, or null while app-state.json can't be read (a
    *  passing lock), so "none" is never mistaken for the real list. */
@@ -3388,6 +3399,7 @@ export const IPC = {
   SESSION_EXISTS: 'session:exists',
   WORKTREE_LIST: 'worktree:list',
   WORKTREE_LIST_REPOS: 'worktree:listRepos',
+  WORKTREE_THREAD_IDS: 'worktree:threadIds',
   BRANCH_LIST: 'branch:list',
   BRANCH_CHECKED_OUT: 'branch:checkedOut',
   BRANCH_DEFAULT: 'branch:default',

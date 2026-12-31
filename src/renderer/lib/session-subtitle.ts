@@ -59,6 +59,17 @@ export function lastTextSnippet(messages: ChatMessage[]): string | null {
   return null;
 }
 
+/** Why the agent couldn't start: the last error since the last turn or
+ *  prompt. Null when the messages don't say. */
+export function startErrorText(messages: ChatMessage[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.kind === 'error') return m.text.trim() || null;
+    if (m.kind === 'result' || m.kind === 'user') return null;
+  }
+  return null;
+}
+
 /** First real user prompt in the loaded messages (slash commands skipped).
  *  `maxLen` defaults to the sidebar row's length. */
 export function firstPromptSnippet(messages: ChatMessage[], maxLen = MAX_LEN): string | null {
@@ -106,14 +117,18 @@ export interface SubtitleInput {
   /** Its last turn was cut off when Grove Bench stopped, and waits for
    *  Continue or Dismiss (shared/cut-off.ts). */
   cutOff?: boolean;
+  /** Its first message waits to be sent (firstMessageUnsent). */
+  firstUnsent?: boolean;
   /** Its last turn ended with an error (threadFailed). */
   failed?: boolean;
+  /** Its agent couldn't start: why, or '' when nothing says (startErrorText). */
+  startError?: string | null;
 }
 
 /**
  * One-line context subtitle for a sidebar session row, most urgent first:
- * waiting-for-approval > live activity > background agents > a failed turn >
- * last message > first prompt.
+ * waiting-for-approval > an agent that couldn't start > a cut-off turn >
+ * an unsent first message > live activity > background agents > a failed turn > last message > first prompt.
  * Returns null when there is nothing meaningful to show.
  */
 export function sessionSubtitle(input: SubtitleInput): SessionSubtitle | null {
@@ -126,7 +141,12 @@ export function sessionSubtitle(input: SubtitleInput): SessionSubtitle | null {
     };
   }
 
+  if (input.startError != null && !input.isRunning) {
+    return { text: input.startError ? oneLine(input.startError, MAX_LEN) : "The agent couldn't start", tone: 'failed' };
+  }
+
   if (input.cutOff && !input.isRunning) return { text: 'Cut off when Grove Bench closed', tone: 'waiting' };
+  if (input.firstUnsent && !input.isRunning) return { text: "Your first message hasn't been sent", tone: 'waiting' };
 
   if (input.isRunning) {
     const { activity, toolName, toolSummary } = input.activity;

@@ -98,7 +98,7 @@
     <Dialog.Header>
       <Dialog.Title>Review PR #{pr.number}</Dialog.Title>
       {#if pr.title}
-        <Dialog.Description class="truncate" title={pr.title}>{pr.title}</Dialog.Description>
+        <Dialog.Description dir="auto" class="truncate" title={pr.title}>{pr.title}</Dialog.Description>
       {/if}
     </Dialog.Header>
 

@@ -120,8 +120,10 @@ export function turnStatus(turn: Turn, live: boolean): TurnStatus {
 }
 
 /** Whether the last turn went wrong, as turnStatus says once it isn't
- *  running. Read back from the end, and only as far as that turn. */
-export function lastTurnFailed(msgs: readonly ChatMessage[]): boolean {
+ *  running. Read back from the end, and only as far as that turn. Main says
+ *  the same of a history not loaded here (shared/last-turn.ts). `partial`:
+ *  older messages aren't loaded, so the turn may start before the first one. */
+export function lastTurnFailed(msgs: readonly ChatMessage[], partial = false): boolean {
   let error = false;
   for (let i = msgs.length - 1; i >= 0; i--) {
     const msg = msgs[i];
@@ -129,7 +131,7 @@ export function lastTurnFailed(msgs: readonly ChatMessage[]): boolean {
     if (isPrompt(msg)) return error;
     if (msg.kind === 'error') error = true;
   }
-  return false;
+  return partial && error;
 }
 
 /**

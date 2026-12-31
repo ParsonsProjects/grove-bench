@@ -209,6 +209,90 @@ describe('EventSearchIndex', () => {
     }
   });
 
+  describe("a turn's result", () => {
+    const ask: AgentEvent = { type: 'user_message', text: 'fix it' };
+    const reply = (text: string, over = {}): AgentEvent => ({ type: 'assistant_text', text, uuid: 'a', ...over });
+    const end = (over = {}): AgentEvent => ({ type: 'result', subtype: 'success', isError: false, result: 'Fixed the parser.', ...over });
+    /** Hits for "parser", oldest first: the same from both searches, however the index grew. */
+    const found = (events: AgentEvent[]) => {
+      const index = new EventSearchIndex();
+      for (let n = 1; n <= events.length; n++) index.append(events.slice(0, n));
+      const hits = index.search('parser');
+      expect(searchEvents(events, 'parser')).toEqual(hits);
+      return hits.map((h) => h.eventIndex).reverse();
+    };
+
+    it('is not found again when it is the reply before it', () => {
+      expect(found([ask, reply('Fixed the parser.\n'), end()])).toEqual([1]);
+      expect(found([ask, reply('Fixed the parser.'), { type: 'status', message: 'Saved' }, reply('sub', { parentToolUseId: 't' }), end()])).toEqual([1]);
+    });
+
+    it('is found when it says something else, or has no reply before it', () => {
+      expect(found([ask, reply('The parser works.'), end()])).toEqual([1, 2]);
+      expect(found([ask, end()])).toEqual([1]);
+      expect(found([ask, reply('Fixed the parser.'), end(), ask, end()])).toEqual([1, 4]);
+      expect(found([ask, reply('Fixed the parser.', { parentToolUseId: 't' }), end()])).toEqual([2]);
+    });
+
+    it('is found when the turn ended with an error', () => {
+      expect(found([ask, reply('Fixed the parser.'), end({ isError: true })])).toEqual([1, 2]);
+      expect(found([ask, reply('Done.'), end({ result: 'Done.', errors: ['parser crashed'] })])).toEqual([2]);
+    });
+  });
+
+  it('finds a call by what the agent filled in later, once', () => {
+    const events: AgentEvent[] = [
+      { type: 'assistant_tool_use', toolName: 'execute', toolInput: {}, toolUseId: 't1', uuid: 'c1' },
+      { type: 'assistant_tool_use', toolName: 'execute', toolInput: {}, toolUseId: 't2', uuid: 'c2' },
+      { type: 'tool_update', toolUseId: 't1', toolName: 'bash', toolInput: { command: 'npm run migrate' } },
+      { type: 'tool_update', toolUseId: 't2', toolInput: { command: 'npm run migrate' } },
+      { type: 'tool_update', toolUseId: 't1', toolName: 'bash', toolInput: { command: 'npm run migrate' } },
+      { type: 'tool_update', toolUseId: 't2', toolView: { kind: 'shell' } },
+    ];
+    const index = new EventSearchIndex();
+    for (let n = 1; n <= events.length; n++) index.append(events.slice(0, n));
+
+    const hits = index.search('migrate');
+    expect(hits.map((h) => [h.eventIndex, h.kind])).toEqual([[3, 'tool'], [2, 'tool']]);
+    expect(searchEvents(events, 'migrate')).toEqual(hits);
+  });
+
+  describe('a call whose input changes', () => {
+    const plan = (id: string, ...entries: string[]): AgentEvent => ({ type: 'tool_update', toolUseId: id, toolInput: { entries } });
+    const start = (id: string): AgentEvent => ({ type: 'assistant_tool_use', toolName: 'plan', toolInput: {}, toolUseId: id, uuid: id });
+    const events: AgentEvent[] = [
+      { type: 'user_message', text: 'the parser is broken' },
+      start('p'),
+      plan('p', 'fix the parser: pending', 'old step'),
+      plan('p', 'fix the parser: working'),
+      plan('p', 'fix the parser: done', 'new step'),
+      { type: 'tool_result', toolUseId: 'p', content: 'parser done' },
+    ];
+    const found = (query: string, of = events, limit = 100) =>
+      searchEvents(of, query, limit, { mode: 'words' }).map((h) => (h.wordsApart ? [h.eventIndex, 'apart'] : h.eventIndex));
+
+    it('is found once, in its newest version, and its result by itself', () => {
+      expect(found('parser')).toEqual([5, 4, 0]);
+      expect(found('parser', events, 3)).toEqual([5, 4, 0]);
+    });
+
+    it('is found by what only one version says', () => {
+      expect(found('old step')).toEqual([2]);
+      expect(found('working')).toEqual([3]);
+      expect(found('new step')).toEqual([4]);
+    });
+
+    it('is found by the version holding the words as typed, over a newer one holding them apart', () => {
+      const versions = [start('p'), plan('p', 'run the tests'), plan('p', 'tests: run')];
+      expect(found('run the tests', versions)).toEqual([1]);
+      expect(found('run tests', versions)).toEqual([[2, 'apart']]);
+    });
+
+    it('is another call when the agent uses its id again', () => {
+      expect(found('parser', [start('p'), plan('p', 'the parser'), start('p'), plan('p', 'the parser')])).toEqual([3, 1]);
+    });
+  });
+
   it('indexes only events appended since the last call, keeping absolute indices', () => {
     const index = new EventSearchIndex();
     index.append(events.slice(0, 2));
@@ -350,6 +434,17 @@ describe('extractSessionPreview', () => {
       { type: 'assistant_text', text: 'I sent the report to your caller', uuid: '', parentToolUseId: 'tu1' },
     ];
     expect(extractSessionPreview(events).lastText).toBe('The cause is the cron job');
+  });
+
+  it("says when the last turn failed, and not when a later one ran", () => {
+    const failed: AgentEvent[] = [
+      { type: 'user_message', text: 'Run the tests' },
+      { type: 'assistant_text', text: 'Running them', uuid: '' },
+      { type: 'result', subtype: 'error_during_execution', isError: true, errors: ['529 Overloaded'] },
+      { type: 'process_exit' },
+    ];
+    expect(extractSessionPreview(failed).failed).toBe(true);
+    expect(extractSessionPreview([...failed, { type: 'user_message', text: 'Again' }]).failed).toBeUndefined();
   });
 
   it('falls back to the latest user message when the assistant has not replied', () => {

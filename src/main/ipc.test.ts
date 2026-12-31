@@ -17,7 +17,7 @@ const m = vi.hoisted(() => {
   return {
     sessionManager: fns(
       'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
-      'closeSession', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'listSessions', 'renameSession',
+      'closeSession', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'listSessions', 'renameSession',
       'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
@@ -29,7 +29,7 @@ const m = vi.hoisted(() => {
       'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'defaultCopyPatterns',
       'copyConfigFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
-      'syncBranch', 'list', 'register', 'listRepos', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
+      'syncBranch', 'list', 'register', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote',
       'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'unlinkProject',
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads',
@@ -1049,6 +1049,25 @@ describe('conversation lifecycle', () => {
     }));
   });
 
+  it('SESSION_RESUME of a thread closed while it started waits for that, then starts a new agent', async () => {
+    let closed!: () => void;
+    m.sessionManager.waitingClose.mockReturnValueOnce(new Promise<void>((r) => { closed = r; }));
+    // The agent about to be closed: not one to reattach to.
+    m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'starting' });
+    m.sessionManager.createSession.mockResolvedValue({ id: 's1', branch: 'feat', agentType: 'claude-code' });
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
+
+    const result = invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    expect(m.sessionManager.trackReopen).toHaveBeenCalledWith('s1', expect.any(Promise));
+    await flush();
+    expect(m.sessionManager.reattachWindow).not.toHaveBeenCalled();
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    closed();
+    await result;
+    expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1' }));
+  });
+
   it('SESSION_RESUME fails when the worktree is gone', async () => {
     m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(undefined);
     await expect(invoke(IPC.SESSION_RESUME, 'gone', '/repo')).rejects.toThrow('Worktree gone not found');
@@ -1105,6 +1124,60 @@ describe('conversation lifecycle', () => {
     expect(m.terminalManager.killAllForSession).not.toHaveBeenCalled();
     expect(m.sessionManager.destroySession).not.toHaveBeenCalled();
     expect(m.worktreeManager.remove).not.toHaveBeenCalled();
+  });
+
+  it('SESSION_RESUME starts no agent for a thread being deleted, until a delete fails', async () => {
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
+    let failRemove!: (e: Error) => void;
+    m.worktreeManager.remove.mockImplementationOnce(() => new Promise((_, reject) => { failRemove = reject; }));
+    const deleting = invoke(IPC.SESSION_DESTROY, 's1', false);
+    await vi.waitFor(() => expect(failRemove).toBeDefined());
+
+    await expect(invoke(IPC.SESSION_RESUME, 's1', '/repo')).rejects.toThrow('This thread is being deleted.');
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    failRemove(new Error('in use'));
+    await expect(deleting).rejects.toThrow('in use');
+    await invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1' }));
+  });
+
+  it('SESSION_RESUME counts as a setup while the ended agent closes, so closing the thread closes the new one', async () => {
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
+    m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'error' });
+    let closed!: () => void;
+    m.sessionManager.closeSession.mockImplementationOnce(() => new Promise<void>((r) => { closed = r; }));
+
+    const resuming = invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    // What closeSession waits for when the thread is closed now.
+    expect(m.sessionManager.trackPendingSetup).toHaveBeenCalledWith('s1', expect.any(Promise));
+    await flush();
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    closed();
+    await resuming;
+    await lastSetup().promise;
+    expect(m.sessionManager.createSession).toHaveBeenCalledOnce();
+  });
+
+  it('SESSION_RESUME gives up when the thread is deleted while its ended agent closes', async () => {
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
+    m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'error' });
+    let closed!: () => void;
+    m.sessionManager.closeSession.mockImplementationOnce(() => new Promise<void>((r) => { closed = r; }));
+    let removed!: () => void;
+    m.worktreeManager.remove.mockImplementationOnce(() => new Promise<void>((r) => { removed = r; }));
+
+    const resuming = invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    const refused = expect(resuming).rejects.toThrow('This thread is being deleted.');
+    const deleting = invoke(IPC.SESSION_DESTROY, 's1', false);
+    await vi.waitFor(() => expect(removed).toBeDefined());
+    closed();
+
+    await refused;
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+    removed();
+    await deleting;
   });
 
   it('SESSION_DESTROY stops everything before removing the worktree, then drops bookmarks', async () => {
@@ -1722,6 +1795,9 @@ describe('history', () => {
     expect(older.startIndex).toBe(1);
     expect(texts(older)).toEqual(['Installing dependencies…', 'h0']);
     expect(texts(invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 1) as EventHistoryPage)).toEqual(['Creating worktree…']);
+
+    // The setup status was sent with its place in it.
+    expect(win.webContents.send.mock.calls.filter(([channel]) => channel === `${IPC.AGENT_EVENT}:${id}`).map(([, , index]) => index)).toEqual([0, 1]);
 
     // Search hits land in the same index space.
     m.sessionManager.searchEventHistory.mockReturnValue([{ eventIndex: 1 }]);
@@ -3251,7 +3327,7 @@ describe('adapters, skills and MCP config', () => {
   it('MCP_CONFIG_APPROVE approves a server for the project and all its worktrees', async () => {
     const approveProjectMcpServer = vi.fn();
     m.adapterRegistry.getDefault.mockReturnValue({ id: 'claude', approveProjectMcpServer });
-    m.worktreeManager.list.mockResolvedValue([{ path: '/wt/a' }, { path: '/wt/b' }]);
+    m.worktreeManager.list.mockResolvedValue([{ path: '/wt/a' }, { path: '/wt/b' }, { path: '/wt/unknown', unchecked: true }]);
 
     await invoke(IPC.MCP_CONFIG_APPROVE, 'srv', '/repo');
     expect(approveProjectMcpServer).toHaveBeenCalledWith('srv', ['/repo', '/wt/a', '/wt/b']);

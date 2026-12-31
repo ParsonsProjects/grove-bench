@@ -91,6 +91,36 @@ describe('MessageSearchBar (dropdown)', () => {
     expect(onjump).toHaveBeenCalledWith(HITS[0]);
   });
 
+  it("goes to none of the last query's results, by Enter or a click, while they stay in view", async () => {
+    const { input, onjump } = renderBar();
+    await typeQuery(input, 'parser');
+    const next: EventSearchHit = { eventIndex: 2, kind: 'user', snippet: 'a giraffe' };
+    mockGroveBench.searchEventHistory.mockResolvedValue([next]);
+    await fireEvent.input(input, { target: { value: 'giraffe' } });
+
+    expect(resultButtons()).toHaveLength(2);
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    await fireEvent.click(resultButtons()[0]);
+    expect(onjump).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(150);
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onjump).toHaveBeenCalledExactlyOnceWith(next);
+  });
+
+  it('drops results for a query that was cleared while they loaded', async () => {
+    const { input } = renderBar();
+    let finish!: (hits: EventSearchHit[]) => void;
+    mockGroveBench.searchEventHistory.mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    await typeQuery(input, 'parser');
+    await fireEvent.input(input, { target: { value: '' } });
+
+    finish(HITS);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(resultButtons()).toHaveLength(0);
+  });
+
   it('shows "no results" when the search returns nothing', async () => {
     mockGroveBench.searchEventHistory.mockResolvedValue([]);
     const { input, getByText } = renderBar();

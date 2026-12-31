@@ -20,7 +20,7 @@ describe('BackgroundStartToast', () => {
     store.sessions = [row('s1', 'Fix the login')] as never;
     draftStore.startedOutOfSight = { id: 's1' };
     render(BackgroundStartToast);
-    expect(screen.getByText('Started Fix the login in the background')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Started Fix the login in the background');
     await fireEvent.click(screen.getByRole('button', { name: 'Open' }));
     expect(store.activeSessionId).toBe('s1');
     expect(draftStore.startedOutOfSight).toBeNull();

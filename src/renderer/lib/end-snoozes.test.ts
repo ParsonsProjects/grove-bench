@@ -20,6 +20,7 @@ afterEach(() => {
   store.activeSessionId = null;
   store.needsAttention = {};
   messageStore.isRunning = {};
+  messageStore.messagesBySession = {};
   snoozeStore.resetForTests();
 });
 
@@ -53,8 +54,27 @@ describe('endSnoozes', () => {
     expect(mockGroveBench.notify).not.toHaveBeenCalled();
   });
 
+  it('ends that of a closed thread, but not of one that only looks closed', () => {
+    store.sessions = [{ ...store.sessions[0], status: 'stopped' }];
+    store.openUnknown = true;
+    endSnoozes(NOW);
+    expect(snoozeStore.has('a')).toBe(true);
+    store.openUnknown = false;
+    endSnoozes(NOW);
+    expect(snoozeStore.has('a')).toBe(false);
+  });
+
   it('brings one back early when it failed', () => {
     store.sessions = [{ ...store.sessions[0], status: 'error' }];
+    endSnoozes(NOW);
+    expect(snoozeStore.has('a')).toBe(false);
+  });
+
+  it('brings one back early when it asks something before its agent has started', () => {
+    store.sessions = [{ ...store.sessions[0], status: 'starting' }];
+    endSnoozes(NOW);
+    expect(snoozeStore.has('a')).toBe(true);
+    messageStore.messagesBySession = { a: [{ kind: 'question', id: 'q1', questions: [{ question: 'Use them?' }], resolved: false }] } as never;
     endSnoozes(NOW);
     expect(snoozeStore.has('a')).toBe(false);
   });

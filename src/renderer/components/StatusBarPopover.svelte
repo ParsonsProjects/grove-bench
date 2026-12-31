@@ -28,7 +28,7 @@
   import { fly } from 'svelte/transition';
   import { cn } from '$lib/utils.js';
   import { menuPanel } from '$lib/components/ui/menu/index.js';
-  import { aboveBar, keepInViewport } from '../lib/keep-in-viewport.js';
+  import { aboveBar, fitHeight, keepInViewport } from '../lib/keep-in-viewport.js';
   import { keepFocus } from '../lib/return-focus.js';
   import { store } from '../stores/sessions.svelte.js';
 
@@ -65,9 +65,10 @@
     /** The panel's box, from the kit's menuPanel so every popover here
      *  looks the same: 'content' (padded, the default), 'list' (rows edge to
      *  edge, as a menu), or 'none' when what is inside draws its own box
-     *  (BranchPicker). */
+     *  (BranchPicker) and scrolls in it when there is little room. */
     surface?: 'content' | 'list' | 'none';
-    /** Added to the box: its width, and a height limit where it needs one. */
+    /** Added to the box: its width, and a height limit where it should be
+     *  lower than the room it has (fitHeight). */
     panelClass?: string;
     class?: string;
     testid?: string;
@@ -162,7 +163,7 @@
   let placement = $derived(cn(
     side === 'below' ? 'absolute top-full mt-1 z-50 whitespace-normal' : 'absolute bottom-full mb-2 z-50 whitespace-normal',
     align === 'right' ? 'right-0' : 'left-0',
-    surface !== 'none' && menuPanel({ padding: surface }),
+    surface === 'none' ? 'flex flex-col' : ['overflow-y-auto', menuPanel({ padding: surface })],
     panelClass,
   ));
 </script>
@@ -172,11 +173,11 @@
   <!-- One block, not an {#if animate} inside {#if open}: a transition is
        local, so it only plays when its own block opens or closes. -->
   {#if open && animate}
-    <div transition:fly={{ y: side === 'below' ? -6 : 6, duration: 140 }} use:keepInViewport use:aboveBar class={placement} data-testid={testid} {id} role={label ? 'dialog' : undefined} aria-label={label}>
+    <div transition:fly={{ y: side === 'below' ? -6 : 6, duration: 140 }} use:keepInViewport use:aboveBar use:fitHeight={{ side }} class={placement} data-testid={testid} {id} role={label ? 'dialog' : undefined} aria-label={label}>
       {@render children()}
     </div>
   {:else if open}
-    <div use:keepInViewport use:aboveBar class={placement} data-testid={testid} {id} role={label ? 'dialog' : undefined} aria-label={label}>
+    <div use:keepInViewport use:aboveBar use:fitHeight={{ side }} class={placement} data-testid={testid} {id} role={label ? 'dialog' : undefined} aria-label={label}>
       {@render children()}
     </div>
   {/if}

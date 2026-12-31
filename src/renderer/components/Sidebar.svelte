@@ -23,7 +23,7 @@
   import AlarmClockIcon from '@lucide/svelte/icons/alarm-clock';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
   import { nextThread } from '../lib/next-thread.js';
-  import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
+  import { threadActionsStore, type ThreadAction, type ThreadBefore } from '../stores/threadActions.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import WandSparklesIcon from '@lucide/svelte/icons/wand-sparkles';
   import ListTodoIcon from '@lucide/svelte/icons/list-todo';
@@ -82,7 +82,7 @@
   import type { ShipStage } from '../lib/ship-track.js';
   import ShipIcon from './ShipIcon.svelte';
   import { forgetConversation } from '$lib/forget-conversation.js';
-  import { sessionSpriteState } from '../lib/session-sprite-state.js';
+  import { sessionSpriteState, threadWaitsForYou } from '../lib/session-sprite-state.js';
   import AgentSprite from './AgentSprite.svelte';
   import StatusDot from './StatusDot.svelte';
   import { mapLimit } from '../lib/map-limit.js';
@@ -96,6 +96,7 @@
   import { watchHeldCtrl } from '../lib/held-ctrl.js';
   import { resizeByKey } from '../lib/resize-keys.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { forgetGoneThreads } from '../lib/forget-gone-threads.js';
   import { splitSkillLine } from '../../shared/skill-line.js';
   import { deriveSessionName } from '../../shared/session-name.js';
   import { onMount, untrack, tick } from 'svelte';
@@ -450,6 +451,10 @@
     return pr && pr !== 'unknown' ? pr : null;
   }
 
+  /** Which threads are open, pinned or to do isn't read, so an old one can't
+   *  be told from one you keep. */
+  const cleanupOff = $derived(store.openUnknown || !pinStore.ready || !todoStore.ready);
+
   function openCleanup() {
     // A run under way: show its progress, with the choices it was started with.
     if (cleaningUp) {
@@ -677,8 +682,7 @@
     store.clearNeedsAttention(id);
     // Back to the landing screen rather than jumping into another conversation.
     if (store.activeSessionId === id) store.activeSessionId = null;
-    store.updateStatus(id, 'stopped');
-    store.clearDeferredResume(id);
+    store.markClosed(id);
     // Opening it again shouldn't send its queue.
     messageStore.keepQueuePaused(id);
     terminalStore.markClosed(id);
@@ -697,41 +701,50 @@
   /** Conversations waiting on the close confirmation, as they were when it
    *  was asked: how many were mid-turn, how many more had a background agent
    *  running, and whether any had one. */
-  type CloseAsk = { ids: string[]; midTurn: number; agentOnly: number; agents: boolean; then?: (ids: string[]) => void };
+  type CloseAsk = { ids: string[]; midTurn: number; agentOnly: number; agents: boolean; done: boolean };
   let confirmClose = $state<CloseAsk | null>(null);
 
   /** Close conversations, asking first when any is working (mid-turn, or a
    *  background agent still running): closing cuts that work off, and the ✕
    *  is easy to click in passing. */
-  function requestClose(ids: string[], then?: (ids: string[]) => void) {
+  function requestClose(ids: string[], done = false) {
     const threads = store.sessions.filter((s) => ids.includes(s.id));
     const midTurn = threads.filter((s) => messageStore.getIsRunning(s.id)).length;
     const withAgent = threads.filter((s) => backgroundAgentRunning(s));
     const agentOnly = withAgent.filter((s) => !messageStore.getIsRunning(s.id)).length;
-    if (midTurn + agentOnly > 0) confirmClose = { ids, midTurn, agentOnly, agents: withAgent.length > 0, then };
-    else closeAll(ids, then);
+    if (midTurn + agentOnly > 0) confirmClose = { ids, midTurn, agentOnly, agents: withAgent.length > 0, done };
+    else closeAll(ids, done);
   }
 
-  function closeAll(ids: string[], then?: (ids: string[]) => void) {
-    for (const id of ids) void stopSession(id);
-    then?.(ids);
+  /** Close them, and offer Undo. `done`: with Done, which goes on to the next
+   *  thread. One closed some other way meanwhile isn't Undo's to bring back. */
+  function closeAll(ids: string[], done: boolean) {
+    const threads = store.sessions.filter((s) => ids.includes(s.id) && (done || store.isOpenTab(s))).map(threadBefore);
+    if (threads.length === 0) return;
+    for (const { id } of threads) void stopSession(id);
+    if (done) openNextThread(threads[0].id);
+    threadActionsStore.finished = { what: done ? 'Done with' : 'Closed', threads };
+  }
+
+  function threadBefore(session: (typeof store.sessions)[number]): ThreadBefore {
+    return {
+      id: session.id,
+      label: sessionRowLabel(session),
+      wasOpen: store.activeSessionId === session.id,
+      wasUnread: store.isUnread(session),
+      snoozedUntil: snoozeStore.until(session.id),
+    };
   }
 
   /** Done, in the thread's header: close it, and on to the next that needs
    *  an answer or has news. With nothing left, the landing screen. */
   function finishThread(id: string) {
-    const session = store.sessions.find((s) => s.id === id);
-    if (!session) return;
-    const label = sessionRowLabel(session);
-    requestClose([id], () => {
-      openNextThread(id);
-      threadActionsStore.finished = { id, label };
-    });
+    requestClose([id], true);
   }
 
   function openNextThread(from: string) {
     store.activeSessionId = nextThread(projectSessions, from, {
-      waiting: (s) => store.isOpenTab(s) && messageStore.needsInput(s.id),
+      waiting: (s) => store.isOpenTab(s) && threadWaitsForYou(s.id),
       unread: (s) => store.isUnread(s),
     });
   }
@@ -741,12 +754,11 @@
   function snoozeThread(id: string, until: number) {
     const session = store.sessions.find((s) => s.id === id);
     if (!session) return;
-    const wasOpen = store.activeSessionId === id;
-    const wasUnread = store.isUnread(session);
+    const before = threadBefore(session);
     store.clearNeedsAttention(id);
     snoozeStore.set(id, until);
-    if (wasOpen) openNextThread(id);
-    threadActionsStore.finished = { id, label: sessionRowLabel(session), snoozed: { until, wasOpen, wasUnread } };
+    if (before.wasOpen) openNextThread(id);
+    threadActionsStore.finished = { what: 'Snoozed', threads: [before], until };
   }
 
   /** The close confirmation's words: why the threads are still working, and
@@ -772,7 +784,7 @@
   function closeConfirmed() {
     const asked = confirmClose;
     confirmClose = null;
-    if (asked) closeAll(asked.ids, asked.then);
+    if (asked) closeAll(asked.ids, asked.done);
   }
 
   /** Open a draft conversation in `repo` (default: the open conversation's
@@ -962,8 +974,7 @@
 
     // Mark stopped immediately so the tab closes right away, and not as one
     // that reconnects when opened: Back (Alt+Left) would go to it.
-    store.updateStatus(id, 'stopped');
-    store.clearDeferredResume(id);
+    store.markClosed(id);
 
     // Deactivate so the auto-resume $effect doesn't bring the tab back, and
     // land on the landing screen rather than another conversation.
@@ -1133,6 +1144,8 @@
     try {
       await window.groveBench.removeRepo(repoPath);
       store.removeRepo(repoPath);
+      // Threads that weren't listed, as its folder is missing, went too.
+      void forgetGoneThreads().catch((e: unknown) => { console.warn('Could not check which threads are gone:', e); });
       // Its tile, which asked, is gone. From its heading, the list finds
       // the keyboard's next place itself (followRow).
       if (!inList) void keepFocus(...['[data-project-tile="all"]', '[data-view-picker]'].map((s) => () => sidebar?.querySelector(s)));
@@ -1242,7 +1255,8 @@
       const current = store.sessionSort;
       if (current.key === sort.key && current.dir === sort.dir) return;
       store.sessionSort = sort;
-      window.groveBench.setSessionSort(sort);
+      // Not from the starter views, standing in for ones that couldn't be read.
+      if (!sidebarViewsStore.readFailed) window.groveBench.setSessionSort(sort);
     });
   });
   let viewCtx = $derived(viewContext(now));
@@ -1616,10 +1630,14 @@
     void followRow();
   }
 
-  // The Rename dialog gives the keyboard back to the row it opened from. If
-  // the thread has moved to another row meanwhile, it goes there.
+  /** What opens from a row or a heading: its menu, and the dialogs. */
+  let openedFromRow = $derived(!!(contextMenu || renamingSessionId || confirmDestroyId || confirmClose || confirmRemoveRepo
+    || snoozeStore.request || groupStore.nameRequest || linkedStore.linkDialogFor));
+  // Each gives the keyboard back to the row it opened from. If the thread has
+  // moved to another row meanwhile, it goes there, or to the next row if it
+  // has left the list.
   $effect(() => {
-    if (renamingSessionId === null && inList) void followRow();
+    if (!openedFromRow && inList) void followRow();
   });
 
   function navKeydown(e: KeyboardEvent) {
@@ -1680,6 +1698,7 @@
     tileMenu = { x: e.clientX, y: e.clientY, repo };
   }
   function tileMenuItems(repo: string) {
+    if (!store.repos.includes(repo)) return [];
     return [
       { label: 'New thread', icon: 'add', action: () => openNewAgent(repo) },
       { label: 'Scheduled skills', action: () => skillsPanelStore.showScheduled(repo) },
@@ -1715,7 +1734,9 @@
       variant="quiet"
       size="sm"
       class="px-2 shrink-0"
-      title={cleaningUp ? `Removing old threads: ${cleanupStore.settled} of ${cleanupStore.total} done` : 'Clean up old threads'}
+      disabled={cleanupOff}
+      title={cleanupOff ? "Clean up old threads: Grove Bench couldn't read which threads are open, pinned or to do. Restart it to try again."
+        : cleaningUp ? `Removing old threads: ${cleanupStore.settled} of ${cleanupStore.total} done` : 'Clean up old threads'}
       aria-busy={cleaningUp}
     >
       {#if cleaningUp}
@@ -1874,7 +1895,7 @@
               data-ship-state={stage.state}
             />
           {/if}
-          <span class="text-sm truncate min-w-0 flex-1">{label}</span>
+          <span dir="auto" class="text-sm truncate min-w-0 flex-1">{label}</span>
           {#if todoStore.has(session.id)}
             <span class="shrink-0 flex text-foreground/80" role="img" aria-label="To do" title="To do (right-click to clear)" data-row-todo><TodoMark /></span>
           {/if}
@@ -1899,7 +1920,7 @@
         {#if ask && opts.doing}
           <div class="w-full {markColumn.indent} mt-1 min-w-0">
             <span
-              class="block truncate px-1.5 py-0.5 text-caption text-foreground/90 {ask.tone === 'waiting' ? 'bg-status-attention/15' : 'bg-status-error/10'}"
+              dir="auto" class="block truncate px-1.5 py-0.5 text-caption text-foreground/90 {ask.tone === 'waiting' ? 'bg-status-attention/15' : 'bg-status-error/10'}"
               data-row-ask={ask.tone}
             >{ask.text}</span>
           </div>
@@ -2203,7 +2224,7 @@
         >
           <span class="w-full flex items-center gap-2 min-w-0">
             <span class="{markColumn.lead} shrink-0 flex"><span class="w-2 h-2 shrink-0 border border-dashed border-muted-foreground"></span></span>
-            <span class="text-sm truncate min-w-0 flex-1 italic text-muted-foreground">{draftTitle(draft.text)}</span>
+            <span dir="auto" class="text-sm truncate min-w-0 flex-1 italic text-muted-foreground">{draftTitle(draft.text)}</span>
             <span class="text-micro text-muted-foreground shrink-0">draft</span>
           </span>
           {#if store.repos.length > 1 || draftGroup}
@@ -2394,19 +2415,24 @@
   {/await}
 {/if}
 
-{#if tileMenu}
-  <ContextMenu x={tileMenu.x} y={tileMenu.y} items={tileMenuItems(tileMenu.repo)} label="Project actions" onclose={() => tileMenu = null} />
-{/if}
+<!-- Keyed, so a right-click while one is open opens it afresh. -->
+{#key tileMenu}
+  {#if tileMenu}
+    <ContextMenu x={tileMenu.x} y={tileMenu.y} items={tileMenuItems(tileMenu.repo)} label="Project actions" onclose={() => tileMenu = null} />
+  {/if}
+{/key}
 
-{#if contextMenu}
-  <ContextMenu
-    x={contextMenu.x}
-    y={contextMenu.y}
-    items={getContextMenuItems(contextMenu.sessionId)}
-    label="Thread actions"
-    onclose={() => contextMenu = null}
-  />
-{/if}
+{#key contextMenu}
+  {#if contextMenu}
+    <ContextMenu
+      x={contextMenu.x}
+      y={contextMenu.y}
+      items={getContextMenuItems(contextMenu.sessionId)}
+      label="Thread actions"
+      onclose={() => contextMenu = null}
+    />
+  {/if}
+{/key}
 
 <!-- Rename dialog -->
 {#if renamingSessionId}
@@ -2486,7 +2512,7 @@
                   {/if}
                 </span>
                 <div class="min-w-0 flex-1">
-                  <div class="text-sm text-foreground truncate">{item.label}</div>
+                  <div dir="auto" class="text-sm text-foreground truncate">{item.label}</div>
                   <div class="text-xs text-muted-foreground truncate" title={item.error}>
                     {item.project} ·
                     {#if item.state === 'removing'}
@@ -2572,7 +2598,7 @@
                 onchange={(e) => cleanupSelection[session.id] = e.currentTarget.checked}
               />
               <div class="min-w-0 flex-1">
-                <div class="text-sm text-foreground truncate" title={session.branch}>
+                <div dir="auto" class="text-sm text-foreground truncate" title={session.branch}>
                   {sessionRowLabel(session)}
                 </div>
                 <div class="text-xs text-muted-foreground">
@@ -2727,18 +2753,19 @@
 {#if confirmDestroyId}
   {@const session = store.sessions.find(s => s.id === confirmDestroyId)}
   {@const branch = session?.branch ?? 'unknown'}
+  {#snippet name()}{#if session}<span class="text-foreground font-medium">{sessionRowLabel(session)}</span>{:else}the thread{/if}{/snippet}
   <Dialog.Root open={true} onOpenChange={(o) => { if (!o) confirmDestroyId = null; }}>
     <Dialog.Content class="max-w-sm">
       <Dialog.Header>
         <Dialog.Title>Delete thread?</Dialog.Title>
         <Dialog.Description>
           {#if session?.noGit}
-            This stops the thread and removes it. It worked in the project folder itself, so no files are deleted.
+            This stops {@render name()} and removes it. It worked in the project folder itself, so no files are deleted.
           {:else if session?.direct}
-            This stops the thread and removes it. It worked in the project folder on
+            This stops {@render name()} and removes it. It worked in the project folder on
             <span class="text-foreground font-medium">{branch}</span>, so no files are deleted.
           {:else}
-            This removes the thread and its copy of the project (the worktree for
+            This removes {@render name()} and its copy of the project (the worktree for
             <span class="text-foreground font-medium">{branch}</span>).
           {/if}
         </Dialog.Description>

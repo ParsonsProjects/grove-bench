@@ -3,6 +3,7 @@ import type { AdapterEvent, AgentAdapter, AgentQueryHandle, AdapterConfig, Permi
 import { SETUP_QUIT, type ManagedSession } from './session-types.js';
 import type { PermissionMode } from '../shared/types.js';
 import { IPC, PERMISSION_TIMEOUT_MINUTES, type AgentEvent, type AgentSystemInfo, type McpServerInfo } from '../shared/types.js';
+import { TRANSIENT_EVENT_TYPES } from '../shared/live-events.js';
 import * as fs from 'node:fs';
 import path from 'node:path';
 import { perfSteps } from './perf-steps.js';
@@ -1372,7 +1373,7 @@ describe('AgentSessionManager event processing', () => {
       const { onSaved } = save.mock.calls[0][0];
       onSaved!(['repo/a.md']);
       expect(sessionManager.getEventHistory('test-turn-save-line').at(-1)).toEqual(saved);
-      expect(win._send).toHaveBeenCalledWith('agent:event:test-turn-save-line', saved);
+      expect(win._send).toHaveBeenCalledWith('agent:event:test-turn-save-line', saved, sessionManager.getEventHistory('test-turn-save-line').length - 1);
       expect(worktreeManager.updateLastActive).not.toHaveBeenCalled();
 
       // The thread was closed and opened again before the save finished
@@ -2293,7 +2294,7 @@ describe('AgentSessionManager limits', () => {
     expect(vi.mocked(mockAdapter.lastHandle!.stopTask!).mock.calls).toEqual([['a1']]);
     expect(mockAdapter.lastHandle!.interrupt).not.toHaveBeenCalled();
     // The window hears the stop is over, as after an interrupt.
-    expect(win._send).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'mode_sync' }));
+    expect(win._send).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ type: 'mode_sync' }), expect.any(Number));
 
     await sessionManager.destroySession('test-limit-agent');
   });
@@ -3764,13 +3765,17 @@ describe('AgentSessionManager.closeSession()', () => {
 
 describe('AgentSessionManager close/destroy during setup', () => {
   /** A setup (worktree, npm install) that creates the session when released. */
-  function pendingSetup(id: string) {
+  function pendingSetup(id: string, abort?: AbortController) {
     let release!: () => void;
-    const gate = new Promise<void>((r) => { release = r; });
+    const gate = new Promise<void>((r, reject) => {
+      release = r;
+      abort?.signal.addEventListener('abort', () => reject(new Error('Setup stopped')));
+    });
     const setup = gate.then(() => sessionManager.createSession({
       id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
     }));
-    sessionManager.trackPendingSetup(id, setup);
+    setup.catch(() => {});
+    sessionManager.trackPendingSetup(id, setup, abort);
     return { release, setup };
   }
 
@@ -3783,6 +3788,141 @@ describe('AgentSessionManager close/destroy during setup', () => {
 
     expect(sessionManager.getSession('test-close-setup')).toBeUndefined();
     expect(mockAdapter.lastHandle?.close).toHaveBeenCalled();
+  });
+
+  /** Open the thread again after closing it, as SESSION_RESUME does. */
+  function reopen(id: string) {
+    const closing = sessionManager.waitingClose(id);
+    expect(closing).toBeDefined();
+    const setup = closing!.then(() => sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    }));
+    sessionManager.trackReopen(id, setup);
+    return setup;
+  }
+
+  it('closing one still being set up spares the agent of the thread opened again', async () => {
+    const id = 'test-close-reopen';
+    const { release, setup } = pendingSetup(id);
+    const closing = sessionManager.closeSession(id);
+    const reopened = reopen(id);
+    release();
+    await setup;
+    const first = sessionManager.getSession(id);
+    await closing;
+    await reopened;
+
+    expect(first?.destroying).toBe(true);
+    const second = sessionManager.getSession(id);
+    expect(second).toBeDefined();
+    expect(second).not.toBe(first);
+    expect(second!.destroying).toBe(false);
+    expect(sessionManager.waitingClose(id)).toBeUndefined();
+    await sessionManager.destroySession(id);
+  });
+
+  it('closing it again closes the one opened again, but not one opened after that', async () => {
+    const id = 'test-close-reopen-twice';
+    const { release } = pendingSetup(id);
+    void sessionManager.closeSession(id);
+    const second = reopen(id);
+    const closing = sessionManager.closeSession(id);
+    const third = reopen(id);
+    release();
+    await second;
+    const middle = sessionManager.getSession(id);
+    await closing;
+    await third;
+
+    expect(middle?.destroying).toBe(true);
+    expect(sessionManager.getSession(id)).toBeDefined();
+    expect(sessionManager.getSession(id)).not.toBe(middle);
+    await sessionManager.destroySession(id);
+  });
+
+  // Neither ends if the setup isn't stopped: it is never released.
+  it.each([
+    ['deleting', (id: string) => sessionManager.destroySession(id)],
+    ['quitting', () => sessionManager.closeAll()],
+  ] as const)('%s stops the setup of a thread closed and opened again meanwhile', async (_how, end) => {
+    for (const times of [1, 2]) {
+      const id = `test-stop-reopened-${_how}-${times}`;
+      const abort = new AbortController();
+      const { setup } = pendingSetup(id, abort);
+      for (let i = 0; i < times; i++) {
+        void sessionManager.closeSession(id);
+        reopen(id).catch(() => {});
+      }
+      await end(id);
+
+      await expect(setup).rejects.toThrow('Setup stopped');
+      expect(abort.signal.aborted).toBe(true);
+      expect(sessionManager.getSession(id)).toBeUndefined();
+      expect(sessionManager.pendingSetupCount).toBe(0);
+    }
+  });
+
+  it('an old setup\'s end leaves the thread opened again, and what follows it, alone', async () => {
+    const id = 'test-reopen-own-setup';
+    const abort = new AbortController();
+    const { release } = pendingSetup(id, abort);
+    void sessionManager.closeSession(id);
+    const second = reopen(id);
+    // A new thread's setup follows its checks as a step of its own.
+    const next = pendingSetup(id, new AbortController());
+    release();
+    next.release();
+    // Closed again by then: that is for the one opened again, too.
+    const closing = sessionManager.closeSession(id);
+    expect(sessionManager.hasPendingSetup(id)).toBe(true);
+    await second;
+    await closing;
+
+    expect(sessionManager.getSession(id)).toBeUndefined();
+    expect(sessionManager.pendingSetupCount).toBe(0);
+    expect(abort.signal.aborted).toBe(false);
+  });
+
+  it('a stopped setup doesn\'t stop the thread opened again', async () => {
+    const id = 'test-reopen-after-abort';
+    const abort = new AbortController();
+    const { setup } = pendingSetup(id, abort);
+    void sessionManager.closeSession(id);
+    const second = reopen(id);
+    abort.abort();
+    await expect(setup).rejects.toThrow('Setup stopped');
+    await second;
+
+    expect(sessionManager.getSession(id)?.destroying).toBe(false);
+    await sessionManager.destroySession(id);
+  });
+
+  it('closes a thread opened again while its old agent was still shutting down', async () => {
+    const id = 'test-close-closing';
+    const start = () => sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    await start();
+    const first = sessionManager.closeSession(id);
+    sessionManager.trackPendingSetup(id, start());
+    await sessionManager.closeSession(id);
+    await first;
+
+    expect(sessionManager.getSession(id)).toBeUndefined();
+    expect(sessionManager.pendingSetupCount).toBe(0);
+  });
+
+  it('opening one again whose first setup failed still starts it', async () => {
+    const id = 'test-close-failed-reopen';
+    let fail!: (e: Error) => void;
+    sessionManager.trackPendingSetup(id, new Promise((_r, reject) => { fail = reject; }));
+    void sessionManager.closeSession(id);
+    const reopened = reopen(id);
+    fail(new Error('no worktree'));
+    await reopened;
+
+    expect(sessionManager.getSession(id)).toBeDefined();
+    await sessionManager.destroySession(id);
   });
 
   it('destroying a conversation still being set up waits and destroys what setup created', async () => {
@@ -6400,6 +6540,37 @@ describe('AgentSessionManager.rewindFiles()', () => {
     await sessionManager.destroySession('test-rewind-emit');
   });
 
+  it('sends each kept event with its place in the history, after a rewind and a /clear too', async () => {
+    const id = 'test-event-index';
+    const win = makeMockWindow();
+    /** Events sent with an index that isn't their place in the history then. */
+    const misplaced: unknown[] = [];
+    win._send.mockImplementation((channel: string, event: AgentEvent, index?: number) => {
+      if (channel !== `agent:event:${id}`) return;
+      const history = sessionManager.getEventHistory(id);
+      const right = TRANSIENT_EVENT_TYPES.has(event.type) ? index === undefined
+        : index === history.length - 1 && history[index].type === event.type;
+      if (!right) misplaced.push([event, index]);
+    });
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 's', model: 'm', tools: [] });
+    await sessionManager.sendMessage(id, 'Hello');
+    mockAdapter.control!.emitEvent({ type: 'assistant_text', text: 'Hi', uuid: 'a1' });
+    sessionManager.injectEvent(id, { type: 'status', message: 'noted' });
+    await vi.waitFor(() => expect(sessionManager.getEventHistory(id)).toContainEqual({ type: 'assistant_text', text: 'Hi', uuid: 'a1' }));
+    const sent = sessionManager.getEventHistory(id).find((e) => e.type === 'user_message')!;
+    await sessionManager.rewindFiles(id, (sent as { uuid: string }).uuid);
+    expect(win._send.mock.calls.some(([, event]: [string, AgentEvent]) => event?.type === 'rewind')).toBe(true);
+
+    sessionManager.clearEventHistory(id);
+    sessionManager.injectEvent(id, { type: 'status', message: 'after the clear' });
+    expect(win._send).toHaveBeenCalledWith(`agent:event:${id}`, { type: 'status', message: 'after the clear' }, expect.any(Number));
+    expect(misplaced).toEqual([]);
+
+    await sessionManager.destroySession(id);
+  });
+
   it('filesOnly restores the working tree and leaves the conversation, history and refs alone', async () => {
     const win = makeMockWindow();
     await sessionManager.createSession({
@@ -7620,7 +7791,7 @@ describe('AgentSessionManager session controls', () => {
     expect((await sessionManager.getControls('ctl-mode-default')).values).not.toHaveProperty('permissionMode');
     const sync = { type: 'mode_sync', mode: 'acceptEdits', source: 'session' };
     expect(sessionManager.getEventHistory('ctl-mode-default')).toContainEqual(sync);
-    expect(win.webContents.send).toHaveBeenCalledWith(`${IPC.AGENT_EVENT}:ctl-mode-default`, sync);
+    expect(win.webContents.send).toHaveBeenCalledWith(`${IPC.AGENT_EVENT}:ctl-mode-default`, sync, sessionManager.getEventHistory('ctl-mode-default').findIndex((e) => e.type === 'mode_sync'));
     await vi.waitFor(() => expect(mockAdapter.lastConfig).not.toBeNull());
     expect(mockAdapter.lastConfig?.permissionMode).toBe('acceptEdits');
 
