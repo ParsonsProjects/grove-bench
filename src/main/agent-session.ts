@@ -1646,7 +1646,9 @@ class AgentSessionManager {
    * checkpoint: it is part of the turn already running. Text only.
    *
    * Returns why it didn't go, so the renderer can queue it instead: there
-   * is no turn running to take it, or the agent can't steer. `uuid` is the
+   * is no turn running to take it, or the agent can't steer. Nor does it go
+   * while the agent is due the thread's transcript, which only a message
+   * carries, but for into the turn that has it. `uuid` is the
    * renderer's name for it, a UUID, which the user_message carries.
    */
   steerMessage(id: string, content: string, uuid: string): 'steered' | 'not-running' | 'unsupported' {
@@ -1657,6 +1659,8 @@ class AgentSessionManager {
     // Only into a turn the agent is running. A prompt still waiting for its
     // checkpoint hasn't reached it, and a stop is under way.
     if (session.turnHandle !== handle || session.unsentPrompts?.size || session.interrupting) return 'not-running';
+    const { handoffSent } = session;
+    if (!(handoffSent?.handle === handle && !handoffSent.behindTurn) && pendingHandoff(session.eventHistory)) return 'not-running';
     // The renderer names it, so it can match the read that comes back.
     if (!content.trim() || !STEER_UUID.test(uuid) || session.pendingSteers?.has(uuid)) return 'not-running';
     const steers = session.pendingSteers ??= new Map();

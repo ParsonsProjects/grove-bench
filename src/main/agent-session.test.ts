@@ -7763,6 +7763,27 @@ describe('AgentSessionManager.switchAgent', () => {
       await sessionManager.destroySession(id);
     });
 
+    it('queues a steer while it is due, but for in the turn that carries it', async () => {
+      const id = 'sw-due-steer';
+      const { other, says, send } = await switched(id);
+      (other.capabilities as Record<string, boolean>).steering = true;
+      const steer = () => sessionManager.steerMessage(id, 'use date-fns', crypto.randomUUID());
+      await send('/review');
+      expect(steer()).toBe('not-running');
+      // The message with it waits behind the command's turn.
+      await send('carry on');
+      expect(steer()).toBe('not-running');
+      await says(result());
+      other.control!.emitEvent({ type: 'turn_started' });
+      await vi.waitFor(() => expect(sessionManager.turnState(id).midTurn).toBe(true));
+      expect(steer()).toBe('steered');
+      await says(reply);
+      await says(result());
+      await send('go on');
+      expect(steer()).toBe('steered');
+      await sessionManager.destroySession(id);
+    });
+
     it("doesn't count a turn the user stopped as turned down", async () => {
       const id = 'sw-due-stopped';
       const { other, says, send } = await switched(id);
