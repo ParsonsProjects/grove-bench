@@ -1,9 +1,10 @@
 /**
- * Where a skills folder really is. A folder can be a link (a symlink, or a
- * junction on Windows), and Git makes the ones a repository has: so the
- * folders skills are written in are followed first. Two that are one folder
- * need no Grove link between them, and a project's that leads out of the
- * project isn't written in.
+ * Where a project's folder really is. A folder can be a link (a symlink, or
+ * a junction on Windows), and Git makes the ones a repository has: so the
+ * folders Grove writes in (skills, .claude, the files copied into a new
+ * worktree) are followed first. A project's that leads out of the project
+ * isn't written in, and two skills folders that are one need no Grove link
+ * between them.
  */
 import fs from 'node:fs';
 import path from 'node:path';

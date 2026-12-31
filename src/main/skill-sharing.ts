@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SkillChanges, SkillReach, SkillSharing } from '../shared/types.js';
-import { fileInTheWay } from './skill-folders.js';
+import { fileInTheWay } from './real-folders.js';
 import {
   checkInProject,
   copySkillToUser,

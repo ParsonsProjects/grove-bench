@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SkillDefinition, SkillFile, SkillInfo } from '../shared/types.js';
 import { skillDescriptionProblem, skillNameProblem } from '../shared/skill-name.js';
-import { leadsOutOf, sameFolder } from './skill-folders.js';
+import { leadsOutOf, sameFolder } from './real-folders.js';
 
 /** Where an agent looks for skills, relative to the project and to the
  *  user's home directory (often the same, e.g. `.claude/skills`). A user

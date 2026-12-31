@@ -17,6 +17,7 @@ import { parseContextUsage } from './session-context-usage.js';
 import { getSettings } from './settings.js';
 import { chosenBaseBranch, projectSettings } from '../shared/project-settings.js';
 import { DEFAULT_COPY_PATTERNS, matchCopyFiles, MAX_COPIED_FILES } from './copy-files.js';
+import { leadsOutOf } from './real-folders.js';
 import { isPathInside } from './agent-utils.js';
 import { worktreeFolderError } from '../shared/worktree-folder.js';
 
@@ -1588,13 +1589,18 @@ export class WorktreeManager {
    *  One git tracks is skipped, and so is one the worktree already has: the
    *  worktree's branch has its own version, or none, and the project folder
    *  may be on another branch. Its version would show as a change, and go
-   *  into the branch with the agent's next commit. */
+   *  into the branch with the agent's next commit. So is one that would land
+   *  outside the worktree, through a link its branch has. */
   async copyConfigFiles(repoPath: string, worktreePath: string): Promise<number> {
     const { files, more } = await matchCopyFiles(repoPath, await this.copyPatterns(repoPath));
     if (more) logger.warn(`More than ${MAX_COPIED_FILES} files in ${repoPath} match the ones to copy: only the first ${MAX_COPIED_FILES} are`);
     let copied = 0;
     for (const file of files) {
       const dest = path.join(worktreePath, file);
+      if (leadsOutOf(worktreePath, dest)) {
+        logger.warn(`${file} isn't copied into ${worktreePath}: it would land outside it, through a link`);
+        continue;
+      }
       try {
         await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.copyFile(path.join(repoPath, file), dest, fs.constants.COPYFILE_EXCL);

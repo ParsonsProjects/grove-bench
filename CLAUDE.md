@@ -49,7 +49,7 @@ src/
     follow-ups.ts      # Work agents leave for later threads (follow-ups.json), for the grove-followups tools, the Follow-ups drawer and the board's Follow-ups column
     skill-schedules.ts # Skills run in a new thread on a schedule (docs/skill-schedules-plan.md)
     skill-sharing.ts   # Skills every agent can use: .agents/skills, with links in .claude/skills for Claude Code
-    skill-folders.ts   # Where a skills folder that may be a link really is, so nothing is written outside the project
+    real-folders.ts    # Where a project folder that may be a link really is, so skills, settings and copied files are never written outside the project
     skill-check.ts     # Whether a new thread would have the skill it is to run, on the base branch or in the project folder
     settings.ts        # User settings
     prerequisites.ts   # Git/Claude detection & version checks
