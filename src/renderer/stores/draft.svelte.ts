@@ -173,6 +173,13 @@ class DraftStore {
    *  puts the keyboard back in its message box (DraftPane). */
   focusRequest = $state(0);
 
+  /** The drafts something is being read to attach to, once for each. */
+  private readingFor = $state.raw<Draft[]>([]);
+  private lastRead: Promise<void> = Promise.resolve();
+  /** Why one of them couldn't be, while the draft wasn't on screen to say
+   *  so: it does once it is (DraftPane). */
+  attachFailed = '';
+
   /** Guards against an older agent-info load landing after a newer one. */
   private infoRequest = 0;
   /** The agent and project `skills` is being loaded for. */
@@ -256,6 +263,7 @@ class DraftStore {
   discard(): void {
     this.draft = null;
     this.error = '';
+    this.attachFailed = '';
     this.models = [];
     this.descriptors = [];
     this.skills = [];
@@ -388,8 +396,27 @@ class DraftStore {
     if (this.draft) this.draft.text = withSkill(this.draft.text, skill);
   }
 
-  addAttachments(files: AttachedFile[]): void {
-    if (this.draft) this.draft.attachments = [...this.draft.attachments, ...files];
+  addAttachments(files: AttachedFile[], to = this.draft): void {
+    if (to) to.attachments = [...to.attachments, ...files];
+  }
+
+  /** Whether something is still being read to attach to the draft. */
+  get reading(): boolean {
+    return !!this.draft && this.readingFor.includes(this.draft);
+  }
+
+  /** Read something to attach to the draft open now. Start waits for it,
+   *  also when the pane that asked has gone (another thread was opened).
+   *  Each is read after the one before, so it is checked against its files
+   *  too. `attach` gets the draft, which may be discarded meanwhile. */
+  attachRead(attach: (draft: Draft) => Promise<void>): void {
+    const draft = this.draft;
+    if (!draft) return;
+    this.readingFor = [...this.readingFor, draft];
+    this.lastRead = this.lastRead
+      .then(() => attach(draft))
+      .catch((err) => console.warn('[draft] could not attach:', err))
+      .finally(() => { this.readingFor = this.readingFor.toSpliced(this.readingFor.indexOf(draft), 1); });
   }
 
   removeAttachment(index: number): void {
@@ -643,7 +670,7 @@ class DraftStore {
     // conversation being created.
     const d = $state.snapshot(draft);
     if (d.start.kind === 'existing' && !d.start.branch) return false;
-    if (this.attachmentProblem) return false;
+    if (this.attachmentProblem || this.reading) return false;
     if (!sessionStore.repos.includes(d.repoPath)) {
       this.error = 'This project was removed. Pick another project at the bottom of the message box.';
       return false;
