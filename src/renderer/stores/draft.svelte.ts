@@ -10,11 +10,11 @@ import { store as sessionStore } from './sessions.svelte.js';
 import { pickedProjectStore } from './pickedProject.svelte.js';
 import { boardStore } from './board.svelte.js';
 import { groupStore } from './groups.svelte.js';
-import { promptStash, type StashedPrompt } from './promptStash.svelte.js';
+import { NEXT_THREAD, promptStash } from './promptStash.svelte.js';
 import { todoStore } from './todo.svelte.js';
 import { pinStore } from './pins.svelte.js';
 import { snoozeStore } from './snooze.svelte.js';
-import { messageStore } from './messages.svelte.js';
+import { messageStore, type Unsent } from './messages.svelte.js';
 import { arrivalScene } from './arrivalScene.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
@@ -175,9 +175,6 @@ class DraftStore {
 
   /** Guards against an older agent-info load landing after a newer one. */
   private infoRequest = 0;
-  /** Messages put aside (Alt+S) in threads main then refused: the next one
-   *  the user starts gets them. Not on the draft, which may not come back. */
-  private leftAside: StashedPrompt[] = [];
   /** The agent and project `skills` is being loaded for. */
   private skillsFor = '';
   /** The newest skills load: an older one's answer is dropped. */
@@ -658,11 +655,15 @@ class DraftStore {
       return false;
     }
     this.discard();
-    const started = await this.launch(d, (message, onScreen) => {
+    const started = await this.launch(d, (refusal, onScreen, left) => {
       // Back to the draft, message and all, unless one with a message or
-      // files has been opened since: that one is kept and the error goes in
-      // a toast.
-      if (!this.draft || !hasMessage(this.draft)) {
+      // files has been opened since: that one is kept, the error goes in a
+      // toast, and this message is put aside with the rest.
+      const back = !this.draft || !hasMessage(this.draft);
+      const message = back
+        ? keepForNext(refusal, left, 'What else you wrote in it')
+        : keepForNext(refusal, hasMessage(d) ? [{ text: d.text, attachments: d.attachments }, ...left] : left);
+      if (back) {
         this.draft = draft;
         this.error = message;
         void this.loadAgentInfo();
@@ -718,7 +719,8 @@ class DraftStore {
     const shown = sessionStore.activeSessionId;
     // Kept when the thread is closed while it starts, which launch() doesn't report.
     let error = 'it was closed while it started';
-    const id = await this.launch(d, (message, onScreen) => {
+    const id = await this.launch(d, (refusal, onScreen, left) => {
+      const message = keepForNext(refusal, left);
       if (onScreen && shown && sessionStore.sessions.some((s) => s.id === shown)) {
         sessionStore.activeSessionId = shown;
       }
@@ -731,8 +733,9 @@ class DraftStore {
   /** Add the thread's row, create it in main and send `d.text` (with its
    *  attachments) as its first message once main has it. `refused` runs when
    *  main refuses a thread that is still open, with whether its row was on
-   *  screen. The new thread's id, or null when it didn't start. */
-  private async launch(d: Draft, refused: (message: string, onScreen: boolean) => void, focus = true): Promise<string | null> {
+   *  screen and what else the user wrote in it, oldest first. The new
+   *  thread's id, or null when it didn't start. */
+  private async launch(d: Draft, refused: (message: string, onScreen: boolean, left: Unsent[]) => void, focus = true): Promise<string | null> {
     const text = d.text.trim();
     // Text files go in the message text; images and other files alongside it.
     const { tags, images, files } = attachmentPayload(d.attachments);
@@ -765,10 +768,7 @@ class DraftStore {
       ...(!direct && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
     }, focus);
     // One started out of sight (a scheduled skill) leaves them for the user's.
-    if (focus && this.leftAside.length > 0) {
-      promptStash.adopt(id, this.leftAside);
-      this.leftAside = [];
-    }
+    if (focus) promptStash.adoptNext(id);
     // The draft's box goes, so the keyboard waits for the thread's.
     if (focus) sessionStore.messageBoxFocus = id;
     const stopsBefore = messageStore.userStopCount(id);
@@ -828,19 +828,14 @@ class DraftStore {
       }
       return id;
     } catch (e) {
-      let message = stripIpcErrorPrefix(errorMessage(e));
       const onScreen = sessionStore.activeSessionId === id;
       // Closed or deleted while main was checking: the user is done with it,
       // so the draft stays gone and nothing is reported.
       const dropped = !this.stillOpen(id);
-      const putAside = promptStash.list(id);
+      const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
       dropRow(id);
       if (dropped) return null;
-      if (putAside.length > 0) {
-        this.leftAside = [...putAside, ...this.leftAside];
-        message = `${message.replace(/\.$/, '')}. What you put aside in it will be in the next thread you start.`;
-      }
-      refused(message, onScreen);
+      refused(stripIpcErrorPrefix(errorMessage(e)), onScreen, left);
       return null;
     }
   }
@@ -851,6 +846,14 @@ class DraftStore {
     const row = sessionStore.sessions.find((s) => s.id === id);
     return !!row && row.status !== 'stopped';
   }
+}
+
+/** Put aside what the user wrote in a thread main refused, oldest first, for
+ *  the next one they start. The refusal, saying so. */
+function keepForNext(refusal: string, left: Unsent[], what = 'What you wrote in it'): string {
+  if (left.length === 0) return refusal;
+  for (const { text, attachments } of left) promptStash.add(NEXT_THREAD, text, attachments);
+  return `${refusal.replace(/\.$/, '')}. ${what} is put aside for the next thread you start. Click the note button in its message box to see it.`;
 }
 
 /** Take away the row start() added, and what the thread showed. */

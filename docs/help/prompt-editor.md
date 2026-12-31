@@ -39,6 +39,8 @@ Halfway through a message and need to send something else first? Press **Alt+S**
 
 Each thread has its own list, and it is still there after a restart. Large images and files may not be: a note tells you when they are too big to save.
 
+If a new thread can't start, its first message goes back to the new thread's message box. Anything else you wrote in it, queued or not, is put aside for the next thread you start. So is the first message, if you have begun another new thread by then.
+
 ## File References
 
 Type `@` followed by a filename to open the file picker. Select a file to reference it in your message — the agent will have that file's content as context.

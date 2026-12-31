@@ -358,6 +358,12 @@ export interface QueuedEdit {
   stash: { text: string; attachments: AttachedFile[] };
 }
 
+/** A message's text and files, not sent yet. */
+export interface Unsent {
+  text: string;
+  attachments: AttachedFile[];
+}
+
 /** What a Remove, Clear queue or Merge replaced, for the toast's Undo. */
 export interface QueueUndo {
   label: string;
@@ -1303,6 +1309,17 @@ class MessageStore {
 
   clearPromptSuggestion(sessionId: string) {
     delete this.promptSuggestionBySession[sessionId];
+  }
+
+  /** Everything the user wrote in a thread that hasn't gone, oldest first:
+   *  what is queued or being steered, then the message box. */
+  unsentMessages(sessionId: string): Unsent[] {
+    const edit = this.queuedEditBySession[sessionId];
+    const box: Unsent = { text: this.getDraft(sessionId), attachments: this.getAttachments(sessionId) };
+    const waiting = [...this.getSteers(sessionId), ...this.getQueue(sessionId).filter((m) => !m.continued)]
+      .map((m): Unsent => (m.id === edit?.id ? box : m.typed ?? { text: m.displayText, attachments: [] }));
+    return $state.snapshot<Unsent[]>([...waiting, edit?.stash ?? box])
+      .filter((m) => !!m.text.trim() || m.attachments.length > 0);
   }
 
   // ── Outgoing message queue ───────────────────────────────────────────────
