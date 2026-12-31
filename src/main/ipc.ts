@@ -44,7 +44,7 @@ import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
 import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
-import { showOsNotification, showTestNotification } from './notifications.js';
+import { shouldAnnounce, showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
 import { logger } from './logger.js';
 import { terminalManager } from './terminal.js';
@@ -3347,10 +3347,12 @@ export function registerHandlers() {
 
   // ─── OS notifications ───
 
-  ipcMain.on(IPC.NOTIFY_SHOW, (event, req: import('../shared/types.js').OsNotificationRequest) => {
+  ipcMain.handle(IPC.NOTIFY_SHOW, (event, req: import('../shared/types.js').OsNotificationRequest): boolean => {
     const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || win.isDestroyed()) return;
-    showOsNotification(win, req, settings.getSettings());
+    if (!win || win.isDestroyed()) return false;
+    const announce = shouldAnnounce(settings.getSettings(), req.kind, win.isFocused());
+    if (!announce) showOsNotification(win, req, settings.getSettings());
+    return announce;
   });
 
   ipcMain.handle(IPC.NOTIFY_TEST, () => showTestNotification());

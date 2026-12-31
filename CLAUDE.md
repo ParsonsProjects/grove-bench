@@ -96,7 +96,6 @@ src/
     drawn-text.ts      # Titles, names and paths others may have written, on one line of what an agent reads
     project-settings.ts # One project's own settings over the ones for all: base branch, naming rule, permission mode, files to copy
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
-    notification-kinds.ts # Which setting turns each kind of notification on, for the desktop and for screen readers
     plain-model.ts     # The model API's providers, jobs and address rules, for main and Settings
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)
     cut-off.ts         # Turns cut off when Grove Bench stopped: finding them in a history, the Continue prompt, the notice's words

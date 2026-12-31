@@ -664,6 +664,29 @@ describe('WorkspacePane taking the turn state from main', () => {
     expect(mark()).not.toBeNull();
   });
 
+  it('tells a screen reader what waits, once, while the work covers the chat too', async () => {
+    messageStore.setActiveTab(SID, 'terminal');
+    await load([prompt, toolUse, asked], { midTurn: true, pendingPromptIds: ['perm-1'], agentLive: true });
+    const status = [...document.querySelectorAll('[role="status"].sr-only')].find((el) => el.textContent?.startsWith('The agent is waiting for you.'))!;
+    expect(document.querySelector('[data-thread]')).toHaveClass('hidden');
+    expect(status.closest('.hidden')).toBeNull();
+
+    let changes = 0;
+    const observer = new MutationObserver((list) => { changes += list.length; });
+    observer.observe(status, { childList: true, characterData: true, subtree: true });
+    const messages = messageStore.getMessages(SID);
+    messageStore.messagesBySession = { [SID]: [...messages, { kind: 'text', id: 't1', text: 'More', uuid: 'a1' }] };
+    await tick();
+    expect(changes).toBe(0);
+    messageStore.messagesBySession = { [SID]: [...messages, { ...messages.find((m) => m.kind === 'permission')!, id: 'p2', requestId: 'perm-2' }] };
+    await tick();
+    expect(status).toHaveTextContent('The agent is waiting for 2 answers from you.');
+    messageStore.messagesBySession = { [SID]: [] };
+    await tick();
+    expect(status).toHaveTextContent(/^$/);
+    observer.disconnect();
+  });
+
   it('reads the end main writes for a turn a close cut short', async () => {
     const closed = [prompt, toolUse, asked, { type: 'permission_resolved', requestId: 'perm-1', toolUseId: 'tu-1', decision: 'deny' }, { type: 'process_exit' }];
     await load(closed, IDLE_TURN);

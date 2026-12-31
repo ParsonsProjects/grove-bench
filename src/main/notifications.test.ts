@@ -2,8 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Notification, type BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { GroveBenchSettings, OsNotificationRequest } from '../shared/types.js';
-import { kindEnabled } from '../shared/notification-kinds.js';
-import { shouldNotify, showOsNotification, showTestNotification } from './notifications.js';
+import { kindEnabled, shouldAnnounce, shouldNotify, showOsNotification, showTestNotification } from './notifications.js';
 
 const mockNotification = vi.mocked(Notification);
 
@@ -63,6 +62,14 @@ describe('shouldNotify()', () => {
 
   it('respects the per-kind setting', () => {
     expect(shouldNotify(makeSettings({ notifyOnPrAlert: false }), 'pr_alert', false)).toBe(false);
+  });
+});
+
+describe('shouldAnnounce()', () => {
+  it('is for the focused window, with the same switches', () => {
+    expect(shouldAnnounce(makeSettings(), 'turn_complete', true)).toBe(true);
+    expect(shouldAnnounce(makeSettings(), 'turn_complete', false)).toBe(false);
+    expect(shouldAnnounce(makeSettings({ notifyOnTurnComplete: false }), 'turn_complete', true)).toBe(false);
   });
 });
 

@@ -196,7 +196,7 @@ const mockGroveBench = {
   showImageInFolder: vi.fn(() => Promise.resolve(true)),
   showAttachedFileInFolder: vi.fn(() => Promise.resolve(true)),
   showWorktreeFileInFolder: vi.fn(() => Promise.resolve(true)),
-  notify: vi.fn(),
+  notify: vi.fn(async () => false),
   testNotification: vi.fn().mockResolvedValue('sent'),
   getSettings: vi.fn(),
   getSettingsLeftOut: vi.fn(() => Promise.resolve(null as import('../../shared/types.js').SettingsLeftOut | null)),

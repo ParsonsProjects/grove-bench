@@ -165,27 +165,6 @@ describe('OutputPanel: requests that wait', () => {
     expect(await focusWaitingRequest(SID)).toBe(false);
     expect(scroller()).toHaveFocus();
   });
-
-  it('announces them once, not on every message', async () => {
-    show(prompt, permission(1));
-    const { container } = render(OutputPanel, { sessionId: SID });
-    const status = container.querySelector('[role="status"].sr-only')!;
-    expect(status).toHaveTextContent('The agent is waiting for you. Wants to run a command: echo 1');
-
-    let changes = 0;
-    const observer = new MutationObserver((list) => { changes += list.length; });
-    observer.observe(status, { childList: true, characterData: true, subtree: true });
-    show(prompt, permission(1), { kind: 'text', id: 't1', text: 'More', uuid: 'a1' });
-    await settle();
-    expect(changes).toBe(0);
-    show(prompt, permission(1), permission(2));
-    await settle();
-    expect(status).toHaveTextContent('The agent is waiting for 2 answers from you.');
-    show(prompt);
-    await settle();
-    expect(status).toHaveTextContent(/^$/);
-    observer.disconnect();
-  });
 });
 
 describe('OutputPanel: scrolling with the keyboard', () => {

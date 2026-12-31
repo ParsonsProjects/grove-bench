@@ -35,7 +35,7 @@
   import { findPanel, isFindKey, modalOpen } from '$lib/keyboard-shortcuts.js';
   import { provideMessageActions } from '$lib/message-actions.js';
   import { keepFocus } from '$lib/return-focus.js';
-  import { focusAfterAnswer, isWaiting, requestLosesKeyboard, waitingText } from '$lib/waiting-request.js';
+  import { focusAfterAnswer, isWaiting, requestLosesKeyboard } from '$lib/waiting-request.js';
   import { sessionRepoColor } from '$lib/session-repo-color.js';
   import { sessionSpriteState } from '$lib/session-sprite-state.js';
   import type { Bookmark, EventSearchHit } from '../../shared/types.js';
@@ -1229,10 +1229,6 @@
 {#if searchOpen}
   <MessageSearchBar {sessionId} onclose={closeSearch} onjump={handleJump} />
 {/if}
-
-<!-- Only its text changes, so it is said when the waiting starts and when
-     how much waits changes, not on every message. -->
-<div role="status" class="sr-only">{waitingText(waiting)}</div>
 
 <div class="flex-1 relative overflow-hidden">
 <!-- A Tab stop, so the arrow and Page keys scroll it. Its region (Thread,

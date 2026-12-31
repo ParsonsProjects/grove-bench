@@ -1387,7 +1387,7 @@ describe('App New follow-up dialog', () => {
 describe('App: threads out of sight', () => {
   it('reads out what happens in them, in a live region that is there from the start, and counts them in the window title', async () => {
     mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
-    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    mockGroveBench.notify.mockResolvedValue(true);
     announcer.lines = [];
     try {
       render(App);
@@ -1400,10 +1400,10 @@ describe('App: threads out of sight', () => {
       notifyOs('turn_complete', 'far', 'Agent finished a turn');
       store.markNeedsAttention('far');
       flushSync();
-      expect(region).toHaveTextContent('feat-far: Agent finished a turn');
+      await vi.waitFor(() => expect(region).toHaveTextContent('feat-far: Agent finished a turn'));
       expect(document.title).toBe('(1) Grove Bench');
     } finally {
-      focus.mockRestore();
+      mockGroveBench.notify.mockResolvedValue(false);
     }
   });
 });

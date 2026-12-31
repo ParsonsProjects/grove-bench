@@ -1,12 +1,33 @@
 import { Notification, BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { GroveBenchSettings, OsNotificationRequest, TestNotificationResult } from '../shared/types.js';
-import { kindEnabled } from '../shared/notification-kinds.js';
 import { logger } from './logger.js';
 
 /** References to notifications that may still be on screen — see the GC note
  *  in showOsNotification. */
 const liveNotifications = new Set<Notification>();
+
+/** Which settings flag gates each notification kind. */
+export function kindEnabled(settings: GroveBenchSettings, kind: OsNotificationRequest['kind']): boolean {
+  switch (kind) {
+    case 'turn_complete':
+    case 'schedule_failed': return settings.notifyOnTurnComplete;
+    case 'permission_request': return settings.notifyOnPermission;
+    case 'pr_alert': return settings.notifyOnPrAlert;
+    case 'plan_usage': return settings.notifyOnPlanUsage;
+  }
+}
+
+/** Whether the window says it to a screen reader instead. Main knows the
+ *  focus best: with the keyboard in the Preview tab's page, the window's own
+ *  document says it has none. */
+export function shouldAnnounce(
+  settings: GroveBenchSettings,
+  kind: OsNotificationRequest['kind'],
+  windowFocused: boolean,
+): boolean {
+  return windowFocused && kindEnabled(settings, kind);
+}
 
 /** OS notifications only fire while the window is unfocused — a focused user
  *  already sees the in-app indicators (attention flash, alert chips). */

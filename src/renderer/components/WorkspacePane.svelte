@@ -14,6 +14,7 @@
   import { lazyComponent } from '../lib/lazy-component.js';
   import { focusMarked, letGoOfHidden } from '../lib/regions.js';
   import { focusMessageBox } from '../lib/return-focus.js';
+  import { isWaiting, waitingText } from '../lib/waiting-request.js';
   import GitNotice from './GitNotice.svelte';
   import LazyTab from './LazyTab.svelte';
   import SideDock from './SideDock.svelte';
@@ -69,6 +70,7 @@
   /** What the dock shows: the work, or another panel opened after it. */
   let dockShowing = $state<DockPanel | null>(null);
   let covered = $derived(!beside && dockShowing === 'work');
+  let waiting = $derived(messageStore.needsInput(sessionId) ? messageStore.getMessages(sessionId).filter(isWaiting) : []);
   const clock = steerClock(() => sessionId);
   let waitingToSend = $derived(queueSummary(sessionId, clock.now));
   $effect(() => { messageStore.setBeside(sessionId, beside || (dockShowing !== null && dockShowing !== 'work')); });
@@ -569,6 +571,10 @@
      chat, in its cell: only its place in the grid changes, so a terminal or
      a page stays mounted as the window is resized. -->
 <div class="grid h-full bg-background grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]" bind:this={paneEl}>
+  <!-- Only its text changes, so it is said when the waiting starts and when
+       how much waits changes, not on every message. Outside the chat, which
+       is hidden while the work covers it: hidden text is never read. -->
+  <div role="status" class="sr-only">{waitingText(waiting)}</div>
   <ThreadHeader {sessionId} workOpen={dockShowing === 'work'} {covered} onopen={openFromHeader} />
   <div class="col-start-1 row-start-2 min-h-0 min-w-0 overflow-hidden flex flex-col {covered ? 'hidden' : ''}" role="region" aria-label="Thread" data-region data-thread>
     <ConversationGoal {sessionId} column={readingColumn} />
