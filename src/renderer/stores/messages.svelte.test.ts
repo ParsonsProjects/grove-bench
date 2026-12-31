@@ -4295,6 +4295,59 @@ describe('a message for after /clear', () => {
   });
 });
 
+describe('queued messages and a message for after /clear', () => {
+  const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const sent = () => vi.mocked(mockGroveBench.sendMessage).mock.calls.map(([, text]) => text);
+  const waiting = () => messageStore.getQueue(SID).map((m) => m.outgoing);
+
+  it('sends the plan before what is queued, however it was queued', () => {
+    say('write a plan');
+    say('then the changelog');
+    messageStore.submitSteer(SID, { displayText: 'and mind the tests', outgoing: 'and mind the tests' });
+    messageStore.clearAndSend(SID, 'PLAN');
+    messageStore.ingestEvent(SID, ended); // the turn the plan was written in
+
+    // Neither a new message nor Send on a queued one goes in between.
+    expect(say('one more')).toBe('queued');
+    expect(messageStore.sendQueuedNow(SID, messageStore.getQueue(SID)[0].id)).toBe(false);
+    messageStore.ingestEvent(SID, { type: 'conversation_cleared' });
+    messageStore.ingestEvent(SID, ended);
+
+    expect(sent()).toEqual(['write a plan', '/clear', 'PLAN']);
+    expect(waiting()).toEqual(['and mind the tests', 'then the changelog', 'one more']);
+    messageStore.ingestEvent(SID, ended);
+    expect(sent().at(-1)).toBe('and mind the tests');
+  });
+
+  it('steers nothing into the turn that is about to be cleared', () => {
+    say('write a plan');
+    say('queued');
+    messageStore.clearAndSend(SID, 'PLAN');
+
+    expect(messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' })).toBe('queued');
+    expect(messageStore.steerQueued(SID, messageStore.getQueue(SID)[0].id)).toBe(false);
+    expect(waiting()).toEqual(['queued', 'steer']);
+  });
+
+  it.each([
+    ['fails', [ended, { ...ended, isError: true, errors: ['not cleared'] }]],
+    ['ends without clearing anything', [ended, ended]],
+  ] as [string, AgentEvent[]][])('puts the plan in the box and holds the queue when the /clear %s', (_how, results) => {
+    say('write a plan');
+    say('then the changelog');
+    messageStore.clearAndSend(SID, 'PLAN');
+    for (const r of results) messageStore.ingestEvent(SID, r);
+
+    expect(messageStore.getDraft(SID)).toBe('PLAN');
+    expect(sent()).toEqual(['write a plan', '/clear']);
+    expect(waiting()).toEqual(['then the changelog']);
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+    messageStore.resumeQueue(SID);
+    expect(sent().at(-1)).toBe('then the changelog');
+  });
+});
+
 describe('loadOlderEvents replays only messages', () => {
   const ID = 'older-page';
   const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;

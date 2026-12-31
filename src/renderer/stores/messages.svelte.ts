@@ -610,8 +610,9 @@ class MessageStore {
   preservedEditHistory = $state<Record<string, { filePath: string; toolName: string; toolInput: unknown; edits: ChatToolCallMessage[] }[]>>({});
 
   /** Message to send once a /clear is done (clearAndSend): at the end of the
-   *  turn in which the agent said it did it (`cleared`). */
-  private messageAfterClear: Record<string, { text: string; cleared?: true }> = {};
+   *  turn in which the agent said it did it (`cleared`). `waited`: the turn
+   *  the /clear was sent in is over, so the next one is its own. */
+  private messageAfterClear: Record<string, { text: string; cleared?: true; waited?: true }> = {};
 
   /** Set after markSessionStopped — suppresses late permission_request events
    *  from the dying query until the next system_init re-initializes the session.
@@ -1331,13 +1332,20 @@ class MessageStore {
     return this.queuePausedBySession[sessionId] ?? false;
   }
 
+  /** Whether nothing may go now, though the agent may be idle: a rewind is
+   *  under way (executeRewind), or a message waits for its /clear, which would
+   *  wipe out what went before it (clearAndSend). */
+  private isHeld(sessionId: string): boolean {
+    return this.rewinding.has(sessionId) || sessionId in this.messageAfterClear;
+  }
+
   /** Whether a submission right now would be sent immediately (vs queued).
    *  Idle with nothing queued: send. Idle with a paused queue: the user is
    *  intervening, so their new prompt goes ahead of the held items. Idle with
    *  an unpaused, non-empty queue (transient, e.g. the next one is open in the
    *  box): queue behind to keep order. */
   canSendNow(sessionId: string): boolean {
-    if (this.getIsRunning(sessionId) || this.rewinding.has(sessionId)) return false;
+    if (this.getIsRunning(sessionId) || this.isHeld(sessionId)) return false;
     return this.getQueue(sessionId).length === 0 || this.isQueuePaused(sessionId);
   }
 
@@ -1555,9 +1563,9 @@ class MessageStore {
 
   /** Send one queued message now, ahead of the others. With the agent idle
    *  it starts the next turn; a paused queue stays paused for the rest.
-   *  Returns false when it can't go now (the agent is working). */
+   *  Returns false when it can't go now (the agent is working, or see isHeld). */
   sendQueuedNow(sessionId: string, id: string): boolean {
-    if (this.getIsRunning(sessionId) || this.rewinding.has(sessionId)) return false;
+    if (this.getIsRunning(sessionId) || this.isHeld(sessionId)) return false;
     const queue = this.getQueue(sessionId);
     const item = queue.find((m) => m.id === id);
     if (!item) return false;
@@ -1639,10 +1647,11 @@ class MessageStore {
 
   /** Steer a message into the running turn. It waits TAKE_BACK_MS, which
    *  Take back can use, then goes to the agent (handOverSteer). With no turn
-   *  running, or a queued message open in the box, it is an ordinary message.
+   *  running or one about to be cleared or rewound (isHeld), or a queued
+   *  message open in the box, it is an ordinary message.
    *  The caller checks the agent can steer and that it is text only. */
   submitSteer(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed' | 'about'>): 'steering' | 'sent' | 'queued' {
-    if (this.queuedEditBySession[sessionId] || !this.getIsRunning(sessionId)) {
+    if (this.queuedEditBySession[sessionId] || !this.getIsRunning(sessionId) || this.isHeld(sessionId)) {
       return this.submitMessage(sessionId, msg);
     }
     const id = crypto.randomUUID();
@@ -1669,7 +1678,7 @@ class MessageStore {
   /** Send now on a queued message while the agent works: steer it into
    *  this turn instead of waiting for the next. */
   steerQueued(sessionId: string, id: string): boolean {
-    if (!this.getIsRunning(sessionId)) return this.sendQueuedNow(sessionId, id);
+    if (!this.getIsRunning(sessionId) || this.isHeld(sessionId)) return this.sendQueuedNow(sessionId, id);
     const queue = this.getQueue(sessionId);
     const item = queue.find((m) => m.id === id);
     if (!item || !this.canSteerQueued(item)) return false;
@@ -1913,8 +1922,7 @@ class MessageStore {
     if (this.getIsRunning(sessionId) || this.isQueuePaused(sessionId)) return;
     // A steer on its way to main may come back to go first (handOverSteer).
     if (this.steersInFlight.has(sessionId)) return;
-    // Held until the rewind is done (executeRewind).
-    if (this.rewinding.has(sessionId)) return;
+    if (this.isHeld(sessionId)) return;
     const queue = this.getQueue(sessionId);
     if (queue.length === 0) return;
     if (!opts?.resumed && this.isRateLimited(sessionId)) {
@@ -3535,11 +3543,13 @@ class MessageStore {
   }
 
   /** A turn ended: send the message that waited for its /clear. When a turn
-   *  failed first, the message goes back to the prompt. */
+   *  failed first, or the /clear's own cleared nothing, the message goes back
+   *  to the prompt. */
   private sendMessageAfterClear(sessionId: string, failed: boolean) {
     const next = this.messageAfterClear[sessionId];
     if (!next?.cleared) {
-      if (failed) this.returnMessageAfterClear(sessionId);
+      if (failed || next?.waited) this.returnMessageAfterClear(sessionId);
+      else if (next) next.waited = true;
       return;
     }
     delete this.messageAfterClear[sessionId];
@@ -3548,17 +3558,22 @@ class MessageStore {
   }
 
   /** The /clear a message waited for failed, was stopped, or never reached the
-   *  agent, or the agent ended: put the message back in the prompt. */
+   *  agent, or the agent ended: put the message back in the prompt. What was
+   *  queued to follow it waits for the user. */
   private returnMessageAfterClear(sessionId: string) {
     const next = this.messageAfterClear[sessionId];
     if (!next) return;
     delete this.messageAfterClear[sessionId];
+    this.pauseQueue(sessionId);
     this.appendToPrompt(sessionId, next.text);
   }
 
-  /** Clear the conversation and send a message once the new session is ready. */
+  /** Clear the conversation and send a message once the new session is ready.
+   *  A steer still in its hold follows it, ahead of the queue: the agent
+   *  would forget it with the rest. */
   clearAndSend(sessionId: string, message: string) {
     this.messageAfterClear[sessionId] = { text: message };
+    this.queueHeldSteers(sessionId);
     this.sendCommand(sessionId, '/clear');
   }
 
