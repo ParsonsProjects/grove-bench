@@ -195,7 +195,7 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [x] Prompt history: `Up` in an empty prompt brings back what you sent earlier in the thread, and `Down` comes forward (`lib/prompt-history.ts`, `PromptEditor.svelte`)
 - [x] Large pastes (32 KB or more) become a text file attachment instead of filling the prompt, here and in a new thread; `Ctrl+Shift+V` pastes them as text (`filesFromPaste` in `lib/file-attachments.ts`)
 - [x] Prompt stash: `Alt+S` puts the message and its attachments aside, and brings the latest back into the empty box. Each thread keeps its own list, over restarts, which the note button in the message box opens (`promptStash.svelte.ts`, `PutAside.svelte`)
-- [ ] Thread and PR references in the prompt: `@thread` or `#PR` adds that thread's summary or the PR's details as context, and dropping a sidebar thread on the prompt does the same. Today `@` picks files only (`lib/file-picker.ts`)
+- [x] Thread and PR references in the prompt: `@` lists threads over the files, `#` lists the project's open PRs (any other by its number), and a sidebar thread can be dropped on the message box, here and in a new thread. Each is attached as text, as it was when picked: a thread's messages and changed files (`thread-reference.ts`), a PR's details, changed files and open comments (`lib/pr-reference.ts`). See `lib/prompt-references.ts`, `ReferencePopup.svelte`
 - [ ] Send one prompt to several agents or models, each in its own thread and worktree, and start a thread in the background without switching to it. Today a draft starts one thread on one model (`draft.svelte.ts`)
 - [ ] Voice dictation in the prompt
 - [ ] Attach files to an answer to the agent's question (`QuestionBlock.svelte` has no attach)

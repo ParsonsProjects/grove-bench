@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isReadOnly } from './process-host.js';
 import { runInAgentHost } from './process-host-run.js';
-import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewComments, PrReviewer, PrReviewEvent } from '../shared/types.js';
+import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrDetails, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewComments, PrReviewer, PrReviewEvent } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
 import { ownPrs } from './pr-heads.js';
@@ -610,6 +610,24 @@ export async function prList(repoPath: string, branch: string, selfLogin?: strin
   return data.map((item) => parsePr(item, selfLogin)).filter((pr): pr is PrInfo => pr !== null);
 }
 
+/** One PR by its number, or null when the repo has none by it (an issue's
+ *  number, say). Asked for by the user, so it skips the offline cooldown. */
+export async function prDetails(repoPath: string, prNumber: number): Promise<PrDetails | null> {
+  let stdout: string;
+  try {
+    stdout = await ghOnline(
+      ['pr', 'view', String(prNumber), '--json', 'number,title,body,author,state,isDraft,url,baseRefName,headRefName,additions,deletions,changedFiles,files'],
+      repoPath,
+      { bypassCooldown: true },
+    );
+  } catch (e) {
+    if (isNoPrError(e)) return null;
+    throw e;
+  }
+  const pr = JSON.parse(stdout) as Omit<PrDetails, 'author' | 'files'> & { author?: { login?: string } | null; files?: PrDetails['files'] | null };
+  return { ...pr, author: pr.author?.login ?? '', files: pr.files ?? [] };
+}
+
 const OPEN_PR_FIELDS = 'number,title,headRefName,author,isDraft,isCrossRepository,url';
 const OPEN_PR_LIMIT = 50;
 
@@ -786,19 +804,35 @@ async function resolvedThreads(repoPath: string, prNumber: number): Promise<Set<
 /** The most GitHub gives of each kind of comment at once. */
 const COMMENTS_PAGE = 100;
 
+/** The most pages read of each kind when all of them are asked for. */
+const MAX_COMMENT_PAGES = 10;
+
 /** Inline review comments, submitted review bodies, and PR conversation comments,
  *  flattened, for the PR tab and for prompting. Conversation comments must be included: new-feedback
  *  detection (commentSignature) counts them, so an alert can fire for a plain PR
  *  comment with no review activity at all.
- *  Capped at the first page of each (`more` says one was full, whatever of it
- *  is left out here); the prompt tells the agent how to
- *  fetch the rest when more exist.
+ *  Capped at the first page of each, the oldest (`more` says one was full,
+ *  whatever of it is left out here); the prompt tells the agent how to
+ *  fetch the rest when more exist. `all` reads on, up to MAX_COMMENT_PAGES.
  *  Throws when a list can't be read, rather than pass off part of the
  *  feedback as all of it. selfLogin marks the gh account's own (`mine`).
  *  gh substitutes {owner}/{repo} from the repo's origin remote. */
-export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null): Promise<PrReviewComments> {
-  const fetchList = (endpoint: string) => ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?per_page=${COMMENTS_PAGE}`], repoPath)
-    .then((s): unknown => JSON.parse(s));
+export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null, { all = false } = {}): Promise<PrReviewComments> {
+  let more = false;
+  const fetchList = async (endpoint: string): Promise<unknown> => {
+    const items: unknown[] = [];
+    for (let page = 1; ; page++) {
+      const query = `per_page=${COMMENTS_PAGE}${page > 1 ? `&page=${page}` : ''}`;
+      const read: unknown = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?${query}`], repoPath));
+      if (!Array.isArray(read)) return items;
+      items.push(...(read as unknown[]));
+      if (read.length < COMMENTS_PAGE) return items;
+      if (!all || page >= MAX_COMMENT_PAGES) {
+        more = true;
+        return items;
+      }
+    }
+  };
   const [inline, reviews, conversation, resolved] = await Promise.all([
     fetchList(`pulls/${prNumber}/comments`),
     fetchList(`pulls/${prNumber}/reviews`),
@@ -852,7 +886,6 @@ export async function prReviewComments(repoPath: string, prNumber: number, selfL
       });
     }
   }
-  const more = [inline, reviews, conversation].some((page) => Array.isArray(page) && page.length >= COMMENTS_PAGE);
   return { list: result, more };
 }
 

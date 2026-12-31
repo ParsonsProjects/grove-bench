@@ -18,7 +18,7 @@
   import { commandShell } from '../stores/command-shell.svelte.js';
   import { commandFor } from '../../shared/shell-command.js';
   import { agentReady, gitReady } from '../../shared/prerequisites.js';
-  import { filesFromPaste, isPlainPaste, longPasteNote, processFiles } from '$lib/file-attachments.js';
+  import { filesFromPaste, isPlainPaste, longPasteNote, processFiles, type AttachedFile } from '$lib/file-attachments.js';
   import { lazyComponent } from '$lib/lazy-component.js';
   import AttachmentChips from './AttachmentChips.svelte';
   import ApiKeyField from './ApiKeyField.svelte';
@@ -28,6 +28,8 @@
   import DraftAgentControl from './DraftAgentControl.svelte';
   import DraftWhere from './DraftWhere.svelte';
   import SlashMenu from './SlashMenu.svelte';
+  import ReferencePopup from './ReferencePopup.svelte';
+  import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
   import ContextGrove from './ContextGrove.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
@@ -195,7 +197,7 @@
    *  (sent by path) otherwise. */
   const allowImages = $derived(agentsStore.supports(agentId, 'imageAttachments'));
   let paneEl = $state<HTMLDivElement | null>(null);
-  let dragOver = $state(false);
+  let dragOver = $state<'files' | 'thread' | null>(null);
   /** Files still being read. Start waits for them, and each lot is read
    *  after the one before, so it is checked against those files too. */
   let reading = $state(0);
@@ -203,26 +205,31 @@
   let dropMessage = $state<{ text: string; isError: boolean } | null>(null);
   let dropMessageTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // Only files: dragged text still drops into the message box as usual.
+  // Only files and threads: dragged text still drops into the box as usual.
   function handleDragOver(e: DragEvent) {
-    if (!e.dataTransfer?.types.includes('Files')) return;
+    const kind = dragKind(e.dataTransfer);
+    if (!kind || !e.dataTransfer) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
-    dragOver = true;
+    dragOver = kind;
   }
 
   function handleDragLeave(e: DragEvent) {
     // Only when leaving the pane, not when moving onto a child of it.
-    if (!paneEl?.contains(e.relatedTarget as Node | null)) dragOver = false;
+    if (!paneEl?.contains(e.relatedTarget as Node | null)) dragOver = null;
   }
 
   function handleDrop(e: DragEvent) {
-    dragOver = false;
+    dragOver = null;
     // Taken in handleDragOver, so the browser mustn't drop it into the box,
     // even when it has no files after all (an image dragged from the page).
-    if (!e.dataTransfer?.types.includes('Files')) return;
+    if (!dragKind(e.dataTransfer)) return;
     e.preventDefault();
-    attachAll(Array.from(e.dataTransfer.files));
+    const thread = droppedThread(e.dataTransfer);
+    if (thread) {
+      attachReference(() => threadAttachment(thread), 'Reading the thread…');
+      refocus();
+    } else attachAll(Array.from(e.dataTransfer?.files ?? []));
   }
 
   /** The last key pressed was Ctrl+Shift+V: its paste stays text. */
@@ -263,6 +270,27 @@
     refocus();
   }
 
+  /** Attach a thread or pull request once it is read, to the draft it was
+   *  picked for, which may have been discarded since. Start waits for it, as
+   *  for a file. */
+  function attachReference(read: () => Promise<AttachedFile>, note: string) {
+    const picking = draftStore.draft;
+    if (!picking) return;
+    showDropMessage(note, false, 60_000);
+    reading++;
+    lastRead = lastRead
+      .then(read)
+      .then(
+        (added) => {
+          picking.attachments = withReference(picking.attachments, added);
+          clearTimeout(dropMessageTimer);
+          dropMessage = null;
+        },
+        (e: unknown) => showDropMessage(`Couldn't attach it: ${errorMessage(e)}`, true, 6000),
+      )
+      .finally(() => { reading--; });
+  }
+
   function showDropMessage(text: string, isError: boolean, ms: number) {
     clearTimeout(dropMessageTimer);
     dropMessage = { text, isError };
@@ -291,6 +319,7 @@
   let expandedEditor: { focus(): void } | undefined = $state();
   function expand() {
     slashClosed = true;
+    reference = null;
     expandedEditorWanted = true;
     expanded = true;
   }
@@ -356,7 +385,53 @@
   const slashRows = $derived(slashSkills.map((s) => ({ name: s.name, label: `/${s.name}`, description: s.description })));
   const uid = $props.id();
   const slashListId = `${uid}-skills`;
-  const slashAria = $derived(comboboxAria(slashOpen && slashSkills.length > 0, slashListId, optionId(slashListId, slashIndex)));
+  const referenceListId = `${uid}-references`;
+  /** What is typed after the @ or # before the cursor, and where it starts.
+   *  Only threads for @: the new thread has no files to pick yet. */
+  let reference = $state<{ kind: 'pr' | 'thread'; start: number; query: string } | null>(null);
+  let referencePopup: { handleKeydown(e: KeyboardEvent): boolean } | undefined = $state();
+  let referencesListed = $state(false);
+  let referenceActiveId = $state<string>();
+  /** The open list, for a screen reader. */
+  const listAria = $derived(reference
+    ? comboboxAria(referencesListed, referenceListId, referenceActiveId)
+    : comboboxAria(slashOpen && slashSkills.length > 0, slashListId, optionId(slashListId, slashIndex)));
+
+  // ─── Threads (@) and pull requests (#) ───
+
+  /** The @ or # list to show for the text up to the cursor. A command can't
+   *  take what they attach. */
+  function referenceAt(typed: string): typeof reference {
+    if (/^\s*\//.test(typed)) return null;
+    const pr = prToken(typed);
+    if (pr) return { kind: 'pr', ...pr };
+    const at = /(?:^|[\s(])@(\S*)$/.exec(typed);
+    return at ? { kind: 'thread', start: typed.length - at[1].length - 1, query: at[1] } : null;
+  }
+
+  /** Put `text` where what was typed for the list is, and attach what it names. */
+  function pickReference(text: string, read: () => Promise<AttachedFile>, note: string) {
+    if (!reference || !draft) return;
+    const before = `${draft.text.slice(0, reference.start)}${text} `;
+    const after = draft.text.slice(caret).replace(/^ /, '');
+    draftStore.setText(before + after);
+    caret = before.length;
+    reference = null;
+    attachReference(read, note);
+    void tick().then(() => {
+      textEl?.focus();
+      textEl?.setSelectionRange(before.length, before.length);
+    });
+  }
+
+  function pickThread(id: string) {
+    pickReference(threadMention(id), () => threadAttachment(id), 'Reading the thread…');
+  }
+
+  function pickPr(number: number) {
+    const repo = draft?.repoPath;
+    if (repo) pickReference(`#${number}`, () => prAttachment(repo, number), `Reading pull request #${number}…`);
+  }
 
   function handleInput(box: HTMLTextAreaElement) {
     const wasOpen = slashOpen;
@@ -364,6 +439,7 @@
     caret = box.selectionStart;
     slashClosed = false;
     slashIndex = 0;
+    reference = referenceAt(box.value.slice(0, caret));
     if (!wasOpen && slashOpen) void draftStore.loadSkills();
   }
 
@@ -412,8 +488,12 @@
     // Keys that belong to an input method: Enter there takes its suggestion.
     if (e.isComposing) return;
     if (handleSlashKey(e)) return;
+    if (reference && referencePopup?.handleKeydown(e)) return;
     // Tab goes on out of the box: the list would lie over the chat.
-    if (e.key === 'Tab') slashClosed = true;
+    if (e.key === 'Tab') {
+      slashClosed = true;
+      reference = null;
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (canStart) void draftStore.start();
@@ -434,7 +514,7 @@
 >
   {#if dragOver}
     <div class="absolute inset-0 z-40 border-2 border-primary bg-primary/10 flex items-center justify-center pointer-events-none">
-      <span class="text-primary text-sm font-medium">Drop files to attach</span>
+      <span class="text-primary text-sm font-medium">{dragOver === 'thread' ? 'Drop to attach this thread' : 'Drop files to attach'}</span>
     </div>
   {/if}
 
@@ -634,16 +714,35 @@
           {/snippet}
         </SlashMenu>
       {/if}
+      {#if reference}
+        <ReferencePopup
+          bind:this={referencePopup}
+          kind={reference.kind}
+          repoPath={draft.repoPath}
+          query={reference.query}
+          listId={referenceListId}
+          bind:listed={referencesListed}
+          bind:activeId={referenceActiveId}
+          onthread={pickThread}
+          onpr={pickPr}
+          onclose={() => (reference = null)}
+        />
+      {/if}
       <textarea
         bind:this={textEl}
         value={draft.text}
         oninput={(e) => handleInput(e.currentTarget)}
+        onselectionchange={(e) => {
+          // The cursor moved off what was typed: the list was for that.
+          const box = e.currentTarget;
+          if (box.selectionStart !== caret || box.selectionEnd !== caret) reference = null;
+        }}
         onkeydown={handleKeydown}
         onpaste={handlePaste}
         spellcheck={settingsStore.current.spellcheck}
         rows="1"
         aria-label="First message"
-        {...slashAria}
+        {...listAria}
         data-region-focus
         {placeholder}
         class="block w-full min-h-9 max-h-[45vh] bg-transparent px-3 py-2 text-sm text-foreground field-sizing-content

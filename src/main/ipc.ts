@@ -4,7 +4,7 @@ import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode } from '../shared/types.js';
 import { commandFor } from '../shared/shell-command.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
-import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
+import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { linkChangeNote } from './session-config.js';
@@ -28,7 +28,7 @@ import { agentForProject, namedBackgroundModel, recordedAgent } from './backgrou
 import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
-import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
+import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
@@ -38,6 +38,7 @@ import { generateCommitMessage } from './commit-message.js';
 import { JobAttempts } from './job-attempts.js';
 import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
+import { threadReference } from './thread-reference.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
 import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
@@ -1047,22 +1048,31 @@ export function registerHandlers() {
 
   // ─── Thread export ───
 
+  /** What a thread is called and where it runs, or null when it is gone. */
+  async function threadInfo(sessionId: string): Promise<{ info: ThreadExportInfo; folder: string } | null> {
+    const worktree = await worktreeManager.getWorktreeOrManifest(sessionId);
+    if (!worktree) return null;
+    const live = sessionManager.getSession(sessionId);
+    const displayName = live?.displayName ?? (await worktreeManager.getDisplayNameState(sessionId))?.displayName;
+    const agentId = live?.agentType ?? await worktreeManager.getAdapterType(sessionId);
+    return {
+      info: {
+        id: sessionId,
+        title: displayName || worktree.branch || 'New thread',
+        project: path.basename(worktree.repoPath),
+        branch: worktree.branch,
+        agent: (agentId && adapterRegistry.get(agentId)?.displayName) || 'Agent',
+      },
+      folder: worktree.path,
+    };
+  }
+
   /** Save a thread to a file the user picks: Markdown, or JSON when they
    *  pick that type. Resolves to the path written, or null if cancelled. */
   ipcMain.handle(IPC.SESSION_EXPORT, async (event, sessionId: unknown): Promise<string | null> => {
     if (!isThreadId(sessionId)) throw new Error('No such thread to export.');
-    const worktree = await worktreeManager.getWorktreeOrManifest(sessionId);
-    if (!worktree) throw new Error('This thread is gone, so there is nothing to export.');
-    const live = sessionManager.getSession(sessionId);
-    const displayName = live?.displayName ?? (await worktreeManager.getDisplayNameState(sessionId))?.displayName;
-    const agentId = live?.agentType ?? await worktreeManager.getAdapterType(sessionId);
-    const info: ThreadExportInfo = {
-      id: sessionId,
-      title: displayName || worktree.branch || 'New thread',
-      project: path.basename(worktree.repoPath),
-      branch: worktree.branch,
-      agent: (agentId && adapterRegistry.get(agentId)?.displayName) || 'Agent',
-    };
+    const info = (await threadInfo(sessionId))?.info;
+    if (!info) throw new Error('This thread is gone, so there is nothing to export.');
 
     const win = BrowserWindow.fromWebContents(event.sender);
     const options: Electron.SaveDialogOptions = {
@@ -1084,6 +1094,34 @@ export function registerHandlers() {
     await fs.writeFile(picked.filePath, text);
     logger.info(`Exported thread ${sessionId} as ${json ? 'JSON' : 'Markdown'} (${events.length} events)`);
     return picked.filePath;
+  });
+
+  // ─── Threads and PRs attached to a message ───
+
+  ipcMain.handle(IPC.SESSION_REFERENCE, async (_event, sessionId: unknown): Promise<ThreadReference> => {
+    const thread = isThreadId(sessionId) ? await threadInfo(sessionId) : null;
+    if (!thread) throw new Error('That thread is gone.');
+    const { info, folder } = thread;
+    const events = sessionManager.getEventHistory(info.id);
+    const text = freezeLog.timeWork(`thread reference, ${events.length} events`, () => threadReference(events, info, folder));
+    if (!text) throw new Error('That thread has no messages yet.');
+    return { title: info.title, text };
+  });
+
+  ipcMain.handle(IPC.PR_REFERENCE, async (_event, repoPath: unknown, prNumber: unknown): Promise<PrReference> => {
+    if (typeof prNumber !== 'number' || !Number.isSafeInteger(prNumber) || prNumber < 1) throw new Error('Not a pull request number.');
+    if (typeof repoPath !== 'string' || !(await worktreeManager.validateRepo(repoPath))) throw new Error('This project has no pull requests.');
+    let pr: PrDetails | null;
+    try {
+      pr = await prDetails(repoPath, prNumber);
+    } catch (e) {
+      if (isNetworkError(e) || isRateLimitError(e)) rethrowGhFailure(e);
+      throw new Error(ghReason(e), { cause: e });
+    }
+    if (!pr) throw new Error(`This project has no pull request #${prNumber}.`);
+    // All of them: a page holds the oldest, and the newest matter most.
+    const comments = await prReviewComments(repoPath, prNumber, null, { all: true }).catch(() => null);
+    return { pr, comments };
   });
 
   // ─── Session rename ───

@@ -873,6 +873,37 @@ export interface ReviewRequest extends OpenPrSummary {
   checkedOutAt?: string;
 }
 
+/** One PR's details, for the agent it is attached for (lib/pr-reference.ts). */
+export interface PrDetails {
+  number: number;
+  title: string;
+  body: string;
+  author: string;
+  /** OPEN, CLOSED or MERGED. */
+  state: string;
+  isDraft: boolean;
+  url: string;
+  baseRefName: string;
+  headRefName: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** The first 100: gh lists no more. */
+  files: { path: string; additions: number; deletions: number }[];
+}
+
+/** A PR attached to a message. `comments` is null when they couldn't be read. */
+export interface PrReference {
+  pr: PrDetails;
+  comments: PrReviewComments | null;
+}
+
+/** A thread attached to a message: its title, and what the agent reads. */
+export interface ThreadReference {
+  title: string;
+  text: string;
+}
+
 export interface OpenPrSummary {
   number: number;
   title: string;
@@ -1907,6 +1938,9 @@ export interface GroveBenchAPI {
   renameSession(sessionId: string, displayName: string): Promise<void>;
   /** Save the thread to a file the user picks (Markdown or JSON); the path, or null if cancelled. */
   exportThread(sessionId: string): Promise<string | null>;
+  /** Another thread, written up for an agent it is attached for. Throws, with
+   *  a message to show, when it's gone or has no messages. */
+  getThreadReference(sessionId: string): Promise<ThreadReference>;
   /** Refresh a conversation's automatic name (provider title, else a name
    *  from the first prompt). Resolves to the new name, or null when it is
    *  unchanged or was set by the user. */
@@ -2255,6 +2289,9 @@ export interface GroveBenchAPI {
   getPrs(sessionId: string): Promise<PrInfo[]>;
   /** Open PRs in a project, newest first. Throws when gh can't list them. */
   listOpenPrs(repoPath: string): Promise<OpenPrSummary[]>;
+  /** A PR of the project, open or not, to attach to a message. Throws, with a message to show, when there is none by that number
+   *  or GitHub can't be read. */
+  getPrReference(repoPath: string, prNumber: number): Promise<PrReference>;
   /** Open PRs in a project that ask the signed-in GitHub user, or one of
    *  their teams, for a review. Background work: throws while GitHub is
    *  offline or rate limited, or when gh can't list them. */
@@ -3188,6 +3225,7 @@ export const IPC = {
   SESSION_UNLINK_PROJECT: 'session:unlinkProject',
   SESSION_RENAME: 'session:rename',
   SESSION_EXPORT: 'session:export',
+  SESSION_REFERENCE: 'session:reference',
   SESSION_AUTO_NAME: 'session:autoName',
   SESSION_GOAL_GET: 'session:getGoal',
   SESSION_GOALS_GET: 'session:getGoals',
@@ -3272,6 +3310,7 @@ export const IPC = {
   GIT_GENERATE_COMMIT_MESSAGE: 'git:generateCommitMessage',
   PR_LIST: 'pr:list',
   PR_LIST_OPEN: 'pr:listOpen',
+  PR_REFERENCE: 'pr:reference',
   PR_REVIEW_REQUESTS: 'pr:reviewRequests',
   PR_CREATE: 'pr:create',
   PR_ACTION_OPTIONS: 'pr:actionOptions',

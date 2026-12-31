@@ -128,7 +128,7 @@ const MAX_CHARS_OF_FEW = 4000;
 
 /** Every line of a comment under its bullet, so that none reads as another
  *  comment or as what is asked for. */
-function underBullet(who: string, body: string): string {
+export function underBullet(who: string, body: string): string {
   const lines = body.split(/\r\n?|[\n\v\f\u0085\u2028\u2029]/);
   return lines.length === 1 ? `- ${who}: ${body}` : [`- ${who}:`, ...lines.map((line) => line && `  ${line}`)].join('\n');
 }
