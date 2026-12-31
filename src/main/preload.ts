@@ -8,6 +8,8 @@ const api: GroveBenchAPI = {
   removeRepo: (repoPath: string) => ipcRenderer.invoke(IPC.REPO_REMOVE, repoPath),
   validateRepo: (path: string) => ipcRenderer.invoke(IPC.REPO_VALIDATE, path),
   repoKind: (path: string) => ipcRenderer.invoke(IPC.REPO_KIND, path),
+  leftBehind: (repoPath: string) => ipcRenderer.invoke(IPC.REPO_LEFT_BEHIND, repoPath),
+  bringOver: (from: string, repoPath: string) => ipcRenderer.invoke(IPC.REPO_BRING_OVER, from, repoPath),
   rememberRepo: (path: string) => ipcRenderer.invoke(IPC.REPO_REMEMBER, path),
   hasGitIdentity: (path: string) => ipcRenderer.invoke(IPC.GIT_HAS_IDENTITY, path),
 

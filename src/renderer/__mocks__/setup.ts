@@ -116,6 +116,8 @@ const mockGroveBench = {
   addRepo: vi.fn(() => Promise.resolve(null as import('../../shared/types.js').PickedProject | null)),
   rememberRepo: vi.fn(() => Promise.resolve()),
   repoKind: vi.fn((_repoPath: string) => Promise.resolve('git' as import('../../shared/types.js').ProjectKind)),
+  leftBehind: vi.fn((_repoPath: string) => Promise.resolve(null as import('../../shared/types.js').LeftBehind | null)),
+  bringOver: vi.fn((_from: string, _repoPath: string) => Promise.resolve()),
   hasGitIdentity: vi.fn(() => Promise.resolve(true)),
   onUpdateStatus: vi.fn(() => () => {}),
   getUpdateState: vi.fn(() => Promise.resolve({ currentVersion: '0.0.0-test', enabled: true, status: null } as import('../../shared/types.js').UpdateState)),

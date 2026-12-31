@@ -28,6 +28,7 @@ import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
+import { bringOver, leftBehind } from './moved-project.js';
 import { projectPickerStart } from './folder-picker.js';
 import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
@@ -382,6 +383,16 @@ export function registerHandlers() {
   ipcMain.handle(IPC.REPO_KIND, async (_event, repoPath: string) => {
     if (typeof repoPath !== 'string' || !repoPath) return 'missing';
     return projectKind(repoPath);
+  });
+
+  ipcMain.handle(IPC.REPO_LEFT_BEHIND, async (_event, repoPath: string) => {
+    if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath)) return null;
+    return leftBehind(repoPath);
+  });
+
+  ipcMain.handle(IPC.REPO_BRING_OVER, async (_event, from: string, repoPath: string) => {
+    if (![from, repoPath].every((p) => typeof p === 'string' && path.isAbsolute(p))) throw new Error('Needs two project folders');
+    await bringOver(from, repoPath);
   });
 
   ipcMain.handle(IPC.GIT_HAS_IDENTITY, async (_event, dir: string) => {

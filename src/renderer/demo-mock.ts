@@ -630,6 +630,9 @@ const api: Record<string, unknown> = {
   // Adding a project picks a folder without git.
   addRepo: async () => ({ kind: 'folder', path: 'C:\\Users\\sam\\notes' }),
   repoKind: async (p: string) => (p.endsWith('notes') ? 'folder' : 'git'),
+  // The added one was elsewhere before, so the question shows.
+  leftBehind: async () => ({ from: 'C:\\Users\\sam\\Documents\\old laptop\\notes', notes: 12, followUps: 3 }),
+  bringOver: async () => {},
   hasGitIdentity: async () => true,
   listSessions: async () => [],
   hasThread: async () => true,

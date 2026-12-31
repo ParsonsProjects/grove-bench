@@ -4,7 +4,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import type { MemoryEntry } from '../shared/types.js';
 import { FRONTMATTER, memoryPathProblem } from '../shared/memory-file.js';
-import { writeFileAtomicSync } from './json-file.js';
+import { withLockRetrySync, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
 
 // ─── Types ───
@@ -12,6 +12,9 @@ import { logger } from './logger.js';
 interface RepoIndex {
   repoPath: string;
   createdAt: string;
+  /** Being moved to this project (moveMemory): once its folder has that
+   *  project's name, it is that one's. */
+  movingTo?: string;
 }
 
 // ─── Constants ───
@@ -57,6 +60,8 @@ export function sanitizeRepoPath(repoPath: string): string {
 /** A project's path however it's spelled: letter case and slashes. */
 const repoKey = (repoPath: string) => repoPath.toLowerCase().replace(/[\\/]+/g, '/').replace(/\/$/, '');
 
+export const samePath = (a: string, b: string): boolean => repoKey(a) === repoKey(b);
+
 /** Each project's memory folder, once its _index.json has settled which. */
 const memoryDirs = new Map<string, string>();
 
@@ -81,11 +86,11 @@ export function getMemoryDir(repoPath: string): string {
   if (fs.existsSync(own)) {
     result = own;
   } else {
-    const owner = indexedRepoPath(dir);
+    const index = readIndex(dir);
     // Not remembered: another project may still take the folder.
-    if (owner === null) return dir;
-    if (repoKey(owner) !== key) {
-      logger.warn(`[memory] ${dir} holds the memory of ${owner}, so ${repoPath} uses ${own}`);
+    if (index === null) return dir;
+    if (repoKey(index.repoPath) !== key && repoKey(index.movingTo ?? '') !== key) {
+      logger.warn(`[memory] ${dir} holds the memory of ${index.repoPath}, so ${repoPath} uses ${own}`);
       result = own;
     }
   }
@@ -93,15 +98,19 @@ export function getMemoryDir(repoPath: string): string {
   return result;
 }
 
-/** The project a memory folder was made for, or null when it doesn't say. */
-function indexedRepoPath(dir: string): string | null {
+/** What a memory folder says of the project it was made for, or null when it
+ *  doesn't say. */
+function readIndex(dir: string): RepoIndex | null {
   try {
     const index = JSON.parse(fs.readFileSync(path.join(dir, '_index.json'), 'utf-8')) as Partial<RepoIndex> | null;
-    return typeof index?.repoPath === 'string' && index.repoPath ? index.repoPath : null;
+    if (typeof index?.repoPath !== 'string' || !index.repoPath) return null;
+    return { ...index, repoPath: index.repoPath, createdAt: String(index.createdAt), movingTo: typeof index.movingTo === 'string' ? index.movingTo : undefined };
   } catch {
     return null;
   }
 }
+
+const writeIndex = (dir: string, index: RepoIndex) => writeFileAtomicSync(path.join(dir, '_index.json'), JSON.stringify(index, null, 2));
 
 /** Hidden folder where expired and pruned thread notes are archived instead
  *  of destroyed (memory-compact.ts). They are the only copy: compaction
@@ -254,8 +263,61 @@ export function ensureRepoMemory(repoPath: string): void {
     fs.mkdirSync(path.join(dir, folder), { recursive: true });
   }
 
-  const index: RepoIndex = { repoPath, createdAt: new Date().toISOString() };
-  writeFileAtomicSync(path.join(dir, '_index.json'), JSON.stringify(index, null, 2));
+  writeIndex(dir, { repoPath, createdAt: new Date().toISOString() });
+}
+
+// ─── A project whose folder moved (moved-project.ts) ───
+
+/** Every project that has a memory folder, by the path in its index. */
+export function memoryProjects(): string[] {
+  const root = MEMORY_ROOT();
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root).flatMap((name) => readIndex(path.join(root, name))?.repoPath ?? []);
+}
+
+/** Whether a project's memory folder holds anything, archived notes and
+ *  backups too. */
+export function hasMemory(repoPath: string): boolean {
+  const holdsFile = (dir: string): boolean => fs.readdirSync(dir, { withFileTypes: true })
+    .some((item) => (item.isDirectory() ? holdsFile(path.join(dir, item.name)) : item.name !== '_index.json'));
+  const dir = getMemoryDir(repoPath);
+  return fs.existsSync(dir) && holdsFile(dir);
+}
+
+/**
+ * Give `to` the memory folder of `from`. Only when `to` has none (hasMemory).
+ * The folder's index names both until settleMemoryMove, so if Grove Bench
+ * stops anywhere in between, it is `from`'s before the rename and `to`'s
+ * after, and memoryMovingFrom says the move isn't finished.
+ */
+export function moveMemory(from: string, to: string): void {
+  const source = getMemoryDir(from);
+  const target = getMemoryDir(to);
+  try {
+    writeIndex(source, { createdAt: new Date().toISOString(), ...readIndex(source), repoPath: from, movingTo: to });
+    // Without files (hasMemory): only the folders and index it starts with
+    fs.rmSync(target, { recursive: true, force: true });
+    withLockRetrySync(() => fs.renameSync(source, target));
+  } catch (err) {
+    logger.warn(`[memory] could not move ${source} to ${target}:`, err);
+    throw new Error("Grove Bench couldn't move the memory folder. Close anything that has a file in it open and try again.", { cause: err });
+  }
+  memoryDirs.clear();
+  memoryChanged(from);
+  memoryChanged(to);
+}
+
+/** Where a project's memory came from, while that move isn't finished. */
+export function memoryMovingFrom(repoPath: string): string | null {
+  const index = readIndex(getMemoryDir(repoPath));
+  return index?.movingTo && samePath(index.movingTo, repoPath) && !samePath(index.repoPath, repoPath) ? index.repoPath : null;
+}
+
+/** The move is done: the folder is the project's, as if made for it. */
+export function settleMemoryMove(repoPath: string): void {
+  if (memoryMovingFrom(repoPath) === null) return;
+  const dir = getMemoryDir(repoPath);
+  writeIndex(dir, { ...readIndex(dir)!, repoPath, movingTo: undefined });
 }
 
 /** Every memory file, or only those under `folder` (e.g. 'sessions'), which

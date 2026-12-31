@@ -364,6 +364,29 @@ function pathKey(p: string): string {
   return p.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
+/** A project's follow-ups, however its path is spelled. */
+export function followUpsOf(repoPath: string): FollowUp[] {
+  const key = pathKey(repoPath);
+  return (listFollowUps() ?? []).filter((f) => pathKey(f.repoPath) === key);
+}
+
+/** Move a project's follow-ups to the path it has now (moved-project.ts),
+ *  and with it where those in other projects say they came from. */
+export function moveFollowUps(from: string, to: string): void {
+  const key = pathKey(from);
+  const moved: FollowUp[] = [];
+  const next = forUpdate().map((f) => {
+    if (pathKey(f.repoPath) !== key && (!f.fromRepoPath || pathKey(f.fromRepoPath) !== key)) return f;
+    const { fromRepoPath, ...rest } = f;
+    const repoPath = pathKey(f.repoPath) === key ? to : f.repoPath;
+    const source = fromRepoPath && pathKey(fromRepoPath) === key ? to : fromRepoPath;
+    const entry = { ...rest, repoPath, ...(source && source !== repoPath ? { fromRepoPath: source } : {}) };
+    moved.push(entry);
+    return entry;
+  });
+  if (moved.length > 0) save(next, moved);
+}
+
 /** The paths in `projects` an agent's words name: the one with that path,
  *  or else every one with that name (the folder's, as the sidebar shows it). */
 function matchProjects(named: string, projects: readonly string[]): string[] {

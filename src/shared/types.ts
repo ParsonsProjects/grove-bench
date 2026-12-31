@@ -30,6 +30,14 @@ export type PickedProject =
   | { kind: 'git'; path: string }
   | { kind: 'folder'; path: string };
 
+/** What a project just added can bring over: the memory files and follow-ups
+ *  of one with the same folder name, whose folder (`from`) is gone. */
+export interface LeftBehind {
+  from: string;
+  notes: number;
+  followUps: number;
+}
+
 /** What a project path is now: a git repository, a plain folder (projects
  *  without git), or gone. */
 export type ProjectKind = 'git' | 'folder' | 'missing';
@@ -2002,6 +2010,10 @@ export interface GroveBenchAPI {
   addRepo(): Promise<PickedProject | null>;
   /** Whether a project path is a git repository, a plain folder, or gone. */
   repoKind(path: string): Promise<ProjectKind>;
+  /** What a project just added can bring over from where it was, or null. */
+  leftBehind(repoPath: string): Promise<LeftBehind | null>;
+  /** Move the memory and follow-ups of the project at `from` to `repoPath`. */
+  bringOver(from: string, repoPath: string): Promise<void>;
   /** Keep a project in the remembered list (one found some other way than
    *  the folder picker, such as the old localStorage list). */
   rememberRepo(path: string): Promise<void>;
@@ -3372,6 +3384,8 @@ export const IPC = {
   REPO_REMOVE: 'repo:remove',
   REPO_VALIDATE: 'repo:validate',
   REPO_KIND: 'repo:kind',
+  REPO_LEFT_BEHIND: 'repo:leftBehind',
+  REPO_BRING_OVER: 'repo:bringOver',
   REPO_REMEMBER: 'repo:remember',
   GIT_HAS_IDENTITY: 'git:hasIdentity',
   SESSION_CREATE: 'session:create',

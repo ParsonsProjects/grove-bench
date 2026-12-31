@@ -71,6 +71,8 @@ vi.mock('./adapters/index.js', () => ({ adapterRegistry: m.adapterRegistry, regi
 vi.mock('./settings.js', () => m.settings);
 vi.mock('./app-state.js', () => m.appState);
 vi.mock('./project-path.js', () => m.projectPath);
+const movedProject = vi.hoisted(() => ({ leftBehind: vi.fn(), bringOver: vi.fn() }));
+vi.mock('./moved-project.js', () => movedProject);
 vi.mock('./prerequisites.js', () => m.prerequisites);
 vi.mock('./credentials.js', () => m.credentials);
 vi.mock('./bookmarks.js', () => m.bookmarks);
@@ -282,6 +284,15 @@ describe('repos', () => {
     m.projectPath.inspectProjectFolder.mockResolvedValue({ kind: 'folder', path: '/notes' });
     expect(await invoke(IPC.REPO_SELECT)).toEqual({ kind: 'folder', path: '/notes' });
     expect(m.worktreeManager.cleanupOrphans).not.toHaveBeenCalled();
+  });
+
+  it('REPO_LEFT_BEHIND and REPO_BRING_OVER take full paths only', async () => {
+    movedProject.leftBehind.mockResolvedValue({ from: '/old/api', notes: 1, followUps: 0 });
+    expect(await invoke(IPC.REPO_LEFT_BEHIND, '/new/api')).toEqual({ from: '/old/api', notes: 1, followUps: 0 });
+    expect(await invoke(IPC.REPO_LEFT_BEHIND, 'api')).toBeNull();
+    await invoke(IPC.REPO_BRING_OVER, '/old/api', '/new/api');
+    await expect(invoke(IPC.REPO_BRING_OVER, undefined, '/new/api')).rejects.toThrow('two project folders');
+    expect(movedProject.bringOver.mock.calls).toEqual([['/old/api', '/new/api']]);
   });
 
   it('REPO_REMOVE refuses while a thread in another project works in it, naming the thread', async () => {
