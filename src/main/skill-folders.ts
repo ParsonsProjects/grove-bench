@@ -2,7 +2,8 @@
  * Where a skills folder really is. A folder can be a link (a symlink, or a
  * junction on Windows), and Git makes the ones a repository has: so the
  * folders skills are written in are followed first. Two that are one folder
- * need no Grove link between them.
+ * need no Grove link between them, and a project's that leads out of the
+ * project isn't written in.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -41,4 +42,10 @@ export function realPath(file: string): string {
 /** Whether two paths are one folder, whatever links lead there. */
 export function sameFolder(a: string, b: string): boolean {
   return path.relative(realPath(a), realPath(b)) === '';
+}
+
+/** Whether a path in `folder` leads out of it through a link. */
+export function leadsOutOf(folder: string, file: string): boolean {
+  const rel = path.relative(realPath(folder), realPath(file));
+  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }

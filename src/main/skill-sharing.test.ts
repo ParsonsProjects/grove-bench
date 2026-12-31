@@ -372,3 +372,61 @@ describe('a skills folder that is a link to the shared one', () => {
     await setSkillReach(worktree, CLAUDE_SKILL_DIRS, claudeFile(worktree, 'team'), { agents: 'all', projects: 'project' });
   });
 });
+
+describe('a project skills folder that is a link out of the project', () => {
+  let outside: string;
+  const inside = () => fs.readdirSync(outside, { recursive: true }).map(String).sort();
+  beforeEach(() => { outside = path.join(home, 'elsewhere'); });
+
+  it("adds, links and removes nothing through Claude Code's folder", async () => {
+    linkFolder(worktree, claudeSkills, outside);
+    put(sharedFile(worktree, 'team'), skill('team'));
+    put(path.join(outside, 'gone', 'SKILL.md'), skillLinkContent(skill('gone'), 'gone', '.agents/skills/gone/SKILL.md'));
+    const before = inside();
+    expect(() => writeSkill(worktree, { name: 'new', description: 'd', instructions: 'i', scope: 'project' })).toThrow('.claude/skills is a link to a folder outside the project');
+    expect(fs.existsSync(sharedFile(worktree, 'new'))).toBe(false);
+    const linked = await linkSkills(worktree, CLAUDE_SKILL_DIRS);
+    expect(linked.done).toEqual([]);
+    expect(linked.skipped).toEqual([
+      { name: 'team', reason: expect.stringContaining('outside the project') },
+      { name: 'gone', reason: expect.stringContaining('outside the project') },
+    ]);
+    expect(inside()).toEqual(before);
+  });
+
+  it('adds, shares, saves and moves nothing through the shared folder', async () => {
+    linkFolder(worktree, agentsSkills, outside);
+    put(path.join(outside, 'team', 'SKILL.md'), skill('team'));
+    put(claudeFile(worktree, 'own'), skill('own'));
+    await linkSkills(worktree, CLAUDE_SKILL_DIRS);
+    const before = inside();
+    expect(() => writeSkill(worktree, { name: 'new', description: 'd', instructions: 'i', scope: 'project' })).toThrow('.agents/skills is a link to a folder outside the project');
+    expect((await shareSkills(worktree, CLAUDE_SKILL_DIRS)).skipped).toEqual([{ name: 'own', reason: expect.stringContaining('outside the project') }]);
+    await expect(saveSkillFile(worktree, CLAUDE_SKILL_DIRS, claudeFile(worktree, 'team'), skill('team'), skill('team', 'New'))).rejects.toThrow('outside the project');
+    await expect(unshareSkill(worktree, CLAUDE_SKILL_DIRS, claudeFile(worktree, 'team'))).rejects.toThrow('outside the project');
+    expect(inside()).toEqual(before);
+    expect(fs.readFileSync(path.join(outside, 'team', 'SKILL.md'), 'utf-8')).toBe(skill('team'));
+    expect(fs.readFileSync(claudeFile(worktree, 'own'), 'utf-8')).toBe(skill('own'));
+  });
+
+  it('writes nothing through one skill whose folder is the link, there yet or not', async () => {
+    linkFolder(worktree, path.join(claudeSkills, 'team'), outside);
+    put(sharedFile(worktree, 'team'), skill('team'));
+    linkFolder(worktree, path.join(claudeSkills, 'later'), path.join(home, 'later'));
+    fs.rmdirSync(path.join(home, 'later'));
+    put(sharedFile(worktree, 'later'), skill('later'));
+    const linked = await linkSkills(worktree, CLAUDE_SKILL_DIRS);
+    expect(names(linked.skipped)).toEqual(['later', 'team']);
+    expect(linked.skipped.find((s) => s.name === 'team')?.reason).toContain('.claude/skills/team');
+    expect(inside()).toEqual([]);
+    expect(fs.existsSync(path.join(home, 'later'))).toBe(false);
+  });
+
+  it('still changes a project skill whose link stays in the project', async () => {
+    linkFolder(worktree, claudeSkills, path.join(worktree, 'tools', 'skills'));
+    put(claudeFile(worktree, 'own'), skill('own'));
+    await saveSkillFile(worktree, CLAUDE_SKILL_DIRS, claudeFile(worktree, 'own'), skill('own'), skill('own', 'New'));
+    expect((await shareSkills(worktree, CLAUDE_SKILL_DIRS)).done).toEqual(['own']);
+    expect(fs.readFileSync(sharedFile(worktree, 'own'), 'utf-8')).toBe(skill('own', 'New'));
+  });
+});

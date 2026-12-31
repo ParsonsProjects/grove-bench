@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { SkillChanges, SkillReach, SkillSharing } from '../shared/types.js';
 import {
+  checkInProject,
   copySkillToUser,
   editTarget,
   inShared,
@@ -160,13 +161,14 @@ export async function shareSkills(worktreePath: string, dirs: SkillDirs, onlyPat
       const to = path.join(level.sharedRoot, m.dir);
       try {
         // Checked again: on Linux a rename replaces an empty folder.
+        checkInProject(worktreePath, level.scope, path.dirname(from), to);
         if (fs.existsSync(to)) throw new Error('the shared folder already has one by that name');
         await fs.promises.mkdir(level.sharedRoot, { recursive: true });
         await moveFolder(from, to);
         await fs.promises.mkdir(from, { recursive: true });
         await fs.promises.writeFile(m.path, skillLinkContent(m.content, m.dir, skillLinkTarget(level.scope, m.dir)));
         // And every other Claude account's, for a personal skill.
-        writeLinks(level.linkRoots, level.scope, m.dir, m.content);
+        writeLinks(worktreePath, level.linkRoots, level.scope, m.dir, m.content);
         result.done.push(name);
       } catch (err) {
         result.skipped.push({ name, reason: reasonOf(err) });
@@ -184,6 +186,7 @@ export async function linkSkills(worktreePath: string, dirs: SkillDirs): Promise
     for (const { shared, link, linkPath } of level.toLink) {
       const name = nameOf(shared);
       try {
+        checkInProject(worktreePath, level.scope, linkPath);
         await fs.promises.mkdir(path.dirname(linkPath), { recursive: true });
         await fs.promises.writeFile(linkPath, link);
         result.done.push(name);
@@ -194,6 +197,7 @@ export async function linkSkills(worktreePath: string, dirs: SkillDirs): Promise
     for (const m of level.broken) {
       const name = nameOf(m);
       try {
+        checkInProject(worktreePath, level.scope, m.path);
         await fs.promises.rm(m.path);
         // The folder goes too when the link was all it held.
         await fs.promises.rmdir(path.dirname(m.path)).catch(() => {});
@@ -224,6 +228,7 @@ export async function unshareSkill(worktreePath: string, dirs: SkillDirs, skillP
   const shared = path.dirname(target.path);
   const link = target.link;
   const own = path.dirname(link.path);
+  checkInProject(worktreePath, skill.source, link.path, path.dirname(shared));
   const dirName = path.basename(shared);
   // The skill moves in where its link is, so that folder must hold the link
   // alone. Checked first, so a refusal changes nothing.
@@ -246,6 +251,7 @@ export async function unshareSkill(worktreePath: string, dirs: SkillDirs, skillP
     if (path.resolve(other) === path.resolve(link.path)) continue;
     try {
       if (!isSkillLink(await fs.promises.readFile(other, 'utf-8'))) continue;
+      checkInProject(worktreePath, skill.source, other);
       await fs.promises.rm(other);
       await fs.promises.rmdir(path.dirname(other)).catch(() => {});
     } catch { /* none there */ }
