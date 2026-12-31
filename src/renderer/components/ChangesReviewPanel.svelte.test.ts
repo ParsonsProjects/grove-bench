@@ -871,6 +871,89 @@ describe('ChangesReviewPanel: Committed and Uncommitted', () => {
     await waitFor(() => expect(shows(view.container, 'src/done.ts')).toBe(true));
   });
 
+  describe('one commit', () => {
+    const commits = [{ sha: 'b'.repeat(40), shortSha: 'bbbbbbb', subject: 'Second' }, { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', subject: 'First' }];
+    const git = async (_id: string, opts?: { scope?: string; commit?: string }) => {
+      if (opts?.scope !== 'branch') return both()(_id, opts);
+      const commit = commits.find((c) => c.sha === opts.commit)?.sha;
+      return { ...(await both({ commits })(_id, opts)), ...(commit ? { commit, entries: [entry('src/second.ts')] } : {}) };
+    };
+    // jsdom lacks it, and bits-ui calls it on the highlighted option.
+    Element.prototype.scrollIntoView ??= () => {};
+    const pick = async (name: RegExp | string) => {
+      const trigger = within(document.body).getByRole('combobox', { name: /^Commit shown/ });
+      trigger.focus();
+      await fireEvent.keyDown(trigger, { key: 'Enter' });
+      const option = await waitFor(() => within(document.body).getByRole('option', { name }));
+      await fireEvent.pointerMove(option);
+      await fireEvent.keyDown(document.activeElement ?? option, { key: 'Enter' });
+    };
+
+    it('shows what it changed, from the picker under the tabs, and all of them again', async () => {
+      mockGroveBench.getGitStatus.mockImplementation(git);
+      prStore.prsBySession = { [SID]: [{ number: 7, url: 'u', state: 'OPEN', headRefName: 'feat', baseRefName: 'main' }] };
+      const view = render(ChangesReviewPanel, { sessionId: SID });
+      await waitFor(() => expect(shows(view.container, 'src/done.ts')).toBe(true));
+      expect(view.getByRole('button', { name: /Review changes…/ })).toBeInTheDocument();
+
+      await pick(/Second/);
+      await waitFor(() => expect(shows(view.container, 'src/second.ts')).toBe(true));
+      expect(shows(view.container, 'src/done.ts')).toBe(false);
+      await waitFor(() => expect(mockGroveBench.getFileDiff).toHaveBeenCalledWith(SID, 'src/second.ts', false, { base: 'main', asPr: true, commit: commits[0].sha }));
+      expect(view.getByRole('radio', { name: 'Committed · 1' })).toBeChecked();
+      // Its lines aren't where the pull request has them.
+      expect(view.queryByRole('button', { name: /Review changes…/ })).toBeNull();
+
+      // Still there after a look at the other tab.
+      await fireEvent.click(view.getByRole('radio', { name: 'Uncommitted · 1' }));
+      await waitFor(() => expect(shows(view.container, 'src/edited.ts')).toBe(true));
+      expect(view.queryByRole('combobox', { name: /^Commit shown/ })).toBeNull();
+      await fireEvent.click(view.getByRole('radio', { name: 'Committed · 1' }));
+      await waitFor(() => expect(shows(view.container, 'src/second.ts')).toBe(true));
+
+      await pick('All commits');
+      await waitFor(() => expect(shows(view.container, 'src/done.ts')).toBe(true));
+      prStore.clear(SID);
+    });
+
+    it('goes back to all of them once the branch no longer has it', async () => {
+      mockGroveBench.getGitStatus.mockImplementation(git);
+      const view = render(ChangesReviewPanel, { sessionId: SID });
+      await gitStatusStore.setCommit(SID, commits[0].sha);
+      await waitFor(() => expect(shows(view.container, 'src/second.ts')).toBe(true));
+
+      mockGroveBench.getGitStatus.mockImplementation(both({ commits: [commits[1], { ...commits[0], sha: 'c'.repeat(40) }] }));
+      await gitStatusStore.reload(SID);
+      await waitFor(() => expect(shows(view.container, 'src/done.ts')).toBe(true));
+      expect(view.getByRole('combobox', { name: 'Commit shown: all commits' })).toHaveTextContent('All 2 commits');
+      expect(gitStatusStore.getScope(SID).commit).toBeUndefined();
+    });
+
+    it('keeps it when git fails, and shows all of them for a file opened from the thread', async () => {
+      mockGroveBench.getGitStatus.mockImplementation(git);
+      const view = render(ChangesReviewPanel, { sessionId: SID });
+      await gitStatusStore.setCommit(SID, commits[0].sha);
+      mockGroveBench.getGitStatus.mockImplementation(async () => ({ entries: [], error: 'git is busy' }));
+      await gitStatusStore.reload(SID);
+      expect(await view.findByText('git is busy')).toBeInTheDocument();
+      expect(gitStatusStore.getScope(SID).commit).toBe(commits[0].sha);
+
+      mockGroveBench.getGitStatus.mockImplementation(async (id: string, opts?: { scope?: string; commit?: string }) => ({ ...(await git(id, opts)), changed: [{ filePath: 'src/done.ts', committed: true as const }] }));
+      changesFocusStore.open(SID, { path: 'src/done.ts' });
+      await waitFor(() => expect(view.container.querySelector('[data-file-key="src/done.ts:false"]')).toHaveAttribute('aria-current', 'true'));
+      expect(gitStatusStore.getScope(SID)).toEqual({ scope: 'branch' });
+      changesFocusStore.forget(SID);
+    });
+
+    it('offers no picker for a single commit', async () => {
+      mockGroveBench.getGitStatus.mockImplementation(both({ commits: [commits[0]] }));
+      const view = render(ChangesReviewPanel, { sessionId: SID });
+      await fireEvent.click(await view.findByRole('radio', { name: 'Committed · 1' }));
+      await waitFor(() => expect(shows(view.container, 'src/done.ts')).toBe(true));
+      expect(view.queryByRole('combobox', { name: /^Commit shown/ })).toBeNull();
+    });
+  });
+
   it("says in Committed how many commits aren't pushed", async () => {
     mockGroveBench.getGitStatus.mockImplementation(both());
     prStore.syncBySession = { ...prStore.syncBySession, [SID]: { upstream: 'origin/feat', ahead: 2, behind: 0 } };

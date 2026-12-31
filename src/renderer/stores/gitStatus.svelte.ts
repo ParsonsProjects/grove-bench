@@ -7,6 +7,8 @@ import { parseCheckoutId, threadOf } from '../../shared/checkout-id.js';
 
 export interface ScopeState {
   scope: DiffScope;
+  /** The one commit Committed shows, by its id. All of them without. */
+  commit?: string;
   /** The default, not picked by the user: each time the Changes tab opens,
    *  the one with something in it (openingScope). */
   auto?: boolean;
@@ -77,7 +79,9 @@ class GitStatusStore {
   /** The files the tab shown lists, or null until they have been read. */
   getEntries(sessionId: string): GitStatusEntry[] | null {
     const status = this.statusBySession[sessionId];
-    return status && (status.scope ?? this.getScope(sessionId).scope) === this.getScope(sessionId).scope ? status.entries : null;
+    const { scope, commit } = this.getScope(sessionId);
+    if (!status || (status.scope ?? scope) !== scope) return null;
+    return scope === 'branch' && status.commit !== commit ? null : status.entries;
   }
 
   /** Every file changed on the branch, committed or not, each once,
@@ -126,15 +130,24 @@ class GitStatusStore {
     return { base: await lookup };
   }
 
-  /** The user picked a tab: it stays theirs from now on. */
+  /** The user picked a tab: it stays theirs from now on. Committed goes on
+   *  with the commit it showed. */
   async setScope(sessionId: string, scope: DiffScope): Promise<void> {
-    this.scopeBySession = { ...this.scopeBySession, [sessionId]: { scope } };
+    const { commit } = this.getScope(sessionId);
+    this.scopeBySession = { ...this.scopeBySession, [sessionId]: { scope, ...(commit ? { commit } : {}) } };
     await this.reload(sessionId);
   }
 
-  /** Show a tab without the user having picked it. */
+  /** Show one of the branch's commits in Committed, or all of them. */
+  async setCommit(sessionId: string, commit?: string): Promise<void> {
+    this.scopeBySession = { ...this.scopeBySession, [sessionId]: { scope: 'branch', ...(commit ? { commit } : {}) } };
+    await this.reload(sessionId);
+  }
+
+  /** Show all of a tab, without the user having picked it. */
   async showScope(sessionId: string, scope: DiffScope): Promise<void> {
-    this.scopeBySession = { ...this.scopeBySession, [sessionId]: { ...this.getScope(sessionId), scope } };
+    const { auto } = this.getScope(sessionId);
+    this.scopeBySession = { ...this.scopeBySession, [sessionId]: { scope, ...(auto ? { auto } : {}) } };
     await this.reload(sessionId);
   }
 
@@ -209,15 +222,21 @@ class GitStatusStore {
   private async askGit(id: string, base: Base): Promise<ReadStatus | null> {
     const number = ++this.lastRead;
     this.latest.set(id, number);
-    const { scope } = this.getScope(id);
+    const { scope, commit } = this.getScope(id);
     const { threadId, linkedRepo } = parseCheckoutId(id);
     try {
-      const result = await window.groveBench.getGitStatus(threadId, { scope, ...base, ...(linkedRepo ? { linkedRepo } : {}) });
+      const result = await window.groveBench.getGitStatus(threadId, { scope, ...base, ...(scope === 'branch' && commit ? { commit } : {}), ...(linkedRepo ? { linkedRepo } : {}) });
       // Cleared meanwhile, or a later read was faster.
       if (number < (this.shown.get(id) ?? 0)) return this.statusBySession[id] ?? null;
-      const status: ReadStatus = { ...result, ...base, scope };
-      // For a tab left meanwhile, which has a read of its own coming.
-      if (this.getScope(id).scope !== scope) return status;
+      // A failed read doesn't say whether the branch still has the commit.
+      const status: ReadStatus = { ...result, ...base, scope, commit: result.error === undefined ? result.commit : commit };
+      // For a tab or commit left meanwhile, which has a read of its own coming.
+      const now = this.getScope(id);
+      if (now.scope !== scope || now.commit !== commit) return status;
+      // Amended or rebased away: git gave all of them.
+      if (scope === 'branch' && commit && !status.commit) {
+        this.scopeBySession = { ...this.scopeBySession, [id]: { scope } };
+      }
       const picked = this.opening.get(id);
       if (picked !== undefined && result.error === undefined) {
         this.opening.delete(id);
@@ -235,7 +254,7 @@ class GitStatusStore {
       // The last status stays (it was right a moment ago), but with none
       // yet the tab would wait on it for good: say why there isn't one.
       if (this.latest.get(id) === number && !this.getEntries(id)) {
-        this.statusBySession = { ...this.statusBySession, [id]: { ...this.getStatus(id), entries: [], error: ipcErrorText(e), scope } };
+        this.statusBySession = { ...this.statusBySession, [id]: { ...this.getStatus(id), entries: [], error: ipcErrorText(e), scope, commit } };
       }
       return null;
     } finally {
@@ -270,7 +289,8 @@ class GitStatusStore {
       // It has asked git since, or been given a later answer.
       if (Math.max(this.latest.get(id) ?? 0, this.shown.get(id) ?? 0) > number) continue;
       const theirs = this.getStatus(id);
-      const same = this.getScope(id).scope === status.scope && theirs.base === status.base && theirs.asPr === status.asPr;
+      const shows = this.getScope(id);
+      const same = shows.scope === status.scope && (shows.scope !== 'branch' || shows.commit === status.commit) && theirs.base === status.base && theirs.asPr === status.asPr;
       if (same) this.show(id, status, number);
       else void this.read(id);
     }

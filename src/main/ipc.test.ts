@@ -108,7 +108,7 @@ vi.mock('./git.js', async (importOriginal) => {
   const runsGit = [
     'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'fileDiff',
     'fileDiffBetween', 'imageAt', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
-    'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
+    'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'commitsSince', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
     'squashSince', 'currentBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
     'gitOperation', 'continueGitOperation', 'abortGitOperation',
   ];
@@ -2062,6 +2062,8 @@ describe('git handlers', () => {
 
   it('GIT_STATUS branch scope reads the commits in one call, and the status beside it', async () => {
     vi.mocked(git.resolveMergeBase).mockResolvedValue({ ref: 'origin/main', mergeBase: 'mb' });
+    const commits = [{ sha: 'c'.repeat(40), shortSha: 'ccccccc', subject: 'Edit a' }];
+    vi.mocked(git.commitsSince).mockResolvedValueOnce(commits);
     const [from, to] = ['a'.repeat(40), 'b'.repeat(40)];
     vi.mocked(git.git).mockImplementation(async (args: string[]) => {
       if (args[0] === 'diff') return `:100644 100644 ${from} ${to} M\0src/a.ts\x003\t1\tsrc/a.ts\0`;
@@ -2075,8 +2077,9 @@ describe('git handlers', () => {
     expect(result).toEqual({
       entries: [{ filePath: 'src/a.ts', status: 'modified', staged: false, additions: 3, deletions: 1, contentHash: `100644 ${from}-100644 ${to}` }],
       changed: [{ filePath: 'src/a.ts', committed: true }, { filePath: 'new.ts', uncommitted: true }],
-      committed: 1, uncommitted: 1, baseRef: 'origin/main',
+      committed: 1, uncommitted: 1, baseRef: 'origin/main', commits,
     });
+    expect(git.commitsSince).toHaveBeenCalledWith(wt, 'origin/main', { timeout: undefined });
     expect(git.git).toHaveBeenCalledTimes(2);
     expect(git.git).toHaveBeenCalledWith(['diff', ...git.DRAWN_DIFF, '--raw', '--no-abbrev', '--numstat', '-z', 'mb', 'HEAD'], wt, { timeout: undefined });
     // Without the index lock, so a git command run in the terminal meanwhile

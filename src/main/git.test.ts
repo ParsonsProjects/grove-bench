@@ -716,7 +716,7 @@ describe('branchCommits()', () => {
   it('logs commits between the base branch and HEAD', async () => {
     mockExeca.mockResolvedValue(printed('subject\x1fbody\x1e'));
     const result = await branchCommits('/repo', 'main');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--format=%s%x1f%b%x1e', 'refs/heads/main..HEAD'], { cwd: '/repo' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--no-show-signature', '--format=%s%x1f%b%x1e', 'refs/heads/main..HEAD'], { cwd: '/repo' });
     expect(result).toEqual([{ subject: 'subject', body: 'body' }]);
   });
 
@@ -727,7 +727,7 @@ describe('branchCommits()', () => {
       'log': 'subject\x1f\x1e',
     });
     const result = await branchCommits('/repo', 'main');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--format=%s%x1f%b%x1e', 'origin/main..HEAD'], { cwd: '/repo' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--no-show-signature', '--format=%s%x1f%b%x1e', 'origin/main..HEAD'], { cwd: '/repo' });
     expect(result).toEqual([{ subject: 'subject', body: '' }]);
   });
 
@@ -739,7 +739,7 @@ describe('branchCommits()', () => {
       'log': '',
     });
     await branchCommits('/repo', 'main');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--format=%s%x1f%b%x1e', 'origin/main..HEAD'], { cwd: '/repo' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--no-show-signature', '--format=%s%x1f%b%x1e', 'origin/main..HEAD'], { cwd: '/repo' });
   });
 
   it('throws when neither ref resolves, rather than report no commits', async () => {
@@ -767,7 +767,7 @@ describe('branchCommits()', () => {
     scriptGit({ 'merge-base refs/heads/main HEAD': 'mb', 'merge-base origin/main HEAD': new Error('unknown revision'), 'log': '' });
     await branchCommits('/repo', 'main', { timeout: 15_000 });
     expect(mockExeca).toHaveBeenCalledWith('git', ['merge-base', 'refs/heads/main', 'HEAD'], { cwd: '/repo', timeout: 15_000 });
-    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--format=%s%x1f%b%x1e', 'refs/heads/main..HEAD'], { cwd: '/repo', timeout: 15_000 });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['log', '--no-show-signature', '--format=%s%x1f%b%x1e', 'refs/heads/main..HEAD'], { cwd: '/repo', timeout: 15_000 });
   });
 
   it('throws when git log fails', async () => {
@@ -1112,7 +1112,7 @@ describe('branch operations', () => {
       mockExeca.mockResolvedValueOnce(printed('cccc\x1fc1\x1fThird\x1e'));
       const r = await logCommits('/repo', 'feat/x', 'main');
       expect(r).toEqual([{ sha: 'cccc', shortSha: 'c1', subject: 'Third' }]);
-      expect(mockExeca).toHaveBeenLastCalledWith('git', ['log', '--format=%H%x1f%h%x1f%s%x1e', 'origin/main..refs/heads/feat/x'], { cwd: '/repo' });
+      expect(mockExeca).toHaveBeenLastCalledWith('git', ['log', '--no-show-signature', '--format=%H%x1f%h%x1f%s%x1e', 'origin/main..refs/heads/feat/x'], { cwd: '/repo' });
     });
   });
 });

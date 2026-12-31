@@ -501,6 +501,15 @@
           </Notice>
         {/if}
 
+        {#if files?.broughtIn}
+          {@const one = files.broughtIn === 1}
+          <Notice class="shrink-0 border-b border-b-border">
+            <p>
+              {one ? '1 file' : `${files.broughtIn} files`} left out: a merge, pull or rebase made all the changes in {one ? 'it' : 'them'}. {isFullThread ? 'Since here, on a turn, shows' : 'Since here shows'} {one ? 'it' : 'them'}.
+            </p>
+          </Notice>
+        {/if}
+
         <!-- Diff content: the shared review panel (file sidebar + diff) -->
         <ReviewDiffPanel
           {sessionId}
