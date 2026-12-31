@@ -76,8 +76,11 @@ vi.mock('./credentials.js', () => m.credentials);
 vi.mock('./bookmarks.js', () => m.bookmarks);
 vi.mock('./memory-compact.js', () => m.memoryCompact);
 vi.mock('./logger.js', () => ({ logger: m.logger }));
+/** What registerHandlers calls when a project's memory changes. */
+const memoryListeners = vi.hoisted(() => [] as Array<(repoPath: string) => void>);
 vi.mock('./memory.js', () => ({
   listMemoryFiles: vi.fn(), readMemoryFile: vi.fn(), writeMemoryFile: vi.fn(), deleteMemoryFile: vi.fn(), getMemoryStats: vi.fn(),
+  onMemoryChanged: (listener: (repoPath: string) => void) => { memoryListeners.push(listener); },
 }));
 vi.mock('./skill-suggestions.js', () => ({ getCachedSuggestions: vi.fn(), dismissSuggestion: vi.fn() }));
 const sharing = vi.hoisted(() => ({ skillSharing: vi.fn(), linkSkills: vi.fn(), setSkillReach: vi.fn() }));
@@ -320,6 +323,23 @@ describe('repos', () => {
 });
 
 // ─── Linking projects part way through ───
+
+describe('MEMORY_CHANGED', () => {
+  it("tells every window once for a project's changes close together", () => {
+    vi.useFakeTimers();
+    try {
+      for (const repo of ['/repo', '/repo', '/other', '/repo']) memoryListeners.forEach((l) => l(repo));
+      vi.runAllTimers();
+      const sent = () => win.webContents.send.mock.calls.filter(([channel]) => channel === IPC.MEMORY_CHANGED).map(([, repo]) => repo);
+      expect(sent()).toEqual(['/repo', '/other']);
+      memoryListeners.forEach((l) => l('/repo'));
+      vi.runAllTimers();
+      expect(sent()).toEqual(['/repo', '/other', '/repo']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('SESSION_LINK_PROJECT and SESSION_UNLINK_PROJECT', () => {
   const live = { id: 's1', status: 'running' };

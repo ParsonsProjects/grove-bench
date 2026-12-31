@@ -260,6 +260,7 @@ export function pruneSessionNotes(repoPath: string, keep: number = memory.MAX_SE
     .filter(p => archiveNote(repoPath, p));
 
   if (archived.length > 0) {
+    memory.memoryChanged(repoPath);
     logger.info(`[memory-compact] Archived ${archived.length} thread notes past the ${keep} kept: ${archived.join(', ')}`);
   }
   return archived;
@@ -280,6 +281,7 @@ export function expireSessionNotes(repoPath: string, now: number = Date.now()): 
     .filter(p => archiveNote(repoPath, p));
 
   if (expired.length > 0) {
+    memory.memoryChanged(repoPath);
     logger.info(`[memory-compact] Archived ${expired.length} thread notes older than ${memory.SESSION_NOTE_MAX_AGE_DAYS} days: ${expired.join(', ')}`);
   }
   return [...expired, ...pruneSessionNotes(repoPath)];

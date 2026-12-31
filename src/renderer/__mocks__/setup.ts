@@ -304,6 +304,7 @@ const mockGroveBench = {
   memoryReadBackupFile: vi.fn(() => Promise.resolve(null as string | null)),
   memoryListArchived: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').ArchivedMemoryNote[])),
   memoryDeleteArchived: vi.fn(() => Promise.resolve(true)),
+  onMemoryChanged: vi.fn((_callback: (repoPath: string) => void) => () => {}),
   openExternal: vi.fn(() => Promise.resolve()),
   previewNavigate: vi.fn(() => Promise.resolve()),
   previewCommand: vi.fn(() => Promise.resolve()),

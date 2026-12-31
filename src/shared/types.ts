@@ -2514,6 +2514,9 @@ export interface GroveBenchAPI {
   /** Archived thread notes, most recently archived first. Read one with memoryRead. */
   memoryListArchived(repoPath: string): Promise<ArchivedMemoryNote[]>;
   memoryDeleteArchived(repoPath: string, relativePath: string): Promise<boolean>;
+  /** A project's memory files changed, whoever did it: an agent, auto-save,
+   *  a compaction or this window. Once for changes close together. */
+  onMemoryChanged(callback: (repoPath: string) => void): () => void;
 
   // PTY Terminal (per-session persistent shell)
   /** Waits for a new thread's worktree if it's still being made. */
@@ -3643,6 +3646,7 @@ export const IPC = {
   MEMORY_BACKUP_READ_FILE: 'memory:backupReadFile',
   MEMORY_LIST_ARCHIVED: 'memory:listArchived',
   MEMORY_DELETE_ARCHIVED: 'memory:deleteArchived',
+  MEMORY_CHANGED: 'memory:changed',
   // PTY channels (per-session persistent terminal)
   PTY_SPAWN: 'pty:spawn',
   PTY_WRITE: 'pty:write',

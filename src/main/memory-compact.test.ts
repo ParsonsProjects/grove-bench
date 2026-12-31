@@ -373,6 +373,18 @@ describe('expireSessionNotes', () => {
     expect(archived.some(name => name.endsWith('old.md'))).toBe(true);
   });
 
+  it('says the memory changed when it archived a note, and only then', () => {
+    writeMemory('sessions/old.md', 'Old', 'old work', new Date(NOW - 31 * DAY).toISOString());
+    age('sessions/old.md', 31);
+    const changed: string[] = [];
+    const stop = memory.onMemoryChanged((repo) => changed.push(repo));
+    expireSessionNotes(REPO, NOW);
+    expect(changed).toEqual([REPO]);
+    expireSessionNotes(REPO, NOW);
+    expect(changed).toEqual([REPO]);
+    stop();
+  });
+
   it('keeps a note just written with an old updatedAt', () => {
     writeMemory('sessions/fresh.md', 'Fresh', 'just saved', new Date(NOW - 90 * DAY).toISOString());
     age('sessions/fresh.md', 0);

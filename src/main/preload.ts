@@ -492,6 +492,13 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.MEMORY_LIST_ARCHIVED, repoPath),
   memoryDeleteArchived: (repoPath: string, relativePath: string) =>
     ipcRenderer.invoke(IPC.MEMORY_DELETE_ARCHIVED, repoPath, relativePath),
+  onMemoryChanged: (callback: (repoPath: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, repoPath: string) => callback(repoPath);
+    ipcRenderer.on(IPC.MEMORY_CHANGED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.MEMORY_CHANGED, handler);
+    };
+  },
 
   // PTY Terminal (per-session persistent shell)
   ptySpawn: (sessionId: string) =>

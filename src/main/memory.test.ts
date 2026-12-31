@@ -150,6 +150,27 @@ describe('writeMemoryFileIfUnchanged', () => {
   });
 });
 
+describe('onMemoryChanged', () => {
+  it('says which project changed after every write and delete, and only then', () => {
+    const changed: string[] = [];
+    const stop = memory.onMemoryChanged((repo) => changed.push(repo));
+    putFile('_pruned-sessions/1-sessions__a.md', 'old');
+
+    memory.writeMemoryFile(REPO, 'repo/a.md', 'x');
+    expect(changed).toEqual([REPO]);
+    memory.readMemoryFile(REPO, 'repo/a.md');
+    memory.deleteMemoryFile(REPO, 'repo/none.md');
+    expect(changed).toHaveLength(1);
+    memory.deleteMemoryFile(REPO, 'repo/a.md');
+    memory.deleteArchivedNote(REPO, '_pruned-sessions/1-sessions__a.md');
+    expect(changed).toHaveLength(3);
+
+    stop();
+    memory.writeMemoryFile(REPO, 'repo/a.md', 'y');
+    expect(changed).toHaveLength(3);
+  });
+});
+
 describe('getMemoryDir', () => {
   const root = () => path.join(tmpDir, 'memory');
 

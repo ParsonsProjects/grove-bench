@@ -418,6 +418,8 @@ const api: Record<string, unknown> = {
     archivedNotes = archivedNotes.filter(n => n.relativePath !== p);
     return archivedNotes.length < before;
   },
+  // Only this window changes the demo's memory, and it knows when it does.
+  onMemoryChanged: () => () => {},
   memoryWrite: async (_repo: string, p: string, content: string, before?: string | null) => {
     const existing = memoryFiles.find(f => f.relativePath === p);
     if (before !== undefined && (existing?.content ?? null) !== before) return false;

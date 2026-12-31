@@ -222,6 +222,27 @@ export function stripFrontmatter(content: string): string {
 
 // ─── Core operations ───
 
+const changeListeners = new Set<(repoPath: string) => void>();
+
+/** Call `listener` with the project after each change to its memory files,
+ *  whoever made it: an agent, the panel, auto-save, compaction. Returns a
+ *  way to stop. */
+export function onMemoryChanged(listener: (repoPath: string) => void): () => void {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+
+/** Tell the listeners. For a change made without the functions below. */
+export function memoryChanged(repoPath: string): void {
+  for (const listener of changeListeners) {
+    try {
+      listener(repoPath);
+    } catch (err) {
+      logger.warn('[memory] a change listener failed:', err);
+    }
+  }
+}
+
 export function ensureRepoMemory(repoPath: string): void {
   const dir = getMemoryDir(repoPath);
   if (fs.existsSync(dir)) return;
@@ -364,6 +385,7 @@ export function writeMemoryFile(repoPath: string, relativePath: string, content:
   ensureRepoMemory(repoPath);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   writeFileAtomicSync(filePath, content);
+  memoryChanged(repoPath);
 }
 
 /** Write a file from the Memory panel, unless it isn't as the panel last saw
@@ -385,11 +407,12 @@ export function deleteMemoryFile(repoPath: string, relativePath: string): boolea
   const filePath = validateAndResolvePath(repoPath, relativePath, 'change');
   try {
     fs.unlinkSync(filePath);
-    return true;
   } catch (err) {
     if (isMissing(err)) return false;
     throw err;
   }
+  memoryChanged(repoPath);
+  return true;
 }
 
 /** Delete an archived thread note: the Memory panel's Archived folder. The
@@ -402,11 +425,12 @@ export function deleteArchivedNote(repoPath: string, relativePath: string): bool
   const name = pathSegments(normalized)[1];
   try {
     fs.unlinkSync(path.join(getMemoryDir(repoPath), ARCHIVE_DIR, name));
-    return true;
   } catch (err) {
     if (isMissing(err)) return false;
     throw err;
   }
+  memoryChanged(repoPath);
+  return true;
 }
 
 // ─── What reaches the agent ───

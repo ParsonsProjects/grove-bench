@@ -3051,6 +3051,21 @@ export function registerHandlers() {
     return memory.deleteArchivedNote(repoPath, relativePath);
   });
 
+  // Whoever changes a project's memory (an agent, auto-save, the panel), the
+  // windows hear of it: once for changes close together, as a compaction
+  // writes many files.
+  const memoryToTell = new Set<string>();
+  memory.onMemoryChanged((repoPath) => {
+    if (memoryToTell.has(repoPath)) return;
+    memoryToTell.add(repoPath);
+    setTimeout(() => {
+      memoryToTell.delete(repoPath);
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed()) w.webContents.send(IPC.MEMORY_CHANGED, repoPath);
+      }
+    }, 100);
+  });
+
   // ─── Bookmarks ───
 
   ipcMain.handle(IPC.BOOKMARKS_LIST, () => {
