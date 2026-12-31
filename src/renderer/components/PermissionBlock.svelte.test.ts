@@ -42,6 +42,14 @@ describe('PermissionBlock commands', () => {
     expect(screen.getByText(/As the agent describes it/)).toBeInTheDocument();
   });
 
+  it('says where a command runs when that is not the thread\'s folder', async () => {
+    const shell = { sessionId: 's1', requestId: 'r1', toolName: 'execute', toolInput: {}, resolved: false, toolCategory: 'bash' } as const;
+    const { rerender, container } = render(PermissionBlock, { ...shell, toolView: { kind: 'shell', command: 'git status', otherFolder: 'sub' } });
+    expect(container).toHaveTextContent('Runs in another folder: sub');
+    await rerender({ ...shell, toolView: { kind: 'shell', command: 'git status', otherFolder: '' } });
+    expect(container).toHaveTextContent("The agent doesn't say which folder this runs in.");
+  });
+
   it('shows the command Monitor will run, not only its description', () => {
     render(PermissionBlock, {
       sessionId: 's1', requestId: 'r1', toolName: 'Monitor', resolved: false, toolCategory: 'bash',

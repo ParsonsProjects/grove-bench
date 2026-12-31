@@ -20,7 +20,7 @@ import type {
  *  of with `rawInput: {}`. */
 export function mergeToolCall(prev: AcpToolCall | undefined, update: AcpToolCall): AcpToolCall {
   const next: AcpToolCall = { ...(prev ?? { toolCallId: update.toolCallId }) };
-  for (const key of ['title', 'name', 'kind', 'status', 'content', 'locations', 'rawInput', 'rawOutput'] as const) {
+  for (const key of ['title', 'name', 'kind', 'status', 'content', 'locations', 'rawInput', 'rawOutput', 'otherFolder'] as const) {
     const v = update[key];
     if (key === 'rawInput' && next.rawInput != null && v && typeof v === 'object' && Object.keys(v).length === 0) continue;
     if (v !== undefined && v !== null) (next as unknown as Record<string, unknown>)[key] = v;
@@ -202,7 +202,9 @@ export function toolViewFor(call: AcpToolCall, cwd: string): ToolView {
     case 'execute': {
       const command = commandOf(call.rawInput);
       // Without the command there's nothing to show as one, or to check.
-      return command ? { kind: 'shell', command, ...(title ? { summary: title } : {}) } : withPaths({ kind: 'other' });
+      if (!command) return withPaths({ kind: 'other' });
+      const { otherFolder } = call;
+      return { kind: 'shell', command, ...(typeof otherFolder === 'string' ? { otherFolder } : {}), ...(title ? { summary: title } : {}) };
     }
     case 'fetch': {
       const url = firstString(input, 'url', 'uri');

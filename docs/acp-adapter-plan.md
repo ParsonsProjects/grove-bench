@@ -68,7 +68,10 @@ Code: `src/main/adapters/acp/`.
   and the thread says which ones the agent refused.
 - **What only one agent does** is a field of its definition in `presets.ts`:
   Gemini CLI's plain paths in file links and its mode changes sent as text,
-  OpenCode's cached tokens kept out of `inputTokens`.
+  OpenCode's cached tokens kept out of `inputTokens`. `readCall` reads what an
+  agent says about a call outside the protocol's fields, such as the folder a
+  command runs in: one other than the thread's (`ToolView.otherFolder`) is
+  never approved by a rule that names the command, or by Read-safe.
 - **Modes**: Grove applies Ask, Edit and Read-safe itself, on the agent's
   permission requests. An agent that edits or runs a command without sending
   one is out of their reach; the thread says so once (`warnIfUnasked`). The agent's own modes and select options (Gemini's

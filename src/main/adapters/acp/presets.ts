@@ -27,7 +27,7 @@ import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
 import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
 import { withAgentIds } from './agent-ids.js';
-import { openCodeEnv, openCodeModeNote, openRouterMayHaveRefused, verifyOpenRouterKey } from './opencode.js';
+import { openCodeEnv, openCodeModeNote, openRouterMayHaveRefused, readOpenCodeCall, verifyOpenRouterKey } from './opencode.js';
 import { geminiProjectRuns, geminiSignInMethod, geminiTrustStart, noSubagentsArgs } from './gemini-settings.js';
 import { geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
 
@@ -120,6 +120,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     keyMayBeRefused: openRouterMayHaveRefused,
     spawnEnv: openCodeEnv,
     modeNote: openCodeModeNote,
+    readCall: readOpenCodeCall,
     // OpenCode 1.19.6: buildUsage (packages/opencode/src/acp/usage.ts), and
     // SessionPrompt.prompt (src/session/prompt.ts), which saves the message
     // before it asks the model and never takes it back.

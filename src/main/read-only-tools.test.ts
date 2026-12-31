@@ -387,6 +387,8 @@ describe('isReadOnlyToolCall with an adapter view', () => {
     expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'git status' })).toBe(true);
     expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'rm -rf src' })).toBe(false);
     expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell' })).toBe(false);
+    // In another folder, or the agent doesn't say where.
+    for (const otherFolder of ['sub', '']) expect(isReadOnlyToolCall('shell', {}, CWD, { kind: 'shell', command: 'git status', otherFolder })).toBe(false);
   });
 
   it('refuses control characters another shell reads as a line break', () => {

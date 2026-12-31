@@ -17,6 +17,8 @@
  */
 import { groveToolOf } from '../../../shared/grove-tools.js';
 import { checkKeyWithGet, type KeyCheckFetch } from '../key-check.js';
+import { comparable } from './gemini-settings.js';
+import { firstText } from './mapping.js';
 import type { AcpToolCall } from './protocol.js';
 
 /** Lists models, which any working key may do (Gemini API, models.list). */
@@ -35,8 +37,9 @@ export async function verifyGeminiKey(
 /**
  * Versions whose title for a command is the command itself, whole: 0.40.1 to
  * 0.74.1 were read (getDisplayTitle in tools/shell.ts returns
- * `params.command`, and nothing cuts it on its way out). Rules and Read-safe
- * trust that title, so a version nobody has read stays out.
+ * `params.command`, and nothing cuts it on its way out). Deny rules read that
+ * title, and allow rules and Read-safe trust it when the command runs in the
+ * thread's folder (commandFolder), so a version nobody has read stays out.
  */
 const TITLE_IS_COMMAND = { from: 40, to: 74 };
 
@@ -46,14 +49,32 @@ function titleIsCommand(version: string | undefined): boolean {
 }
 
 /**
+ * Where a command runs (AcpToolCall.otherFolder). The model can name a folder
+ * (`dir_path`), which isn't in the title but in the text with it:
+ * `[in <dir_path>]`, or `[current working directory <its own>]` without one.
+ * The model's description of the command and `[background]` come after, so how
+ * the text starts is Gemini CLI's own word (getContextualDetails in
+ * tools/shell.ts, 0.40.1 to 0.74.1; the text is with the call since 0.43.0).
+ */
+function commandFolder(call: AcpToolCall, cwd: string): string | false {
+  const text = firstText(call.content) ?? '';
+  const own = /^\[current working directory ([^\]]+)\]/.exec(text)?.[1];
+  if (own && comparable(own) === comparable(cwd)) return false;
+  // A name with brackets could end anywhere: then all of the text is shown.
+  return /^\[(?:in|current working directory) ([^\]]*)\](?: \([^\]]*\))?(?: \[background\])?$/.exec(text)?.[1] ?? text;
+}
+
+/**
  * A call with what Gemini CLI says outside the protocol's fields. It sends
  * no name and no input, only a title. That is the command for a call of kind
  * `execute`, which only its shell tool has; a request about an MCP tool names
- * the server and the tool in `_meta` (acpSession.ts, 0.74.1).
+ * the server and the tool in `_meta` (acpSession.ts, 0.74.1). The text of a
+ * call that has ended is what the command wrote, not where it ran.
  */
-export function readGeminiCall(call: AcpToolCall, version: string | undefined): AcpToolCall {
+export function readGeminiCall(call: AcpToolCall, version: string | undefined, cwd: string): AcpToolCall {
   if (call.kind === 'execute' && call.title && call.rawInput == null && titleIsCommand(version)) {
-    return { ...call, rawInput: { command: call.title } };
+    const ended = call.status === 'completed' || call.status === 'failed';
+    return { ...call, rawInput: { command: call.title }, ...(ended ? {} : { otherFolder: commandFolder(call, cwd) }) };
   }
   const meta = call._meta?.['gemini-cli'] as { mcp?: { server_name?: unknown; tool_name?: unknown } } | undefined;
   const { server_name: server, tool_name: tool } = meta?.mcp ?? {};

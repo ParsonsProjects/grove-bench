@@ -212,11 +212,15 @@ async function prompt(params) {
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'r1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'clean' } }] });
     return { stopReason: 'end_turn' };
   }
-  if (text === 'titled-exec') {
-    // Like Gemini CLI: a title, no rawInput.
-    update(sid, { sessionUpdate: 'tool_call', toolCallId: 'e1', kind: 'execute', title: 'npm test', status: 'pending' });
+  if (text.startsWith('titled-exec')) {
+    // Like Gemini CLI: a title, no rawInput, and what follows as the text
+    // that says where it runs.
+    const [, title, said] = /^titled-exec(?: (.+?) in (.+))?$/.exec(text);
+    const content = said ? [{ type: 'content', content: { type: 'text', text: said } }] : [];
+    const toolCall = { toolCallId: 'e1', kind: 'execute', title: title ?? 'npm test', status: 'pending', content };
+    update(sid, { sessionUpdate: 'tool_call', ...toolCall });
     const answer = await request('session/request_permission', {
-      sessionId: sid, toolCall: { toolCallId: 'e1' },
+      sessionId: sid, toolCall,
       options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
     });
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'e1', status: answer.outcome.optionId === 'ok' ? 'completed' : 'failed' });

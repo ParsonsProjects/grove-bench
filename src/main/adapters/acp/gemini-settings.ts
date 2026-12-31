@@ -62,7 +62,7 @@ export function geminiSignInMethod(env: Env): string | null {
 // ─── Trust ───
 
 /** A folder as Gemini CLI compares it: links followed, in any case on Windows. */
-function comparable(folder: string): string {
+export function comparable(folder: string): string {
   let real = path.resolve(folder);
   try {
     real = fs.realpathSync(real);

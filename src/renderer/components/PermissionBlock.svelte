@@ -348,6 +348,15 @@
   <!-- Command preview for Bash -->
   {#if isBashTool && bashCommand}
     {@render commandText(bashCommand)}
+    {#if view.otherFolder !== undefined}
+      <div class="text-xs text-muted-foreground mt-1">
+        {#if view.otherFolder}
+          Runs in another folder: <span class="font-mono text-foreground break-all">{visibleText(view.otherFolder)}</span>
+        {:else}
+          The agent doesn't say which folder this runs in.
+        {/if}
+      </div>
+    {/if}
   {:else if describedCommand}
     {@render commandText(describedCommand)}
     <div class="text-caption text-muted-foreground mt-0.5">As the agent describes it. It didn't send the exact command.</div>

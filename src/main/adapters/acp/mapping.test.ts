@@ -82,6 +82,10 @@ describe('tool calls', () => {
   it('takes a command only from the raw input, never the title', () => {
     expect(toolViewFor({ toolCallId: 't', kind: 'execute', title: 'rm -rf /', rawInput: {} }, CWD)).toMatchObject({ kind: 'other', summary: 'rm -rf /' });
     expect(toolViewFor({ toolCallId: 't', kind: 'execute', rawInput: { command: 'git status' } }, CWD)).toEqual({ kind: 'shell', command: 'git status' });
+    // The folder a call named stays when the request leaves it out.
+    const call = mergeToolCall({ toolCallId: 't', kind: 'execute', otherFolder: 'sub' }, { toolCallId: 't', rawInput: { command: 'git status' } });
+    expect(toolViewFor(call, CWD)).toEqual({ kind: 'shell', command: 'git status', otherFolder: 'sub' });
+    expect(toolViewFor({ ...call, otherFolder: false }, CWD)).not.toHaveProperty('otherFolder');
     expect(commandOf({ command: ['git', 'commit', '-m', 'a b'] })).toBe('git commit -m "a b"');
   });
 
