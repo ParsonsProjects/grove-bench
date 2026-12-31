@@ -21,9 +21,9 @@ import { arrivalScene } from './arrivalScene.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
-import { saveFirstMessage } from '../lib/queue-storage.js';
+import { loadFirstSetup, saveFirstMessage } from '../lib/queue-storage.js';
 import { findControl } from '../lib/control-shortcuts.js';
-import { attachmentPayload, type AttachedFile } from '../lib/file-attachments.js';
+import { attachmentPayload, isAttachedFile, type AttachedFile } from '../lib/file-attachments.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 import { trackEvent } from '../lib/analytics.js';
 import { followUpsStore } from './followUps.svelte.js';
@@ -144,7 +144,11 @@ const defaultStart = (repo: string, groupId?: string): DraftStart =>
  *  start(), which says so. */
 function savedDraft(id = NEW_THREAD): Draft | null {
   const saved = unsentStore.load(id);
-  if (!saved) return null;
+  return saved && asDraft(saved);
+}
+
+/** A saved draft, whatever may be missing from it or damaged. */
+function asDraft(saved: Unsent & Record<string, unknown>): Draft {
   const text = (v: unknown) => (typeof v === 'string' ? v : '');
   const texts = (v: unknown) => Object.entries(v && typeof v === 'object' ? v : {}).filter((e): e is [string, string] => typeof e[1] === 'string');
   const s = saved.start as Record<string, unknown> | null | undefined;
@@ -262,6 +266,43 @@ class DraftStore {
    *  listed over the empty message box (DraftPane) until taken back. Saved
    *  under `id`, so a restart keeps them. */
   refusedDrafts = $state<RefusedDraft[]>(savedRefused());
+
+  /** The threads that hadn't had their first message when the app closed. */
+  private unstarted = messageStore.threadsWithFirstMessage();
+
+  /** Threads that were still being set up when Grove Bench stopped, before
+   *  main had made them: keep their first messages as refused drafts, and
+   *  what else was written in them for the next thread. Main is asked about
+   *  each, as one it has, or may have, shows its message in its queue. Once,
+   *  after the threads are back. */
+  async recoverUnstarted(): Promise<void> {
+    const ids = this.unstarted;
+    this.unstarted = [];
+    let kept = 0;
+    for (const id of ids) {
+      if (await window.groveBench.hasThread(id).catch(() => true) !== false) continue;
+      const setup = loadFirstSetup(id);
+      const first = messageStore.takeFirstMessage(id);
+      const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
+      dropRow(id);
+      keepForNext('', left);
+      if (!first) continue;
+      const { repos } = sessionStore;
+      const draft = asDraft({
+        // Older versions saved only the message.
+        ...(repos.length === 1 ? { repoPath: repos[0] } : {}), ...setup,
+        text: first.typed?.text ?? first.displayText,
+        attachments: (first.typed?.attachments ?? []).filter(isAttachedFile),
+      });
+      this.keepRefused(draft, `Grove Bench closed before this thread was set up.${first.lost ? ` There wasn't room to save ${first.lost.join(', ')}.` : ''}`);
+      kept++;
+    }
+    if (kept > 0) {
+      sessionStore.setError(kept === 1
+        ? "Grove Bench closed before a new thread was set up. Its message is kept in your next new thread."
+        : `Grove Bench closed before ${kept} new threads were set up. Their messages are kept in your next new thread.`);
+    }
+  }
 
   /** Follow-ups whose thread is starting: noted as started only once it has. */
   private startingFollowUps = $state<string[]>([]);
@@ -965,7 +1006,8 @@ class DraftStore {
       arrivalScene.begin(id);
       messageStore.addSentMessage(id, sent);
       // Main has it in the history only once the thread is set up.
-      const saved = saveFirstMessage(id, sent);
+      const { text: _text, attachments: _attachments, ...setup } = d;
+      const saved = saveFirstMessage(id, sent, setup);
       // Out of sight, it would be said once it no longer holds.
       if (saved !== 'all' && focus) {
         unsentStore.say(id, saved === 'text'

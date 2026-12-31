@@ -199,6 +199,7 @@ const mockGroveBench = {
   openSettingsCopy: vi.fn(() => Promise.resolve()),
   saveSettings: vi.fn(),
   onSettingsChanged: vi.fn((_callback: (patch: Partial<import('../../shared/types.js').GroveBenchSettings>) => void) => () => {}),
+  hasThread: vi.fn(() => Promise.resolve(true)),
   listSessions: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').SessionInfo[])),
   validateRepo: vi.fn(() => Promise.resolve(true)),
   checkPrerequisites: vi.fn(() => Promise.resolve({ git: { available: true, meetsMinimum: true }, agents: { 'claude-code': { available: true, authenticated: true } } } as import('../../shared/types.js').PrerequisiteStatus)),

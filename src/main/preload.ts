@@ -49,6 +49,7 @@ const api: GroveBenchAPI = {
   setConversationGoalHidden: (sessionId: string, hidden: boolean) =>
     ipcRenderer.invoke(IPC.SESSION_GOAL_HIDE, sessionId, hidden),
   listSessions: () => ipcRenderer.invoke(IPC.SESSION_LIST),
+  hasThread: (sessionId) => ipcRenderer.invoke(IPC.SESSION_EXISTS, sessionId),
 
   // Worktree operations
   listWorktrees: (repoPath: string) => ipcRenderer.invoke(IPC.WORKTREE_LIST, repoPath),

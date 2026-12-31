@@ -87,6 +87,25 @@ describe('App startup', () => {
     }
   });
 
+  it('looks for threads it closed on before they were made, once the others are back', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/repo']);
+    mockGroveBench.listWorktrees.mockResolvedValue([]);
+    let openTabs!: (ids: string[]) => void;
+    getOpenTabs.mockClear();
+    getOpenTabs.mockReturnValueOnce(new Promise((r) => { openTabs = r; }));
+    const recover = vi.spyOn(draftStore, 'recoverUnstarted').mockResolvedValue();
+    try {
+      render(App);
+      await vi.waitFor(() => expect(getOpenTabs).toHaveBeenCalled(), { timeout: 5000 });
+      expect(recover).not.toHaveBeenCalled();
+      openTabs([]);
+      await vi.waitFor(() => expect(recover).toHaveBeenCalledOnce(), { timeout: 5000 });
+    } finally {
+      recover.mockRestore();
+    }
+  });
+
   it('keeps a thread started while the restore runs', async () => {
     const settings = JSON.parse(JSON.stringify(settingsStore.current));
     mockGroveBench.getSettings.mockResolvedValue(settings);

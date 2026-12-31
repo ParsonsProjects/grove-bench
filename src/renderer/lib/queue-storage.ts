@@ -15,7 +15,9 @@
  *
  * A new thread's first message is kept too, apart, until main has it in the
  * thread's history: setting the thread up can take minutes, and Grove Bench
- * may close meanwhile. It then comes back first in the thread's queue.
+ * may close meanwhile. It then comes back first in the thread's queue. What
+ * the thread was to be started with is saved along with it, for when the
+ * thread wasn't made (draftStore.recoverUnstarted).
  */
 import type { QueuedMessage } from '../stores/messages.svelte.js';
 import { attachmentPayload, type AttachedFile } from './file-attachments.js';
@@ -28,6 +30,8 @@ const VERSION = 1;
 interface SavedQueue {
   v: number;
   items: QueuedMessage[];
+  /** With a first message: the rest of the draft it was sent from. */
+  setup?: object;
 }
 
 function storage(): Storage | null {
@@ -87,19 +91,30 @@ export function saveQueue(sessionId: string, items: QueuedMessage[]): QueueSaved
   return save(PREFIX + sessionId, items);
 }
 
-/** Keep a new thread's first message until main has it (forgetFirstMessage). */
-export function saveFirstMessage(sessionId: string, item: Omit<QueuedMessage, 'id' | 'first'>): QueueSaved {
-  return save(FIRST_PREFIX + sessionId, [{ ...item, id: `first-${sessionId}`, first: true }]);
+/** Keep a new thread's first message, and what the thread starts with, until
+ *  main has it (forgetFirstMessage). */
+export function saveFirstMessage(sessionId: string, item: Omit<QueuedMessage, 'id' | 'first'>, setup?: object): QueueSaved {
+  return save(FIRST_PREFIX + sessionId, [{ ...item, id: `first-${sessionId}`, first: true }], setup);
 }
 
-function save(key: string, items: QueuedMessage[]): QueueSaved {
+/** What saveFirstMessage was given as `setup`. Older versions saved none. */
+export function loadFirstSetup(sessionId: string): Record<string, unknown> {
+  try {
+    const { setup } = JSON.parse(storage()?.getItem(FIRST_PREFIX + sessionId) ?? '{}') as Partial<SavedQueue>;
+    return setup && typeof setup === 'object' ? { ...setup } : {};
+  } catch {
+    return {};
+  }
+}
+
+function save(key: string, items: QueuedMessage[], setup?: object): QueueSaved {
   if (items.length === 0) {
     forget(key);
     return 'all';
   }
   const store = storage();
   if (!store) return 'none';
-  const json = (list: QueuedMessage[]) => JSON.stringify({ v: VERSION, items: list.map(forSaving) } satisfies SavedQueue);
+  const json = (list: QueuedMessage[]) => JSON.stringify({ v: VERSION, items: list.map(forSaving), setup } satisfies SavedQueue);
   try {
     const attached = items.flatMap((m) => m.typed?.attachments ?? []);
     if (attached.length === 0) {

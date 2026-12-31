@@ -2668,6 +2668,19 @@ class MessageStore {
     this.pauseQueue(sessionId);
   }
 
+  /** The threads whose first message waits in the queue. */
+  threadsWithFirstMessage(): string[] {
+    return Object.keys(this.queuedBySession).filter((id) => this.getQueue(id).some((m) => m.first));
+  }
+
+  /** Take a thread's first message out of its queue. */
+  takeFirstMessage(sessionId: string): QueuedMessage | undefined {
+    const queue = this.getQueue(sessionId);
+    const first = queue.find((m) => m.first);
+    if (first) this.setQueue(sessionId, queue.filter((m) => m !== first));
+    return first && $state.snapshot<QueuedMessage>(first);
+  }
+
   /** Add a user message to the display. `sent` is the text as sent to the
    *  agent: attached files' content blocks come off it and show as chips. */
   addUserMessage(sessionId: string, sent: string, images?: ThreadImage[], attachments?: ThreadFile[], flags?: { continued?: boolean }) {

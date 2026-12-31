@@ -970,6 +970,22 @@ describe('SESSION_CREATE', () => {
 // ─── Resume, close, destroy ───
 
 describe('conversation lifecycle', () => {
+  it('SESSION_EXISTS knows a live thread, one being set up and a stopped one, and says no only when sure', async () => {
+    m.sessionManager.getSession.mockReturnValue(undefined);
+    m.sessionManager.hasPendingSetup.mockReturnValue(false);
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(undefined);
+    const exists = () => invoke(IPC.SESSION_EXISTS, 's1');
+    expect(await exists()).toBe(false);
+    m.sessionManager.getSession.mockReturnValueOnce({ id: 's1' });
+    expect(await exists()).toBe(true);
+    m.sessionManager.hasPendingSetup.mockReturnValueOnce(true);
+    expect(await exists()).toBe(true);
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValueOnce(wtInfo());
+    expect(await exists()).toBe(true);
+    m.worktreeManager.getWorktreeOrManifest.mockRejectedValueOnce(new Error('unreadable'));
+    await expect(exists()).rejects.toThrow('unreadable');
+  });
+
   it('SESSION_RESUME reattaches a live conversation instead of starting another agent', async () => {
     m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'running' });
 
