@@ -12,8 +12,9 @@ import { errorMessage } from '../../shared/error-message.js';
  * Repos are restored in parallel: each one costs a couple of git subprocess
  * calls, and running them serially made startup scale with repo count.
  *
- * `open` has the threads that were open tabs. They are marked as they are
- * added, so one never looks closed while other projects still load.
+ * `open` has the threads that were open tabs, as far as they are known when a
+ * project's threads are added. They are marked as they are added, so one never
+ * looks closed while other projects still load.
  *
  * Returns the ids of the sessions it added that main held as it began. The UI
  * is usable while this runs, so others can be live by the end too: threads the

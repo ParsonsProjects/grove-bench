@@ -294,7 +294,9 @@ function serialize(state: AppState): string {
 // lock on its data folder (index.ts), so a second copy can't run beside it.
 // A read that finds the file locked is not kept as defaults: the next load
 // or save reads it again, and changes made meanwhile wait for that read
-// rather than be written over defaults.
+// rather than be written over defaults. Only the first waits for the lock,
+// as that holds up the main process and the window asks for a dozen things
+// as it starts, again and again until it has them.
 
 /** The state as read from the file, with every change since. Null until a
  *  read succeeds (a missing or damaged file reads as the defaults). */
@@ -303,6 +305,8 @@ let memory: AppState | null = null;
  *  read. Keyed, so a value saved again replaces the one waiting. */
 const waiting = new Map<string, (state: AppState) => void>();
 let waitingKeys = 0;
+/** A read has waited for the file's lock already, and it was still locked. */
+let stayedLocked = false;
 /** Changes made, and how many of them the file has. */
 let changeCount = 0;
 let savedCount = 0;
@@ -355,10 +359,17 @@ function adopt(read: JsonFileRead): AppState | null {
   return state;
 }
 
+/** Read the file synchronously. */
+function readNow(waitForLock: boolean): AppState | null {
+  const read = readJsonFile(getStatePath(), waitForLock);
+  stayedLocked = read.kind === 'unreadable';
+  return adopt(read);
+}
+
 /** The state now. The first call reads the file (as does every call while
  *  it can't be read); null when it can't be. */
 function currentState(): AppState | null {
-  return memory ?? freezeLog.timeWork('app state read', () => adopt(readJsonFile(getStatePath())));
+  return memory ?? freezeLog.timeWork('app state read', () => readNow(!stayedLocked));
 }
 
 /** A copy of part of the state (of the defaults while the file can't be
@@ -393,7 +404,7 @@ function change(mutate: (state: AppState) => void, delayMs: number, key = `#${++
     waiting.delete(key);
     waiting.set(key, mutate);
   }
-  if (delayMs === 0) writeNow('app state write');
+  if (delayMs === 0) writeNow('app state write', !stayedLocked);
   else scheduleSave(delayMs);
 }
 
@@ -525,13 +536,14 @@ async function saveLoop(): Promise<void> {
  * works ends the backoff, with every change saved, and one that fails counts
  * as a failed try (the try already waiting keeps its time). Skipped, as
  * saves are, while the file has never been read and still can't be; the
- * background save reads it again, with longer lock retries.
+ * background save reads it again, with longer lock retries. `waitForLock` is
+ * for that read.
  */
-function writeNow(work: string): void {
+function writeNow(work: string, waitForLock: boolean): void {
   const unstopped = inFlight?.stopped === false;
   if (savedCount >= changeCount && !unstopped) return;
   freezeLog.timeWork(work, () => {
-    const state = memory ?? adopt(readJsonFile(getStatePath()));
+    const state = memory ?? readNow(waitForLock);
     if (!state) {
       startSaving();
       return;
@@ -558,7 +570,7 @@ function writeNow(work: string): void {
  *  before quitting and before the system suspends, when a background save
  *  might not finish. */
 export function flushPendingSaves(): void {
-  writeNow('app state flush');
+  writeNow('app state flush', true);
 }
 
 /** Test hook: resolves once no save is running. */
@@ -575,6 +587,7 @@ export function resetAppStateForTests(): void {
   retryTimer = null;
   memory = null;
   waiting.clear();
+  stayedLocked = false;
   changeCount = 0;
   savedCount = 0;
   failedTries = 0;

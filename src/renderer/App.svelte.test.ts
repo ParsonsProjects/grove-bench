@@ -331,6 +331,40 @@ describe('App startup', () => {
     }
   });
 
+  it('lists the threads while the open ones can\'t be read yet, and opens those once they can', async () => {
+    const ids = ['late-open', 'late-opened-closed', 'late-closed'];
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/api']);
+    mockGroveBench.listWorktrees.mockResolvedValue(ids.map((id) => (
+      { id, branch: `feat-${id}`, repoPath: '/api', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 })));
+    mockGroveBench.listThreadIds.mockResolvedValue(ids);
+    let answer!: (ids: string[]) => void;
+    getOpenTabs.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    mockGroveBench.getUnreadSessions.mockResolvedValue(['late-open', 'late-opened-closed']);
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    vi.mocked(mockGroveBench.setOpenTabs).mockClear();
+    try {
+      render(App);
+      await vi.waitFor(() => expect(store.sessions.map((s) => s.id)).toEqual(ids), { timeout: 5000 });
+      // Not known to be closed, so nothing is deleted or saved for it.
+      expect(store.openUnknown).toBe(true);
+      expect(mockGroveBench.notifyRestoreComplete).not.toHaveBeenCalled();
+      // One the user opened and closed again meanwhile.
+      store.lastLeftAt.set('late-opened-closed', Date.now() + 60_000);
+
+      answer(['late-open', 'late-opened-closed']);
+      await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+      flushSync();
+      expect(store.openUnknown).toBe(false);
+      expect(store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id)).toEqual(['late-open']);
+      expect(store.needsAttention).toEqual({ 'late-open': true });
+      expect(vi.mocked(mockGroveBench.setOpenTabs).mock.lastCall![0]).toEqual(['late-open']);
+    } finally {
+      store.lastLeftAt.delete('late-opened-closed');
+      resetLaunch();
+    }
+  });
+
   it('forgets threads that are gone for good, but none when it can\'t tell', async () => {
     const later = Date.now() + 3_600_000;
     try {

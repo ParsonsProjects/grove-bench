@@ -168,8 +168,10 @@
 
   async function restoreApp() {
     const startedAt = Date.now();
+    /** The user opened the thread while this ran, and went elsewhere. */
+    const leftSince = (id: string) => (store.lastLeftAt.get(id) ?? 0) > startedAt;
     /** The user opened the thread while this ran. */
-    const openedSince = (id: string) => id === store.activeSessionId || (store.lastLeftAt.get(id) ?? 0) > startedAt;
+    const openedSince = (id: string) => id === store.activeSessionId || leftSince(id);
     // Previously-open tabs come back in the Conversations list. Startup opens
     // no conversation: it lands on the picker, which lists the open tabs.
     // None of them starts its agent until the user opens it, so startup
@@ -177,13 +179,25 @@
     // The unread flags are read with them, both or neither: a flag only shows
     // on an open thread, so with those unknown none would come back, and
     // saving that would lose them.
-    const saved = await readSaved('open and unread threads', async () => {
+    store.openUnknown = true;
+    const openSet = new Set<string>();
+    const reading = readSaved('open and unread threads', async () => {
       const [open, unread] = await Promise.all([window.groveBench.getOpenTabs(), window.groveBench.getUnreadSessions()]);
       return open && unread && { open, unread };
+    }).then((read) => {
+      if (!read) return null;
+      for (const id of read.open) {
+        openSet.add(id);
+        // Listed already, as closed. One left since and stopped really is.
+        if (!leftSince(id) && store.sessions.some((s) => s.id === id && s.status === 'stopped')) store.deferResume(id);
+      }
+      store.openUnknown = false;
+      return read;
     });
-    store.openUnknown = !saved;
-    const openSet = new Set(saved?.open);
-    const liveIds = await restoreWorktrees(openSet);
+    // The projects don't wait for that. It is there long before git answers,
+    // unless the file is locked: then the threads are listed, looking closed,
+    // rather than none at all for some seconds.
+    const [liveIds, saved] = await Promise.all([restoreWorktrees(openSet), reading]);
 
     // Close sessions that the main process still considers live (running or
     // asleep) but that were closed before reload. Only ones that were live

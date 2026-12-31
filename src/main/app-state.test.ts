@@ -358,6 +358,31 @@ describe('saving', () => {
     expect(loadDailySpend()).toEqual({ day: '2026-05-02', usd: 2 });
   });
 
+  it('waits for a locked file once, not on every ask, and sees at once when it is free', () => {
+    useDisk({ openTabIds: ['a'], unreadSessionIds: ['a'], pinnedSessionIds: ['a'] });
+    const unlock = lockReads();
+    // Each wait holds up the main process.
+    const wait = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
+    try {
+      expect(loadOpenTabs()).toBeNull();
+      const first = wait.mock.calls.length;
+      expect(first).toBeGreaterThan(0);
+      for (let i = 0; i < 5; i++) {
+        for (const load of [loadOpenTabs, loadUnreadSessionIds, loadPinnedSessionIds, loadSidebarViews]) expect(load()).toBeNull();
+      }
+      rememberProject('/repo');
+      expect(wait).toHaveBeenCalledTimes(first);
+      // Quitting is the last chance to save, so that waits.
+      flushPendingSaves();
+      expect(wait).toHaveBeenCalledTimes(2 * first);
+
+      unlock();
+      expect(loadOpenTabs()).toEqual(['a']);
+    } finally {
+      wait.mockRestore();
+    }
+  });
+
   it('keeps what it knew of the trash, and of dismissed suggestions, when it changes while unreadable', () => {
     const old = { name: 'Fix login', repoPath: '/r', path: '/data/.trash/a', shownAt: 5 };
     const added = { name: 'Tidy up', repoPath: '/r', path: '/data/.trash/b' };
