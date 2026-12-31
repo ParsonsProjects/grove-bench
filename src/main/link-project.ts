@@ -71,8 +71,9 @@ interface LinkPlan {
  * added git project other than the thread's, where `branch` is free to
  * check out. One that has the branch continues it; the rest get it new,
  * from the base branch set for the project, else its default branch.
+ * `anyRepo`: the user agreed to one by its path, so it needn't be added.
  */
-export async function planLinks(repoPath: string, linkedRepos: unknown, branch: string): Promise<LinkPlan[]> {
+export async function planLinks(repoPath: string, linkedRepos: unknown, branch: string, { anyRepo = false } = {}): Promise<LinkPlan[]> {
   if (!Array.isArray(linkedRepos) || linkedRepos.length === 0) return [];
   const projects = new Set(listProjects(await worktreeManager.listRepos()).map(folderKey));
   const plans: LinkPlan[] = [];
@@ -81,7 +82,7 @@ export async function planLinks(repoPath: string, linkedRepos: unknown, branch: 
     const linkRepo = raw.trim();
     if (folderKey(linkRepo) === folderKey(repoPath) || plans.some((p) => folderKey(p.repoPath) === folderKey(linkRepo))) continue;
     const name = path.basename(linkRepo);
-    if (!projects.has(folderKey(linkRepo))) throw new Error(`${name} isn't one of your projects. Add it first.`);
+    if (!anyRepo && !projects.has(folderKey(linkRepo))) throw new Error(`${name} isn't one of your projects. Add it first.`);
     const kind = await projectKind(linkRepo);
     if (kind === 'missing') throw new Error(`The project folder ${linkRepo} wasn't found.`);
     if (kind === 'folder') throw new Error(`${name} isn't a git repository, so this thread can't work in it through a worktree.`);
@@ -139,14 +140,15 @@ const making = new Map<string, Map<string, { made: Promise<MadeLink>; stop: Abor
  * thread starts with it, on its branch now, then the worktree and its setup.
  * The user and the agent may both want it at once: they get the same one.
  * The caller tells the agent. Throws, with words for the user, when it can't.
+ * `anyRepo`: as for planLinks.
  */
-export function linkProject(thread: WorktreeInfo, repoPath: string): Promise<MadeLink> {
+export function linkProject(thread: WorktreeInfo, repoPath: string, opts?: { anyRepo?: boolean }): Promise<MadeLink> {
   const key = folderKey(repoPath);
   const links = making.get(thread.id) ?? new Map<string, { made: Promise<MadeLink>; stop: AbortController }>();
   const underway = links.get(key);
   if (underway) return underway.made;
   const stop = new AbortController();
-  const made = makeLink(thread, repoPath, stop.signal).finally(() => {
+  const made = makeLink(thread, repoPath, stop.signal, opts).finally(() => {
     links.delete(key);
     if (links.size === 0) making.delete(thread.id);
   });
@@ -166,7 +168,7 @@ export async function stopLinking(threadId: string): Promise<void> {
   await Promise.allSettled(links.map(({ made }) => made));
 }
 
-async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSignal): Promise<MadeLink> {
+async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSignal, opts?: { anyRepo?: boolean }): Promise<MadeLink> {
   // Said as it is, not as its branch being checked out in its own worktree.
   if (thread.linked?.some((l) => folderKey(l.repoPath) === folderKey(repoPath))) {
     throw new Error(`This thread already works in ${path.basename(repoPath)}.`);
@@ -177,7 +179,7 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
   let link: LinkedCheckout | undefined;
   let hookError: string | undefined;
   for (let attempt = 0; !link; attempt++) {
-    const [plan] = await planLinks(thread.repoPath, [repoPath], branch);
+    const [plan] = await planLinks(thread.repoPath, [repoPath], branch, opts);
     if (!plan) throw new Error("A thread can't link its own project.");
     try {
       ({ hookError, ...link } = await worktreeManager.createLink(thread.id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting }));
@@ -214,9 +216,9 @@ function hasGitFolder(repo: string): Promise<boolean> {
 
 /**
  * The user's other git projects, linked ones too, which a thread's agent can
- * ask to work in and is told about. Null for a thread in its project's
- * folder, which can't link any. Goes by a `.git` in the folder, as asking git about each would
- * start a process per project with every agent. One whose folder doesn't
+ * ask to work in by name and is told about. Null for a thread in its
+ * project's folder, which can't link any. Goes by a `.git` in the folder, as
+ * asking git about each would start a process per project with every agent. One whose folder doesn't
  * answer soon (a drive that is away) is left out, or with `unsure` kept.
  */
 export async function otherGitProjects(threadId: string, { unsure = false } = {}): Promise<string[] | null> {

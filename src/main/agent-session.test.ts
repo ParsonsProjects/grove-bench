@@ -6,6 +6,8 @@ import { IPC, PERMISSION_TIMEOUT_MINUTES, type AgentEvent, type AgentSystemInfo,
 import { TRANSIENT_EVENT_TYPES } from '../shared/live-events.js';
 import * as fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { perfSteps } from './perf-steps.js';
 import { worktreeManager } from './worktree-manager.js';
 import { openCutOff } from '../shared/cut-off.js';
@@ -59,6 +61,7 @@ vi.mock('./logger.js', () => ({
 }));
 vi.mock('./worktree-manager.js', () => ({
   worktreeManager: {
+    isInWorktreeFolder: vi.fn(async (dir: string) => dir.includes('grove-worktrees')),
     saveProviderSessionId: vi.fn().mockResolvedValue(undefined),
     updateLastActive: vi.fn().mockResolvedValue(undefined),
     getProviderSessionId: vi.fn().mockResolvedValue(undefined),
@@ -1636,6 +1639,31 @@ describe('AgentSessionManager: the agent asks to work in another project', () =>
     linkProject.stop.mockImplementationOnce(async () => { expect(session.destroying).toBeFalsy(); });
     await sessionManager.destroySession('test-ask-delete');
     expect(linkProject.stop).toHaveBeenCalledWith('test-ask-delete');
+  });
+
+  it("asks about any git repository, the user's own projects or not, but not other threads' worktrees", async () => {
+    const disk = await vi.importActual<typeof fs>('node:fs');
+    const root = disk.realpathSync.native(disk.mkdtempSync(path.join(os.tmpdir(), 'grove-any-repo-')));
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, stdio: 'pipe' });
+    const other = path.join(root, 'other');
+    disk.mkdirSync(other);
+    git(other, 'init', '-q');
+    git(other, 'commit', '-q', '--allow-empty', '-m', 'one');
+    git(other, 'worktree', 'add', '-q', path.join(root, 'grove-worktrees', 'x'));
+    linkProject.others = [];
+    linkProject.make.mockResolvedValue({ link: { ...b, repoPath: other }, links: [{ ...b, repoPath: other }] });
+    const { config, session } = await working('test-any-repo', async () => true);
+    expect(session.appendSystemPrompt).toContain('a git repository outside this project, call project_link (grove-projects) with its full path');
+    const edit = (file: string) => config.beforeProjectEdit!([file], { toolUseId: 't1', tellsAgent: true });
+    expect(await edit(path.join(root, 'grove-worktrees', 'x', 'a.ts'))).toBeNull();
+    // This one is in the system's temporary folder, as a throwaway clone would be.
+    expect(await edit(path.join(other, 'a.ts'))).toBeNull();
+    const result = config.projectOperations!.link(other);
+    await answer('test-any-repo', 'Add it to this thread');
+    expect(await result).toContain(b.path);
+    expect(linkProject.make).toHaveBeenCalledWith(expect.anything(), other, { anyRepo: true });
+    await sessionManager.destroySession('test-any-repo');
+    disk.rmSync(root, { recursive: true, force: true });
   });
 
   it('offers nothing in a thread that can link no project', async () => {

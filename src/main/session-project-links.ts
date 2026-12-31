@@ -1,11 +1,12 @@
 /**
- * An agent whose work reaches into another of the user's projects: it asks
- * to work there too (grove-projects' project_link), or an edit it is about
- * to make lands in that project's folder. Either way Grove asks the user,
- * once for each project in a thread, and a yes links the project: the thread
- * gets its own worktree of it (link-project.ts), so the project's own folder
- * is left alone (docs/linked-projects-plan.md). Grove asks, not the agent,
- * so it is the same for every agent and in every mode.
+ * An agent whose work reaches into another project, any git repository, one
+ * added to Grove or not: it asks to work there too (grove-projects'
+ * project_link), or an edit it is about to make lands in its folder. Either
+ * way Grove asks the user, once for each project in a thread, and a yes links
+ * the project: the thread gets its own worktree of it (link-project.ts), so
+ * the project's own folder is left alone (docs/linked-projects-plan.md).
+ * Grove asks, not the agent, so it is the same for every agent and in every
+ * mode.
  */
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,7 @@ import { errorMessage } from '../shared/error-message.js';
 import type { PermissionRequest, PermissionResponse } from './adapters/types.js';
 import { isPathInside } from './agent-utils.js';
 import { resolveProject } from './follow-ups.js';
+import type { FoundRepo } from './git-repo-of.js';
 import { folderKey, type MadeLink } from './link-project.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { linkedWorktreeRules } from './session-config.js';
@@ -44,6 +46,12 @@ export interface ProjectLinksHost {
   session: Pick<ManagedSession, 'worktreePath' | 'repoPath' | 'branch' | 'linked' | 'limits'>;
   /** The user's other git projects, as they are now. */
   projects(): Promise<readonly string[]>;
+  /** The git repository a path is in, whether the user added it or not. */
+  repoOf(p: string, projects: readonly string[]): Promise<FoundRepo | null>;
+  /** Not one to ask about when it is edited: another thread's worktree, or
+   *  one in the system's temporary folder that the user hasn't added. */
+  leaveAlone(repo: FoundRepo, added: boolean): Promise<boolean>;
+  hasCommits(repoPath: string): Promise<boolean>;
   /** Folders outside the worktree the user lets the agent work in. */
   workingDirectories(): readonly string[];
   /** The user is adding it to the thread by hand: they have said yes. */
@@ -55,6 +63,8 @@ export interface ProjectLinksHost {
 }
 
 interface Asker {
+  /** One of the user's projects in Grove. */
+  added: boolean;
   /** Shown to the user under the question. */
   why: string | null;
   toolUseId: string;
@@ -79,7 +89,7 @@ function keptOut(history: readonly AgentEvent[]): Set<string> {
   return out;
 }
 
-function question(repoPath: string, branch: string, { why, toolUseId }: Asker): PermissionRequest {
+function question(repoPath: string, branch: string, { added, why, toolUseId }: Asker): PermissionRequest {
   const name = drawnLine(path.basename(repoPath));
   return {
     requestId: '',
@@ -94,13 +104,15 @@ function question(repoPath: string, branch: string, { why, toolUseId }: Asker): 
       questions: [{
         header: 'Another project',
         question: [
-          `The agent wants to change files in ${name}, another of your projects.`,
+          added ? `The agent wants to change files in ${name}, another of your projects.`
+            : `The agent wants to change files in ${name}, a git repository that isn't one of your projects in Grove Bench: ${drawnLine(repoPath)}`,
           ...(why ? [why] : []),
           `Grove Bench would make this thread its own worktree of ${name}, on the branch ${branch}. Your ${name} folder stays as it is.`,
+          ...(added ? [] : [`Setting that up can run the repository's own code, such as its git hooks and what its packages install.`]),
         ].join('\n'),
         options: [
           { label: LINK_IT, description: `the agent works in ${name} through that worktree` },
-          { label: LEAVE_IT, description: `its edits to files in ${name} are refused. You can still add ${name} yourself, from the project's name at the top of the thread` },
+          { label: LEAVE_IT, description: `its edits to files in ${name} are refused. You can still add ${name} yourself, from the project's name at the top of the thread${added ? '' : ", once it's one of your projects"}` },
         ],
       }],
     },
@@ -123,10 +135,11 @@ export class SessionProjectLinks {
 
   /** project_link (ProjectOperations.link). */
   async link(host: ProjectLinksHost, project: string, reason?: string, signal?: AbortSignal): Promise<string> {
-    const repoPath = resolveProject(project, await host.projects());
+    const { repoPath, added } = await this.named(host, project);
     const had = this.linkOf(host, repoPath);
     const said = reason ? drawnLine(reason).slice(0, REASON_MAX) : '';
     const outcome = had ? { link: had } : await this.settle(host, repoPath, {
+      added,
       why: said ? `Its reason: ${said}` : null,
       toolUseId: `link-project-${crypto.randomUUID()}`,
       tellsAgent: true,
@@ -136,8 +149,34 @@ export class SessionProjectLinks {
     return `This thread ${had ? 'already' : 'now also'} works in ${path.basename(repoPath)}. ${describe(outcome)}`;
   }
 
+  /** The project an agent named: one of the user's by its name, or any git
+   *  repository by its path. */
+  private async named(host: ProjectLinksHost, project: string): Promise<{ repoPath: string; added: boolean }> {
+    const { session } = host;
+    const projects = await host.projects();
+    const at = project.trim();
+    // One it works in may not be one of the user's projects.
+    const others = [...projects, ...session.linked.map((l) => l.repoPath).filter((repo) => !projects.includes(repo))];
+    if (!path.isAbsolute(at)) {
+      try {
+        const repoPath = resolveProject(at, others);
+        return { repoPath, added: projects.includes(repoPath) };
+      } catch (e) {
+        throw new Error(`${errorMessage(e)} For a git repository that isn't one of them, give its full path.`, { cause: e });
+      }
+    }
+    const found = await host.repoOf(at, [session.repoPath, ...others]);
+    if (!found) throw new Error(`Grove Bench found no git repository at ${at}. It doesn't look on network paths, so one there has to be added as a project first.`);
+    const { repoPath } = found;
+    if (folderKey(repoPath) === folderKey(session.repoPath)) throw new Error(`${at} is in this thread's own project. Work on it in the thread's own folder, ${session.worktreePath}.`);
+    if (!this.linkOf(host, repoPath) && !(await host.hasCommits(repoPath))) {
+      throw new Error(`${path.basename(repoPath)} has no commits yet, so it can't have a worktree. Work in its own folder.`);
+    }
+    return { repoPath, added: projects.includes(repoPath) };
+  }
+
   /** An edit about to run (AdapterConfig.beforeProjectEdit). */
-  async beforeEdit(host: ProjectLinksHost, files: readonly string[], asker: Omit<Asker, 'why'>): Promise<string | null> {
+  async beforeEdit(host: ProjectLinksHost, files: readonly string[], asker: Omit<Asker, 'why' | 'added'>): Promise<string | null> {
     const { session } = host;
     const own = [session.worktreePath, ...session.linked.map((l) => l.path), ...host.workingDirectories()];
     const outside = files.filter((file) => !own.some((dir) => isPathInside(dir, file)));
@@ -146,15 +185,21 @@ export class SessionProjectLinks {
     // a home folder kept in git: the agents and other programs keep their
     // own files under it.
     const holds = [...own, os.homedir()];
-    const projects = [session.repoPath, ...(await host.projects()).filter((repo) => !holds.some((dir) => isPathInside(repo, dir)))];
+    const projects = await host.projects();
+    const known = [session.repoPath, ...session.linked.map((l) => l.repoPath), ...projects];
     for (const file of outside) {
-      // The nearest, when one project's folder is inside another's.
-      const repoPath = projects.filter((dir) => isPathInside(dir, file)).sort((a, b) => b.length - a.length).at(0);
+      const found = await host.repoOf(file, known);
       // Its own project's folder, or one it works in through a worktree
       // (tool-policy.ts refuses that): nothing to ask.
-      if (!repoPath || repoPath === session.repoPath || this.linkOf(host, repoPath)) continue;
-      const rel = path.relative(repoPath, file);
-      const outcome = await this.settle(host, repoPath, { ...asker, why: `It is about to edit ${drawnLine(rel)} there.` });
+      if (!found || found.repoPath === session.repoPath || this.linkOf(host, found.repoPath)) continue;
+      const { repoPath, folder } = found;
+      if (holds.some((dir) => isPathInside(repoPath, dir) || isPathInside(folder, dir))) continue;
+      const added = projects.includes(repoPath);
+      // Nor one without a commit, such as a project the agent is starting:
+      // it can have no worktree.
+      if (await host.leaveAlone(found, added) || !(await host.hasCommits(repoPath))) continue;
+      const rel = path.relative(folder, file);
+      const outcome = await this.settle(host, repoPath, { ...asker, added, why: `It is about to edit ${drawnLine(rel)} there.` });
       if ('refusal' in outcome) return outcome.refusal;
       return `This edit did not run: ${path.basename(repoPath)}'s own folder isn't yours to edit. This thread now also works in ${path.basename(repoPath)}, so make the edit in its worktree instead, at ${path.join(outcome.link.path, rel)}. ${describe(outcome)}`;
     }

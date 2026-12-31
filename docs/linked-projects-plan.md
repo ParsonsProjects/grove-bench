@@ -398,14 +398,22 @@ Phase 4, December 2026. Before it, only the user could link a project, so an
 agent that needed one edited the project's own folder.
 
 - **`project_link`** (`grove-projects`, `adapters/grove-tools.ts`) is offered
-  to every agent in a thread that can link, and the prompt lists the user's
-  other projects and says to call it before changing one
-  (`otherProjectsPrompt` in `session-config.ts`).
+  to every agent in a thread that can link. It takes the name of one of the
+  user's projects, or the path of any git repository. The prompt lists the
+  projects, so the agent finds one by its name, and says to call it before
+  changing any repository (`otherProjectsPrompt` in `session-config.ts`).
 - **The check on edits.** `AdapterConfig.beforeProjectEdit` gets the files of
   an edit outside the thread's folder before it runs (`filesToEdit` in
   `tool-policy.ts`). For Claude Code that is a PreToolUse hook, so it holds
   in every mode; for ACP agents it is their permission request, so an agent
   that edits without asking isn't caught. Shell commands aren't checked.
+- **Any git repository**, added to Grove or not (`git-repo-of.ts`): the
+  nearest `.git` above the file, read as a file, so no process starts for
+  each edit. A worktree stands for its repository and a submodule for its
+  project. Not asked about: other threads' worktrees, temporary clones, and
+  a repository with no commits, which can have no worktree. A network path
+  isn't looked at, as that alone signs in to the other computer. **Add a
+  project…** and a new thread still take only the user's projects.
 - **One question for each project in a thread** (`session-project-links.ts`),
   asked by Grove through the question block, so it is the same for every
   agent. Per thread, not for good, as each link makes a branch and a

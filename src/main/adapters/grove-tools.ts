@@ -482,13 +482,13 @@ export function projectsServer(ops: ProjectOperations): GroveServer {
     tools: [
       {
         name: 'project_link',
-        description: 'Have this conversation also work in another of the user\'s projects. Call it before you change files in one, '
+        description: 'Have this conversation also work in another project: any git repository on this computer. Call it before you change files in one, '
           + 'when what the user asked for needs that. Reading files there doesn\'t need it. The user is asked, once for each project. If they agree, '
           + 'you get a git worktree of the project made for this conversation, on the same branch name as this one: '
           + 'make every change to the project there, never in its own folder. It can take a few minutes, as dependencies may be installed. '
           + 'For a project you already work in, it says where its worktree is.',
         shape: {
-          project: z.string().min(1).describe('The project\'s name or path, as Grove Bench lists it.'),
+          project: z.string().min(1).describe('The project\'s name, if Grove Bench lists it, or else the full path of its folder.'),
           reason: z.string().max(500).optional().describe('What you need to change there and why, in one short sentence. The user sees it.'),
         },
         run: (args: { project: string; reason?: string }, signal?: AbortSignal) => guarded(async () => text(await ops.link(args.project, args.reason, signal))),

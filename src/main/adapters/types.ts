@@ -353,8 +353,8 @@ export interface AdapterConfig {
    *  being stopped. Without it every call goes ahead. */
   beforeToolUse?: (call: { toolName: string; toolUseId: string }, signal?: AbortSignal) => Promise<'continue' | 'stop'>;
   /** Called before an edit of `files` (filesToEdit) runs, wherever the
-   *  adapter can hold one, whatever the mode. When one is in the folder of
-   *  another of the user's projects, the user is asked whether the thread
+   *  adapter can hold one, whatever the mode. When one is in
+   *  another git repository, the user is asked whether the thread
    *  works there too, as projectOperations.link does. Resolves to why the
    *  edit is refused, for the agent, or null to go on. `tellsAgent`: the
    *  adapter can pass that reason on; without it the agent is told of a

@@ -28,7 +28,8 @@ src/
     copy-files.ts      # Which untracked files (.env) a new worktree gets from the project folder: Grove's list or the project's own
     linked-projects.ts # A thread's other projects, each a worktree on its branch: the folders, protected roots and instruction files the agent gets (docs/linked-projects-plan.md)
     link-project.ts    # Making those links: the checks, the worktree and its setup, for a new thread, Add a project and the agent's own ask
-    session-project-links.ts # Asks the user, once for each project in a thread, when its agent wants to change another project (project_link, or an edit there), and links it on a yes
+    session-project-links.ts # Asks the user, once for each project in a thread, when its agent wants to change another git repository, added to Grove or not (project_link, or an edit there), and links it on a yes
+    git-repo-of.ts     # Which git repository a file outside a thread's folders is in, for that question
     agent-session.ts   # Session lifecycle management
     session-*.ts       # Session types, event log + history, permission prompts, limits, skills, agent config, streamed text merged before IPC, context meter figures saved with the thread
     usage-ledger.ts    # Every turn's cost, tokens, time and models across threads (usage-ledger.jsonl), for the Usage dialog

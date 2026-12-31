@@ -142,9 +142,9 @@ export interface AppendedPromptOptions {
   cavemanMode: Parameters<typeof getCavemanPrompt>[0];
   /** The thread's linked projects (docs/linked-projects-plan.md). */
   linked?: readonly LinkedProjectNote[];
-  /** The user's other git projects, by path, for a thread that can link
-   *  them: those it doesn't work in. */
-  otherProjects?: readonly string[];
+  /** The user's other git projects, by path: those the thread doesn't work
+   *  in. None given for a thread that can't link any repository. */
+  otherProjects?: readonly string[] | null;
 }
 
 /** One named part of Grove's addition to the system prompt. */
@@ -185,7 +185,7 @@ export function appendedSystemPromptParts(opts: AppendedPromptOptions): Appended
   const parts: Array<{ name: string; text: string | null }> = [
     { name: 'path rules', text: builtInPrompt },
     { name: 'linked projects', text: linkedPrompt },
-    { name: 'other projects', text: opts.otherProjects?.length ? otherProjectsPrompt(opts.otherProjects) : null },
+    { name: 'other projects', text: opts.otherProjects ? otherProjectsPrompt(opts.otherProjects) : null },
     { name: 'project memory', text: memoryPrompt },
     { name: 'follow-ups', text: followUpsPrompt },
     { name: 'caveman mode', text: cavemanPrompt },
@@ -238,16 +238,19 @@ export function linkedWorktreeRules(l: LinkedProjectNote): string[] {
 /** The most of the user's other projects the prompt lists. */
 const OTHER_PROJECTS_MAX = 20;
 
-/** The part of the prompt about the user's other projects: which there are,
- *  and to link one (project_link) before changing it. */
+/** The part of the prompt about work outside the thread's own project: the
+ *  user's other projects, so the agent finds one by its name, and to link
+ *  any git repository (project_link) before changing it. */
 function otherProjectsPrompt(projects: readonly string[]): string {
   const shown = projects.slice(0, OTHER_PROJECTS_MAX);
   return [
-    "THE USER'S OTHER PROJECTS: the user also has these projects in Grove Bench, which this thread doesn't work in:",
+    ...(shown.length > 0
+      ? ["THE USER'S OTHER PROJECTS: the user also has these projects in Grove Bench, which this thread doesn't work in:"]
+      : ['OTHER GIT REPOSITORIES:']),
     ...shown.map((p) => `- ${drawnLine(path.basename(p))}: ${drawnLine(p)}`),
     ...(projects.length > shown.length ? [`(${projects.length - shown.length} more not listed.)`] : []),
-    '- When what the user asked for needs a change in one of them, call project_link (grove-projects) with its name and your reason before you change anything there. '
-      + 'The user is asked, once for each project, and you get a worktree of it to work in. Never change files in the folders above, with a shell command either.',
+    `- When what the user asked for needs a change in ${shown.length > 0 ? 'one of them, or in any other git repository outside this project' : 'a git repository outside this project'}, call project_link (grove-projects) with its ${shown.length > 0 ? 'name (the full path of one not listed)' : 'full path'} and your reason before you change anything there. `
+      + "The user is asked, once for each, and you get a worktree of it to work in. Never change files in its own folder, with a shell command either.",
     "- Reading files there needs no link. For work there that the user didn't ask for, add a follow-up instead of linking the project.",
   ].join('\n');
 }

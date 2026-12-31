@@ -79,6 +79,12 @@ describe('linkProject', () => {
     expect(isLinking('t', api)).toBe(false);
   });
 
+  it("takes a repository that isn't one of the projects only when told to", async () => {
+    manager.listRepos.mockResolvedValue([path.join(root, 'app')]);
+    await expect(linkProject(open(), api)).rejects.toThrow("isn't one of your projects");
+    expect((await linkProject(open(), api, { anyRepo: true })).link.repoPath).toBe(api);
+  });
+
   it('stops the setup when the thread is deleted, and waits for it', async () => {
     let ended = false;
     install.mockImplementation((_dir: string, _manager: string, signal: AbortSignal) => new Promise((_resolve, reject) => {

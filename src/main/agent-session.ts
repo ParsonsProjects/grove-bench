@@ -68,6 +68,7 @@ import {
   initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote,
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
+import { gitRepoOf, hasCommits, inTempFolder } from './git-repo-of.js';
 import { folderKey, isLinking, linkProject, otherGitProjects, stopLinking, type MadeLink } from './link-project.js';
 import { SessionProjectLinks, type ProjectLinksHost } from './session-project-links.js';
 
@@ -229,10 +230,11 @@ function linkedFolders(session: ManagedSession): LinkedFolder[] {
 }
 
 /** The user's other projects the thread's prompt lists: those it doesn't
- *  work in. */
-function unlinkedProjects(others: readonly string[] | null, linked: readonly LinkedCheckout[]): string[] {
+ *  work in. Null when it can link none. */
+function unlinkedProjects(others: readonly string[] | null, linked: readonly LinkedCheckout[]): string[] | null {
+  if (!others) return null;
   const has = new Set(linked.map((l) => folderKey(l.repoPath)));
-  return (others ?? []).filter((repo) => !has.has(folderKey(repo)));
+  return others.filter((repo) => !has.has(folderKey(repo)));
 }
 
 /** What an agent is given of the folders outside the thread's own. */
@@ -2774,6 +2776,9 @@ class AgentSessionManager {
     return {
       session,
       projects: async () => await otherGitProjects(session.id, { unsure: true }) ?? [],
+      repoOf: gitRepoOf,
+      leaveAlone: async ({ folder }, added) => await worktreeManager.isInWorktreeFolder(folder) || (!added && await inTempFolder(folder)),
+      hasCommits,
       beingAdded: (repoPath) => isLinking(session.id, repoPath),
       workingDirectories: () => settings.getSettings().workingDirectories,
       ask: (request, signal) => whileWaiting(session.limits, requestPermission(session, request, emit, signal)),
@@ -2784,7 +2789,7 @@ class AgentSessionManager {
         const name = path.basename(repoPath);
         emit({ type: 'status', message: `Making a worktree of ${name}…` });
         try {
-          const made = await linkProject(thread, repoPath);
+          const made = await linkProject(thread, repoPath, { anyRepo: true });
           await take(made, told());
           if (!session.window.isDestroyed()) session.window.webContents.send(IPC.SESSION_LINKS_CHANGED, session.id, made.links.map((l) => l.repoPath));
           emit({ type: 'status', message: `This thread now also works in ${name}, on the branch ${made.link.branch}.` });

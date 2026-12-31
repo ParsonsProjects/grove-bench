@@ -471,6 +471,11 @@ export class WorktreeManager {
     return roots;
   }
 
+  /** Whether a folder is where Grove keeps threads' worktrees. */
+  async isInWorktreeFolder(dir: string): Promise<boolean> {
+    return this.worktreeRoots(await this.loadManifest()).some((root) => isPathInside(root, dir));
+  }
+
   /**
    * Make Settings > Git's worktree folder ready for a worktree of `repoPath`
    * and return its real path. Git records a worktree under its real path

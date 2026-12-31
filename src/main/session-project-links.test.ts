@@ -6,6 +6,7 @@ import type { PermissionRequest, PermissionResponse } from './adapters/types.js'
 
 vi.mock('./link-project.js', () => ({ folderKey: (p: string) => path.resolve(p) }));
 
+const { isPathInside } = await import('./agent-utils.js');
 const { LEAVE_IT, LINK_IT, SessionProjectLinks } = await import('./session-project-links.js');
 type Host = Parameters<InstanceType<typeof SessionProjectLinks>['link']>[0];
 
@@ -13,6 +14,8 @@ const code = path.resolve('/code');
 const app = path.join(code, 'app');
 const api = path.join(code, 'api');
 const nested = path.join(api, 'packages', 'sdk');
+/** A repository the user never added to Grove. */
+const other = path.join(code, 'other');
 const apiWorktree = path.resolve('/wt/api1');
 const apiLink: LinkedCheckout = { repoPath: api, path: apiWorktree, branch: 'feat' };
 
@@ -36,6 +39,12 @@ beforeEach(() => {
   host = {
     session: session as unknown as Host['session'],
     projects: async () => [api, nested],
+    repoOf: async (p, known) => {
+      const repoPath = [...known, other].filter((repo) => isPathInside(repo, p)).sort((a, b) => b.length - a.length).at(0);
+      return repoPath ? { repoPath, folder: repoPath } : null;
+    },
+    leaveAlone: async () => false,
+    hasCommits: async () => true,
     workingDirectories: () => [path.resolve('/shared')],
     beingAdded: () => false,
     ask, link,
@@ -68,6 +77,33 @@ describe('project_link', () => {
 
   it('names the projects when it is given one that is not there', async () => {
     await expect(new SessionProjectLinks([]).link(host, 'nope')).rejects.toThrow('api');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('takes any git repository by its path, and says it was never added', async () => {
+    const links = new SessionProjectLinks([]);
+    expect(await links.link(host, path.join(other, 'src'))).toContain('now also works in other');
+    expect(link).toHaveBeenCalledWith(other, expect.any(Function));
+    const { question } = (asked[0].toolView as { questions: { question: string }[] }).questions[0];
+    expect(question).toContain(`isn't one of your projects in Grove Bench: ${other}`);
+    expect(question).toContain("can run the repository's own code");
+    await links.link(host, api);
+    expect((asked[1].toolView as { questions: { question: string }[] }).questions[0].question).toContain('another of your projects');
+  });
+
+  it("finds one it works in by its name, though it isn't one of the projects", async () => {
+    session.linked = [{ ...apiLink, repoPath: other }];
+    const links = new SessionProjectLinks([]);
+    expect(await links.link(host, 'other')).toContain('already works in other');
+    await expect(links.link(host, 'nope')).rejects.toThrow('give its full path');
+  });
+
+  it("says why a path can't be linked, without asking", async () => {
+    const links = new SessionProjectLinks([]);
+    await expect(links.link(host, path.resolve('/nowhere'))).rejects.toThrow('found no git repository at');
+    await expect(links.link(host, app)).rejects.toThrow("this thread's own project");
+    host.hasCommits = async () => false;
+    await expect(links.link(host, other)).rejects.toThrow('no commits yet');
     expect(ask).not.toHaveBeenCalled();
   });
 
@@ -170,6 +206,24 @@ describe('an edit in another project', () => {
     expect(refusal).toContain('did not run');
     expect(refusal).toContain(path.join(apiWorktree, 'src', 'a.ts'));
     expect(asked[0].toolUseId).toBe('t1');
+  });
+
+  it("asks about a repository the user never added, and names the file by its place in the checkout it is in", async () => {
+    const worktree = path.join(code, 'other-fix');
+    host.repoOf = async () => ({ repoPath: other, folder: worktree });
+    const refusal = await edit(new SessionProjectLinks([]), path.join(worktree, 'src', 'a.ts'));
+    expect(link).toHaveBeenCalledWith(other, expect.any(Function));
+    expect(refusal).toContain(path.join(apiWorktree, 'src', 'a.ts'));
+  });
+
+  it("leaves alone other threads' worktrees, throwaway clones and a repository with no commit", async () => {
+    const links = new SessionProjectLinks([]);
+    host.leaveAlone = vi.fn(async (_repo, added) => !added);
+    expect(await edit(links, path.join(other, 'a.ts'))).toBeNull();
+    host.leaveAlone = async () => false;
+    host.hasCommits = async () => false;
+    expect(await edit(links, path.join(other, 'a.ts'))).toBeNull();
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it('goes by the nearest project', async () => {
