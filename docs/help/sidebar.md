@@ -175,7 +175,9 @@ Grove Bench also starts on the landing screen. The threads you had open are list
 
 ### When a project's folder isn't there
 
-If a project's folder isn't found when Grove Bench starts, such as one on a drive that isn't connected, the project stays in the list and says so, and its threads aren't listed. They are kept: connect the drive or put the folder back, then restart Grove Bench. Removing the project meanwhile also deletes its threads that run in the project folder.
+If a project's folder isn't found when Grove Bench starts, such as one on a drive that isn't connected, the project stays in the list and says so, and its threads aren't listed. They are kept: connect the drive or put the folder back, then restart Grove Bench, and they are back as they were, open, unread or snoozed. Removing the project meanwhile also deletes its threads that run in the project folder.
+
+If git doesn't answer for a project when Grove Bench starts, its threads are listed as they were last time, and a message says so.
 
 ### When a project was deleted and cloned again
 

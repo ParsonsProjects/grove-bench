@@ -1454,69 +1454,82 @@ export class WorktreeManager {
     return cleaned;
   }
 
+  /**
+   * A project's threads. One git no longer lists the worktree of is left
+   * out. Git failing says nothing about them: they are listed as recorded
+   * then, marked `unchecked`. Throws when the manifest can't be read, which
+   * isn't "no threads" either.
+   */
   async list(repoPath: string): Promise<WorktreeInfo[]> {
-    try {
-      const manifest = await this.loadManifest();
-      // A folder project isn't a git repository: only its direct
-      // conversations are listed, and they need no git.
-      const output = await git(['worktree', 'list', '--porcelain'], repoPath).catch(() => '');
-      const gitWorktrees = parseWorktreeList(output);
+    const manifest = await this.loadManifest();
+    // A folder project isn't a git repository: only its direct
+    // conversations are listed, and they need no git.
+    let gitError: unknown;
+    const gitWorktrees = await git(['worktree', 'list', '--porcelain'], repoPath)
+      .then(parseWorktreeList, (e: unknown) => { gitError = e; return null; });
 
-      const entries: WorktreeInfo[] = [];
+    const entries: WorktreeInfo[] = [];
 
-      // Return manifest entries for this repo that git still knows about
-      for (const [id, entry] of Object.entries(manifest)) {
-        if (entry.repoPath !== repoPath) continue;
-        if (entry.pendingRemoval) continue;
+    // Return manifest entries for this repo that git still knows about
+    for (const [id, entry] of Object.entries(manifest)) {
+      if (entry.repoPath !== repoPath) continue;
+      if (entry.pendingRemoval) continue;
 
-        // Direct sessions don't create their own worktree on disk. Plain ones
-        // run on the repo checkout; attached ones carry an explicit path to the
-        // worktree they share.
-        if (entry.direct) {
-          entries.push({
-            id,
-            path: entry.path ?? repoPath,
-            branch: entry.branch,
-            repoPath,
-            createdAt: entry.createdAt,
-            lastActiveAt: entry.lastActiveAt,
-            direct: true,
-            ...(entry.noGit ? { noGit: true } : {}),
-            displayName: entry.displayName ?? null,
-            agentType: agentTypeOf(entry),
-            ...linksOf(entry),
-          });
-          continue;
-        }
-
-        const wtPath = this.checkoutPath(id, entry);
-        const block = await findListed(gitWorktrees, wtPath).catch(() => undefined);
-        if (!block) continue;
-
-        // Get branch from git porcelain output for accuracy
-        let branch = entry.branch;
-        const branchLine = block.split('\n').find((l) => l.startsWith('branch '));
-        if (branchLine) {
-          branch = branchLine.replace('branch refs/heads/', '');
-        }
-
+      // Direct sessions don't create their own worktree on disk. Plain ones
+      // run on the repo checkout; attached ones carry an explicit path to the
+      // worktree they share.
+      if (entry.direct) {
         entries.push({
           id,
-          path: wtPath,
-          branch,
+          path: entry.path ?? repoPath,
+          branch: entry.branch,
           repoPath,
           createdAt: entry.createdAt,
           lastActiveAt: entry.lastActiveAt,
+          direct: true,
+          ...(entry.noGit ? { noGit: true } : {}),
           displayName: entry.displayName ?? null,
           agentType: agentTypeOf(entry),
           ...linksOf(entry),
         });
+        continue;
       }
 
-      return entries;
-    } catch {
-      return [];
+      const wtPath = this.checkoutPath(id, entry);
+      const block = gitWorktrees && await findListed(gitWorktrees, wtPath).catch((e: unknown) => { gitError = e; return null; });
+      if (block === undefined) continue;
+      if (block === null) logger.warn(`Could not check whether git lists ${wtPath}; listing ${id} as recorded: ${String(gitError)}`);
+
+      // Get branch from git porcelain output for accuracy
+      let branch = entry.branch;
+      const branchLine = block?.split('\n').find((l) => l.startsWith('branch '));
+      if (branchLine) {
+        branch = branchLine.replace('branch refs/heads/', '');
+      }
+
+      entries.push({
+        id,
+        path: wtPath,
+        branch,
+        repoPath,
+        createdAt: entry.createdAt,
+        lastActiveAt: entry.lastActiveAt,
+        displayName: entry.displayName ?? null,
+        agentType: agentTypeOf(entry),
+        ...linksOf(entry),
+        ...(block === null ? { unchecked: true } : {}),
+      });
     }
+
+    return entries;
+  }
+
+  /** The id of every thread the manifest has, listed or not: one in a
+   *  project whose folder isn't there is still kept. Throws when the
+   *  manifest can't be read. */
+  async threadIds(): Promise<string[]> {
+    const manifest = await this.loadManifest();
+    return Object.keys(manifest).filter((id) => !manifest[id].pendingRemoval);
   }
 
   /** Drop the direct threads of a project being removed. With its folder not

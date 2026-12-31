@@ -615,6 +615,7 @@ const api: Record<string, unknown> = {
   checkGhPrerequisite: async () => ({ available: true, version: '2.65.0', authenticated: true }),
   checkAgentSignIn: async () => ({ git: { available: true, version: '2.47.1', meetsMinimum: true }, agents: {} }),
   listRepos: async () => [],
+  listThreadIds: async () => [],
   // Adding a project picks a folder without git.
   addRepo: async () => ({ kind: 'folder', path: 'C:\\Users\\sam\\notes' }),
   repoKind: async (p: string) => (p.endsWith('notes') ? 'folder' : 'git'),

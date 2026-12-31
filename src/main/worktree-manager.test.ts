@@ -1608,6 +1608,48 @@ describe('manifest safety', () => {
     }
   });
 
+  it('lists the threads as recorded, marked so, when git can\'t list the worktrees', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({
+      'wt-1': { repoPath: '/repo', branch: 'feat', createdAt: 1, displayName: 'Fix login' },
+      'wt-going': { repoPath: '/repo', branch: 'old', createdAt: 1, pendingRemoval: true },
+    }));
+    mockGit.mockRejectedValueOnce(new Error('Command timed out'));
+
+    expect(await manager.list('/repo')).toEqual([expect.objectContaining({ id: 'wt-1', branch: 'feat', displayName: 'Fix login', unchecked: true })]);
+
+    // Git answers: only what it lists, and what it says of it.
+    mockGit.mockResolvedValue(`worktree ${wtPathFor('/repo', 'wt-1')}\nbranch refs/heads/renamed\n`);
+    const listed = await manager.list('/repo');
+    expect(listed).toEqual([expect.objectContaining({ id: 'wt-1', branch: 'renamed' })]);
+    expect(listed[0].unchecked).toBeUndefined();
+    mockGit.mockResolvedValue('worktree /repo\n');
+    expect(await manager.list('/repo')).toEqual([]);
+  });
+
+  it('lists a thread as recorded when its folder\'s real path can\'t be read', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feat', createdAt: 1 } }));
+    mockGit.mockResolvedValue('worktree /repo\nbranch refs/heads/main\n');
+    mockFs.realpath.mockRejectedValue(errno('EPERM'));
+
+    expect(await manager.list('/repo')).toEqual([expect.objectContaining({ id: 'wt-1', branch: 'feat', unchecked: true })]);
+  });
+
+  it('says so when the manifest can\'t be read, rather than list no threads', async () => {
+    mockFs.readFile.mockRejectedValue(errno('EBUSY'));
+    await expect(manager.list('/repo')).rejects.toThrow('Could not read the worktree manifest');
+    await expect(manager.threadIds()).rejects.toThrow('Could not read the worktree manifest');
+  });
+
+  it('threadIds has every thread but those being removed, whatever git says', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({
+      a: { repoPath: '/usb/a', branch: 'feat', createdAt: 1 },
+      b: { repoPath: '/b', branch: 'main', createdAt: 1, direct: true },
+      going: { repoPath: '/b', branch: 'x', createdAt: 1, pendingRemoval: true },
+    }));
+    expect(await manager.threadIds()).toEqual(['a', 'b']);
+    expect(mockGit).not.toHaveBeenCalled();
+  });
+
   it('the sweep leaves a worktree that is still being created', async () => {
     const wtPath = wtPathFor('/repo', 'newid001');
     const hashDir = path.dirname(wtPath);

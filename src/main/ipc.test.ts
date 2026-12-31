@@ -29,7 +29,7 @@ const m = vi.hoisted(() => {
       'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
       'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
-      'syncBranch', 'list', 'register', 'listRepos', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
+      'syncBranch', 'list', 'register', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote',
       'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'copyProjectFiles', 'unlinkProject',
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads',
@@ -3207,7 +3207,7 @@ describe('adapters, skills and MCP config', () => {
   it('MCP_CONFIG_APPROVE approves a server for the project and all its worktrees', async () => {
     const approveProjectMcpServer = vi.fn();
     m.adapterRegistry.getDefault.mockReturnValue({ id: 'claude', approveProjectMcpServer });
-    m.worktreeManager.list.mockResolvedValue([{ path: '/wt/a' }, { path: '/wt/b' }]);
+    m.worktreeManager.list.mockResolvedValue([{ path: '/wt/a' }, { path: '/wt/b' }, { path: '/wt/unknown', unchecked: true }]);
 
     await invoke(IPC.MCP_CONFIG_APPROVE, 'srv', '/repo');
     expect(approveProjectMcpServer).toHaveBeenCalledWith('srv', ['/repo', '/wt/a', '/wt/b']);

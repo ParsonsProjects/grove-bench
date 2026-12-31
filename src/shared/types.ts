@@ -55,6 +55,9 @@ export interface WorktreeInfo {
   /** Other projects the thread also works in, each through its own
    *  worktree (docs/linked-projects-plan.md). */
   linked?: LinkedCheckout[];
+  /** Git couldn't be asked about its worktree, so this is what Grove last
+   *  recorded of it. */
+  unchecked?: true;
 }
 
 /** Another project a thread works in besides its own: a worktree of that
@@ -2019,6 +2022,9 @@ export interface GroveBenchAPI {
   // Worktree operations
   listWorktrees(repoPath: string): Promise<WorktreeInfo[]>;
   listRepos(): Promise<string[]>;
+  /** The id of every thread Grove has, one in a project whose folder isn't
+   *  there included. */
+  listThreadIds(): Promise<string[]>;
 
   // Branch operations
   /** Local and remote branch names (remote prefix stripped). Fetches first
@@ -3325,6 +3331,7 @@ export const IPC = {
   SESSION_EXISTS: 'session:exists',
   WORKTREE_LIST: 'worktree:list',
   WORKTREE_LIST_REPOS: 'worktree:listRepos',
+  WORKTREE_THREAD_IDS: 'worktree:threadIds',
   BRANCH_LIST: 'branch:list',
   BRANCH_CHECKED_OUT: 'branch:checkedOut',
   BRANCH_DEFAULT: 'branch:default',

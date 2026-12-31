@@ -87,6 +87,85 @@ describe('App startup', () => {
     }
   });
 
+  /** Start the app on /api (one thread) and /web, whose threads `web` lists. */
+  async function launch({ tabs, unread = [], snoozed = {}, web, known }: {
+    tabs: string[]; unread?: string[]; snoozed?: Record<string, number>; web: string[] | 'missing'; known: string[] | Error;
+  }) {
+    const wt = (id: string, repoPath: string) => ({ id, branch: `feat-${id}`, repoPath, path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 });
+    const setOpenTabs = vi.mocked(mockGroveBench.setOpenTabs);
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/api', '/web']);
+    mockGroveBench.repoKind.mockImplementation((repo: string) => Promise.resolve(repo === '/web' && web === 'missing' ? 'missing' : 'git'));
+    mockGroveBench.listWorktrees.mockImplementation((repo: string) => Promise.resolve(repo === '/api' ? [wt('a', '/api')] : web === 'missing' ? [] : web.map((id) => wt(id, '/web'))));
+    mockGroveBench.listThreadIds.mockImplementation(() => (known instanceof Error ? Promise.reject(known) : Promise.resolve(known)));
+    getOpenTabs.mockResolvedValue(tabs);
+    mockGroveBench.getUnreadSessions.mockResolvedValue(unread);
+    mockGroveBench.getSnoozedSessions.mockResolvedValue(snoozed);
+    setOpenTabs.mockClear();
+    mockGroveBench.setUnreadSessions.mockClear();
+    const app = render(App);
+    await vi.waitFor(() => expect(setOpenTabs).toHaveBeenCalled(), { timeout: 5000 });
+    await vi.waitFor(() => expect(mockGroveBench.setUnreadSessions).toHaveBeenCalled());
+    flushSync();
+    const saved = {
+      tabs: setOpenTabs.mock.lastCall![0],
+      unread: mockGroveBench.setUnreadSessions.mock.lastCall![0],
+      snoozed: { ...snoozeStore.all },
+    };
+    const open = store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id).sort();
+    const flagged = store.sessions.filter((s) => store.isUnread(s)).map((s) => s.id);
+    return { saved, open, flagged, quit: () => {
+      app.unmount();
+      store.sessions = [];
+      store.repos = [];
+      store.missingRepos = [];
+      store.deferredResume = {};
+      store.needsAttention = {};
+      store.awayOpen = [];
+      store.awayUnread = [];
+      snoozeStore.resetForTests();
+    } };
+  }
+  function resetLaunch() {
+    mockGroveBench.repoKind.mockReset().mockResolvedValue('git');
+    mockGroveBench.listWorktrees.mockReset().mockResolvedValue([]);
+    mockGroveBench.listThreadIds.mockReset().mockResolvedValue([]);
+    mockGroveBench.getUnreadSessions.mockReset().mockResolvedValue([]);
+    mockGroveBench.getSnoozedSessions.mockReset().mockResolvedValue({});
+  }
+
+  it('brings threads back open, unread and snoozed after a launch without their project\'s folder', async () => {
+    const later = Date.now() + 3_600_000;
+    try {
+      const without = await launch({ tabs: ['a', 'w', 'z'], unread: ['w'], snoozed: { z: later }, web: 'missing', known: ['a', 'w', 'z'] });
+      expect(without.open).toEqual(['a']);
+      expect(without.saved).toEqual({ tabs: ['a', 'w', 'z'], unread: ['w'], snoozed: { z: later } });
+      without.quit();
+
+      const back = await launch({ ...without.saved, web: ['w', 'z'], known: ['a', 'w', 'z'] });
+      expect(back.open).toEqual(['a', 'w', 'z']);
+      expect(back.flagged).toEqual(['w']);
+      expect(snoozeStore.all).toEqual({ z: later });
+      back.quit();
+    } finally {
+      resetLaunch();
+    }
+  });
+
+  it('forgets threads that are gone for good, but none when it can\'t tell', async () => {
+    const later = Date.now() + 3_600_000;
+    try {
+      const unsure = await launch({ tabs: ['a', 'gone'], unread: ['gone'], snoozed: { gone: later }, web: [], known: new Error('locked') });
+      expect(unsure.saved).toEqual({ tabs: ['a', 'gone'], unread: ['gone'], snoozed: { gone: later } });
+      unsure.quit();
+      const sure = await launch({ ...unsure.saved, web: [], known: ['a'] });
+      expect(sure.saved).toEqual({ tabs: ['a'], unread: [], snoozed: {} });
+      sure.quit();
+    } finally {
+      resetLaunch();
+    }
+  });
+
   it('looks for threads it closed on before they were made, once the others are back', async () => {
     mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
     mockGroveBench.listRepos.mockResolvedValue(['/repo']);

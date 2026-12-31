@@ -83,6 +83,12 @@ class SessionStore {
    *  reconnect the first time the user focuses them. */
   deferredResume = $state<Record<string, boolean>>({});
 
+  /** Threads that were open, and unread, when Grove Bench last ran but didn't
+   *  load this time (their project's folder is missing, say). Saved with the
+   *  loaded ones, so they come back as they were. */
+  awayOpen = $state.raw<string[]>([]);
+  awayUnread = $state.raw<string[]>([]);
+
   /** Threads being deleted: shown as stopped, like closed ones, until main is
    *  done. */
   deleting = $state.raw<ReadonlySet<string>>(new Set());
@@ -286,6 +292,8 @@ class SessionStore {
     }
     this.sessions = this.sessions.map((s) =>
       s.id === id ? { ...s, status } : s
+    if (this.awayOpen.includes(id)) this.awayOpen = this.awayOpen.filter((x) => x !== id);
+    if (this.awayUnread.includes(id)) this.awayUnread = this.awayUnread.filter((x) => x !== id);
     );
   }
 

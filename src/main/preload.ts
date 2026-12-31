@@ -54,6 +54,7 @@ const api: GroveBenchAPI = {
   // Worktree operations
   listWorktrees: (repoPath: string) => ipcRenderer.invoke(IPC.WORKTREE_LIST, repoPath),
   listRepos: () => ipcRenderer.invoke(IPC.WORKTREE_LIST_REPOS) as Promise<string[]>,
+  listThreadIds: () => ipcRenderer.invoke(IPC.WORKTREE_THREAD_IDS) as Promise<string[]>,
 
   // Branch operations
   listBranches: (repoPath: string, opts?: { fetch?: boolean }) => ipcRenderer.invoke(IPC.BRANCH_LIST, repoPath, opts),

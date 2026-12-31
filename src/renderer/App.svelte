@@ -12,6 +12,7 @@
   import { installFreezeWatch } from './lib/freeze-watch.js';
   import { attentionCount, renderBadgeDataUrl } from './lib/attention-badge.js';
   import { restoreWorktrees } from './lib/restore-worktrees.js';
+  import { forgetGoneThreads } from './lib/forget-gone-threads.js';
   import { startIdleManager } from './lib/idle-manager.js';
   import { wakeScene } from './stores/wakeScene.svelte.js';
   import { arrivalScene } from './stores/arrivalScene.svelte.js';
@@ -165,11 +166,12 @@
   let openTabs = $derived(store.sessions.filter((s) => store.isOpenTab(s)));
 
   async function restoreApp() {
-    const restoredIds = await restoreWorktrees();
-
-    // Previously-open tabs come back in the Conversations list
-    const persistedOpenTabs = await window.groveBench.getOpenTabs();
-    const openSet = new Set(persistedOpenTabs);
+    // Previously-open tabs come back in the Conversations list. Startup opens
+    // no conversation: it lands on the picker, which lists the open tabs.
+    // None of them starts its agent until the user opens it, so startup
+    // doesn't boot one agent subprocess per tab.
+    const openSet = new Set(await window.groveBench.getOpenTabs());
+    const restoredIds = await restoreWorktrees(openSet);
 
     // Close sessions that the main process still considers live (running or
     // asleep) but that were closed before reload. Only restored ones: a
@@ -183,15 +185,9 @@
       }
     }
 
-    // Startup opens no conversation: it lands on the picker, which lists the
-    // open tabs. None of them starts its agent until the user opens it, so
-    // startup doesn't boot one agent subprocess per tab. The deferred marks
-    // are set before `restored` flips so the open-tabs persistence effect
-    // never writes a partial list.
-    for (const id of openSet) {
-      const session = store.sessions.find((s) => s.id === id);
-      if (session?.status === 'stopped') store.deferResume(id);
-    }
+    // Those that didn't load stay open for when they do.
+    const away = (id: string) => !store.sessions.some((s) => s.id === id);
+    store.awayOpen = [...openSet].filter(away);
 
     // Bring back the unread flags from the previous run. Not the open
     // thread's: it was opened while the projects loaded, so it has been read.
@@ -202,7 +198,10 @@
         const session = store.sessions.find((s) => s.id === id);
         if (id !== store.activeSessionId && session && store.isOpenTab(session)) store.markNeedsAttention(id);
       }
+      store.awayUnread = unread.filter(away);
     } catch { /* best-effort */ }
+
+    await forgetGoneThreads().catch((e: unknown) => { console.warn('Could not check which threads are gone:', e); });
 
     // Scheduled runs can count the threads they started from now on.
     schedulesStore.markRestored();
@@ -345,13 +344,13 @@
   // Persist live session IDs so they reopen/resume on restart
   $effect(() => {
     if (restored) {
-      window.groveBench.setOpenTabs(openTabs.map((s) => s.id));
+      window.groveBench.setOpenTabs([...openTabs.map((s) => s.id), ...store.awayOpen]);
     }
   });
 
   // Persist the unread flags so they survive a restart
   $effect(() => {
-    const ids = Object.keys(store.needsAttention);
+    const ids = [...Object.keys(store.needsAttention), ...store.awayUnread];
     if (restored) {
       window.groveBench.setUnreadSessions(ids);
     }

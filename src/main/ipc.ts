@@ -1354,6 +1354,8 @@ export function registerHandlers() {
     return listProjects(await worktreeManager.listRepos());
   });
 
+  ipcMain.handle(IPC.WORKTREE_THREAD_IDS, () => worktreeManager.threadIds());
+
   // ─── Prerequisites ───
 
   // Core check (git + agent). Carries forward the last known gh status so the
@@ -2689,7 +2691,8 @@ export function registerHandlers() {
     if (typeof repoPath !== 'string' || (await projectKind(repoPath)) === 'missing') {
       throw new Error(`The project folder ${repoPath} wasn't found.`);
     }
-    const worktrees = await worktreeManager.list(repoPath);
+    // Only worktrees git says are there: this writes a file in each.
+    const worktrees = (await worktreeManager.list(repoPath)).filter((w) => !w.unchecked);
     await adapter.approveProjectMcpServer(name, [repoPath, ...worktrees.map((w) => w.path)]);
   });
 
