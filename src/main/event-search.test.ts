@@ -209,6 +209,37 @@ describe('EventSearchIndex', () => {
     }
   });
 
+  describe("a turn's result", () => {
+    const ask: AgentEvent = { type: 'user_message', text: 'fix it' };
+    const reply = (text: string, over = {}): AgentEvent => ({ type: 'assistant_text', text, uuid: 'a', ...over });
+    const end = (over = {}): AgentEvent => ({ type: 'result', subtype: 'success', isError: false, result: 'Fixed the parser.', ...over });
+    /** Hits for "parser", oldest first: the same from both searches, however the index grew. */
+    const found = (events: AgentEvent[]) => {
+      const index = new EventSearchIndex();
+      for (let n = 1; n <= events.length; n++) index.append(events.slice(0, n));
+      const hits = index.search('parser');
+      expect(searchEvents(events, 'parser')).toEqual(hits);
+      return hits.map((h) => h.eventIndex).reverse();
+    };
+
+    it('is not found again when it is the reply before it', () => {
+      expect(found([ask, reply('Fixed the parser.\n'), end()])).toEqual([1]);
+      expect(found([ask, reply('Fixed the parser.'), { type: 'status', message: 'Saved' }, reply('sub', { parentToolUseId: 't' }), end()])).toEqual([1]);
+    });
+
+    it('is found when it says something else, or has no reply before it', () => {
+      expect(found([ask, reply('The parser works.'), end()])).toEqual([1, 2]);
+      expect(found([ask, end()])).toEqual([1]);
+      expect(found([ask, reply('Fixed the parser.'), end(), ask, end()])).toEqual([1, 4]);
+      expect(found([ask, reply('Fixed the parser.', { parentToolUseId: 't' }), end()])).toEqual([2]);
+    });
+
+    it('is found when the turn ended with an error', () => {
+      expect(found([ask, reply('Fixed the parser.'), end({ isError: true })])).toEqual([1, 2]);
+      expect(found([ask, reply('Done.'), end({ result: 'Done.', errors: ['parser crashed'] })])).toEqual([2]);
+    });
+  });
+
   it('indexes only events appended since the last call, keeping absolute indices', () => {
     const index = new EventSearchIndex();
     index.append(events.slice(0, 2));

@@ -645,7 +645,7 @@
     drawAll();
 
     // Summary and Focus don't draw the result of a turn that went fine (a
-    // search finds the answer in it too): go to the turn's answer, which
+    // search can find text in it): go to the turn's answer, which
     // both draw, rather than switch to Detailed for it.
     if (viewMode !== 'detailed') id = drawnInTurn(turnViewMessages(thread), id);
     // The target may be hidden by the current view mode (thinking or a

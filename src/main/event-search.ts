@@ -77,6 +77,25 @@ export function searchableEventText(event: AgentEvent): string {
   }
 }
 
+/** Whether the turn that ended well at `i` gives as its result the reply just
+ *  before it, as Claude Code's do. */
+function repeatsReply(events: readonly AgentEvent[], i: number): boolean {
+  const end = events[i];
+  if (end.type !== 'result' || end.isError || end.errors?.length || !end.result) return false;
+  for (let k = i - 1; k >= 0; k--) {
+    const e = events[k];
+    if (e.type === 'result') return false;
+    if (e.type === 'assistant_text' && !subagentParent(e)) return e.text.trim() === end.result.trim();
+  }
+  return false;
+}
+
+/** What a search looks in for `events[i]`: its text, unless an event before
+ *  it already has it, so one message isn't found twice. */
+function searchTextAt(events: readonly AgentEvent[], i: number): string {
+  return repeatsReply(events, i) ? '' : searchableEventText(events[i]);
+}
+
 /**
  * Find the index of the first event carrying the given SDK uuid, or -1. Used to
  * re-anchor a bookmark to its source message when runtime ids / cached event
@@ -266,7 +285,7 @@ export function searchEvents(events: readonly AgentEvent[], query: string, limit
   const compiled = compileQuery(query, opts);
   if (!compiled) return [];
   return collectHits(compiled, limit, events.length, (i) => ({
-    text: searchableEventText(events[i]),
+    text: searchTextAt(events, i),
     eventIndex: i,
     kind: eventKind(events[i]),
   }));
@@ -300,7 +319,7 @@ export class EventSearchIndex {
   /** Index events[indexedCount..]. */
   append(events: readonly AgentEvent[]): void {
     for (let i = this.indexedCount; i < events.length; i++) {
-      const text = searchableEventText(events[i]);
+      const text = searchTextAt(events, i);
       if (!text) continue;
       this.texts.push(text);
       this.eventIndices.push(i);
