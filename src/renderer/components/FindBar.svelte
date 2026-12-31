@@ -58,7 +58,7 @@
     class="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground"
   />
   <span class="whitespace-nowrap tabular-nums text-muted-foreground" role="status">
-    {#if found}{found.of > 0 ? `${found.at} of ${found.of}${found.more ? '+' : ''}` : none}{/if}
+    {#if found}{found.of > 0 ? `${found.at} of ${found.of}` : none}{/if}
   </span>
   <div class="flex items-center">
     <Button variant="quiet" size="icon-2xs" onclick={() => onstep(-1)} disabled={!found?.of} title="Previous match (Shift+Enter)" aria-label="Previous match"><ChevronUpIcon /></Button>

@@ -51,7 +51,7 @@ Characters that don't show, or that change the order text shows in, are written 
 
 ## Finding text
 
-Click in the Changes tab, or go there with `Alt+2`, and press `Ctrl+F` to find text in the file you're looking at. When the tab covers the thread, `Ctrl+F` works from anywhere. `Enter` goes to the next match and `Shift+Enter` to the previous one. `Esc` closes it and leaves you on the match's line, where `Enter` comments on it.
+Open or click in the Changes tab, or go there with `Alt+2`, and press `Ctrl+F` to find text in the file you're looking at. When the tab covers the thread, `Ctrl+F` works from anywhere. `Enter` goes to the next match and `Shift+Enter` to the previous one. `Esc` closes it and leaves you on the match's line, where `Enter` comments on it. With no match, it puts you back where you were.
 
 It looks in the lines shown, in any case, so not in lines still hidden between the changes. The bar stays open as you go to other files. **By turn** has it too.
 

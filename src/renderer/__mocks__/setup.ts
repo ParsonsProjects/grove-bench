@@ -23,6 +23,8 @@ afterAll(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
 // while it runs can miss a late call on a busy machine, and the error fails
 // the run with every test passing.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+// jsdom lays nothing out, and leaves this off ranges.
+if (typeof Range !== 'undefined') Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 
 // ─── localStorage mock ───
 const localStorageMock = (() => {

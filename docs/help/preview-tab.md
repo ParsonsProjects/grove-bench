@@ -32,7 +32,7 @@ When a page can't load, the tab says why. For example, a refused connection usua
 
 ## Finding text
 
-`Ctrl+F` finds text in your page: `Enter` goes to the next match, `Shift+Enter` to the previous one, and `Esc` closes it and leaves the match selected. It looks again when the page reloads or you go to another one. An app that has its own `Ctrl+F` doesn't get the key here. The agent's page is a picture, so it has no find.
+`Ctrl+F` finds text in your page: `Enter` goes to the next match, `Shift+Enter` to the previous one, and `Esc` closes it and leaves the match selected. It looks again when the page reloads or you go to another one. If a page is slow to show its content, press `Enter` once it's there. An app that has its own `Ctrl+F` doesn't get the key here. The agent's page is a picture, so it has no find.
 
 ## Using it from the keyboard
 

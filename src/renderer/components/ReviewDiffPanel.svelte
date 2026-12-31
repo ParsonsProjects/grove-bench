@@ -561,6 +561,8 @@
   let found = $state<Found | null>(null);
   let findBar = $state<{ focus(): void }>();
   let finder: DiffFinder | null = null;
+  /** What had the keyboard before. */
+  let findFrom: Element | null = null;
   $effect(() => {
     if (!active || !findOpen || !diffContainer) return;
     const mine = new DiffFinder(diffContainer, (now) => { found = now; });
@@ -579,15 +581,22 @@
   });
 
   async function openFind() {
+    const at = document.activeElement;
+    if (!at?.closest('[role="search"]')) findFrom = at;
     findOpen = true;
     await tick();
     findBar?.focus();
   }
-  /** Close it, with the keyboard on the match's line: Enter comments there. */
+  /** Close it, with the keyboard on the match's line, where Enter comments,
+   *  or where it was. The diff stays where it was scrolled to. */
   function closeFind() {
-    const row = finder?.line?.parentElement;
+    const onLine = finder?.line?.parentElement?.querySelector('.diff-add-comment');
+    for (const el of [onLine, findFrom, panelEl]) {
+      if (!(el instanceof HTMLElement) || el === document.body) continue;
+      el.focus({ preventScroll: true });
+      if (document.activeElement === el) break;
+    }
     findOpen = false;
-    keepInPanel(() => row?.querySelector('.diff-add-comment'));
   }
 
   function isTextField(el: Element): boolean {
@@ -1533,7 +1542,7 @@
 
         <!-- Edit history sub-section -->
         {#if history && historyExpanded}
-          <div class="mt-2 border-t border-border/50 pt-2">
+          <div data-no-find class="mt-2 border-t border-border/50 pt-2">
             <div class="text-xs text-muted-foreground mb-1.5 font-medium">Edit History</div>
             {#each history.edits as edit, idx (edit.id)}
               {@const info = editInfoFor(edit, selectedEntry.filePath)}

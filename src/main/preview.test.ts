@@ -207,6 +207,42 @@ describe('PreviewManager: find in your page', () => {
     expect(wc.findInPage).toHaveBeenCalledTimes(2);
   });
 
+  it('looks again when the app itself goes to another page, once that is drawn', () => {
+    vi.useFakeTimers();
+    try {
+      const { m, wc, send } = setUp();
+      const goTo = (url: string, mainFrame = true) => {
+        wc.emit('did-navigate-in-page', {}, url, mainFrame);
+        wc.emit('did-stop-loading');
+      };
+      wc.emit('did-navigate', {}, 'http://localhost/');
+      m.find('s1', 'user');
+      goTo('http://localhost/#top');
+      goTo('http://localhost/frame', false);
+      vi.runAllTimers();
+      expect(wc.findInPage).toHaveBeenCalledOnce();
+      expect(send).not.toHaveBeenCalled();
+
+      goTo('http://localhost/users');
+      expect(send).toHaveBeenLastCalledWith('preview:found', 's1', null);
+      expect(wc.findInPage).toHaveBeenCalledOnce();
+      vi.runAllTimers();
+      expect(wc.stopFindInPage).toHaveBeenLastCalledWith('clearSelection');
+      expect(wc.findInPage).toHaveBeenCalledTimes(2);
+      expect(wc.findInPage).toHaveBeenLastCalledWith('user', { findNext: true, forward: true });
+      goTo('http://localhost/users#/new');
+      vi.runAllTimers();
+      expect(wc.findInPage).toHaveBeenCalledTimes(3);
+
+      goTo('http://localhost/');
+      m.find('s1', null);
+      vi.runAllTimers();
+      expect(wc.findInPage).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops on an empty box, which Chromium refuses to look for, and leaves a crashed page alone', () => {
     const { m, wc, page } = setUp();
     m.find('s1', '');

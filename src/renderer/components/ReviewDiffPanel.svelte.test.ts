@@ -472,6 +472,35 @@ describe('Find (Ctrl+F)', () => {
     await waitFor(() => expect(bar()).toHaveFocus());
   });
 
+  it('is for the panel from the tabs beside the thread too', async () => {
+    const { bar, container } = await find();
+    const dock = document.createElement('div');
+    dock.dataset.dock = 'work';
+    const tab = dock.appendChild(document.createElement('button'));
+    container.before(dock);
+    dock.append(container);
+    tab.focus();
+    await ctrlF();
+    await waitFor(() => expect(bar()).toHaveFocus());
+    await fireEvent.keyDown(bar()!, { key: 'Escape' });
+    expect(tab).toHaveFocus();
+    dock.replaceWith(container);
+  });
+
+  it('puts the keyboard back where it was with no match, without scrolling the diff', async () => {
+    const { row, bar, says } = await find();
+    row('a.ts:false').focus();
+    await ctrlF();
+    await waitFor(() => expect(bar()).toHaveFocus());
+    await fireEvent.input(bar()!, { target: { value: 'zebra' } });
+    await says('No matches in the lines shown');
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    await fireEvent.keyDown(bar()!, { key: 'Escape' });
+    expect(row('a.ts:false')).toHaveFocus();
+    expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+    focus.mockRestore();
+  });
+
   it("doesn't open in a panel that isn't on screen", async () => {
     const { bar, rerender } = await find();
     messageStore.setActiveTab(SID, 'changes');

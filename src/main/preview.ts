@@ -66,6 +66,8 @@ const NETWORK_BUFFER = { maxTotalBufferSize: 20_000_000, maxResourceBufferSize: 
 const INPUT_COUNTS_MS = 5000;
 /** How long an embedded frame gets to start opening its pop-up's address. */
 const FRAME_OPENS_MS = 300;
+/** How long an app gets to draw the page it changed to by itself. */
+const ROUTE_DRAWN_MS = 300;
 
 /** Errors that just mean a load was replaced by another one. */
 const ERR_ABORTED = -3;
@@ -116,6 +118,12 @@ export function blocksCookies(owner: PreviewPageKind | null, url: string, referr
 /** A header list without the named header, in any case. */
 export function withoutHeader<T>(headers: Record<string, T>, name: string): Record<string, T> {
   return Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== name));
+}
+
+/** An address without a plain #anchor, which leaves the page as it is. An
+ *  app can keep its page after the # too (#/settings). */
+function routeOf(url: string): string {
+  return url.replace(/#(?!!?\/).*$/, '');
 }
 
 function originOf(url: string): string {
@@ -695,12 +703,36 @@ export class PreviewManager {
       if (!finalUpdate || page?.find?.request !== requestId) return;
       this.sendFound(entry.sessionId, { at: activeMatchOrdinal, of: matches });
     });
-    wc.on('did-navigate', () => {
-      if (!page?.find) return;
+    const lookAgain = () => {
+      if (!page?.find) return false;
       page.find = { ...page.find, request: -1, again: true };
       this.sendFound(entry.sessionId, null);
+      return true;
+    };
+    let route = '';
+    /** Runs until the app should have drawn its other page. */
+    let drawing: ReturnType<typeof setTimeout> | undefined;
+    const stopWaiting = () => { clearTimeout(drawing); drawing = undefined; };
+    wc.on('did-navigate', (_event, url) => {
+      stopWaiting();
+      route = routeOf(url);
+      lookAgain();
     });
-    wc.on('did-stop-loading', () => { if (page?.find?.again) this.find(entry.sessionId, page.find.text); });
+    // An app that changes page itself: nothing says when it has drawn it.
+    wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (!isMainFrame || routeOf(url) === route) return;
+      route = routeOf(url);
+      if (!lookAgain()) return;
+      stopWaiting();
+      drawing = setTimeout(() => {
+        drawing = undefined;
+        if (wc.isDestroyed() || !lookAgain() || !page?.find) return;
+        // Else it goes on from the match it was on, if that is still there.
+        wc.stopFindInPage('clearSelection');
+        this.find(entry.sessionId, page.find.text);
+      }, ROUTE_DRAWN_MS);
+    });
+    wc.on('did-stop-loading', () => { if (page?.find?.again && !drawing) this.find(entry.sessionId, page.find.text); });
 
     wc.on('context-menu', (_event, params) => {
       const items: MenuItemConstructorOptions[] = [];

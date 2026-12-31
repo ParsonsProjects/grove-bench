@@ -51,11 +51,18 @@ export function isFindKey(e: KeyboardEvent): boolean {
   return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && matchesKey(e, 'f');
 }
 
-/** Whether Ctrl+F is for `panel`, one with a find of its own (data-find): the
- *  keyboard is in it, or it covers the chat, which has it otherwise. */
+/** The panel with a find of its own (data-find) that the keyboard is in, or
+ *  in the tabs and switches over it beside the chat. */
+export function findPanel(): Element | null {
+  const at = document.activeElement;
+  return at?.closest('[data-find]') ?? at?.closest('[data-dock="work"]')?.querySelector('[data-find]') ?? null;
+}
+
+/** Whether Ctrl+F is for `panel`: the keyboard is there, or it covers the
+ *  chat, which has it otherwise. */
 export function findIsFor(e: KeyboardEvent, panel: Element | null | undefined, chatShown: boolean): boolean {
   if (!panel || !isFindKey(e) || modalOpen()) return false;
-  return !chatShown || panel.contains(document.activeElement);
+  return !chatShown || findPanel() === panel;
 }
 
 /** How many dialogs are open over the page, not counting one on its way out. */
