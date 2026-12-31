@@ -1852,10 +1852,6 @@ export function registerHandlers() {
     return idx >= 0 ? idx : null;
   });
 
-  ipcMain.handle(IPC.AGENT_CLEAR_HISTORY, (_event, sessionId: string) => {
-    sessionManager.clearEventHistory(sessionId);
-  });
-
   // ─── File operations (for @ file picker) ───
 
   ipcMain.handle(IPC.FILE_LIST, async (_event, sessionId: string) => {

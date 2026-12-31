@@ -408,8 +408,8 @@ export type AgentEvent =
   /** `at`: when the turn ended (epoch ms), stamped by main; older history
    *  has none. `models`: the turn's tokens and cost by model, the thread's
    *  main model first. `sessionModels`: each model's running totals, to
-   *  resume from (Claude Code). `promptDropped`: the prompt failed or was
-   *  stopped, and the agent may have forgotten it. `tookTranscript`: the agent
+   *  resume from (Claude Code). `promptDropped`: the prompt failed, was
+   *  stopped or hit a limit unanswered, and the agent may have forgotten it. `tookTranscript`: the agent
    *  got the transcript it was due after a switch in this turn, and kept it
    *  (agent-handoff.ts). `promptRefused`: a dropped prompt the agent itself
    *  turned down, not one that was stopped or that a connection, sign-in or
@@ -445,6 +445,11 @@ export type AgentEvent =
    *  `undelivered`: the last message never reached the agent (ipc.ts). */
   | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; undelivered?: boolean }
   | { type: 'process_exit'; exitCode?: number }
+  /** The agent did a /clear: it has started afresh and remembers nothing
+   *  above. Only the agent's adapter sends it, so nothing empties a thread for
+   *  a /clear that failed or was never sent. Live only
+   *  (TRANSIENT_EVENT_TYPES): main clears the history as it passes it on. */
+  | { type: 'conversation_cleared' }
   /** The turn under way ended because Grove Bench stopped (cut-off.ts):
    *  written just before that turn's process_exit, by a quit (its `reason`),
    *  or at the next start for one a crash left unfinished ('unknown'). The
@@ -488,8 +493,9 @@ export type AgentEvent =
   // respect user-explicit overrides ('sdk' may be stale, 'session' is authoritative)
   | { type: 'mode_sync'; mode: PermissionMode; source: 'sdk' | 'session' }
   // Adapter-declared session controls (descriptors depend on the model) and
-  // their current values — emitted on query start, model switch, and control change
-  | { type: 'controls_sync'; descriptors: ControlDescriptor[]; values: Record<string, string> }
+  // their current values: emitted on query start, model switch, and control change.
+  // `model`: the agent says it is on this one now (agent_model).
+  | { type: 'controls_sync'; descriptors: ControlDescriptor[]; values: Record<string, string>; model?: string }
   // The user switched the conversation to another agent. Kept in the log:
   // it marks who answered which turns, and `transcript` says whether the new
   // agent gets a short transcript with the next message (agent-handoff.ts).
@@ -503,6 +509,9 @@ export type AgentEvent =
   // itself). Main records the values and sends controls_sync instead, so this
   // never reaches the renderer or the event log.
   | { type: 'agent_controls'; values: Record<string, string> }
+  // The same for its model: one it took late, or what it stays on after it
+  // turned the user's choice down.
+  | { type: 'agent_model'; model: string }
   // Permission resolved (authoritative — emitted by main for all resolution paths)
   | {
       type: 'permission_resolved';
@@ -2046,7 +2055,6 @@ export interface GroveBenchAPI {
   searchAllEventHistory(sessionIds: string[], query: string, limitPerSession?: number, maxHits?: number): Promise<CrossSessionSearchHit[]>;
   /** First-prompt / last-message previews for the given sessions (main-process). */
   getSessionPreviews(sessionIds: string[]): Promise<Record<string, SessionPreview>>;
-  clearEventHistory(sessionId: string): Promise<void>;
   /** Resolve a message's stable SDK uuid to its absolute event index (or null). */
   findEventIndexByUuid(sessionId: string, uuid: string): Promise<number | null>;
 
@@ -3285,7 +3293,6 @@ export const IPC = {
   AGENT_HISTORY_SEARCH: 'agent:history-search',
   AGENT_HISTORY_SEARCH_ALL: 'agent:history-search-all',
   SESSION_PREVIEWS: 'session:previews',
-  AGENT_CLEAR_HISTORY: 'agent:clear-history',
   SESSION_STATUS: 'session:status',
   APP_CLOSING: 'app:closing',
   POWER_RESUME: 'power:resume',

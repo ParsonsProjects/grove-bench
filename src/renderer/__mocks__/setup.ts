@@ -159,7 +159,6 @@ const mockGroveBench = {
   getCheckpointFiles: vi.fn((_sessionId: string, _uuid: string, _scope: import('../../shared/types.js').CheckpointDiffScope) => Promise.resolve({ entries: [] } as import('../../shared/types.js').GitStatusResult)),
   getCheckpointFileDiff: vi.fn((_sessionId: string, _uuid: string, _scope: import('../../shared/types.js').CheckpointDiffScope, _filePath: string) => Promise.resolve({ kind: 'text', patch: '' } as import('../../shared/types.js').FileDiffResult)),
   getCheckpointFileLines: vi.fn((_sessionId: string, _uuid: string, _scope: import('../../shared/types.js').CheckpointDiffScope, _filePath: string) => Promise.resolve(null as import('../../shared/types.js').FileLinesResult)),
-  clearEventHistory: vi.fn(() => Promise.resolve()),
   getEventHistoryPage: vi.fn((_sessionId: string, _limit: number, _beforeIndex?: number): Promise<import('../../shared/types.js').EventHistoryPage> =>
     Promise.resolve({ events: [], totalCount: 0, startIndex: 0, turn: IDLE_TURN })),
   getThreadItems: vi.fn((): Promise<ThreadItems> => Promise.resolve({ tasks: [], tasksEventIndex: null, files: [] })),

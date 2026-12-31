@@ -1398,6 +1398,33 @@ describe('AgentSessionManager event processing', () => {
 
     await sessionManager.destroySession('test-clear-cp');
   });
+
+  it('clears the history when the agent says it did a /clear, and resumes nothing from before it', async () => {
+    const { worktreeManager } = await import('./worktree-manager.js');
+    const id = 'test-clear-event';
+    const win = makeMockWindow();
+    const start = () => sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock' });
+    await start();
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 's', model: 'mock-model', tools: [] });
+    await sessionManager.sendMessage(id, 'forget me');
+    await vi.waitFor(() => expect(session.providerSessionId).toBe('mock-session-id'));
+
+    // Its handle still gives the old session: the new one has no name yet.
+    mockAdapter.control!.emitEvent({ type: 'conversation_cleared' });
+    await vi.waitFor(() => expect(win._send).toHaveBeenCalledWith(`agent:event:${id}`, { type: 'conversation_cleared' }));
+
+    expect(session.eventHistory).toEqual([]);
+    expect(session.providerSessionId).toBeNull();
+    expect(worktreeManager.saveProviderSessionId).toHaveBeenLastCalledWith(id, '');
+
+    mockAdapter.lastHandle!.getSessionId = () => 'after-clear';
+    mockAdapter.control!.emitEvent({ type: 'conversation_cleared' });
+    await vi.waitFor(() => expect(session.providerSessionId).toBe('after-clear'));
+    expect(worktreeManager.saveProviderSessionId).toHaveBeenLastCalledWith(id, 'after-clear');
+    await sessionManager.destroySession(id);
+  });
 });
 
 describe('AgentSessionManager folders outside the project', () => {
@@ -2550,6 +2577,28 @@ describe("a project's own agent settings", () => {
     await sessionManager.destroySession('trust-close');
     expect(performance.now() - started).toBeLessThan(sessionManager.agentStartWaitMs / 2);
     expect(mockAdapter.startCallCount).toBe(0);
+  });
+
+  it('leave the thread as it is when a /clear is refused over them and the agent restarts', async () => {
+    setRuns(null);
+    const { win } = open('trust-clear');
+    await vi.waitFor(() => expect(sessionManager.getSession('trust-clear')?.queryHandle).toBeTruthy());
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 's', model: 'mock-model', tools: [] });
+    await sessionManager.sendMessage('trust-clear', 'keep me');
+    await sessionManager.sendMessage('trust-clear', '/clear');
+
+    setRuns(runs('clear-1'));
+    expect(await mockAdapter.lastConfig!.onProjectSettingsChange!()).toBe(false);
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'error_during_execution', isError: true, errors: ['not cleared'] });
+    await answer('trust-clear', 'Use them');
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(2));
+    expect(mockAdapter.lastConfig!.resumeSessionId).toBe('mock-session-id');
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 's', model: 'mock-model', tools: [] });
+    await vi.waitFor(() => expect(events(win).filter((e: AgentEvent) => e?.type === 'system_init')).toHaveLength(2));
+
+    expect(events(win).some((e: AgentEvent) => e?.type === 'conversation_cleared')).toBe(false);
+    expect(sessionManager.getEventHistory('trust-clear')).toContainEqual(expect.objectContaining({ type: 'user_message', text: 'keep me' }));
+    await sessionManager.destroySession('trust-clear');
   });
 
   it('restart the agent to ask when they change under it', async () => {
@@ -7383,6 +7432,41 @@ describe('AgentSessionManager session controls', () => {
     await sessionManager.destroySession('ctl-agent');
   });
 
+  it('records and saves the model the agent says it is on, and tells the window', async () => {
+    const { worktreeManager } = await import('./worktree-manager.js');
+    const session = await createWithHandle('ctl-agent-model');
+    session.model = 'mock-model';
+
+    mockAdapter.control!.emitEvent({ type: 'agent_model', model: 'mock-lite' });
+
+    await vi.waitFor(() => expect(session.model).toBe('mock-lite'));
+    expect(worktreeManager.saveModel).toHaveBeenCalledWith('ctl-agent-model', 'mock-lite');
+    expect(session.queryHandle?.setModel).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(sessionManager.getEventHistory('ctl-agent-model').filter((e) => e.type === 'controls_sync').at(-1)?.model).toBe('mock-lite'));
+    expect(sessionManager.getEventHistory('ctl-agent-model').some((e) => e.type === 'agent_model')).toBe(false);
+
+    await sessionManager.destroySession('ctl-agent-model');
+  });
+
+  it('gives the agent what was picked while it was being started, and nothing else', async () => {
+    let openGate!: () => void;
+    mockAdapter.startGate = new Promise<void>((r) => { openGate = r; });
+    await sessionManager.createSession({ id: 'ctl-picked', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(1));
+
+    await sessionManager.setModel('ctl-picked', 'mock-lite');
+    await sessionManager.setMode('ctl-picked', 'plan');
+    await sessionManager.setControl('ctl-picked', 'thinking', 'low');
+    openGate();
+    await vi.waitFor(() => expect(sessionManager.getSession('ctl-picked')?.queryHandle).toBeTruthy());
+
+    const handle = mockAdapter.lastHandle!;
+    expect(vi.mocked(handle.setModel!).mock.calls).toEqual([['mock-lite']]);
+    expect(vi.mocked(handle.setPermissionMode!).mock.calls).toEqual([['plan']]);
+    expect(vi.mocked(handle.setControl!).mock.calls).toEqual([['thinking', 'low']]);
+    await sessionManager.destroySession('ctl-picked');
+  });
+
   it('setControl records the value without a live handle so the next query start picks it up', async () => {
     await sessionManager.createSession({ id: 'ctl-idle', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
     const session = sessionManager.getSession('ctl-idle')!;
@@ -7613,6 +7697,25 @@ describe('AgentSessionManager.switchAgent', () => {
 
     expect(vi.mocked(other.handles.at(-1)!.sendMessage).mock.calls.map(([m]) => m.text)).toEqual(['hello']);
     await sessionManager.destroySession('sw-2');
+  });
+
+  it("doesn't give the new agent a model picked for the old one, which took it only as it went", async () => {
+    const other = otherAgent();
+    await sessionManager.createSession({ id: 'sw-model', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession('sw-model')?.queryHandle).toBeTruthy());
+    let take!: () => void;
+    vi.mocked(mockAdapter.lastHandle!.setModel!).mockReturnValueOnce(new Promise<void>((r) => { take = r; }));
+    const picked = sessionManager.setModel('sw-model', 'mock-lite');
+
+    await sessionManager.switchAgent('sw-model', 'other', { transcript: false });
+    await vi.waitFor(() => expect(other.control).not.toBeNull());
+    const { model } = sessionManager.getSession('sw-model')!;
+    take();
+    await picked;
+
+    expect(model).not.toBe('mock-lite');
+    expect(sessionManager.getSession('sw-model')!.model).toBe(model);
+    await sessionManager.destroySession('sw-model');
   });
 
   it('still marks what was kept from the agent after a /clear, for the title and goal that outlive it', async () => {

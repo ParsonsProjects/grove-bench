@@ -117,6 +117,10 @@ export interface AcpAgentDefinition {
    *  it is in a way of its own. `version` is what the agent calls itself,
    *  `cwd` the thread's folder. */
   readCall?(call: AcpToolCall, version: string | undefined, cwd: string): AcpToolCall;
+  /** The file a permission request is about when the agent itself asks to
+   *  read one the prompt links, before the model gets the prompt; null for a
+   *  request about anything else. */
+  promptFile?(call: AcpToolCall): string | null;
   /** For an agent that asks about MCP calls with a title only: whether it
    *  shows all of a call's arguments, so a yes to it can count for the call. */
   titleShowsArguments?: TitleShowsArguments;
@@ -161,6 +165,8 @@ const STARTUP_TIMEOUT_MS = 60_000;
 /** How long the agent gets to take the thread's saved model and controls,
  *  all of them together, before it goes on without the rest. */
 export const CHOICES_TIMEOUT_MS = 20_000;
+/** What each of them gets at least, also after a slow one took all of that. */
+export const CHOICE_WAIT_MS = 5_000;
 /** How long the agent gets to say its version. */
 const VERSION_TIMEOUT_MS = 5_000;
 /** How long before one that didn't say is asked again: Settings and the
@@ -277,12 +283,14 @@ export function acpTextCallUsage(usage: AcpPromptResponse['usage'], model: strin
   };
 }
 
+class TimedOut extends Error {}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`)), ms);
+      timer = setTimeout(() => reject(new TimedOut(`${what} timed out after ${Math.round(ms / 1000)}s`)), ms);
     }),
   ]).finally(() => clearTimeout(timer));
 }
@@ -931,6 +939,15 @@ interface AdapterHooks {
   currentModels(): AcpModelList['models'];
 }
 
+/** The model, among the user's choices (AcpQuery.picks). Controls start with 'acp:'. */
+const MODEL = 'model';
+
+/** Choices the agent turned down, and those it hasn't answered about. */
+interface NotTaken {
+  refused: string[];
+  late: string[];
+}
+
 /** One running agent process and its session. */
 class AcpQuery {
   private readonly events = new EventQueue<AdapterEvent>();
@@ -982,6 +999,17 @@ class AcpQuery {
   /** A /clear under way: a model or control the user picks meanwhile waits
    *  for it, as it is for the new session. */
   private clearing: Promise<void> | null = null;
+  /** The thread's saved choices have been applied, or the start failed: one
+   *  the user makes before that goes after them. */
+  private savedApplied!: () => void;
+  private readonly afterSaved = new Promise<void>((resolve) => { this.savedApplied = resolve; });
+  /** How often the user has chosen each thing: the model (MODEL) or a control,
+   *  by id. What the agent says about an earlier choice no longer counts. */
+  private readonly picks = new Map<string, number>();
+  /** The user's choices the agent hasn't answered yet. */
+  private readonly picking = new Set<Promise<void>>();
+  /** The value each control was last asked to take, until it is answered. */
+  private readonly asked = new Map<string, string>();
   /** A turn no prompt of Grove's started: text or tool calls the agent sent
    *  after it answered the last one, or by itself. The protocol gives such a
    *  turn no end, so it ends once the agent has gone quiet (LATE_QUIET_MS):
@@ -997,6 +1025,8 @@ class AcpQuery {
   private planCallId: string | null = null;
   /** The agent has sent some of its answer to the prompt. */
   private replied = false;
+  /** The paths of the files the prompt links. */
+  private linked = new Set<string>();
   private contextSize: number | undefined;
   /** The session's running cost in USD (usage_update), or undefined while
    *  unknown: a new session starts at 0, a resumed one only knows it once
@@ -1029,6 +1059,7 @@ class AcpQuery {
       },
       (e) => {
         this.fail(e);
+        this.savedApplied();
         return false;
       },
     );
@@ -1053,16 +1084,12 @@ class AcpQuery {
         return proc && (await proc.killTree()) ? proc.pid : undefined;
       },
       listMcpServers: async () => (await this.ready ? this.mcpStatus() : []),
-      setModel: async (model) => {
-        await this.clearing;
-        await this.setModel(model);
-      },
+      setModel: (model) => this.pick(MODEL, () => this.setModel(model)),
       setPermissionMode: (mode) => { this.groveMode = mode; },
-      setControl: async (id, value) => {
-        await this.clearing;
+      setControl: (id, value) => this.pick(id, async () => {
         await this.setControl(id, value);
         this.noteMode();
-      },
+      }),
     };
   }
 
@@ -1096,6 +1123,10 @@ class AcpQuery {
     const mcpServers = await this.groveMcpServers();
     await withTimeout(this.openSession(mcpServers), STARTUP_TIMEOUT_MS, `${def.displayName} session start`);
     await this.applyStartingChoices();
+    this.savedApplied();
+    // What the user picked meanwhile, for system_init to say. One that takes
+    // longer is reported once the agent has it (pick).
+    await withTimeout(Promise.allSettled([...this.picking]), CHOICE_WAIT_MS, 'Setting what was picked').catch(() => { /* reported later */ });
     await Promise.race([this.commandsArrived, new Promise((resolve) => setTimeout(resolve, COMMANDS_WAIT_MS))]);
 
     this.emit({
@@ -1263,36 +1294,38 @@ class AcpQuery {
    *  from what the agent started with. One it refuses, or doesn't answer in
    *  time, is named in the thread, which goes on without it. */
   private async applyStartingChoices(): Promise<void> {
-    const notTaken = await this.applyChoices(this.config.model, this.config.controls);
+    const notTaken = await this.applyChoices(this.config.model, this.config.controls, new Map());
     if (this.closing) return;
     this.sayNotTaken(notTaken);
     // The badge shows what the agent is on, not what was asked of it: one in
     // Plan that can edit is worse than having to pick Plan again.
     const saved = this.config.controls ?? {};
     const now = this.controlValues();
-    const other = Object.keys(saved).filter((id) => now[id] !== undefined && now[id] !== saved[id]);
+    const other = Object.keys(saved).filter((id) => now[id] !== undefined && now[id] !== saved[id] && !this.picks.has(id));
     if (other.length > 0) this.emit({ type: 'agent_controls', values: Object.fromEntries(other.map((id) => [id, now[id]])) });
   }
 
-  /** Returns what the agent didn't take, by name. */
-  private async applyChoices(model: string | null | undefined, controls: Record<string, string> | null | undefined): Promise<string[]> {
+  /** Returns what the agent didn't take, by name. `picks`: the user's choices
+   *  these come after. */
+  private async applyChoices(model: string | null | undefined, controls: Record<string, string> | null | undefined, picks: ReadonlyMap<string, number>): Promise<NotTaken> {
     const until = Date.now() + CHOICES_TIMEOUT_MS;
-    const notTaken: string[] = [];
-    const apply = async (set: Promise<void>, name: string, value: string, controlId?: string) => {
+    const notTaken: NotTaken = { refused: [], late: [] };
+    const { sessionId } = this;
+    const apply = async (set: Promise<void>, name: string, value: string, id: string) => {
       try {
-        await withTimeout(set, Math.max(0, until - Date.now()), `Setting ${name}`);
+        await withTimeout(set, Math.max(CHOICE_WAIT_MS, until - Date.now()), `Setting ${name}`);
       } catch (e) {
         logger.warn(`[${this.def.id}] could not set ${name} to ${value}:`, e);
-        notTaken.push(`${name} (${value})`);
-        // One it was only slow to take still counts: the badge follows.
+        notTaken[e instanceof TimedOut ? 'late' : 'refused'].push(`${name} (${value})`);
+        // One it was only slow to take still counts: the message box follows,
+        // unless the user has picked another since.
         set.then(() => {
-          const now = controlId && this.controlValues()[controlId];
-          if (now) this.emit({ type: 'agent_controls', values: { [controlId]: now } });
+          if (this.sessionId === sessionId && this.picks.get(id) === picks.get(id)) this.reportChoice(id);
         }, () => { /* refused, as logged */ });
       }
     };
     const wanted = model && model !== this.models?.current ? this.models?.models.find((m) => m.id === model) : undefined;
-    if (wanted) await apply(this.setModel(wanted.id), 'model', wanted.label);
+    if (wanted) await apply(this.setModel(wanted.id), 'model', wanted.label, MODEL);
     for (const [id, value] of Object.entries(controls ?? {})) {
       if (id === CONTROL_IDS.permissionMode) continue;
       const control = agentControls(this.configOptions, this.modes).find((c) => c.id === id);
@@ -1301,13 +1334,14 @@ class AcpQuery {
     return notTaken;
   }
 
-  private sayNotTaken(notTaken: string[]): void {
-    if (notTaken.length === 0) return;
-    this.emit({
-      type: 'status',
-      level: 'warning',
-      message: `${this.def.displayName} didn't take this thread's saved ${notTaken.join(' or ')}, so it goes on with its own. Choose it again to retry.`,
-    });
+  private sayNotTaken({ refused, late }: NotTaken): void {
+    const warn = (message: string) => this.emit({ type: 'status', level: 'warning', message });
+    if (refused.length > 0) {
+      warn(`${this.def.displayName} didn't take this thread's saved ${refused.join(' or ')}, so it goes on with its own. Choose it again to retry.`);
+    }
+    if (late.length > 0) {
+      warn(`${this.def.displayName} hasn't answered about this thread's saved ${late.join(' or ')}, so it goes on with its own for now. The message box shows it if the agent still takes it.`);
+    }
   }
 
   private fail(e: unknown): void {
@@ -1420,8 +1454,11 @@ class AcpQuery {
       }
     }
     // An agent that refuses takes the prompt out of its conversation (the
-    // protocol says so). One that ran into a limit has read it.
-    const dropped = stopReason === 'refusal'
+    // protocol says so). One that ran into a limit has read it if it began to
+    // answer. Without that the prompt may never have reached the model: Gemini
+    // CLI 0.74.1 leaves one out that is too big for the context.
+    const unread = (stopReason === 'max_tokens' || stopReason === 'max_turn_requests') && !this.replied;
+    const dropped = stopReason === 'refusal' || unread
       || ((error !== null || stopReason === 'cancelled') && !(this.def.keepsUnfinishedPrompts && this.replied));
     if (!dropped && !isSlashCommand(message.text, this.commands)) this.pendingInstructions = null;
     this.flushText();
@@ -1429,7 +1466,9 @@ class AcpQuery {
     const failed = error !== null || stopReason === 'refusal' || stopReason === 'max_tokens' || stopReason === 'max_turn_requests';
     const reason = error
       ?? (stopReason === 'refusal' ? `${this.def.displayName} refused to continue.`
-        : stopReason === 'max_tokens' ? `${this.def.displayName} hit its output token limit.`
+        : stopReason === 'max_tokens' ? unread
+          ? `${this.def.displayName} hit a token limit before it answered. The message, or the thread so far, may be too big for the model. Send a shorter message, or /clear to start over.`
+          : `${this.def.displayName} hit its output token limit.`
           : stopReason === 'max_turn_requests' ? `${this.def.displayName} hit its limit of model requests for one turn.`
             : null);
     this.emit({
@@ -1513,8 +1552,10 @@ class AcpQuery {
     // Every agent takes a link to a file (the protocol's baseline); images
     // and audio go inline only when it says it takes them.
     const caps = this.init?.agentCapabilities?.promptCapabilities;
-    const link = (filePath: string, name: string, mimeType: string, size: number) =>
-      ({ type: 'resource_link', uri: this.def.plainFileLinks ? `file://${filePath}` : pathToFileURL(filePath).href, name, ...(mimeType ? { mimeType } : {}), size });
+    const link = (filePath: string, name: string, mimeType: string, size: number) => {
+      this.linked.add(filePath);
+      return { type: 'resource_link', uri: this.def.plainFileLinks ? `file://${filePath}` : pathToFileURL(filePath).href, name, ...(mimeType ? { mimeType } : {}), size };
+    };
     let leftOut = 0;
     for (const img of message.images ?? []) {
       if (caps?.image === true && isImageMediaType(img.mediaType)) blocks.push({ type: 'image', data: img.data, mimeType: img.mediaType });
@@ -1544,6 +1585,7 @@ class AcpQuery {
    *  its own defaults, so the thread's model and controls are set again before
    *  anything can be sent to it. */
   private async clear(): Promise<void> {
+    const picks = new Map(this.picks);
     const endOld = () => {
       this.flushText();
       this.finishOpenTools('');
@@ -1561,15 +1603,15 @@ class AcpQuery {
       if (!setup?.sessionId) throw new Error(`${this.def.displayName} did not start a session`);
       this.sessionId = setup.sessionId;
       endOld();
+      this.emit({ type: 'conversation_cleared' });
       const model = this.models?.current;
       const controls = this.controlValues();
       this.takeSetup(setup, true);
       this.pendingInstructions = this.instructions();
       this.turns = 0;
-      const notTaken = await this.applyChoices(model, controls);
+      const notTaken = await this.applyChoices(model, controls, picks);
       if (this.closing) return;
       this.emit({ type: 'system_init', sessionId: this.sessionId, model: this.models?.current ?? this.config.model ?? '', tools: [], slashCommands: this.commands });
-      // After system_init, which empties the thread.
       this.sayNotTaken(notTaken);
       this.reportControlChanges(controls);
       this.emit({ type: 'result', subtype: 'success', isError: false, numTurns: 0 });
@@ -1605,30 +1647,75 @@ class AcpQuery {
 
   // ─── Model and controls ───
 
+  /** Something the user picked, the model (MODEL) or a control by its id. It
+   *  goes after the saved choices and after a /clear under way. What the agent
+   *  is on after the latest pick is always reported: it may have turned it
+   *  down, and an earlier report may have named what it was on before. */
+  private pick(id: string, set: () => Promise<void>): Promise<void> {
+    const count = (this.picks.get(id) ?? 0) + 1;
+    this.picks.set(id, count);
+    const picked = (async () => {
+      await this.afterSaved;
+      await this.clearing;
+      // The start failed. The next one goes by what the thread has saved.
+      if (this.closing && !this.started) return;
+      try {
+        await set();
+      } finally {
+        if (this.picks.get(id) === count) this.reportChoice(id);
+      }
+    })();
+    this.picking.add(picked);
+    const settled = () => { this.picking.delete(picked); };
+    picked.then(settled, settled);
+    return picked;
+  }
+
+  private reportChoice(id: string): void {
+    if (id === MODEL) {
+      if (this.models?.current) this.emit({ type: 'agent_model', model: this.models.current });
+      return;
+    }
+    const now = this.controlValues()[id];
+    if (now !== undefined) this.emit({ type: 'agent_controls', values: { [id]: now } });
+  }
+
   private async setModel(model: string): Promise<void> {
-    if (!this.rpc || !this.sessionId) return;
+    const { sessionId } = this;
+    if (!this.rpc || !sessionId) return;
     if (!this.models) throw new Error(`${this.def.displayName} has no models to choose from`);
-    const options = await requestModel(this.rpc, this.sessionId, this.models, model);
+    const options = await requestModel(this.rpc, sessionId, this.models, model);
+    // Cleared since: that was the old session's.
+    if (this.sessionId !== sessionId) return;
     if (options) this.takeConfigOptions(options);
     else this.models = { ...this.models, current: model };
   }
 
   private async setControl(controlId: string, value: string): Promise<void> {
-    if (!this.rpc || !this.sessionId || !controlId.startsWith('acp:')) return;
+    const { rpc, sessionId } = this;
+    if (!rpc || !sessionId || !controlId.startsWith('acp:')) return;
+    // It is on this already, and isn't about to take another.
+    const isOn = (current: unknown) => current === value && (this.asked.get(controlId) ?? value) === value;
+    /** False when the thread was cleared since: that was the old session's. */
+    const ask = async <T>(method: string, params: object): Promise<{ res: T } | false> => {
+      this.asked.set(controlId, value);
+      try {
+        const res = await rpc.request<T>(method, { sessionId, ...params });
+        return this.sessionId === sessionId && { res };
+      } finally {
+        if (this.asked.get(controlId) === value) this.asked.delete(controlId);
+      }
+    };
     const configId = configIdForControl(controlId, this.configOptions);
     if (configId) {
-      const current = this.configOptions.find((o) => o.id === configId)?.currentValue;
-      if (current === value) return;
-      const res = await this.rpc.request<{ configOptions?: AcpConfigOption[] }>('session/set_config_option', {
-        sessionId: this.sessionId, configId, value,
-      });
-      this.takeConfigOptions(res?.configOptions);
+      if (isOn(this.configOptions.find((o) => o.id === configId)?.currentValue)) return;
+      const answer = await ask<{ configOptions?: AcpConfigOption[] } | null>('session/set_config_option', { configId, value });
+      if (answer) this.takeConfigOptions(answer.res?.configOptions);
       return;
     }
     if (controlId === AGENT_MODE_CONTROL && this.modes) {
-      if (this.modes.currentModeId === value) return;
-      await this.rpc.request('session/set_mode', { sessionId: this.sessionId, modeId: value });
-      this.modes = { ...this.modes, currentModeId: value };
+      if (isOn(this.modes.currentModeId)) return;
+      if (await ask('session/set_mode', { modeId: value })) this.modes = { ...this.modes, currentModeId: value };
     }
   }
 
@@ -1794,6 +1881,7 @@ class AcpQuery {
     this.text = { kind: null, buffer: '', messageId: null };
     this.planCallId = null;
     this.replied = false;
+    this.linked.clear();
   }
 
   /** The Grove event fields for a call as known so far. */
@@ -1898,6 +1986,7 @@ class AcpQuery {
   private onPlan(entries: AcpPlanEntry[]): void {
     const input = { entries };
     const toolView = { kind: 'other' as const, summary: planSummary(entries) };
+    this.replied = true;
     this.noteLate();
     // A plan sent after the turn that had one ended is a new turn's.
     if (this.planCallId && !this.openTools.has(this.planCallId)) this.planCallId = null;
@@ -1927,11 +2016,15 @@ class AcpQuery {
     const answer = (decision: 'allow' | 'deny'): AcpPermissionOutcome => {
       const option = pickPermissionOption(options, decision);
       if (option && decision === 'allow') this.approvals.add(d.toolName, call, this.groveServers);
+      // The agent says no more about it.
+      if (file) this.reportToolEnd({ ...call, status: 'completed', content: [] }, decision === 'deny' ? 'Not allowed to read this file.' : undefined);
       return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : cancelled;
     };
 
     // The request carries the call; show it first if the agent hadn't yet.
-    this.onToolCall(req.toolCall);
+    const file = this.promptFileOf(req.toolCall);
+    this.onToolCall(file ? { ...req.toolCall, locations: [{ path: file }] } : req.toolCall);
+    if (file) this.replied = false;
     const call = this.tools.get(req.toolCall.toolCallId)!;
     const d = this.describe(call);
     const decision = this.autoDecision(d);
@@ -1964,6 +2057,15 @@ class AcpQuery {
       ...(isPlan ? { isPlanExecution: true, planText: firstText(call.content) ?? call.title ?? '' } : {}),
     });
     return this.unlessTurnEnds(asked.then((res: PermissionResponse) => answer(res.behavior === 'allow' ? 'allow' : 'deny')));
+  }
+
+  /** The file, when the agent asks to read one this prompt links and the
+   *  model hasn't had the prompt yet: nothing of an answer came, nor the call
+   *  before the request. */
+  private promptFileOf(call: AcpToolCall): string | null {
+    if (this.replied || this.tools.has(call.toolCallId)) return null;
+    const file = this.def.promptFile?.(call);
+    return file && this.linked.has(file) ? file : null;
   }
 
   /**

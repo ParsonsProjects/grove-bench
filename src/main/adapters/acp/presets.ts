@@ -29,7 +29,7 @@ import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
 import { withAgentIds } from './agent-ids.js';
 import { openCodeEnv, openCodeModeNote, openRouterMayHaveRefused, readOpenCodeCall, verifyOpenRouterKey } from './opencode.js';
 import { geminiProjectRuns, geminiSignInMethod, geminiTrustStart, noSubagentsArgs } from './gemini-settings.js';
-import { geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
+import { geminiPromptFile, geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
 
 export const ACP_PRESETS: AcpAgentDefinition[] = [
   {
@@ -69,6 +69,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     spawnArgs: noSubagentsArgs,
     projectTrust: { runs: (cwd) => geminiProjectRuns(cwd), start: geminiTrustStart },
     readCall: readGeminiCall,
+    promptFile: geminiPromptFile,
     titleShowsArguments: geminiTitleShows,
     installCommand: 'npm install -g @google/gemini-cli',
     // https://geminicli.com/docs/cli/skills/. Google's docs don't say which

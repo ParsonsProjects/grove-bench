@@ -3,9 +3,10 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { AcpAdapter, CHOICES_TIMEOUT_MS, EXIT_OUTPUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, VERSION_RETRY_MS, type AcpAgentDefinition } from './acp-adapter.js';
+import { AcpAdapter, CHOICE_WAIT_MS, CHOICES_TIMEOUT_MS, EXIT_OUTPUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, VERSION_RETRY_MS, type AcpAgentDefinition } from './acp-adapter.js';
 import { isRunning } from '../../__mocks__/process-trees.js';
 import { ACP_PRESETS } from './presets.js';
+import { geminiPromptFile } from './gemini.js';
 import { HostedProcess } from '../../process-host-spawn.js';
 import { startGroveMcpHttp } from '../grove-mcp-http.js';
 import { AUDIO_INLINE_BUDGET_BYTES, AUDIO_INLINE_MAX_BYTES } from '../file-attachments.js';
@@ -205,6 +206,8 @@ describe('AcpAdapter', () => {
       await picked;
       handle.sendMessage({ text: 'state' });
       const next = await until(handle, 'result');
+      // Said again: the /clear named the model from before the pick.
+      expect(next).toContainEqual({ type: 'agent_model', model: 'm2' });
       handle.close();
 
       expect(state(next)).toEqual({ model: 'm2', effort: 'high', mode: 'yolo' });
@@ -218,7 +221,8 @@ describe('AcpAdapter', () => {
       const cleared = await until(handle, 'result');
       handle.close();
 
-      // After system_init, which empties the thread.
+      // The thread is emptied first, so it doesn't take these with it.
+      expect(cleared[0]).toEqual({ type: 'conversation_cleared' });
       const init = cleared.findIndex((e) => e.type === 'system_init');
       expect(cleared[init]).toMatchObject({ model: 'm1' });
       expect(cleared.slice(init + 1)).toEqual([
@@ -864,6 +868,8 @@ describe('AcpAdapter', () => {
       const { handle, turn, stopped } = await open();
       expect((await turn('refuse')).at(-1)).toMatchObject({ promptDropped: true, promptRefused: true });
       expect((await turn('http-400')).at(-1)).toMatchObject({ promptDropped: true, promptRefused: true });
+      // Too big for the model: it would be again.
+      expect((await turn('limit max_tokens')).at(-1)).toMatchObject({ promptDropped: true, promptRefused: true });
       // "No quota left".
       for (const ended of [await turn('fail'), await stopped(), await turn('echo')]) expect(ended.at(-1)).not.toHaveProperty('promptRefused');
       handle.close();
@@ -872,6 +878,25 @@ describe('AcpAdapter', () => {
       expect(last).toMatchObject({ promptDropped: true });
       expect(last).not.toHaveProperty('promptRefused');
       passing.handle.close();
+    }, SPAWNS_TIMEOUT_MS);
+
+    it.each([{}, { keepsUnfinishedPrompts: true } as const])('sends them again after a limit hit before any answer, and not after one hit later (%o)', async (extra) => {
+      const { handle, turn } = await open(extra);
+      const unread = (await turn('limit max_tokens')).at(-1);
+      expect(unread).toMatchObject({ isError: true, promptDropped: true });
+      expect(unread).toMatchObject({ errors: ['Fake Agent hit a token limit before it answered. The message, or the thread so far, may be too big for the model. Send a shorter message, or /clear to start over.'] });
+      expect((await turn('limit max_turn_requests')).at(-1)).toMatchObject({ promptDropped: true });
+      const later = (await turn('limit max_tokens text')).at(-1);
+      expect(later).toMatchObject({ isError: true, errors: ['Fake Agent hit its output token limit.'] });
+      expect(later).not.toHaveProperty('promptDropped');
+      expect((await turn('limit max_tokens plan')).at(-1)).not.toHaveProperty('promptDropped');
+      expect(told(await turn('echo'))).toBe(false);
+      handle.close();
+
+      const again = await open(extra);
+      await again.turn('limit max_tokens');
+      expect(told(await again.turn('echo'))).toBe(true);
+      again.handle.close();
     }, SPAWNS_TIMEOUT_MS);
 
     it('takes them as read once an agent that keeps such prompts has begun its answer', async () => {
@@ -978,7 +1003,9 @@ describe('AcpAdapter', () => {
     const handle = await adapter.start(config({ onProjectSettingsChange: async () => false }));
     await until(handle, 'system_init');
     handle.sendMessage({ text: '/clear' });
-    expect((await until(handle, 'result')).at(-1)).toMatchObject({ isError: true, errors: [expect.stringContaining('settings changed')] });
+    const refused = await until(handle, 'result');
+    expect(refused.at(-1)).toMatchObject({ isError: true, errors: [expect.stringContaining('settings changed')] });
+    expect(refused.some((e) => e.type === 'conversation_cleared')).toBe(false);
     handle.close();
   });
 
@@ -1462,6 +1489,112 @@ describe('AcpAdapter', () => {
     ]);
   });
 
+  describe('choices the agent is slow to take', () => {
+    /** An agent that answers no choice before `release()`. */
+    function held(env: Record<string, string> = {}, args: string[] = def().args) {
+      const file = path.join(cwd, 'release');
+      return {
+        agent: { ...def('held'), args, env: { FAKE_ACP_SCENARIO: 'held', FAKE_ACP_RELEASE: file, ...env } },
+        release: () => { fs.writeFileSync(file, ''); },
+      };
+    }
+    const state = async (handle: AgentQueryHandle, seen: AdapterEvent[] = []) => {
+      handle.sendMessage({ text: 'state' });
+      const events = await until(handle, 'result', seen);
+      return JSON.parse((events.findLast((e) => e.type === 'assistant_text') as { text: string }).text) as unknown;
+    };
+    const reports = (events: AdapterEvent[]) => events.filter((e) => e.type === 'agent_model' || e.type === 'agent_controls');
+
+    /** Start with saved choices, and go past the wait for them. */
+    async function pastTheWait() {
+      const { agent, release } = held();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const handle = await new AcpAdapter(agent).start(config({ model: 'm2', controls: { 'acp:effort': 'high', 'acp:mode': 'yolo' } }));
+        const starting = until(handle, 'system_init');
+        while (handle.getSessionId() === null) await new Promise((resolve) => { setImmediate(resolve); });
+        await vi.advanceTimersByTimeAsync(CHOICES_TIMEOUT_MS);
+        // Each of the others still gets its own wait.
+        await vi.advanceTimersByTimeAsync(2 * CHOICE_WAIT_MS);
+        await vi.advanceTimersByTimeAsync(1_000);
+        return { handle, release, started: await starting };
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    it("says it hasn't heard, and reports each once the agent has taken it", async () => {
+      const { handle, release, started } = await pastTheWait();
+      expect(started.find((e) => e.type === 'status')).toMatchObject({
+        message: "Fake Agent hasn't answered about this thread's saved model (Model 2) or Effort (High) or Agent mode (YOLO), so it goes on with its own for now. The message box shows it if the agent still takes it.",
+      });
+      expect(started.at(-1)).toMatchObject({ model: 'm1' });
+
+      release();
+      const seen: AdapterEvent[] = [];
+      await until(handle, 'agent_model', seen);
+      await until(handle, 'agent_controls', seen);
+      await until(handle, 'agent_controls', seen);
+      expect(reports(seen)).toEqual([
+        { type: 'agent_model', model: 'm2' },
+        { type: 'agent_controls', values: { 'acp:effort': 'high' } },
+        { type: 'agent_controls', values: { 'acp:mode': 'yolo' } },
+      ]);
+      expect(await state(handle)).toEqual({ model: 'm2', effort: 'high', mode: 'yolo' });
+      handle.close();
+    }, SPAWNS_TIMEOUT_MS);
+
+    it("doesn't report one over what the user has picked since", async () => {
+      const { handle, release } = await pastTheWait();
+      const picked = Promise.all([handle.setModel!('m1'), handle.setControl!('acp:mode', 'default')]);
+      release();
+      await picked;
+      const seen: AdapterEvent[] = [];
+      expect(await state(handle, seen)).toEqual({ model: 'm1', effort: 'high', mode: 'default' });
+      expect(reports(seen).filter((e) => e.type === 'agent_model')).toEqual([{ type: 'agent_model', model: 'm1' }]);
+      expect(reports(seen)).not.toContainEqual({ type: 'agent_controls', values: { 'acp:mode': 'yolo' } });
+      handle.close();
+    }, SPAWNS_TIMEOUT_MS);
+
+    it.each([['before it has a session', { FAKE_ACP_HOLD_NEW: '1' }], ['while it takes the saved ones', {}]])('applies what the user picks as it starts, %s, after the saved ones', async (_when, env) => {
+      const { agent, release } = held(env);
+      const handle = await new AcpAdapter(agent).start(config({ model: 'm1', controls: { 'acp:effort': 'high', 'acp:mode': 'yolo' } }));
+      if (!('FAKE_ACP_HOLD_NEW' in env)) while (handle.getSessionId() === null) await new Promise((resolve) => { setImmediate(resolve); });
+      // The last of several counts, also one that is what the agent is still on.
+      const picked = Promise.all([
+        handle.setModel!('m2'), handle.setControl!('acp:mode', 'yolo'), handle.setControl!('acp:mode', 'default'),
+      ]);
+      release();
+      const started = await until(handle, 'system_init');
+      await picked;
+      expect(started.at(-1)).toMatchObject({ model: 'm2' });
+      expect(reports(started).at(-1)).toEqual({ type: 'agent_controls', values: { 'acp:mode': 'default' } });
+      expect(await state(handle)).toEqual({ model: 'm2', effort: 'high', mode: 'default' });
+      handle.close();
+    }, SPAWNS_TIMEOUT_MS);
+
+    it('lets a pick go when the start fails or the thread is closed first, for the next start', async () => {
+      const failing = await new AcpAdapter(def('auth')).start(config());
+      await expect(failing.setModel!('m2')).resolves.toBeUndefined();
+      const { agent } = held({ FAKE_ACP_HOLD_NEW: '1' });
+      const closed = await new AcpAdapter(agent).start(config());
+      const picked = closed.setControl!('acp:mode', 'yolo');
+      closed.close();
+      await expect(picked).resolves.toBeUndefined();
+    }, SPAWNS_TIMEOUT_MS);
+  });
+
+  it("says what the agent stays on when it turns the user's choice down, also as it starts", async () => {
+    const handle = await new AcpAdapter(def('unwilling')).start(config());
+    const early = handle.setControl!('acp:mode', 'yolo');
+    const starting = until(handle, 'system_init');
+    await expect(early).rejects.toThrow('Not now');
+    expect((await starting).filter((e) => e.type === 'agent_controls')).toEqual([{ type: 'agent_controls', values: { 'acp:mode': 'default' } }]);
+    await expect(handle.setModel!('m2')).rejects.toThrow('Not now');
+    expect((await until(handle, 'agent_model')).at(-1)).toEqual({ type: 'agent_model', model: 'm1' });
+    handle.close();
+  });
+
   it('goes on without a saved choice the agent never answers, and says which', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
@@ -1471,10 +1604,11 @@ describe('AcpAdapter', () => {
       // The fake agent opens the session in real time.
       while (handle.getSessionId() === null) await new Promise((resolve) => { setImmediate(resolve); });
       await vi.advanceTimersByTimeAsync(CHOICES_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(2 * CHOICE_WAIT_MS);
       await vi.advanceTimersByTimeAsync(1_000);
       const events = await starting;
       expect(events.find((e) => e.type === 'status' && e.level === 'warning')).toMatchObject({
-        message: "Fake Agent didn't take this thread's saved model (Model 2) or Effort (High) or Agent mode (YOLO), so it goes on with its own. Choose it again to retry.",
+        message: expect.stringContaining("hasn't answered about this thread's saved model (Model 2) or Effort (High) or Agent mode (YOLO)"),
       });
       expect(events.at(-1)).toMatchObject({ model: 'm1' });
       handle.close();
@@ -1501,6 +1635,79 @@ describe('AcpAdapter', () => {
     await until(handle, 'result');
     expect(onPermissionRequest).toHaveBeenCalledTimes(1);
     handle.close();
+  });
+
+  describe('an agent that asks to read the files of a prompt itself (Gemini CLI)', () => {
+    const attachmentsDir = path.join(os.tmpdir(), 'grove-attachments-s1');
+    const saved = path.join(attachmentsDir, 'q3 report.pdf');
+    const file = (p: string) => ({ name: path.basename(p), mediaType: 'application/pdf', path: p, size: 3 });
+    async function open(overrides: Partial<AdapterConfig> = {}, behavior: 'allow' | 'deny' = 'deny') {
+      const asked: PermissionRequest[] = [];
+      const handle = await new AcpAdapter({ ...def(), plainFileLinks: true, promptFile: geminiPromptFile }).start(config({
+        attachmentsDir,
+        onPermissionRequest: async (req) => {
+          asked.push(req);
+          return behavior === 'allow' ? { behavior, updatedInput: {} } : { behavior, message: 'no' };
+        },
+        ...overrides,
+      }));
+      await until(handle, 'system_init');
+      const turn = async (text: string, files: string[]) => {
+        handle.sendMessage({ text, files: files.map(file) });
+        const events = await until(handle, 'result');
+        return {
+          reply: (events.findLast((e) => e.type === 'assistant_text') as { text: string }).text,
+          rows: events.filter((e) => e.type === 'assistant_tool_use').map((e) => e.toolView?.path),
+          ends: events.filter((e) => e.type === 'tool_result').map((e) => e.isError),
+        };
+      };
+      return { handle, asked, turn };
+    }
+
+    it('gets the attached ones without asking, each with a row that ends', async () => {
+      const { handle, asked, turn } = await open();
+      const second = path.join(attachmentsDir, 'b.pdf');
+      expect(await turn('read-links', [saved, second])).toEqual({ reply: 'proceed_once,proceed_once', rows: [saved, second], ends: [false, false] });
+      expect(asked).toEqual([]);
+      handle.close();
+    });
+
+    it('is refused one that a deny rule covers', async () => {
+      const { handle, asked, turn } = await open({ toolDenyRules: [{ pattern: 'Read(**/*.pdf)' }] });
+      expect(await turn('read-links', [saved])).toEqual({ reply: 'cancel', rows: [saved], ends: [true] });
+      expect(asked).toEqual([]);
+      handle.close();
+    });
+
+    it.each(['allow', 'deny'] as const)('asks about one from another folder, with its path (%s)', async (behavior) => {
+      const { handle, asked, turn } = await open({}, behavior);
+      const other = path.join(attachmentsDir, '..', 'grove-other', 'a.pdf');
+      expect(await turn('read-links', [other])).toEqual({ reply: behavior === 'allow' ? 'proceed_once' : 'cancel', rows: [other], ends: [behavior === 'deny'] });
+      expect(asked).toMatchObject([{ toolView: { kind: 'read', path: other } }]);
+      handle.close();
+    });
+
+    it("doesn't take that request for the start of an answer", async () => {
+      const { handle } = await open();
+      handle.sendMessage({ text: 'read-links limit', files: [file(saved)] });
+      expect((await until(handle, 'result')).at(-1)).toMatchObject({ isError: true, promptDropped: true });
+      handle.close();
+    });
+
+    it('asks about a request that only looks like one', async () => {
+      const { handle, asked, turn } = await open();
+      const id = `resolve-prompt-${saved}-${crypto.randomUUID()}`;
+      const ask = { toolCallId: id, kind: 'read', title: `Allow access to absolute path: ${saved}`, locations: [] };
+      // The prompt links no file; the model has begun; the call came first.
+      for (const [steps, files] of [
+        [[{ ask }], []], [[{ show: { toolCallId: 'x', kind: 'other', title: 'x' } }, { ask }], [saved]], [[{ show: ask }, { ask }], [saved]],
+      ] as const) {
+        asked.length = 0;
+        await turn(`steps ${JSON.stringify(steps)}`, [...files]);
+        expect(asked, JSON.stringify(steps)).toHaveLength(1);
+      }
+      handle.close();
+    });
   });
 
   it('asks about a command the agent only titled, whatever the shell rules say', async () => {

@@ -7,6 +7,9 @@
 //   othersignin - like Gemini CLI set to a sign-in that works: takes
 //              sessions, and the key once authenticate brings it
 //   nohttp   - no HTTP MCP support
+//   held     - answers no request to set its model, options or mode until
+//              the file FAKE_ACP_RELEASE is there. A session/new too, with
+//              FAKE_ACP_HOLD_NEW
 //   deaf     - never answers a request to set its model, options or mode
 //   mute     - never answers initialize
 //   media    - takes audio and embedded resources in prompts too
@@ -20,11 +23,12 @@
 // FAKE_ACP_PIDS: a file for its pid and that of a process it starts, which
 // outlives it unless its whole tree is killed.
 // Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
-// 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'mode-text', 'state', 'refuse', 'fail',
-// 'fail-late', 'cost', 'cached-cost', 'steps [...]'; anything else runs the default turn.
+// 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'mode-text', 'state', 'refuse', 'limit <stop reason>', 'fail',
+// 'fail-late', 'cost', 'cached-cost', 'read-links' (with files), 'steps [...]'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -110,6 +114,14 @@ async function prompt(params) {
     return { stopReason: 'end_turn' };
   }
   if (last === 'refuse') return { stopReason: 'refusal' };
+  // Runs into a limit ('limit max_tokens'), with some of its answer or a plan
+  // sent first ('limit max_tokens text').
+  if (last?.startsWith('limit ')) {
+    const [, stopReason, first] = last.split(' ');
+    if (first === 'text') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me see' } });
+    if (first === 'plan') update(sid, { sessionUpdate: 'plan', entries: [{ content: 'Look', priority: 'high', status: 'pending' }] });
+    return { stopReason };
+  }
   if (last === 'fail' || last === 'fail-late') {
     // Like an agent on ACP's TypeScript SDK: the cause is only in the data.
     if (last === 'fail-late') update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Let me see' } });
@@ -241,6 +253,28 @@ async function prompt(params) {
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'p1', status: answer.outcome.optionId === 'ok' ? 'completed' : 'failed' });
     return { stopReason: 'end_turn' };
   }
+  if (last === undefined && text.startsWith('read-links')) {
+    // Like Gemini CLI: asks to read each linked file before the model gets
+    // the prompt, and says nothing more about it. With 'read-links limit',
+    // the prompt is then too big.
+    const out = [];
+    for (const { uri } of params.prompt.filter((b) => b.type === 'resource_link')) {
+      const file = uri.slice('file://'.length);
+      const answer = await request('session/request_permission', {
+        sessionId: sid,
+        toolCall: {
+          toolCallId: `resolve-prompt-${file}-${randomUUID()}`, status: 'pending', kind: 'read', locations: [],
+          title: `Allow access to absolute path: ${file}`,
+          content: [{ type: 'content', content: { type: 'text', text: `The Agent needs access to read an attached file outside your workspace: ${file}` } }],
+        },
+        options: [{ optionId: 'proceed_once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'cancel', name: 'Deny', kind: 'reject_once' }],
+      });
+      out.push(answer.outcome.optionId);
+    }
+    if (text.endsWith(' limit')) return { stopReason: 'max_tokens' };
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: out.join() } });
+    return { stopReason: 'end_turn' };
+  }
   if (text.startsWith('steps ')) {
     // Each step asks about a call ({ ask: toolCall }), calls one of Grove's
     // tools without another word ({ call: name, args }), or both, or waits to
@@ -326,6 +360,16 @@ async function prompt(params) {
   return { stopReason: 'end_turn' };
 }
 
+/** Holds answers back while the scenario is 'held', in the order asked. */
+let held = Promise.resolve();
+function released() {
+  if (scenario !== 'held') return held;
+  held = held.then(async () => {
+    while (!fs.existsSync(process.env.FAKE_ACP_RELEASE)) await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  return held;
+}
+
 async function handle(msg) {
   const { id, method, params } = msg;
   const reply = (result) => send({ id, result });
@@ -356,6 +400,7 @@ async function handle(msg) {
       keySignedIn = true;
       return reply({});
     case 'session/new':
+      if (process.env.FAKE_ACP_HOLD_NEW) await released();
       if (scenario === 'auth') return fail(-32000, 'Authentication required');
       if (scenario === 'keyauth' && !keySignedIn) return fail(-32000, 'This client is no longer supported');
       lastMcpServers = params.mcpServers ?? [];
@@ -381,12 +426,14 @@ async function handle(msg) {
       return reply({ modes, configOptions: configOptions() });
     case 'session/set_config_option':
       if (scenario === 'deaf') return;
+      await released();
       if (refuses) return fail(-32603, 'Not now');
       if (params.configId === 'model') model = params.value;
       if (params.configId === 'effort') effort = params.value;
       return reply({ configOptions: configOptions() });
     case 'session/set_mode':
       if (scenario === 'deaf') return;
+      await released();
       if (refuses) return fail(-32603, 'Not now');
       modes.currentModeId = params.modeId;
       return reply({});

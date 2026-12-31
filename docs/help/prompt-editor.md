@@ -61,7 +61,7 @@ Drag and drop files into the prompt editor, paste an image or a long piece of te
 - **Images** (PNG, JPEG, GIF, WebP) up to 5 MB are sent for the agent to look at.
 - **PDFs** are saved with the thread and the agent gets the path, then reads the pages it needs. Sending a whole PDF with the message would keep it in every later request, and a few could push the thread past the model's size limits.
 - **Audio** clips up to 5 MB in a common format (MP3, WAV, AAC, OGG, FLAC, AIFF, M4A, Opus, WebM) are sent to agents that take audio, up to 10 MB in all per thread since you last switched agent. Other agents, Claude Code included, other formats and anything over those limits get the path.
-- **Any other file** up to 25 MB is saved with the thread and the agent gets its path, so it can open the file with its own tools. Text files over 100 KB and images over 5 MB are attached this way too, and so are images sent to an agent that can't take images.
+- **Any other file** up to 25 MB is saved with the thread and the agent gets its path, so it can open the file with its own tools. Reading it doesn't ask you, unless one of your tool rules denies it. Text files over 100 KB and images over 5 MB are attached this way too, and so are images sent to an agent that can't take images.
 
 **Long text you paste** (32 KB or more, such as a log) is attached as a text file, named by when you pasted it, instead of filling the box, here and in a new thread's first message. To paste it into the box anyway, press **Ctrl+Shift+V**. After a `/` or `!` command it always goes in the box, as those can't take files.
 
