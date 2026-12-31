@@ -36,7 +36,6 @@
     filesFromPaste,
     isPlainPaste,
     longPasteNote,
-    attachmentPayload,
   } from '$lib/file-attachments.js';
   import AttachmentChips from './AttachmentChips.svelte';
   import ThreadCommentsBar from './ThreadCommentsBar.svelte';
@@ -45,8 +44,7 @@
   import { matchesKey } from '../lib/keyboard-shortcuts.js';
   import { threadCommentStore } from '../stores/threadComments.svelte.js';
   import { commentReply, inThreadOrder } from '../lib/thread-comment-reply.js';
-  import { extractAtRefs, buildRefTags, buildOutgoingMessage } from '$lib/prompt-file-refs.js';
-  import { withAttachmentLabel } from '../../shared/prompt-text.js';
+  import { extractAtRefs, composeMessage } from '$lib/prompt-file-refs.js';
 
   /** `column`: under the Thread tab in Summary or Focus, so the box lines
    *  up with the thread's reading column. */
@@ -368,35 +366,16 @@
     const sent = sendsComments ? inThreadOrder(threadCommentStore.list(sessionId), messageStore.getMessages(sessionId)) : [];
     const message = sent.length > 0 ? commentReply(sent, text) : text;
 
-    // Text files go in the message text; images and other files alongside it
-    const { tags: droppedTags, images, files } = attachmentPayload(attachedFiles);
-
-    const displayText = withAttachmentLabel(attachedFiles.map((f) => f.name), message);
-    // Kept on a queued prompt so Edit can restore it as typed.
-    const typed = { text: message, attachments: $state.snapshot(attachedFiles) };
+    // The store reads the files it names, and keeps its place meanwhile.
+    const item = composeMessage(message, $state.snapshot(attachedFiles), refs);
 
     // Sends now if the agent is idle, otherwise parks the prompt in the
     // queue, or steers it into the running turn. A steer is text only: one
     // with images or other files waits for the turn to end.
-    const steer = opts.steer === true && images.length === 0 && files.length === 0;
+    const steer = opts.steer === true && !item.images && !item.files;
     if (opts.steer && !steer) showDropMessage("Messages with attached images or files can't be steered, so this one waits in the queue.", false);
-    const outgoing = buildOutgoingMessage(droppedTags, message);
-    // The store keeps its place while the files it names are read.
-    const whenRead = refs.length > 0
-      ? buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref), attachedFiles.map((f) => f.name))
-        .then((refTags) => buildOutgoingMessage([...droppedTags, ...refTags], message))
-      : undefined;
-    if (steer) messageStore.submitSteer(sessionId, { displayText, outgoing, typed, reading: whenRead });
-    else {
-      messageStore.submitMessage(sessionId, {
-        displayText,
-        outgoing,
-        images: images.length > 0 ? images : undefined,
-        files: files.length > 0 ? files : undefined,
-        typed,
-        reading: whenRead,
-      });
-    }
+    if (steer) messageStore.submitSteer(sessionId, item);
+    else messageStore.submitMessage(sessionId, item);
 
     if (sent.length > 0) threadCommentStore.removeMany(sessionId, sent.map((c) => c.id));
     value = '';

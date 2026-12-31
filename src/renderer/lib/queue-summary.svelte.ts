@@ -11,7 +11,7 @@ export function secondsLeft(sendAt: number, now: number): number {
  *  taken back until then. */
 export function queueSummary(sessionId: string, now: number): string {
   const steers = messageStore.getSteers(sessionId);
-  const queued = messageStore.getQueue(sessionId).length;
+  const queued = messageStore.getShownQueue(sessionId).length;
   const held = steers.find((s) => s.phase === 'holding');
   const resumeAt = messageStore.getQueueResumeAt(sessionId);
   const pause = !messageStore.isQueuePaused(sessionId) ? '' : resumeAt === null ? ', paused' : `, resumes ${formatResetTime(resumeAt / 1000)}`;

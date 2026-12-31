@@ -51,7 +51,7 @@ If a new thread can't start, its first message goes back to the new thread's mes
 
 ## File References
 
-Type `@` followed by a filename to open the file picker. Select a file to reference it in your message: the agent will have that file's content as context, up to 100 KB of it. For an image, a PDF or another file that isn't text, it is told what the file is and opens it itself.
+Type `@` followed by a filename to open the file picker. Select a file to reference it in your message: the agent will have that file's content as context, up to 100 KB of it. For an image, a PDF or another file that isn't text, it is told what the file is and opens it itself. If the file takes a while to read, the message waits in [the queue](#the-queue) until it has been, for at most 15 seconds.
 
 An `@` that names nothing in the project, as in an email address or pasted code, is only text.
 

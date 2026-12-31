@@ -6,6 +6,7 @@ import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/sv
 import { tick } from 'svelte';
 
 import DraftPane from './DraftPane.svelte';
+import MessageQueue from './MessageQueue.svelte';
 import PromptEditor from './PromptEditor.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
@@ -13,6 +14,7 @@ import { draftStore } from '../stores/draft.svelte.js';
 import { promptStash } from '../stores/promptStash.svelte.js';
 import { store as sessionStore } from '../stores/sessions.svelte.js';
 import { threadCommentStore } from '../stores/threadComments.svelte.js';
+import { loadQueues } from '../lib/queue-storage.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 
 /** The @ list's files are remembered per thread, so each test has its own. */
@@ -167,6 +169,154 @@ describe('a message that names a file', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  const CODE = '<file path="src/app.ts" length="8">\nthe code\n</file>\n\n';
+  const queued = () => messageStore.getQueue(SID).map((m) => m.outgoing);
+  /** Type a message and send, queue or (`alt`) steer it. */
+  async function enter(text: string, alt = false) {
+    await type(text);
+    await press('Enter', { altKey: alt });
+  }
+  /** Let the file's read reach the store. */
+  async function read(finish: (text: string) => void) {
+    finish('the code');
+    await new Promise((r) => setTimeout(r));
+  }
+
+  it('is in the queue meanwhile, saved, and can be removed', async () => {
+    const done = slowReads();
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    await enter('see @src/app.ts ');
+
+    expect(queued()).toEqual(['see @src/app.ts']);
+    expect(loadQueues()[SID]).toMatchObject([{ outgoing: 'see @src/app.ts', refs: ['src/app.ts'] }]);
+
+    messageStore.removeQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    await read(done[0]);
+    messageStore.setIsRunning(SID, false);
+    messageStore.flushQueue(SID);
+    expect(sentTexts()).toEqual([]);
+
+    // Its file was read while it was out of the queue.
+    messageStore.undoQueueChange(SID);
+    expect(sentTexts()).toEqual([`${CODE}see @src/app.ts`]);
+  });
+
+  it.each([['a message', false], ['a steer', true]])('waits for Resume after a Stop, as %s', async (_what, alt) => {
+    agentsStore.list = [{ id: 'claude-code', displayName: 'Claude Agent', capabilities: { steering: true }, isDefault: true }];
+    onTestFinished(() => void (agentsStore.list = []));
+    const done = slowReads();
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    await enter('see @src/app.ts ', alt);
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+    await read(done[0]);
+
+    expect(sentTexts()).toEqual([]);
+    expect(messageStore.getSteers(SID)).toEqual([]);
+    expect(queued()).toEqual([`${CODE}see @src/app.ts`]);
+    messageStore.resumeQueue(SID);
+    expect(sentTexts()).toEqual([`${CODE}see @src/app.ts`]);
+  });
+
+  it("to an idle agent, doesn't show in the queue unless its file takes a while", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      slowReads();
+      render(PromptEditor, { sessionId: SID });
+      render(MessageQueue, { sessionId: SID });
+      await enter('see @src/app.ts ');
+      expect(queued()).toEqual(['see @src/app.ts']);
+      expect(screen.queryByTestId('message-queue')).not.toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(screen.getByTestId('message-queue')).toHaveTextContent('see @src/app.ts');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('goes ahead of a paused queue, which stays paused, with one typed after it behind that', async () => {
+    const done = slowReads();
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    await enter('held');
+    messageStore.pauseQueue(SID);
+    messageStore.setIsRunning(SID, false);
+    await enter('see @src/app.ts ');
+    await enter('and then');
+    expect(sentTexts()).toEqual([]);
+    await read(done[0]);
+
+    expect(sentTexts()).toEqual([`${CODE}see @src/app.ts`]);
+    expect(queued()).toEqual(['held', 'and then']);
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+  });
+
+  it('is steered once its file is read, with a steer typed after it behind it', async () => {
+    agentsStore.list = [{ id: 'claude-code', displayName: 'Claude Agent', capabilities: { steering: true }, isDefault: true }];
+    onTestFinished(() => void (agentsStore.list = []));
+    const done = slowReads();
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    await enter('queued');
+    await enter('see @src/app.ts ', true);
+    await enter('and this', true);
+    expect(messageStore.getSteers(SID)).toEqual([]);
+    await read(done[0]);
+
+    expect(messageStore.getSteers(SID).map((s) => s.outgoing)).toEqual([`${CODE}see @src/app.ts`, 'and this']);
+    expect(queued()).toEqual(['queued']);
+  });
+
+  it('goes next when the turn it was to be steered into ends first', async () => {
+    const done = slowReads();
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitMessage(SID, { displayText: 'queued', outgoing: 'queued' });
+    messageStore.submitSteer(SID, { displayText: 'see @src/app.ts', outgoing: 'see @src/app.ts', refs: ['src/app.ts'] });
+    messageStore.setIsRunning(SID, false);
+    messageStore.flushQueue(SID);
+    expect(sentTexts()).toEqual([]);
+    await read(done[0]);
+    expect(sentTexts()).toEqual([`${CODE}see @src/app.ts`]);
+    expect(queued()).toEqual(['queued']);
+  });
+
+  it('has its file read again after a restart, once it goes', async () => {
+    const done = slowReads();
+    messageStore.setIsRunning(SID, true);
+    messageStore.setAttachments(SID, [{ type: 'text', name: 'log.txt', content: 'boom' }]);
+    render(PromptEditor, { sessionId: SID });
+    await enter('see @src/app.ts ');
+    const saved = loadQueues();
+    messageStore.destroySession(SID);
+    await read(done[0]);
+
+    messageStore.queuedBySession = saved;
+    messageStore.queuePausedBySession = { [SID]: true };
+    messageStore.resumeQueue(SID);
+    expect(sentTexts()).toEqual([]);
+    await read(done[1]);
+    expect(sentTexts()).toEqual([`<file path="log.txt" length="4">\nboom\n</file>\n${CODE}see @src/app.ts`]);
+    expect(queued()).toEqual([]);
+  });
+
+  it('goes as typed when what was saved of its files is damaged', async () => {
+    messageStore.queuedBySession = { [SID]: [{ id: 'q', displayText: 'see @src/app.ts', outgoing: 'see @src/app.ts', refs: 'x' as unknown as string[] }] };
+    messageStore.flushQueue(SID);
+    await waitFor(() => expect(sentTexts()).toEqual(['see @src/app.ts']));
+  });
+
+  it('can be merged before its file is read', async () => {
+    const done = slowReads();
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    await enter('first');
+    await enter('see @src/app.ts ');
+    expect(messageStore.mergeQueue(SID)).toBe(true);
+    await read(done[1]);
+    expect(queued()).toEqual([`${CODE}first\n\nsee @src/app.ts`]);
   });
 
   it("doesn't go to a thread deleted meanwhile", async () => {
