@@ -31,6 +31,8 @@ const FIELD_WEIGHT = { title: 3, description: 2, path: 2, body: 1 } as const;
  *  with it ("compact" finds "compaction"), at PREFIX_FACTOR of an exact match. */
 const PREFIX_MIN_LENGTH = 4;
 const PREFIX_FACTOR = 0.8;
+/** What another form of a word counts, when no file has the word (sameStem). */
+const STEM_FACTOR = 0.5;
 /** Longer words a query word may stand for, the commonest first. */
 const MAX_PREFIX_MATCHES = 50;
 
@@ -82,20 +84,35 @@ const NO_SPACES = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/u
 const NO_SPACES_RUN = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]{2,}/gu;
 
 /** Accents on Latin, Greek and Cyrillic letters. Not the marks other scripts
- *  spell words with. */
+ *  spell words with (Japanese が stays apart from か). */
 const ACCENTS = /[\u0300-\u036f]/g;
+
+/** Letters that are another one with something added but that Unicode doesn't
+ *  take apart, and how people type them without it: Łódź as Lodz. */
+const PLAIN_LETTERS: Record<string, string> = {
+  ß: 'ss', ẞ: 'SS', æ: 'ae', Æ: 'AE', œ: 'oe', Œ: 'OE', ø: 'o', Ø: 'O', ł: 'l', Ł: 'L',
+  đ: 'd', Đ: 'D', ð: 'd', Ð: 'D', þ: 'th', Þ: 'Th', ħ: 'h', Ħ: 'H', ı: 'i',
+};
+const SPECIAL_LETTER = new RegExp(`[${Object.keys(PLAIN_LETTERS).join('')}]`, 'g');
+
+/** Text without accents, and with one form of each letter (NFKD: full-width
+ *  ＮＥＴ is NET), so the same word typed two ways compares equal. */
+function plainLetters(text: string): string {
+  return text.normalize('NFKD').replace(ACCENTS, '').normalize('NFC').replace(SPECIAL_LETTER, (c) => PLAIN_LETTERS[c]);
+}
 
 /** An acronym's plural: APIs, URLs. */
 const ACRONYM_PLURAL = /^\p{Lu}{2,}s$/u;
 
-const keep = (w: string) => w.length >= 2 && !COMMON_WORDS.has(w);
+/** One character is a word only where words can be that short (猫). */
+const keep = (w: string) => (w.length >= 2 || NO_SPACES.test(w)) && !COMMON_WORDS.has(w);
 
 /**
  * The words search compares, repeats kept for counting, without one-letter
  * and common words. Text is split into runs of letters, marks and digits in
- * any script, without accents, so "cafe" and "café" are one word. Each run is
- * a word, lower case, and so is each part of a camelCase or PascalCase run:
- * `listMemoryFiles` gives listmemoryfiles, list, memory and files, and
+ * any script, without accents (plainLetters), so "cafe" and "café" are one
+ * word. Each run is a word, lower case, and so is each part of a camelCase or
+ * PascalCase run: `listMemoryFiles` gives listmemoryfiles, list, memory and files, and
  * `GitHub` gives github, git and hub, so "github" and "git" both find it.
  * `APIs` also gives api. Chinese, Japanese and Korean also give every pair of
  * characters, so a word inside a sentence can be found ("検索" in
@@ -103,7 +120,7 @@ const keep = (w: string) => w.length >= 2 && !COMMON_WORDS.has(w);
  */
 export function searchWords(text: string): string[] {
   const words: string[] = [];
-  const normal = text.normalize('NFD').replace(ACCENTS, '').normalize('NFC');
+  const normal = plainLetters(text);
   const anyNoSpaces = NO_SPACES.test(normal);
   for (const [run] of normal.matchAll(WORD_RUN)) {
     const lower = run.toLowerCase();
@@ -151,6 +168,35 @@ function queryWords(query: string): { words: string[]; ignored: string[] } {
  *  A wrong guess ("statu") is a word no file has. */
 function singular(word: string): string | null {
   return word.length >= 4 && /[^s]s$/.test(word) ? word.slice(0, -1) : null;
+}
+
+/** Whether a file's word is one a query word stands for: the word itself, its
+ *  singular or a longer word that starts with it. A single Chinese or
+ *  Japanese character stands for every word it is in. */
+function standsFor(word: string, found: string): boolean {
+  return found === word || (found.length === word.length - 1 && found === singular(word))
+    || (word.length >= PREFIX_MIN_LENGTH && found.startsWith(word))
+    || (word.length === 1 && found.includes(word));
+}
+
+/** What English adds to a word, or swaps its last letter for. */
+const ENGLISH_ENDING = /^(?:e|s|es|ed|er|ing|y|ies|ied)?$/;
+
+/**
+ * Whether two words look like forms of one ("queries" and "query",
+ * "настройка" and "настройки"): they start alike and differ in a short
+ * ending. A guess that needs no list of any language's rules, so it is only
+ * made for a word that no file has as it is.
+ */
+function sameStem(a: string, b: string): boolean {
+  let same = 0;
+  while (same < a.length && same < b.length && a[same] === b[same]) same++;
+  if (same < 4) return false;
+  const endings = [a.slice(same), b.slice(same)];
+  if (same >= 6) return endings.every(e => e.length <= 3);
+  // Shorter starts are shared by too many words ("commit", "common") to go
+  // by length, but in scripts whose words change their endings all the time
+  return /[^a-z]/.test(a) ? endings.every(e => e.length <= 2) : endings.every(e => ENGLISH_ENDING.test(e));
 }
 
 // ─── Archived notes ───
@@ -482,23 +528,23 @@ export interface MemorySearchResult {
   total: number;
 }
 
-/** The words a query word matches: itself, its singular, and longer words
- *  that start with it, the ones in the most files first. `fileCounts` is how
- *  many of the files searched have each word. */
+/** The words a query word matches: itself, and the others it stands for, the
+ *  ones in the most files first. When there are none, words that look like
+ *  another form of it. `fileCounts` is how many of the files searched have
+ *  each word. */
 function variantsOf(index: ProjectIndex, word: string, fileCounts: ArrayLike<number>): Array<{ id: number; factor: number }> {
-  const variants: Array<{ id: number; factor: number }> = [];
+  const others = (matches: (found: string) => boolean, factor: number) => {
+    const ids: number[] = [];
+    index.words.forEach((found, id) => {
+      if (found !== word && fileCounts[id] > 0 && matches(found)) ids.push(id);
+    });
+    ids.sort((a, b) => fileCounts[b] - fileCounts[a]);
+    return ids.slice(0, MAX_PREFIX_MATCHES).map(id => ({ id, factor }));
+  };
+  const variants = others(found => standsFor(word, found), PREFIX_FACTOR);
   const exact = index.wordIds.get(word);
-  if (exact !== undefined && fileCounts[exact] > 0) variants.push({ id: exact, factor: 1 });
-  const one = index.wordIds.get(singular(word) ?? '');
-  if (one !== undefined && fileCounts[one] > 0) variants.push({ id: one, factor: PREFIX_FACTOR });
-  if (word.length < PREFIX_MIN_LENGTH) return variants;
-  const longer: number[] = [];
-  index.words.forEach((w, id) => {
-    if (w.length > word.length && fileCounts[id] > 0 && w.startsWith(word)) longer.push(id);
-  });
-  longer.sort((a, b) => fileCounts[b] - fileCounts[a]);
-  for (const id of longer.slice(0, MAX_PREFIX_MATCHES)) variants.push({ id, factor: PREFIX_FACTOR });
-  return variants;
+  if (exact !== undefined && fileCounts[exact] > 0) variants.unshift({ id: exact, factor: 1 });
+  return variants.length > 0 ? variants : others(found => sameStem(word, found), STEM_FACTOR);
 }
 
 function inScope(file: IndexedFile, scope: ArchivedScope): boolean {
@@ -519,11 +565,13 @@ function lastChanged(file: IndexedFile): number {
  * make them: their counts add up (longer ones at PREFIX_FACTOR), and how rare
  * the word is is measured over the files that have any of them. Scored apart,
  * a rare longer word ("compaction" in one file) would outrank the word that
- * was asked for ("compact" in many).
+ * was asked for ("compact" in many). `stems` are the words found in place of
+ * ones no file has.
  */
-function rank(index: ProjectIndex, words: string[], scope: ArchivedScope): Array<{ file: IndexedFile; score: number }> {
+function rank(index: ProjectIndex, words: string[], scope: ArchivedScope): { ranked: Array<{ file: IndexedFile; score: number }>; stems: string[] } {
   const files = [...index.files.values()].filter(f => inScope(f, scope));
-  if (files.length === 0) return [];
+  const stems: string[] = [];
+  if (files.length === 0) return { ranked: [], stems };
   const avgLength = files.reduce((sum, f) => sum + f.length, 0) / files.length || 1;
   const total = new Map<IndexedFile, number>();
   let fileCounts: ArrayLike<number> = index.fileCounts;
@@ -536,6 +584,7 @@ function rank(index: ProjectIndex, words: string[], scope: ArchivedScope): Array
   for (const word of words) {
     const counts = new Map<IndexedFile, number>();
     for (const { id, factor } of variantsOf(index, word, fileCounts)) {
+      if (factor === STEM_FACTOR) stems.push(index.words[id]);
       for (const file of files) {
         const count = countIn(file, id);
         if (count > 0) counts.set(file, (counts.get(file) ?? 0) + factor * count);
@@ -549,20 +598,18 @@ function rank(index: ProjectIndex, words: string[], scope: ArchivedScope): Array
     }
   }
 
-  return [...total]
+  const ranked = [...total]
     .map(([file, score]) => ({ file, score: file.archived ? score * ARCHIVED_FACTOR : score }))
     .sort((a, b) => b.score - a.score
       || lastChanged(b.file) - lastChanged(a.file)
       || a.file.relativePath.localeCompare(b.file.relativePath));
+  return { ranked, stems };
 }
 
 /** How many of the query's words a text has: each once, however many words match it. */
 function countMatches(text: string, query: string[]): number {
   const words = [...new Set(searchWords(text))];
-  return query.filter(q => {
-    const one = singular(q);
-    return words.some(w => w === q || w === one || (q.length >= PREFIX_MIN_LENGTH && w.startsWith(q)));
-  }).length;
+  return query.filter(q => words.some(w => standsFor(q, w))).length;
 }
 
 /** Where the first matching word starts. Found word by word, as the match
@@ -629,13 +676,13 @@ export async function searchMemory(repoPath: string, query: string, options: Mem
   const limit = Math.min(MAX_SEARCH_LIMIT, Math.max(1, Math.floor(options.limit ?? DEFAULT_SEARCH_LIMIT)));
 
   const { index, stats } = await upToDate(repoPath);
-  const matched = rank(index, words, scope);
+  const { ranked: matched, stems } = rank(index, words, scope);
   const ranked = matched.slice(0, limit);
   const memoryDir = memory.getMemoryDir(repoPath);
   const hits = await Promise.all(ranked.map(async ({ file, score }): Promise<MemorySearchHit> => {
     let snippet = '';
     try {
-      snippet = bestSnippet(await fs.promises.readFile(path.join(memoryDir, file.relativePath), 'utf-8'), words);
+      snippet = bestSnippet(await fs.promises.readFile(path.join(memoryDir, file.relativePath), 'utf-8'), [...words, ...stems]);
     } catch {
       // Gone since it was indexed: still a hit, without a snippet
     }
