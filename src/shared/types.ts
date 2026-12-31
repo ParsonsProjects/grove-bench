@@ -439,6 +439,11 @@ export type AgentEvent =
    *  `undelivered`: the last message never reached the agent (ipc.ts). */
   | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; undelivered?: boolean }
   | { type: 'process_exit'; exitCode?: number }
+  /** The agent did a /clear: it has started afresh and remembers nothing
+   *  above. Only the agent's adapter sends it, so nothing empties a thread for
+   *  a /clear that failed or was never sent. Live only
+   *  (TRANSIENT_EVENT_TYPES): main clears the history as it passes it on. */
+  | { type: 'conversation_cleared' }
   /** The turn under way ended because Grove Bench stopped (cut-off.ts):
    *  written just before that turn's process_exit, by a quit (its `reason`),
    *  or at the next start for one a crash left unfinished ('unknown'). The
@@ -2040,7 +2045,6 @@ export interface GroveBenchAPI {
   searchAllEventHistory(sessionIds: string[], query: string, limitPerSession?: number, maxHits?: number): Promise<CrossSessionSearchHit[]>;
   /** First-prompt / last-message previews for the given sessions (main-process). */
   getSessionPreviews(sessionIds: string[]): Promise<Record<string, SessionPreview>>;
-  clearEventHistory(sessionId: string): Promise<void>;
   /** Resolve a message's stable SDK uuid to its absolute event index (or null). */
   findEventIndexByUuid(sessionId: string, uuid: string): Promise<number | null>;
 
@@ -3277,7 +3281,6 @@ export const IPC = {
   AGENT_HISTORY_SEARCH: 'agent:history-search',
   AGENT_HISTORY_SEARCH_ALL: 'agent:history-search-all',
   SESSION_PREVIEWS: 'session:previews',
-  AGENT_CLEAR_HISTORY: 'agent:clear-history',
   SESSION_STATUS: 'session:status',
   APP_CLOSING: 'app:closing',
   POWER_RESUME: 'power:resume',

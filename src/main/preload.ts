@@ -139,8 +139,6 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.AGENT_HISTORY_SEARCH_ALL, sessionIds, query, limitPerSession, maxHits),
   getSessionPreviews: (sessionIds: string[]) =>
     ipcRenderer.invoke(IPC.SESSION_PREVIEWS, sessionIds),
-  clearEventHistory: (sessionId: string) =>
-    ipcRenderer.invoke(IPC.AGENT_CLEAR_HISTORY, sessionId),
   findEventIndexByUuid: (sessionId: string, uuid: string) =>
     ipcRenderer.invoke(IPC.FIND_EVENT_INDEX_BY_UUID, sessionId, uuid),
 

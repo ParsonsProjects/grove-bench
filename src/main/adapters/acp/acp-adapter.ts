@@ -1503,6 +1503,7 @@ class AcpQuery {
       if (!setup?.sessionId) throw new Error(`${this.def.displayName} did not start a session`);
       this.sessionId = setup.sessionId;
       endOld();
+      this.emit({ type: 'conversation_cleared' });
       const model = this.models?.current;
       const controls = this.controlValues();
       this.takeSetup(setup, true);
@@ -1511,7 +1512,6 @@ class AcpQuery {
       const notTaken = await this.applyChoices(model, controls);
       if (this.closing) return;
       this.emit({ type: 'system_init', sessionId: this.sessionId, model: this.models?.current ?? this.config.model ?? '', tools: [], slashCommands: this.commands });
-      // After system_init, which empties the thread.
       this.sayNotTaken(notTaken);
       this.reportControlChanges(controls);
       this.emit({ type: 'result', subtype: 'success', isError: false, numTurns: 0 });

@@ -248,8 +248,8 @@ function applyTaskCall(
 /**
  * Whether a live event may change what threadItems gives, so the renderer
  * asks main again. Cheap, and generous where unsure: a refresh that finds
- * nothing new costs one call. A rewind or /clear (the agent starts again with
- * system_init) cuts the history, so both count.
+ * nothing new costs one call. A rewind or /clear cuts the history, so both
+ * count.
  */
 export function touchesThreadItems(event: AgentEvent): boolean {
   switch (event.type) {
@@ -262,6 +262,7 @@ export function touchesThreadItems(event: AgentEvent): boolean {
     case 'user_message':
     case 'files_made':
     case 'rewind':
+    case 'conversation_cleared':
     case 'system_init':
       return true;
     default:

@@ -37,7 +37,6 @@ beforeEach(() => {
   messageStore.modeBySession = {};
   messageStore.modelBySession = {};
   messageStore.usageBySession = {};
-  messageStore.pendingClear = {};
   rateLimitStore.bySession = {};
   messageStore.promptSuggestionBySession = {};
   backgroundTaskStore.tasksBySession = {};
@@ -143,34 +142,24 @@ describe('ingestEvent — system_init', () => {
     expect((msgs[0] as any).text).toContain('opus');
   });
 
-  it('clears messages on re-init after /clear', () => {
+  it('empties the thread when the agent says it did a /clear, whether it connects again before or after', () => {
+    const init = { type: 'system_init' as const, sessionId: SID, model: 'opus', tools: [] };
     messageStore.addUserMessage(SID, 'hello');
-    messageStore.pendingClear[SID] = true;
+    messageStore.sendCommand(SID, '/clear');
+    messageStore.ingestEvent(SID, init);
+    expect(messageStore.getMessages(SID)).toHaveLength(3);
 
-    messageStore.ingestEvent(SID, {
-      type: 'system_init',
-      sessionId: SID,
-      model: 'opus',
-      tools: [],
-    });
+    messageStore.ingestEvent(SID, { type: 'conversation_cleared' });
+    messageStore.ingestEvent(SID, init);
 
-    const msgs = messageStore.getMessages(SID);
-    // Only the re-init system message should remain
-    expect(msgs).toHaveLength(1);
-    expect((msgs[0] as any).text).toContain('cleared');
+    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'system', text: 'Thread cleared' }, { kind: 'system', text: 'Connected to opus' }]);
   });
 
   it('resets pagination state after /clear', () => {
     // Simulate having loaded a partial page (300 older events remain)
     messageStore.paginationBySession[SID] = { totalCount: 500, loadedFromIndex: 300, loading: false };
-    messageStore.pendingClear[SID] = true;
 
-    messageStore.ingestEvent(SID, {
-      type: 'system_init',
-      sessionId: SID,
-      model: 'opus',
-      tools: [],
-    });
+    messageStore.ingestEvent(SID, { type: 'conversation_cleared' });
 
     // Pagination should be fully reset — no older events to load
     expect(messageStore.hasOlderEvents(SID)).toBe(false);
@@ -185,18 +174,13 @@ describe('ingestEvent — system_init', () => {
     checkpointStore.selectedBySession[SID] = 'uuid-1';
     const refresh = vi.spyOn(checkpointStore, 'scheduleRefresh');
 
-    messageStore.pendingClear[SID] = true;
-    messageStore.ingestEvent(SID, {
-      type: 'system_init',
-      sessionId: SID,
-      model: 'opus',
-      tools: [],
-    });
+    messageStore.ingestEvent(SID, { type: 'conversation_cleared' });
 
     expect(checkpointStore.getCheckpoints(SID)).toHaveLength(1);
     expect(checkpointStore.getSelected(SID)).toBeNull();
-    // The list is re-read once main has recorded the clear marker
-    return vi.waitFor(() => expect(refresh).toHaveBeenCalledWith(SID)).finally(() => refresh.mockRestore());
+    // The list is re-read for the clear marker main records
+    expect(refresh).toHaveBeenCalledWith(SID);
+    refresh.mockRestore();
   });
 
   it("leaves what the agent has to main: a report, replayed or live, doesn't set it", () => {
@@ -637,8 +621,7 @@ describe('ingestEvent: files_kept', () => {
   it('shows it again, once, when main sends it after /clear', () => {
     messageStore.ingestEvent(SID, { type: 'user_message', text: 'First', uuid: 'u1' });
     messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 });
-    messageStore.pendingClear[SID] = true;
-    messageStore.ingestEvent(SID, { type: 'system_init', sessionId: SID, model: 'opus', tools: [] });
+    messageStore.ingestEvent(SID, { type: 'conversation_cleared' });
     messageStore.ingestEvent(SID, { type: 'files_kept', reason: 'rewind', copy: 'c1', at: 5 });
 
     expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'system' }, { kind: 'files_kept', copy: 'c1', at: 5 }]);
@@ -1560,9 +1543,8 @@ describe('cycleMode', () => {
 });
 
 describe('sendCommand', () => {
-  it('sends /clear and sets pendingClear', () => {
+  it('sends /clear', () => {
     messageStore.sendCommand(SID, '/clear');
-    expect(messageStore.pendingClear[SID]).toBe(true);
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, '/clear');
   });
 
@@ -4079,14 +4061,14 @@ describe('outgoing message queue', () => {
     expect(last.text).toBe('/compact');
   });
 
-  it('/clear queued behind a turn still arms pendingClear when it goes out', () => {
+  it('/clear queued behind a turn goes out when it ends', () => {
     messageStore.submitMessage(SID, { displayText: 'first', outgoing: 'first' });
     messageStore.submitCommand(SID, '/clear');
-    expect(messageStore.pendingClear[SID]).toBeUndefined();
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalledWith(SID, '/clear');
 
     messageStore.ingestEvent(SID, result);
 
-    expect(messageStore.pendingClear[SID]).toBe(true);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, '/clear');
   });
 
   it('/rewind is client-side and never queued, even while running', () => {
@@ -4256,8 +4238,51 @@ describe('/clear that never happened', () => {
     messageStore.ingestEvent(id, { type: 'system_init', model: 'opus', tools: [], sessionId: 'p1' } as unknown as AgentEvent);
 
     expect(messageStore.getMessages(id).some((m) => m.kind === 'user' && (m as { text: string }).text === 'keep me')).toBe(true);
-    expect(mockGroveBench.clearEventHistory).not.toHaveBeenCalled();
     expect(mockGroveBench.sendMessage).not.toHaveBeenCalledWith(id, 'then do this');
+    messageStore.destroySession(id);
+  });
+
+  const init = { type: 'system_init', model: 'opus', tools: [], sessionId: 'p1' } as AgentEvent;
+  const ends: Record<string, (id: string) => void> = {
+    'the agent refuses it': (id) => messageStore.ingestEvent(id, { type: 'result', subtype: 'error_during_execution', isError: true, errors: ['not cleared'] }),
+    'the user stops it': (id) => {
+      messageStore.markSessionStopped(id, { byUser: true });
+      messageStore.ingestEvent(id, { type: 'result', subtype: 'success', isError: false });
+    },
+    'the agent is gone': (id) => messageStore.markSessionStopped(id, { agentGone: true }),
+  };
+  it.each(Object.keys(ends))('keeps the thread at the next start when %s', (how) => {
+    const id = 'clear-not-done';
+    messageStore.addUserMessage(id, 'keep me');
+    messageStore.clearAndSend(id, 'then do this');
+
+    ends[how](id);
+    messageStore.ingestEvent(id, { type: 'mode_sync', mode: 'default', source: 'session' });
+    messageStore.ingestEvent(id, init);
+    messageStore.ingestEvent(id, { type: 'result', subtype: 'success', isError: false });
+
+    expect(messageStore.getMessages(id)).toContainEqual(expect.objectContaining({ kind: 'user', text: 'keep me' }));
+    expect(messageStore.getDraft(id)).toContain('then do this');
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalledWith(id, 'then do this');
+    messageStore.destroySession(id);
+  });
+});
+
+describe('a message for after /clear', () => {
+  const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+
+  it('goes once the turn that cleared the thread has ended, not after one before it', () => {
+    const id = 'clear-then-send';
+    messageStore.clearAndSend(id, 'then do this');
+    messageStore.ingestEvent(id, ended); // the turn /clear waited for
+    messageStore.ingestEvent(id, { type: 'conversation_cleared' });
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalledWith(id, 'then do this');
+
+    messageStore.ingestEvent(id, ended);
+    messageStore.ingestEvent(id, ended);
+
+    expect(vi.mocked(mockGroveBench.sendMessage).mock.calls.filter(([, text]) => text === 'then do this')).toHaveLength(1);
+    expect(messageStore.getMessages(id)).toContainEqual(expect.objectContaining({ kind: 'user', text: 'then do this' }));
     messageStore.destroySession(id);
   });
 });

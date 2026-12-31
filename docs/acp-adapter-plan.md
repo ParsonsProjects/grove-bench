@@ -65,7 +65,9 @@ Code: `src/main/adapters/acp/`.
   the same from the history.
 - **`/clear`** is a `session/new` in the same process. The model and the
   agent's controls are set again before the thread hears of the new session,
-  and the thread says which ones the agent refused.
+  and the thread says which ones the agent refused. Every adapter says when its
+  agent did a `/clear` (`conversation_cleared`); only that empties the thread
+  and its history.
 - **What only one agent does** is a field of its definition in `presets.ts`:
   Gemini CLI's plain paths in file links and its mode changes sent as text,
   OpenCode's cached tokens kept out of `inputTokens`.

@@ -215,7 +215,8 @@ describe('AcpAdapter', () => {
       const cleared = await until(handle, 'result');
       handle.close();
 
-      // After system_init, which empties the thread.
+      // The thread is emptied first, so it doesn't take these with it.
+      expect(cleared[0]).toEqual({ type: 'conversation_cleared' });
       const init = cleared.findIndex((e) => e.type === 'system_init');
       expect(cleared[init]).toMatchObject({ model: 'm1' });
       expect(cleared.slice(init + 1)).toEqual([
@@ -961,7 +962,9 @@ describe('AcpAdapter', () => {
     const handle = await adapter.start(config({ onProjectSettingsChange: async () => false }));
     await until(handle, 'system_init');
     handle.sendMessage({ text: '/clear' });
-    expect((await until(handle, 'result')).at(-1)).toMatchObject({ isError: true, errors: [expect.stringContaining('settings changed')] });
+    const refused = await until(handle, 'result');
+    expect(refused.at(-1)).toMatchObject({ isError: true, errors: [expect.stringContaining('settings changed')] });
+    expect(refused.some((e) => e.type === 'conversation_cleared')).toBe(false);
     handle.close();
   });
 

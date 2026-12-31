@@ -1118,6 +1118,11 @@ class AgentSessionManager {
 
         if (event.type === 'usage') session.compacted = null;
 
+        if (event.type === 'conversation_cleared') {
+          this.conversationCleared(session, handle, emit);
+          continue;
+        }
+
         // Save what's new to memory: a long turn may compact before it ends
         if (event.type === 'compact_boundary') {
           session.compacted = { postTokens: event.postTokens };
@@ -3786,6 +3791,21 @@ class AgentSessionManager {
     if (session) return session.systemInfo;
     const init = lastSystemInit(this.events.load(id));
     return init ? systemInfoOf(init) : null;
+  }
+
+  /** The agent did a /clear. What it goes on in is a new session, which some
+   *  agents name only with the next prompt: until then there is none to
+   *  resume, or a restart would bring back what the thread no longer shows. */
+  private conversationCleared(session: ManagedSession, handle: AgentQueryHandle, emit: Emit): void {
+    const now = handle.getSessionId();
+    session.providerSessionId = now && now !== session.providerSessionId ? now : null;
+    session.pendingResumeAt = null;
+    worktreeManager.saveProviderSessionId(session.id, session.providerSessionId ?? '').catch((e) => {
+      logger.warn(`Failed to persist provider session ID for ${session.id}:`, e);
+    });
+    // The window empties the thread first: what is kept is sent to it again.
+    emit({ type: 'conversation_cleared' });
+    this.clearEventHistory(session.id);
   }
 
   /** Clear event history (in-memory and on disk) for a session.

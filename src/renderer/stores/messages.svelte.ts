@@ -492,9 +492,6 @@ class MessageStore {
   /** Whether the agent is currently processing for a session */
   isRunning = $state<Record<string, boolean>>({});
 
-  /** Whether a /clear was issued and we're waiting for re-init */
-  pendingClear = $state<Record<string, boolean>>({});
-
   /** Current activity per session (what the LLM is doing right now).
    *  `toolUseId`: the call it describes, so a later tool_update to that call
    *  (ACP agents fill a call in as it runs) can refresh the name and summary. */
@@ -612,8 +609,9 @@ class MessageStore {
   /** Preserved edit history after conversation-only rewind (keyed by session) */
   preservedEditHistory = $state<Record<string, { filePath: string; toolName: string; toolInput: unknown; edits: ChatToolCallMessage[] }[]>>({});
 
-  /** Message to send automatically after a /clear completes (system_init) */
-  private pendingMessageAfterClear: Record<string, string> = {};
+  /** Message to send once a /clear is done (clearAndSend): at the end of the
+   *  turn in which the agent said it did it (`cleared`). */
+  private messageAfterClear: Record<string, { text: string; cleared?: true }> = {};
 
   /** Set after markSessionStopped — suppresses late permission_request events
    *  from the dying query until the next system_init re-initializes the session.
@@ -2376,6 +2374,7 @@ class MessageStore {
     // A steer still in its hold never went: it waits in the queue too. Sent
     // ones come back from main (steer_returned).
     this.queueHeldSteers(sessionId, { pause: true });
+    this.returnMessageAfterClear(sessionId);
 
     // Resolve any pending tool calls and prompts so spinners/buttons don't linger
     const msgs = this.messagesBySession[sessionId] ?? [];
@@ -2479,6 +2478,10 @@ class MessageStore {
     switch (event.type) {
       case 'system_init':
         this.onSystemInit(sessionId, event);
+        break;
+
+      case 'conversation_cleared':
+        this.onConversationCleared(sessionId);
         break;
 
       case 'assistant_text':
@@ -2739,7 +2742,7 @@ class MessageStore {
         this.settleReplayedToolCalls(sessionId, true);
         this.flushStreamingText(sessionId);
         this.streamingThinking[sessionId] = '';
-        this.dropPendingClear(sessionId);
+        this.returnMessageAfterClear(sessionId);
         this.setIsRunning(sessionId, false);
         delete this.awaitingResponse[sessionId];
         // If the agent exited before system_init, unlock the input
@@ -2935,26 +2938,6 @@ class MessageStore {
   // live here as named methods so each is readable and testable in isolation.
 
   private onSystemInit(sessionId: string, event: Extract<AgentEvent, { type: 'system_init' }>) {
-    // If /clear was issued, wipe all messages for a fresh start
-    const wasCleared = !!this.pendingClear[sessionId];
-    if (wasCleared) {
-      this.setMessagesForMutation(sessionId, []);
-      this.streamingText[sessionId] = '';
-      delete this.usageBySession[sessionId];
-      delete this.turnsBySession[sessionId];
-      delete this.paginationBySession[sessionId];
-      this.orphanReplayEvents.delete(sessionId);
-      delete this.pendingClear[sessionId];
-      // Drop the checkpoint selection (its message is gone) but keep the
-      // list: main keeps the git refs and flags earlier turns as
-      // beforeClear so their files stay restorable. The refresh runs after
-      // clearEventHistory has captured the clear marker.
-      checkpointStore.clearSelection(sessionId);
-      // Truncate event history on disk so old messages don't reappear on restart
-      window.groveBench.clearEventHistory(sessionId)
-        .catch(() => {})
-        .finally(() => checkpointStore.scheduleRefresh(sessionId));
-    }
     this.setIsReady(sessionId, true);
     // Don't clear isRunning if the user already submitted a message that this
     // (re)initialized query is about to process — otherwise the "working"
@@ -2968,22 +2951,31 @@ class MessageStore {
     this.pushMessage(sessionId, {
       kind: 'system',
       id: nextId(),
-      text: wasCleared
-        ? `Thread cleared. Connected to ${event.model}`
-        : `Connected to ${event.model}`,
+      text: `Connected to ${event.model}`,
     });
-
-    // If a message was queued to send after clear, fire it now
-    const pendingMsg = this.pendingMessageAfterClear[sessionId];
-    if (wasCleared && pendingMsg) {
-      delete this.pendingMessageAfterClear[sessionId];
-      this.addUserMessage(sessionId, pendingMsg);
-      window.groveBench.sendMessage(sessionId, pendingMsg);
-    }
 
     // Connected and idle (e.g. after a stop/restart or /clear) — send the
     // next queued prompt. No-op while a turn is already pending or paused.
     this.flushQueue(sessionId);
+  }
+
+  /** The agent did a /clear (see the conversation_cleared event). */
+  private onConversationCleared(sessionId: string) {
+    this.noteContextChange(sessionId);
+    this.setMessagesForMutation(sessionId, []);
+    this.streamingText[sessionId] = '';
+    delete this.usageBySession[sessionId];
+    delete this.turnsBySession[sessionId];
+    delete this.paginationBySession[sessionId];
+    this.orphanReplayEvents.delete(sessionId);
+    this.pushMessage(sessionId, { kind: 'system', id: nextId(), text: 'Thread cleared' });
+    const next = this.messageAfterClear[sessionId];
+    if (next) next.cleared = true;
+    // Drop the checkpoint selection (its message is gone) but keep the
+    // list: main keeps the git refs and flags earlier turns as
+    // beforeClear so their files stay restorable.
+    checkpointStore.clearSelection(sessionId);
+    checkpointStore.scheduleRefresh(sessionId);
   }
 
   /** Fill in a tool call the agent reported earlier (see the tool_update event). */
@@ -3348,6 +3340,7 @@ class MessageStore {
     // still in its hold missed the turn, so it goes next. Not for a result
     // replayed from history: the steer belongs to the turn running now.
     if (this._replayBuffer === null) this.queueHeldSteers(sessionId);
+    if (this._replayBuffer === null) this.sendMessageAfterClear(sessionId, event.isError);
     // A turn that failed (a sign-in that expired, the service down) would
     // likely fail for each one queued, until none are left. Not one the user
     // stopped: that paused the queue, and they may have resumed it since.
@@ -3527,9 +3520,6 @@ class MessageStore {
       return;
     }
     if (this.switchModeCommand(sessionId, trimmed)) return;
-    if (trimmed === '/clear') {
-      this.pendingClear[sessionId] = true;
-    }
     // Like a prompt, a command moves the thread on from the suggestion.
     this.clearPromptSuggestion(sessionId);
     this.pushMessage(sessionId, {
@@ -3543,24 +3533,31 @@ class MessageStore {
     window.groveBench.sendMessage(sessionId, command);
   }
 
-  /** The agent stopped with a /clear still pending: it was not delivered (main
-   *  reports that with error + process_exit), or the agent ended before the
-   *  cleared conversation started. Either way it didn't happen, so the next
-   *  system_init (a restart or wake, maybe much later) must not wipe the chat.
-   *  A message meant for after the clear goes back to the prompt. */
-  private dropPendingClear(sessionId: string) {
-    if (!this.pendingClear[sessionId]) return;
-    delete this.pendingClear[sessionId];
-    const message = this.pendingMessageAfterClear[sessionId];
-    if (message) {
-      delete this.pendingMessageAfterClear[sessionId];
-      this.appendToPrompt(sessionId, message);
+  /** A turn ended: send the message that waited for its /clear. When a turn
+   *  failed first, the message goes back to the prompt. */
+  private sendMessageAfterClear(sessionId: string, failed: boolean) {
+    const next = this.messageAfterClear[sessionId];
+    if (!next?.cleared) {
+      if (failed) this.returnMessageAfterClear(sessionId);
+      return;
     }
+    delete this.messageAfterClear[sessionId];
+    this.addUserMessage(sessionId, next.text);
+    window.groveBench.sendMessage(sessionId, next.text);
+  }
+
+  /** The /clear a message waited for failed, was stopped, or never reached the
+   *  agent, or the agent ended: put the message back in the prompt. */
+  private returnMessageAfterClear(sessionId: string) {
+    const next = this.messageAfterClear[sessionId];
+    if (!next) return;
+    delete this.messageAfterClear[sessionId];
+    this.appendToPrompt(sessionId, next.text);
   }
 
   /** Clear the conversation and send a message once the new session is ready. */
   clearAndSend(sessionId: string, message: string) {
-    this.pendingMessageAfterClear[sessionId] = message;
+    this.messageAfterClear[sessionId] = { text: message };
     this.sendCommand(sessionId, '/clear');
   }
 
@@ -3836,7 +3833,7 @@ class MessageStore {
   private perSessionRecords(): Record<string, unknown>[] {
     return [
       this.messagesBySession, this.streamingText, this.streamingThinking,
-      this.isRunning, this.pendingClear, this.activityBySession,
+      this.isRunning, this.activityBySession,
       this.toolProgressBySession, this.isReady, this.historyLoaded, this.modelBySession,
       this.modeBySession, this.controlsBySession, this.usageBySession,
       this.systemInfoBySession, this.mcpLiveBySession, this.contextWindowBySession, this.turnsBySession,
@@ -3846,7 +3843,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.pendingMessageAfterClear, this.stoppingSession, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.stoppingSession, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
