@@ -67,6 +67,14 @@ export function prToken(textBefore: string): { start: number; query: string } | 
   return match ? { start: textBefore.length - match[1].length - 1, query: match[1] } : null;
 }
 
+/** The @ and what follows it, just before the cursor, or null. Not one inside
+ *  a word, such as an e-mail address or node_modules/@types, and only up to
+ *  where extractAtRefs would end a name. */
+export function atToken(textBefore: string): { start: number; query: string } | null {
+  const match = /(?<![\p{L}\p{N}_.+/-])@([^\s"<>|?*:]*)$/u.exec(textBefore);
+  return match ? { start: match.index, query: match[1] } : null;
+}
+
 /** What a picked thread leaves in the message, for the sentence to read: its
  *  name in quotes, less any @, which would name a file. */
 export function threadMention(id: string): string {

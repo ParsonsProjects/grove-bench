@@ -33,8 +33,10 @@ Once you edit the message or move the cursor, **Up** and **Down** move through i
 Halfway through a message and need to send something else first? Press **Alt+S**. The text and its attachments are put aside, and the box is empty for the other message.
 
 - Press **Alt+S** in the empty box to bring back the latest one.
+- **Ctrl+C** with nothing selected empties the box too, as in a terminal, and puts the message aside.
 - The note button beside the expand button shows how many are put aside. Click it for the list, which also has **Put this message aside**.
 - Click any message in the list to put that one back. If you have something typed, the two swap, so nothing is lost.
+- A file you attached that is still being read when the message in the box changes, as when you edit a queued message, is put aside by itself.
 - **×** deletes one. You can undo that for 5 seconds.
 
 Each thread has its own list, and it is still there after a restart. Large images and files may not be: a note tells you when they are too big to save.
@@ -77,7 +79,7 @@ Type `/` to see available commands:
 - `/clear` — Clear the thread and start fresh
 - `/rewind` — Rewind to a previous checkpoint
 
-Additional slash commands may be available depending on your agent configuration.
+Additional slash commands may be available depending on your agent configuration. A message that only starts with a slash, such as a path (`/api/users returns 500`), is an ordinary message.
 
 ## File Attachments
 

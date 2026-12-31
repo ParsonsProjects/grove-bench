@@ -109,6 +109,7 @@ These work in a thread and in a new thread's draft.
 | `Tab` | Use the suggested next prompt (shown in the empty prompt editor) |
 | `Ctrl+Shift+V` | Paste [long text](prompt-editor.md#file-attachments) into the message instead of attaching it as a file |
 | `Alt+S` | Put the message in the prompt editor [aside](prompt-editor.md#put-a-message-aside), or bring the latest one back into the empty box |
+| `Ctrl+C` in the message box of a thread, with nothing selected | Put the message [aside](prompt-editor.md#put-a-message-aside) and empty the box |
 | `Up` / `Down` in the empty prompt editor | Bring back the [messages you sent](prompt-editor.md#earlier-messages) in this thread, and come forward again |
 | `Escape` | Close a popup, picker or panel |
 | `Up` / `Down`, then `Enter` or `Tab` | Pick a file or [thread](prompt-editor.md#threads-and-pull-requests) from the `@` list, a pull request from the `#` list or a command from the `/` list |

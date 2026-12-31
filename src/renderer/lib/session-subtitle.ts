@@ -2,6 +2,7 @@ import type { ChatMessage } from '../stores/messages.svelte.js';
 import { userMessageLabel } from './message-label.js';
 import { approvalRequest, toolLabel } from './tool-names.js';
 import { oneLine, plainSnippet } from '../../shared/plain-text.js';
+import { isSlashCommand } from '../../shared/slash-command.js';
 import { toolViewOf, toolViewSummary, type ToolView } from '../../shared/tool-view.js';
 
 /** Visual tone of the subtitle line — drives its color in the sidebar. */
@@ -51,7 +52,7 @@ export function lastTextSnippet(messages: ChatMessage[]): string | null {
     // A user message reads as the chat shows it: attachment names, then the text.
     const text =
       m.kind === 'text' ? snippet(m.text)
-      : m.kind === 'user' && !m.text.trim().startsWith('/') ? snippet(userMessageLabel(m))
+      : m.kind === 'user' && !isSlashCommand(m.text) ? snippet(userMessageLabel(m))
       : null;
     if (text) return text;
   }
@@ -62,7 +63,7 @@ export function lastTextSnippet(messages: ChatMessage[]): string | null {
  *  `maxLen` defaults to the sidebar row's length. */
 export function firstPromptSnippet(messages: ChatMessage[], maxLen = MAX_LEN): string | null {
   for (const m of messages) {
-    const text = m.kind === 'user' && !m.text.trim().startsWith('/') ? snippet(userMessageLabel(m), maxLen) : null;
+    const text = m.kind === 'user' && !isSlashCommand(m.text) ? snippet(userMessageLabel(m), maxLen) : null;
     if (text) return text;
   }
   return null;

@@ -358,6 +358,12 @@ const ANSWERED = new Set<AgentEvent['type']>([
   'assistant_text', 'partial_text', 'thinking', 'partial_thinking', 'assistant_tool_use', 'process_exit', 'conversation_cleared', 'rewind',
 ]);
 
+/** A message submitted while the files it names are still read: `outgoing`
+ *  with their content, once it is. */
+interface Reading {
+  reading?: Promise<string>;
+}
+
 /** How long a steer waits before it goes to the agent, so Take back works:
  *  once Claude Code has it, the SDK offers no way to take it back. */
 export const TAKE_BACK_MS = 5_000;
@@ -1427,8 +1433,42 @@ class MessageStore {
   }
 
   /** Submit a prompt: send it now if the agent is idle, otherwise queue it. */
-  submitMessage(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'images' | 'files' | 'typed'>): 'sent' | 'queued' {
-    return this.submitOrQueue(sessionId, { ...msg, isCommand: false });
+  submitMessage(sessionId: string, { reading, ...msg }: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'images' | 'files' | 'typed'> & Reading): 'sent' | 'queued' {
+    return this.submitOrQueue(sessionId, { ...msg, isCommand: false }, reading);
+  }
+
+  /** The last message of a thread that waits for files to be read. */
+  private lastReading = new Map<string, Promise<void>>();
+  /** Queued messages whose files are still being read, by message id. They
+   *  can't go, or merge, without them. */
+  private queuedReading = new Map<string, Promise<string>>();
+
+  /** Hand a message on once the files it names are read, and after the ones
+   *  before it that wait for theirs: a thread's messages keep their order. */
+  private inOrder<T extends string>(sessionId: string, outgoing: string, reading: Promise<string> | undefined, go: (outgoing: string) => T): T | 'queued' {
+    const before = this.lastReading.get(sessionId);
+    if (!before && !reading) return go(outgoing);
+    const turn = (async () => {
+      await before;
+      const text = await reading?.catch(() => outgoing) ?? outgoing;
+      // Not in a thread deleted meanwhile.
+      if (this.lastReading.has(sessionId)) go(text);
+    })().finally(() => {
+      if (this.lastReading.get(sessionId) === turn) this.lastReading.delete(sessionId);
+    });
+    this.lastReading.set(sessionId, turn);
+    return 'queued';
+  }
+
+  /** The files a queued message names are read: it can go. */
+  private queuedRead(sessionId: string, id: string, reading: Promise<string>, outgoing?: string) {
+    // Saved again since, or its thread is gone.
+    if (this.queuedReading.get(id) !== reading) return;
+    this.queuedReading.delete(id);
+    if (outgoing !== undefined && this.getQueue(sessionId).some((m) => m.id === id)) {
+      this.setQueue(sessionId, this.getQueue(sessionId).map((m) => (m.id === id ? { ...m, outgoing } : m)));
+    }
+    this.flushQueue(sessionId);
   }
 
   /** Send or queue a message the app wrote for the user (the PR tab's, say),
@@ -1492,7 +1532,7 @@ class MessageStore {
     return true;
   }
 
-  private submitOrQueue(sessionId: string, item: Omit<QueuedMessage, 'id'>): 'sent' | 'queued' {
+  private submitOrQueue(sessionId: string, item: Omit<QueuedMessage, 'id'>, reading?: Promise<string>): 'sent' | 'queued' {
     // A queued message open in the box: Enter saves it in its place.
     const edit = this.queuedEditBySession[sessionId];
     if (edit) {
@@ -1503,6 +1543,12 @@ class MessageStore {
           ...(m.about && !item.isCommand ? { about: m.about } : {}),
           ...(m.turnedAway && !item.isCommand ? { turnedAway: m.turnedAway } : {}),
         })));
+        // Saved at once, so the box is free. It only goes once the files it
+        // names are read (flushQueue).
+        if (reading) {
+          this.queuedReading.set(edit.id, reading);
+          reading.then((outgoing) => this.queuedRead(sessionId, edit.id, reading, outgoing), () => this.queuedRead(sessionId, edit.id, reading));
+        } else this.queuedReading.delete(edit.id);
         this.closeQueuedEdit(sessionId);
         this.flushQueue(sessionId);
         return 'queued';
@@ -1510,6 +1556,10 @@ class MessageStore {
       // It went meanwhile (sent or removed): this is a message of its own.
       delete this.queuedEditBySession[sessionId];
     }
+    return this.inOrder(sessionId, item.outgoing, reading, (outgoing) => this.sendOrQueue(sessionId, { ...item, outgoing }));
+  }
+
+  private sendOrQueue(sessionId: string, item: Omit<QueuedMessage, 'id'>): 'sent' | 'queued' {
     if (this.canSendNow(sessionId)) {
       // A paused queue stays paused: the held items only go out on Resume.
       this.dispatch(sessionId, item);
@@ -1618,6 +1668,7 @@ class MessageStore {
   mergeQueue(sessionId: string): boolean {
     if (this.queueMergeBlocker(sessionId) !== null) return false;
     const queue = this.getQueue(sessionId);
+    if (queue.some((m) => this.queuedReading.has(m.id))) return false;
     const join = (parts: string[]) => parts.filter((p) => p.trim()).join('\n\n');
     const images = queue.flatMap((m) => m.images ?? []);
     const files = queue.flatMap((m) => m.files ?? []);
@@ -1651,7 +1702,7 @@ class MessageStore {
     if (this.getIsRunning(sessionId) || this.isHeld(sessionId)) return false;
     const queue = this.getQueue(sessionId);
     const item = queue.find((m) => m.id === id);
-    if (!item) return false;
+    if (!item || this.queuedReading.has(id)) return false;
     if (this.queuedEditBySession[sessionId]?.id === id) this.closeQueuedEdit(sessionId);
     this.setQueue(sessionId, queue.filter((m) => m.id !== id));
     this.forgetInQueueUndo(sessionId, id);
@@ -1739,10 +1790,17 @@ class MessageStore {
    *  running or one about to be cleared or rewound (isHeld), or a queued
    *  message open in the box, it is an ordinary message.
    *  The caller checks the agent can steer and that it is text only. */
-  submitSteer(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed' | 'about'>): 'steering' | 'sent' | 'queued' {
+  submitSteer(sessionId: string, { reading, ...msg }: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed' | 'about'> & Reading): 'steering' | 'sent' | 'queued' {
     if (this.queuedEditBySession[sessionId] || !this.getIsRunning(sessionId) || this.isHeld(sessionId)) {
-      return this.submitMessage(sessionId, msg);
+      return this.submitMessage(sessionId, { ...msg, reading });
     }
+    // The turn may end while its files are read: an ordinary message then.
+    return this.inOrder(sessionId, msg.outgoing, reading, (outgoing) => (this.getIsRunning(sessionId) && !this.isHeld(sessionId)
+      ? this.holdSteer(sessionId, { ...msg, outgoing })
+      : this.sendOrQueue(sessionId, { ...msg, outgoing, isCommand: false })));
+  }
+
+  private holdSteer(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed' | 'about'>): 'steering' {
     const id = crypto.randomUUID();
     const steer: SteerItem = {
       id,
@@ -1771,7 +1829,7 @@ class MessageStore {
     if (!this.getIsRunning(sessionId) || this.isHeld(sessionId)) return this.sendQueuedNow(sessionId, id);
     const queue = this.getQueue(sessionId);
     const item = queue.find((m) => m.id === id);
-    if (!item || !this.canSteerQueued(item)) return false;
+    if (!item || !this.canSteerQueued(item) || this.queuedReading.has(id)) return false;
     if (this.queuedEditBySession[sessionId]?.id === id) this.closeQueuedEdit(sessionId);
     this.setQueue(sessionId, queue.filter((m) => m.id !== id));
     this.forgetInQueueUndo(sessionId, id);
@@ -2019,6 +2077,8 @@ class MessageStore {
     // The message open in the box waits until it is saved or cancelled, and
     // the ones behind it wait too, so the order holds.
     if (this.queuedEditBySession[sessionId]?.id === next.id) return;
+    // So does one just saved, until the files it names are read.
+    if (this.queuedReading.has(next.id)) return;
     this.setQueue(sessionId, rest);
     this.forgetInQueueUndo(sessionId, next.id);
     this.dispatch(sessionId, next);
@@ -4043,7 +4103,7 @@ class MessageStore {
   }
 
   private perSessionMaps(): Map<string, unknown>[] {
-    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.steersInFlight, this.rewinding, this.contextChanges];
+    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.steersInFlight, this.rewinding, this.contextChanges, this.lastReading];
   }
 
   /** Live events that arrived while a pane was loading the history page,

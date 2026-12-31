@@ -427,6 +427,12 @@ describe('firstUserPrompt', () => {
     expect(firstUserPrompt([{ type: 'user_message', text: '/clear' }, { type: 'user_message', text: `  ${sent}  ` }])).toBe(sent);
   });
 
+  it('takes one that starts with a path, as the preview does', () => {
+    const events: AgentEvent[] = [{ type: 'user_message', text: '/api/users returns 500' }, { type: 'user_message', text: 'and now?' }];
+    expect(firstUserPrompt(events)).toBe('/api/users returns 500');
+    expect(extractSessionPreview(events).firstPrompt).toBe('/api/users returns 500');
+  });
+
   it('returns null when there is no real prompt', () => {
     expect(firstUserPrompt([{ type: 'user_message', text: '<file path="a.ts">\nx\n</file>\n\n' }])).toBeNull();
     expect(firstUserPrompt([])).toBeNull();

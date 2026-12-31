@@ -22,7 +22,8 @@
 </script>
 
 <script lang="ts">
-  import { searchFiles, initialItems, moveSelection, type PickerResults } from '$lib/file-picker.js';
+  import { searchFiles, initialItems, moveSelection, PICKER_KEYS, type PickerResults } from '$lib/file-picker.js';
+  import { ListSelection } from '$lib/list-selection.svelte.js';
   import { threadChoices } from '$lib/prompt-references.js';
   import ThreadChoiceRow from './ThreadChoiceRow.svelte';
   import { untrack } from 'svelte';
@@ -62,7 +63,6 @@
   let files = $state.raw<FileEntry[]>([]);
   let fuse = $state.raw<Fuse<FileEntry> | null>(null);
   let loading = $state(true);
-  let selectedIndex = $state(0);
   let listEl: HTMLDivElement | undefined = $state();
 
   $effect(() => {
@@ -119,14 +119,14 @@
   });
   let count = $derived(threads.length + results.items.length);
 
-  // A different list starts at its first file, or first thread when no file
-  // matches: threads are listed over the files, but @ is mostly for files. Keyed on the rows, not the results
-  // object, so a status refresh that changes nothing keeps the selection.
-  let resultsKey = $derived([...threads.map((t) => t.id), '', ...results.items.map((i) => i.entry.path)].join('\n'));
-  $effect(() => {
-    const _k = resultsKey;
-    selectedIndex = untrack(() => (results.items.length > 0 ? threads.length : 0));
-  });
+  // A list starts at its first file, or first thread when no file matches:
+  // threads are listed over the files, but @ is mostly for files.
+  const selection = new ListSelection(
+    () => (loading ? [] : [...threads.map((t) => `thread ${t.id}`), ...results.items.map((i) => i.entry.path)]),
+    () => query,
+    () => (results.items.length > 0 ? threads.length : 0),
+  );
+  const selectedIndex = $derived(selection.index);
 
   $effect(() => {
     const i = selectedIndex;
@@ -136,7 +136,7 @@
   });
 
   $effect(() => {
-    activeId = !loading && count > 0 ? optionId(listId, selectedIndex) : undefined;
+    activeId = selectedIndex >= 0 ? optionId(listId, selectedIndex) : undefined;
   });
 
   function pick(index: number) {
@@ -148,15 +148,20 @@
     // With Shift the keys are the box's own: a new line, back a control,
     // selecting text.
     if (e.shiftKey && e.key !== 'Escape') return false;
+    // Nothing to pick yet: Enter would send the half-typed name.
+    if (loading && PICKER_KEYS.has(e.key)) {
+      e.preventDefault();
+      return true;
+    }
     const next = moveSelection(e.key, selectedIndex, count);
     if (next !== null) {
       e.preventDefault();
-      selectedIndex = next;
+      selection.select(next);
       return true;
     }
     if ((e.key === 'Enter' || e.key === 'Tab') && count > 0) {
       e.preventDefault();
-      pick(selectedIndex);
+      if (selection.settle()) pick(selectedIndex);
       return true;
     }
     if (e.key === 'Escape') {
@@ -173,7 +178,9 @@
   }
 </script>
 
-<div class={cn(menuPanel(), 'absolute bottom-full left-0 right-0 mb-1 z-50 py-0')}>
+<!-- mousedown is cancelled so the scrollbar and headings keep the cursor in the box. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class={cn(menuPanel(), 'absolute bottom-full left-0 right-0 mb-1 z-50 py-0')} onmousedown={(e) => e.preventDefault()}>
   <div
     bind:this={listEl}
     id={listId}
@@ -196,8 +203,8 @@
           aria-selected={i === selectedIndex}
           title="Attach {thread.label}"
           class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selectedIndex && menuItemActive)}
-          onmousemove={() => { if (selectedIndex !== i) selectedIndex = i; }}
-          onmousedown={(e) => { e.preventDefault(); pick(i); }}
+          onmousemove={() => { if (selectedIndex !== i) selection.select(i); }}
+          onmousedown={() => pick(i)}
         >
           <ThreadChoiceRow {thread} />
         </div>
@@ -220,8 +227,8 @@
           aria-selected={i === selectedIndex}
           title={item.entry.path}
           class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selectedIndex && menuItemActive)}
-          onmousemove={() => { if (selectedIndex !== i) selectedIndex = i; }}
-          onmousedown={(e) => { e.preventDefault(); pick(i); }}
+          onmousemove={() => { if (selectedIndex !== i) selection.select(i); }}
+          onmousedown={() => pick(i)}
         >
           {#if item.entry.isDir}<FolderIcon class="size-3 text-muted-foreground" aria-hidden="true" />{:else}<FileIcon class="size-3 text-muted-foreground" aria-hidden="true" />{/if}
           <span class="shrink-0 text-foreground">{item.entry.filename}{item.entry.isDir ? '/' : ''}</span>

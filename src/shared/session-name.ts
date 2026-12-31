@@ -1,5 +1,6 @@
 import { stripFileContext } from './prompt-text.js';
 import { splitSkillLine } from './skill-line.js';
+import { isSlashCommand } from './slash-command.js';
 
 const MAX_LEN = 40;
 
@@ -74,7 +75,7 @@ function truncate(text: string): string {
  *  (/clear, /compact, …), which make poor names. */
 function namingText(message: string): string | null {
   const text = message?.trim();
-  return text && !text.startsWith('/') ? text : null;
+  return text && !isSlashCommand(text) ? text : null;
 }
 
 /**

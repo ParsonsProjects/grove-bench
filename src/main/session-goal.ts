@@ -2,6 +2,7 @@ import type { TextSource } from './plain-model.js';
 import { MAX_USER_GOAL_LENGTH, type AgentEvent } from '../shared/types.js';
 import { assertTextGeneration, generateBackgroundText, unwrapFence } from './background-text.js';
 import { userEventParts, withAttachmentLabel } from '../shared/prompt-text.js';
+import { isSlashCommand } from '../shared/slash-command.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
 
 /**
@@ -51,7 +52,7 @@ type UserMessage = Extract<AgentEvent, { type: 'user_message' }>;
 export function promptText(e: UserMessage): string | null {
   const { typed, names } = userEventParts(e);
   const text = typed.trim();
-  if (!text || text.startsWith('/')) return null;
+  if (!text || isSlashCommand(text)) return null;
   return withAttachmentLabel(names, text);
 }
 
@@ -60,7 +61,7 @@ export function promptText(e: UserMessage): string | null {
  *  attachment-only message counting too doesn't matter. */
 function looksTyped(e: UserMessage): boolean {
   const text = e.text.trimStart();
-  return text.length > 0 && !text.startsWith('/');
+  return text.length > 0 && !isSlashCommand(text);
 }
 
 export function truncate(text: string, max: number): string {

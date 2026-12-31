@@ -31,13 +31,14 @@ describe('goalInputFromEvents', () => {
   it('collects real user messages in order, slash commands and empty ones skipped', () => {
     const events = [
       user('/model opus'),
+      user('/api/reports needs work'),
       user('Add CSV export to reports'),
       reply('Looking at the reports page.'),
       user('   '),
       user('Also add Excel'),
     ];
     expect(goalInputFromEvents(events)).toMatchObject({
-      prompts: ['Add CSV export to reports', 'Also add Excel'],
+      prompts: ['/api/reports needs work', 'Add CSV export to reports', 'Also add Excel'],
       skipped: 0,
     });
   });

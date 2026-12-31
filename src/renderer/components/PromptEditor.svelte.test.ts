@@ -1,4 +1,4 @@
-import type { PrReference } from '../../shared/types.js';
+import type { OpenPrSummary, PrReference } from '../../shared/types.js';
 import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/svelte';
@@ -371,7 +371,8 @@ describe('PromptEditor: attachments', () => {
     });
   });
 
-  it('clears a box holding only an attachment on Ctrl+C', async () => {
+  it('puts a message that is only an attachment aside on Ctrl+C', async () => {
+    onTestFinished(() => promptStash.clear(SID));
     const { container, queryByText, getByRole } = render(PromptEditor, { sessionId: SID });
     messageStore.requestPromptInsert(SID, '', { attachments: [{ type: 'image', name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' }] });
     await tick();
@@ -380,6 +381,7 @@ describe('PromptEditor: attachments', () => {
 
     expect(queryByText('shot.png')).not.toBeInTheDocument();
     expect(getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(promptStash.list(SID).map((p) => p.attachments.map((f) => f.name))).toEqual([['shot.png']]);
   });
 });
 
@@ -567,6 +569,28 @@ describe('PromptEditor: threads and pull requests', () => {
     done(READ);
     expect(await screen.findByText(/^PR #12: Branch picker wasn't attached/)).toBeInTheDocument();
     expect(screen.queryByText('PR #12: Branch picker')).not.toBeInTheDocument();
+  });
+
+  it('keeps the pull request chosen when a newer list moves it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => void vi.useRealTimers());
+    const two = [{ ...PR, number: 13, title: 'Tidy up' }, PR];
+    mockGroveBench.listOpenPrs.mockResolvedValueOnce(two);
+    render(PromptEditor, { sessionId: SID });
+    await type('#');
+    expect(await screen.findAllByRole('option')).toHaveLength(2);
+    await type('');
+    vi.setSystemTime(Date.now() + 120_000);
+    let arrive!: (prs: OpenPrSummary[]) => void;
+    mockGroveBench.listOpenPrs.mockReturnValueOnce(new Promise((r) => { arrive = r; }));
+    const box = await type('#');
+    await fireEvent.keyDown(box, { key: 'ArrowDown' });
+    expect(screen.getByRole('option', { selected: true })).toHaveTextContent('Branch picker');
+    arrive([{ ...PR, number: 14, title: 'Newest' }, ...two]);
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3));
+    expect(screen.getByRole('option', { selected: true })).toHaveTextContent('Branch picker');
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box.value).toBe('#12 ');
   });
 
   it('closes the list when the cursor moves off what was typed', async () => {
