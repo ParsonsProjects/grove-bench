@@ -60,6 +60,8 @@ const api: GroveBenchAPI = {
   listCheckedOutBranches: (repoPath: string) =>
     ipcRenderer.invoke(IPC.BRANCH_CHECKED_OUT, repoPath) as Promise<Record<string, string>>,
   getDefaultBranch: (repoPath: string) => ipcRenderer.invoke(IPC.BRANCH_DEFAULT, repoPath) as Promise<string>,
+  threadDiskUsage: (sessionId: string) => ipcRenderer.invoke(IPC.THREAD_DISK_USAGE, sessionId),
+  freeThreadSpace: (sessionId: string) => ipcRenderer.invoke(IPC.THREAD_FREE_SPACE, sessionId),
   projectCopyFiles: (repoPath: string, patterns: string[] | null) => ipcRenderer.invoke(IPC.PROJECT_COPY_FILES, repoPath, patterns),
   renameBranch: (sessionId: string, newBranchName: string) =>
     ipcRenderer.invoke(IPC.BRANCH_RENAME, sessionId, newBranchName),

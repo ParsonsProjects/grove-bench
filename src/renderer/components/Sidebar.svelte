@@ -21,6 +21,7 @@
   import PinIcon from '@lucide/svelte/icons/pin';
   import ArchiveIcon from '@lucide/svelte/icons/archive';
   import AlarmClockIcon from '@lucide/svelte/icons/alarm-clock';
+  import { diskSpaceStore } from '../stores/diskSpace.svelte.js';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
   import { nextThread } from '../lib/next-thread.js';
   import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
@@ -2621,6 +2622,13 @@
           Also delete their branches
         </label>
       {/if}
+      {/if}
+
+      {#if !cleanupStore.run}
+        <p class="text-xs text-muted-foreground">
+          To get space back and keep the threads, delete only their packages in
+          <Button variant="link" size="inline" onclick={() => { showCleanup = false; diskSpaceStore.show(); }}>Disk space</Button>.
+        </p>
       {/if}
 
       <Dialog.Footer>

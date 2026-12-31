@@ -5,7 +5,7 @@ import { ThreadHistory, type HistoryStep } from './threadHistory.svelte.js';
 import { pinStore } from './pins.svelte.js';
 import { snoozeStore } from './snooze.svelte.js';
 
-interface SessionEntry {
+export interface SessionEntry {
   id: string;
   branch: string;
   repoPath: string;

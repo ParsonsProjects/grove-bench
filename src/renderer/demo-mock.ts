@@ -86,6 +86,9 @@ function changeFollowUp(f: FollowUp): void {
 
 /** Branches checked out per project: main in each project folder, the
  *  threads' branches in their copies, and a worktree made outside Grove Bench. */
+/** Threads whose packages the Disk space dialog deleted. */
+const freedDemo = new Set<string>();
+
 const CHECKED_OUT: Record<string, Record<string, string>> = {
   [REPO_A]: {
     main: REPO_A,
@@ -760,6 +763,20 @@ const api: Record<string, unknown> = {
   getConversationGoals: async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, demoGoal(id)])),
   getDefaultBranch: async () => 'main',
   projectCopyFiles: async (_repo: string, patterns: string[] | null) => ({ patterns: patterns ?? ['.env', '.env.local', '.env.development', '.npmrc', '.nvmrc'], files: ['.env', ...(patterns?.some((p) => p.includes('*')) ? ['apps/web/.env', 'apps/api/.env'] : [])], tracked: 1, more: false, unignored: patterns?.some((p) => p.includes('*')) ? ['apps/api/.env'] : [] }),
+  threadDiskUsage: async (id: string) => {
+    await new Promise((r) => setTimeout(r, 300));
+    const mb = 1024 * 1024;
+    const packages = freedDemo.has(id) ? 0 : 380 + (id.length * 97) % 900;
+    return {
+      bytes: (24 + packages * 1.2) * mb,
+      refilled: packages ? [{ path: 'node_modules', bytes: packages * mb }, { path: 'apps/web/node_modules', bytes: packages * 0.15 * mb }, { path: 'apps/web/.next', bytes: packages * 0.05 * mb }] : [],
+    };
+  },
+  freeThreadSpace: async (id: string) => {
+    await new Promise((r) => setTimeout(r, 800));
+    freedDemo.add(id);
+    return { failed: [] };
+  },
   // Branch picker: `main` is checked out in the project folder, so picking it
   // from a worktree conversation shows the refusal.
   listBranches: async (repoPath: string) => repoPath === REPO_B

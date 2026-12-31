@@ -64,6 +64,7 @@ src/
     preview-*.ts       # Preview URL rules, console log, network log, in-page scripts, keys, DevTools calls (eval, emulation)
     attachments.ts     # Attached files and images tools return, served over grove-attachment://
     worktree-files.ts  # Worktree files the thread shows or opens (agent's images, links, files made)
+    disk-usage*.ts     # What a thread's worktrees take on disk, added up in a worker thread (6th Vite entry), and which folders (node_modules, caches) can go while the thread stays
     turn-files*.ts     # Watches the worktree during a turn for the files it makes ("Files made"), from a worker thread (4th Vite entry)
     remove-tree*.ts    # Deletes removed threads' worktree folders one at a time, from a worker thread with asar support off (5th Vite entry)
     adapters/          # Agent adapter pattern

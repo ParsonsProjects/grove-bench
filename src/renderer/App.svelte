@@ -66,6 +66,7 @@
   import { previewStore } from './stores/preview.svelte.js';
   import { backgroundAgentStore } from './stores/background-agent.svelte.js';
   import { linkedStore } from './stores/linked.svelte.js';
+  import { diskSpaceStore } from './stores/diskSpace.svelte.js';
   import { usageReportStore } from './stores/usageReport.svelte.js';
   import type { HistoryStep } from './stores/threadHistory.svelte.js';
   import { goInHistory } from './lib/go-in-history.js';
@@ -92,6 +93,7 @@
   const loadLinkProjectDialog = lazyComponent(() => import('./components/LinkProjectDialog.svelte'));
   // New follow-up, from the + in the Follow-ups drawer or the board.
   const loadFollowUpDialog = lazyComponent(() => import('./components/FollowUpDialog.svelte'));
+  const loadDiskSpaceDialog = lazyComponent(() => import('./components/DiskSpaceDialog.svelte'));
   const loadUsageDialog = lazyComponent(() => import('./components/UsageDialog.svelte'));
   const loadSkillsPanel = lazyComponent(() => import('./components/SkillsPanel.svelte'));
   const loadAgentMonitor = lazyComponent(() => import('./components/AgentMonitorDialog.svelte'));
@@ -955,6 +957,12 @@
   {@const linkFor = linkedStore.linkDialogFor}
   {#await loadLinkProjectDialog() then LinkProjectDialog}
     <LinkProjectDialog sessionId={linkFor} />
+  {/await}
+{/if}
+
+{#if diskSpaceStore.open}
+  {#await loadDiskSpaceDialog() then DiskSpaceDialog}
+    <DiskSpaceDialog />
   {/await}
 {/if}
 

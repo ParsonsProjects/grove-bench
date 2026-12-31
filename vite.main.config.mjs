@@ -35,6 +35,9 @@ export default defineConfig({
         // leave behind (src/main/remove-tree.ts), with Electron's asar support
         // off there. Loaded from inside app.asar like the others.
         'remove-tree-worker': path.resolve('src/main/remove-tree-worker.ts'),
+        // The worker thread that adds up what a worktree takes on disk
+        // (src/main/disk-usage.ts), with asar support off like the delete one.
+        'disk-usage-worker': path.resolve('src/main/disk-usage-worker.ts'),
       },
       formats: ['cjs'],
       fileName: (_format, entryName) => `${entryName}.js`,
