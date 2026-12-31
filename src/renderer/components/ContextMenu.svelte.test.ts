@@ -141,6 +141,15 @@ describe('ContextMenu over what changes while it is open', () => {
     expect(onclose).toHaveBeenCalledOnce();
   });
 
+  it('does what an item said when the count in its label changed meanwhile', async () => {
+    const [two, three] = [{ ...item('Close all 2 threads'), id: 'close-all' }, { ...item('Close all 3 threads'), id: 'close-all' }];
+    const { rerender } = render(ContextMenu, { x: 0, y: 0, onclose: vi.fn(), items: [two] });
+    await rerender({ items: [three] });
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Close all 2 threads' }));
+    expect(two.action).toHaveBeenCalledOnce();
+    expect(three.action).not.toHaveBeenCalled();
+  });
+
   it('closes when nothing is left to act on', async () => {
     const onclose = vi.fn();
     const { rerender } = render(ContextMenu, { x: 0, y: 0, onclose, items: [item('Rename')] });

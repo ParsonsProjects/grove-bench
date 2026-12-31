@@ -8,6 +8,8 @@
 
   interface ContextMenuItem {
     label: string;
+    /** Names the item where its label can change, as one with a count does. */
+    id?: string;
     icon?: string;
     action: () => void;
     variant?: 'default' | 'destructive';
@@ -92,7 +94,7 @@
     // First, so a dialog the item opens returns there when it closes.
     giveFocusBack();
     // One that no longer applies does nothing.
-    if (live.some((i) => i.label === item.label && !i.disabled)) item.action();
+    if (live.some((i) => (i.id ?? i.label) === (item.id ?? item.label) && !i.disabled)) item.action();
     onclose();
   }
 

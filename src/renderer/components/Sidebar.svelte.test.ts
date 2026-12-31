@@ -1761,6 +1761,17 @@ describe('Sidebar groups', () => {
     expect(mockGroveBench.closeSession.mock.calls).toEqual([['api1']]);
   });
 
+  it('closes the threads it counted when another one opens while the menu is up', async () => {
+    store.sessions = [...store.sessions, { id: 'api2', branch: 'feat/invoices', repoPath: '/api', status: 'stopped', displayName: 'Invoices' }] as any;
+    const group = make('Billing', ['api1', 'web1', 'api2']);
+    await renderSidebar();
+    await fireEvent.contextMenu(within(groupEl(group.id)).getByText('Billing'));
+    store.sessions = store.sessions.map((s) => (s.id === 'api2' ? { ...s, status: 'running' as const } : s));
+    await tick();
+    await fireEvent.click(screen.getByText('Close all 2 threads'));
+    expect(mockGroveBench.closeSession.mock.calls).toEqual([['api1'], ['web1']]);
+  });
+
   it('counts only the rows the filter shows', async () => {
     const group = make('Billing', ['api1', 'web1']);
     messageStore.setIsRunning('api1', true);

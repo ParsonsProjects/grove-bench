@@ -85,7 +85,7 @@
       { label: 'Rename group', icon: 'rename', action: () => { groupStore.nameRequest = { kind: 'rename', groupId }; } },
       // Done with the piece of work: every thread leaves the working set.
       ...(open.length > 0
-        ? [{ label: open.length === 1 ? 'Close 1 thread' : `Close all ${open.length} threads`, icon: 'close', action: () => onclosethreads(open.map((s) => s.id)) }]
+        ? [{ id: 'close-all', label: open.length === 1 ? 'Close 1 thread' : `Close all ${open.length} threads`, icon: 'close', action: () => onclosethreads(open.map((s) => s.id)) }]
         : []),
       { label: 'Ungroup', icon: 'ungroup', action: () => groupStore.ungroup(groupId), separator: true },
     ];
