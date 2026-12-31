@@ -53,7 +53,7 @@ Closing a new thread before it has started keeps its first message too: it waits
 
 ## File References
 
-Type `@` followed by a filename to open the file picker. Select a file to reference it in your message: the agent will have that file's content as context, up to 100 KB of it. For an image, a PDF or another file that isn't text, it is told what the file is and opens it itself.
+Type `@` followed by a filename to open the file picker. Select a file to reference it in your message: the agent will have that file's content as context, up to 100 KB of it. For an image, a PDF or another file that isn't text, it is told what the file is and opens it itself. If the file takes a while to read, the message waits in [the queue](#the-queue) until it has been, for at most 15 seconds.
 
 A path with a space in it, or that ends in a bracket or other punctuation, goes in quotes: `@"My Docs/notes.txt"`. The file picker adds them.
 
@@ -113,7 +113,7 @@ You can keep typing while it works. **Enter**, or the send button (a list with a
 
 The queue pauses when you stop the agent, rewind, switch agents while a turn runs, the agent hits its plan's usage limit, a turn ends with an error (your sign-in expired, say), a message can't be delivered, or the agent stops by itself or can't start. That way queued messages don't go out into a turn you interrupted or one that can't run. A new message you send goes ahead of a paused queue. **Resume** in the queue sends the next one when you're ready.
 
-A message that the usage limit turned away before the agent began to answer it isn't lost: it goes back to the front of the paused queue, marked **usage limit**, and leaves the thread until it goes again. That holds for one you typed as well as a queued one, but not for commands and steers. If you send the same message again yourself, the one in the queue goes. If the agent had begun to answer, the message stays in the thread as usual.
+A message that the usage limit turned away before the agent began to answer it isn't lost: it goes back to the front of the paused queue, marked **usage limit**, and leaves the thread until it goes again. That holds for one you typed as well as a queued one, but not for commands. A message you steered in meanwhile comes back too, behind it. If you send the same message again yourself, the one in the queue goes. If the agent had begun to answer, the message stays in the thread as usual.
 
 When a usage limit paused it, the queue shows when the limit resets and offers **Resume at reset**. The messages then go by themselves, one turn each, about a minute after the reset. **Keep paused** takes that back, and so does stopping the agent, rewinding or closing the thread. Grove Bench has to be running at the time (hidden in the tray is fine). If the PC is asleep, they go soon after it wakes, or once you open the thread if its agent didn't survive the sleep. After a restart of Grove Bench the queue is paused again, so turn it on again.
 
@@ -125,7 +125,7 @@ If you scroll up, the **Bottom** button shows how many are queued. If a panel co
 
 Each queued message shows its first line. Click it to see the whole message, and click again to fold it. On each message:
 
-- **Edit** opens it in the message box. It keeps its place in the queue while you edit: **Enter** saves it there, and **Esc** or **Cancel** leaves it as it was. Whatever you had typed in the box comes back afterwards. The message being edited, and the ones behind it, wait until you're done.
+- **Edit** opens it in the message box. It keeps its place in the queue while you edit: **Enter** saves it there, and **Esc** or **Cancel** leaves it as it was. **Edit** on another message, **Send** and **Merge** save your changes first. Whatever you had typed in the box comes back afterwards. The message being edited, and the ones behind it, wait until you're done.
 - The **up and down arrows** change the order.
 - **×** removes it.
 - **Send** (while the agent is idle) sends it now, ahead of the others. A paused queue stays paused for the rest.
@@ -134,7 +134,7 @@ With two or more messages queued, **Merge** joins them into one message, in orde
 
 Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue. It brings back only what they took out: messages you edited, moved or added since stay as they are. If you stopped the agent in the meantime, the queue comes back paused.
 
-The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it. If the thread hadn't been made yet, the message waits under **Couldn't start** over the next new thread's message box instead.
+The queue is saved, with a message you were editing as you had changed it, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it. If the thread hadn't been made yet, the message waits under **Couldn't start** over the next new thread's message box instead.
 
 Large images and files may not be saved: a note under the queue says so. A message that comes back without some of its files is marked **files gone**. It doesn't go by itself: the queue pauses when it is next. **Edit** it to attach them again, or click **Resume** to send it without.
 

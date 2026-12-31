@@ -122,7 +122,7 @@ Some things a project can run aren't covered by this question, so only work in p
 In **Plan** mode the agent explores and writes a plan instead of changing files. When it is ready, a **plan ready** block shows the plan (**Focus** opens it in the Focus panel, and **Show all** the rest of a long one) and three choices, each explained when you hover it:
 
 - **Approve**: the agent starts making the changes. The thread switches to **Edit** mode, so the plan's file edits don't each ask; commands still do.
-- **Approve and start fresh…**: clears this thread's messages and sends the plan as a new first message, so the agent starts with a clean context. It asks you to confirm first. Your files are not changed.
+- **Approve and start fresh…**: clears this thread's messages and sends the plan as a new first message, so the agent starts with a clean context. It asks you to confirm first. Your files are not changed. If you stop the agent or switch to another one before the plan goes, the plan is put in the message box. If you rewind, it is [put aside](prompt-editor.md#put-a-message-aside), as the box then holds the message you went back to.
 - **Keep planning**: don't start yet. To say what to change, type in the box under the buttons and press **Enter**.
 
 ### MCP Input Requests

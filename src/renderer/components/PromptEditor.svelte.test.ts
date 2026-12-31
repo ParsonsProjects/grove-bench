@@ -112,6 +112,17 @@ describe('PromptEditor: rewind', () => {
     promptStash.clear(SID);
   });
 
+  it('says so when a plan that was still to go is put aside', async () => {
+    const { getByText } = render(PromptEditor, { sessionId: SID });
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'write a plan', uuid: 'cp-1' });
+    messageStore.clearAndSend(SID, 'PLAN');
+    messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'cp-1' });
+    await tick();
+
+    expect(getByText('Your plan is put aside. The note button, "1 message put aside", brings it back.')).toBeInTheDocument();
+    promptStash.clear(SID);
+  });
+
   it('puts the rewound message\'s attachments back too, read from their saved copies', async () => {
     const file = `${'a'.repeat(32)}.png`;
     mockGroveBench.readAttachedFile.mockResolvedValueOnce('AAAA');

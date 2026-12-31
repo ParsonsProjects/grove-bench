@@ -21,7 +21,7 @@
 
   let { sessionId }: { sessionId: string } = $props();
 
-  let queue = $derived(messageStore.getQueue(sessionId));
+  let queue = $derived(messageStore.getShownQueue(sessionId));
   let saved = $derived(messageStore.queueSavedBySession[sessionId]);
   let paused = $derived(messageStore.isQueuePaused(sessionId));
   // Paused by a plan's usage limit: it can resume by itself at the reset.

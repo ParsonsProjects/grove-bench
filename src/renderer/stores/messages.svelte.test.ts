@@ -4447,6 +4447,102 @@ describe("a usage limit of an agent the thread was switched from", () => {
   });
 });
 
+describe('a rewind or a switch of agent while a plan waits for its /clear', () => {
+  const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+  const synced: AgentEvent = { type: 'mode_sync', mode: 'default', source: 'session' };
+  const switched: AgentEvent = { type: 'agent_changed', from: 'gemini', to: 'codex', fromName: 'Gemini CLI', toName: 'Codex', transcript: false };
+  const rewound: AgentEvent = { type: 'rewind', toMessageId: 'u1' };
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const sent = () => vi.mocked(mockGroveBench.sendMessage).mock.calls.map(([, text]) => text);
+  const aside = () => promptStash.list(SID).map((p) => p.text);
+  const ingest = (events: AgentEvent[]) => { for (const e of events) messageStore.ingestEvent(SID, e); };
+  /** What main sends meanwhile, and whether it then fails. */
+  const main = (events: AgentEvent[], error?: string) => async () => {
+    ingest(events);
+    if (error) throw new Error(error);
+  };
+
+  beforeEach(() => {
+    say('write a plan');
+    ingest([{ type: 'user_message', text: 'write a plan', uuid: 'u1' }]);
+    say('queued');
+    messageStore.clearAndSend(SID, 'PLAN');
+  });
+
+  /** Nothing holds the thread: a new message goes, and so does Resume. */
+  function expectFree() {
+    expect(sent()).not.toContain('PLAN');
+    expect(messageStore.getIsRunning(SID)).toBe(false);
+    expect(say('something else')).toBe('sent');
+    ingest([ended]);
+    messageStore.resumeQueue(SID);
+    expect(sent().slice(-2)).toEqual(['something else', 'queued']);
+  }
+
+  it.each([
+    ['its result', ended],
+    ["the agent's end", { type: 'process_exit' }],
+  ] as [string, AgentEvent][])('puts the plan aside for a rewind that stops the turn, which ends with %s', async (_how, end) => {
+    messageStore.setDraft(SID, 'half-typed');
+    mockGroveBench.rewindSession.mockImplementationOnce(main([end, synced, rewound, synced]));
+    await messageStore.executeRewind(SID, 'u1');
+
+    expect(messageStore.getDraft(SID)).toBe('write a plan');
+    expect(aside()).toEqual(['half-typed', 'PLAN']);
+    expect(messageStore.promptInsertBySession[SID]).toMatchObject({ putAside: 'all', planAside: true });
+    expectFree();
+  });
+
+  it('says so with nothing else to put aside', async () => {
+    mockGroveBench.rewindSession.mockImplementationOnce(main([ended, synced, rewound, synced]));
+    await messageStore.executeRewind(SID, 'u1');
+    expect(aside()).toEqual(['PLAN']);
+    expect(messageStore.promptInsertBySession[SID]).toMatchObject({ text: 'write a plan', putAside: 'all', planAside: true });
+  });
+
+  it.each([
+    ['a rewind that fails', () => {
+      mockGroveBench.rewindSession.mockImplementationOnce(main([ended, synced], 'git failed'));
+      return messageStore.executeRewind(SID, 'u1').catch(() => {});
+    }],
+    ['one of the files alone', () => {
+      mockGroveBench.rewindSession.mockImplementationOnce(main([ended, synced, { type: 'rewind', toMessageId: 'u1', filesOnly: true }]));
+      return messageStore.executeRewind(SID, 'u1', { filesOnly: true });
+    }],
+    ['a switch', () => {
+      mockGroveBench.switchAgent.mockImplementationOnce(main([ended, synced, switched, synced]));
+      return messageStore.switchAgent(SID, 'codex', false);
+    }],
+    ['a switch that fails after it stopped the turn', () => {
+      mockGroveBench.switchAgent.mockImplementationOnce(main([ended, synced], 'could not start'));
+      return messageStore.switchAgent(SID, 'codex', false).catch(() => {});
+    }],
+    ['a switch during the /clear itself', () => {
+      ingest([ended]);
+      mockGroveBench.switchAgent.mockImplementationOnce(main([{ type: 'conversation_cleared' }, ended, synced, switched, synced]));
+      return messageStore.switchAgent(SID, 'codex', false);
+    }],
+  ])('puts it back in the box after %s', async (_what, act) => {
+    messageStore.setDraft(SID, 'half-typed');
+    await act();
+    expect(messageStore.getDraft(SID)).toBe('half-typed\nPLAN');
+    expect(aside()).toEqual([]);
+    expectFree();
+  });
+
+  it.each([
+    ['still to come', [], [ended, { type: 'conversation_cleared' }, ended]],
+    ['done meanwhile', [ended, { type: 'conversation_cleared' }, ended], []],
+  ] as [string, AgentEvent[], AgentEvent[]][])('still sends it when the switch is refused and the turn runs on, its /clear %s', async (_when, during, after) => {
+    mockGroveBench.switchAgent.mockImplementationOnce(main(during, "Codex isn't installed."));
+    await messageStore.switchAgent(SID, 'codex', false).catch(() => {});
+    ingest(after);
+
+    expect(sent()).toEqual(['write a plan', '/clear', 'PLAN']);
+    expect(messageStore.isQueuePaused(SID)).toBe(false);
+  });
+});
+
 describe('switching agents with messages queued', () => {
   const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
   const switched: AgentEvent = { type: 'agent_changed', from: 'claude-code', to: 'codex', fromName: 'Claude Code', toName: 'Codex', transcript: true };
@@ -4483,6 +4579,23 @@ describe('switching agents with messages queued', () => {
     expect(messageStore.isQueuePaused(SID)).toBe(false);
     messageStore.ingestEvent(SID, ended);
     expect(sent()).toEqual(['go', 'queued']);
+  });
+
+  it('holds them when the switch fails after it stopped the turn', async () => {
+    say('go');
+    say('queued');
+    messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' });
+    mockGroveBench.switchAgent.mockImplementationOnce(async () => {
+      messageStore.ingestEvent(SID, ended);
+      messageStore.ingestEvent(SID, { type: 'mode_sync', mode: 'default', source: 'session' });
+      throw new Error('could not start');
+    });
+
+    await expect(messageStore.switchAgent(SID, 'codex', true)).rejects.toThrow('could not start');
+
+    expect(sent()).toEqual(['go']);
+    expect(waiting()).toEqual(['steer', 'queued']);
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
   });
 
   it("isn't taken for an agent that ended by itself", () => {
@@ -4591,6 +4704,16 @@ describe('a rewind with something in the message box', () => {
       await done();
       expect(box()).toEqual(['the old message, better', [attached]]);
       expect(aside()).toEqual([]);
+    });
+
+    it('puts aside a plan that waited for its /clear, and what was typed, and still adds them', async () => {
+      messageStore.clearAndSend(SID, 'PLAN');
+      messageStore.setDraft(SID, 'half-typed');
+      rewindTo(shot);
+      expect(aside().map((p) => p.text).toSorted()).toEqual(['PLAN', 'half-typed']);
+      read[0]('AAAA');
+      await done();
+      expect(box()).toEqual(['the old message', [attached]]);
     });
 
     it("waits no longer when they can't be read", async () => {
@@ -4762,6 +4885,51 @@ describe('a message the usage limit turned away', () => {
     expect(waiting()).toEqual([]);
   });
 
+  /** Steer `text` into the turn; the agent reads it. */
+  const steer = (msg: Parameters<typeof messageStore.submitSteer>[1]): AgentEvent => {
+    messageStore.submitSteer(SID, msg);
+    const { id } = messageStore.getSteers(SID).at(-1)!;
+    messageStore.steersBySession = { [SID]: messageStore.getSteers(SID).map((s) => ({ ...s, phase: 'sent' as const })) };
+    const read: AgentEvent = { type: 'user_message', text: msg.outgoing, uuid: id, steer: true };
+    messageStore.ingestEvent(SID, read);
+    return read;
+  };
+
+  it('brings the steers the agent read meanwhile back behind it, and each goes again in place of its first try', () => {
+    say('go');
+    say('queued');
+    logged('u1');
+    const events = [steer(withFile), steer({ displayText: 'and this', outgoing: 'and this' })];
+    const [first, second] = events.map((e) => (e as { uuid: string }).uuid);
+    expect(shown()).toEqual(['go', 'fix it', 'and this']);
+    for (const e of [limit, notice, failed]) messageStore.ingestEvent(SID, e);
+
+    expect(waiting()).toEqual(['go', withFile.outgoing, 'and this', 'queued']);
+    expect(messageStore.getQueue(SID)[1].typed).toEqual(withFile.typed);
+    expect(shown()).toEqual([]);
+
+    // The log still has them, should Grove Bench close now.
+    messageStore.replayEvents(SID, [{ type: 'user_message', text: 'go', uuid: 'u1' }, ...events, limit, notice, failed]);
+    expect(shown()).toEqual([]);
+
+    for (let i = 0; i < 3; i++) {
+      messageStore.resumeQueue(SID);
+      messageStore.ingestEvent(SID, ended);
+    }
+    expect(calls().slice(1).map((c) => [c[1], c[4]])).toEqual([
+      ['go', { replaces: ['u1'] }], [withFile.outgoing, { replaces: [first] }], ['and this', { replaces: [second] }],
+    ]);
+  });
+
+  it('leaves a steer in the thread once the agent answered', () => {
+    say('go');
+    logged('u1');
+    steer({ displayText: 'and this', outgoing: 'and this' });
+    for (const e of [{ type: 'assistant_text', text: 'On it', uuid: 'a1' } as AgentEvent, limit, notice, failed]) messageStore.ingestEvent(SID, e);
+    expect(waiting()).toEqual([]);
+    expect(shown()).toEqual(['go', 'and this']);
+  });
+
   it("waits once, however often it is tried before the reset", () => {
     messageStore.submitMessage(SID, withFile);
     turnedAway('u1');
@@ -4827,6 +4995,137 @@ describe('a message the usage limit turned away', () => {
   });
 });
 
+describe('a queued message changed in the box when something else happens', () => {
+  const file = { name: 'a.txt', content: 'hi', type: 'text' as const };
+  const image = { name: 'a.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' as const };
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const waiting = () => messageStore.getQueue(SID).map((m) => m.outgoing);
+  const idOf = (text: string) => messageStore.getQueue(SID).find((m) => m.outgoing === text)!.id;
+  const saved = () => (loadQueues()[SID] ?? []).map((m) => m.outgoing);
+
+  beforeEach(() => {
+    messageStore.setIsRunning(SID, true);
+    for (const text of ['one', 'two']) say(text);
+    messageStore.setDraft(SID, 'my draft');
+    messageStore.editQueuedMessage(SID, idOf('one'));
+  });
+
+  it('is saved with its files', () => {
+    messageStore.setDraft(SID, 'one, fixed ');
+    messageStore.setAttachments(SID, [file, image]);
+    messageStore.editQueuedMessage(SID, idOf('two'));
+    expect(messageStore.getQueue(SID)[0]).toMatchObject({
+      displayText: '[a.txt, a.png] one, fixed',
+      outgoing: '<file path="a.txt" length="2" attached="true">\nhi\n</file>\n\none, fixed',
+      images: [{ data: 'AAAA', mediaType: 'image/png', name: 'a.png' }],
+      typed: { text: 'one, fixed', attachments: [file, image] },
+    });
+  });
+
+  it.each([
+    ['Edit on another', () => messageStore.editQueuedMessage(SID, idOf('two')), ['one', 'two']],
+    ['Merge', () => messageStore.mergeQueue(SID), ['one\n\ntwo']],
+  ])('is left as it was by %s once the box is emptied', (_what, act, left) => {
+    messageStore.setDraft(SID, ' ');
+    act();
+    expect(waiting()).toEqual(left);
+  });
+
+  it.each([
+    ['Remove', () => messageStore.removeQueuedMessage(SID, idOf('one'))],
+    ['Clear queue', () => messageStore.clearQueue(SID)],
+  ])('comes back as changed with Undo of %s', (_what, act) => {
+    messageStore.setDraft(SID, 'one, fixed');
+    act();
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+    messageStore.undoQueueChange(SID);
+    expect(waiting()).toEqual(['one, fixed', 'two']);
+  });
+
+  it('is put aside when Undo splits the merge it is of', () => {
+    messageStore.mergeQueue(SID);
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    messageStore.setDraft(SID, 'both, fixed');
+    messageStore.undoQueueChange(SID);
+    expect(waiting()).toEqual(['one', 'two']);
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+    expect(promptStash.list(SID).map((p) => p.text)).toEqual(['both, fixed']);
+  });
+
+  it('is put aside when it is something that never waits in the queue', () => {
+    messageStore.setDraft(SID, '!npm test');
+    messageStore.mergeQueue(SID);
+    expect(waiting()).toEqual(['one\n\ntwo']);
+    expect(promptStash.list(SID).map((p) => p.text)).toEqual(['!npm test']);
+  });
+
+  it("isn't merged once changed into a command", () => {
+    messageStore.setDraft(SID, '/clear');
+    expect(messageStore.mergeQueue(SID)).toBe(false);
+    expect(messageStore.getQueue(SID)).toMatchObject([{ outgoing: '/clear', isCommand: true }, { outgoing: 'two' }]);
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+  });
+
+  it('is saved for a restart as it is in the box, until Cancel', () => {
+    messageStore.setDraft(SID, 'one, fixed');
+    window.dispatchEvent(new Event('pagehide'));
+    expect(saved()).toEqual(['one, fixed', 'two']);
+    expect(waiting()).toEqual(['one', 'two']);
+
+    messageStore.cancelQueuedEdit(SID);
+    expect(saved()).toEqual(['one', 'two']);
+  });
+
+  it('is saved within a second or so, in case of a crash', () => {
+    vi.useFakeTimers();
+    try {
+      messageStore.setAttachments(SID, []);
+      window.dispatchEvent(new Event('pagehide'));
+      messageStore.setDraft(SID, 'one, fixed');
+      vi.advanceTimersByTime(1000);
+      expect(saved()).toEqual(['one, fixed', 'two']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('a steer given back unread, open in the box when the agent reads it after all', () => {
+  const file = { name: 'a.txt', content: 'hi', type: 'text' as const };
+  const read: AgentEvent = { type: 'user_message', text: 'steer', uuid: 'u-steer', steer: true };
+
+  beforeEach(() => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.ingestEvent(SID, { type: 'steer_returned', steers: [{ uuid: 'u-steer', text: 'steer' }], stopped: true });
+    messageStore.setDraft(SID, 'my draft');
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+  });
+
+  it('puts the draft back in the box', () => {
+    messageStore.ingestEvent(SID, read);
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+    expect(messageStore.promptInsertBySession[SID]).toMatchObject({ text: 'my draft', replace: true });
+    expect(messageStore.promptInsertBySession[SID].putAside).toBeUndefined();
+    expect(promptStash.list(SID)).toEqual([]);
+
+    // Enter queues the draft, as a message of its own.
+    messageStore.submitMessage(SID, { displayText: 'my draft', outgoing: 'my draft' });
+    expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['my draft']);
+  });
+
+  it.each([
+    ['text', () => messageStore.setDraft(SID, 'steer, fixed'), { text: 'steer, fixed', attachments: [] }],
+    ['files', () => messageStore.setAttachments(SID, [file]), { text: 'steer', attachments: [file] }],
+  ])('puts it aside when its %s was changed', (_what, change, aside) => {
+    change();
+    messageStore.ingestEvent(SID, read);
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+    expect(messageStore.getAttachments(SID)).toEqual([]);
+    expect(messageStore.promptInsertBySession[SID].putAside).toBe('all');
+    expect(promptStash.list(SID)).toMatchObject([aside]);
+  });
+});
+
 describe('undoing a queue change after something else happened', () => {
   const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
   const failed: AgentEvent = { type: 'result', subtype: 'error_during_execution', isError: true, errors: ['401'] };
@@ -4879,6 +5178,41 @@ describe('undoing a queue change after something else happened', () => {
     messageStore.ingestEvent(SID, { type: 'steer_returned', steers: [{ uuid: 'u-steer', text: 'steer' }], stopped: true });
     messageStore.removeQueuedMessage(SID, idOf('a'));
     messageStore.ingestEvent(SID, { type: 'user_message', text: 'steer', uuid: 'u-steer', steer: true });
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['a', 'b', 'c']);
+  });
+
+  const limitHit: AgentEvent[] = [
+    { type: 'rate_limit', status: 'rejected', rateLimitType: 'five_hour', resetsAt: Date.now() / 1000 + 3600 },
+    { type: 'result', subtype: 'success', isError: true },
+  ];
+
+  it.each([
+    ['one removed', () => messageStore.removeQueuedMessage(SID, idOf('a'))],
+    ['a cleared queue', () => messageStore.clearQueue(SID)],
+    ['a merge', () => messageStore.mergeQueue(SID)],
+  ])('puts %s back behind a message the usage limit returned since', (_what, change) => {
+    change();
+    for (const e of limitHit) messageStore.ingestEvent(SID, e);
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['go', 'a', 'b', 'c']);
+  });
+
+  it('puts one back behind a steer that missed the turn', () => {
+    messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' });
+    messageStore.removeQueuedMessage(SID, idOf('a'));
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['steer', 'a', 'b', 'c']);
+  });
+
+  it("doesn't bring back a Continue that was dismissed since", () => {
+    messageStore.removeQueuedMessage(SID, idOf('a'));
+    messageStore.continueCutOff(SID);
+    messageStore.dismissCutOff(SID);
     messageStore.undoQueueChange(SID);
 
     expect(waiting()).toEqual(['a', 'b', 'c']);
@@ -4964,6 +5298,51 @@ describe('Resume straight after Stop, before the stopped turn reports', () => {
   it("ends the new turn on its own result when the stopped one never reports", () => {
     messageStore.resumeQueue(SID);
     for (const e of [synced, init, ended]) messageStore.ingestEvent(SID, e);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+
+  // An agent that says it has started only once (ACP), so nothing but main's
+  // copy of the message marks its turn.
+  const logged = (text: string): AgentEvent => ({ type: 'user_message', text, uuid: `u-${text}` });
+
+  it('ends the new turn on its own result when the stopped prompt never reached the agent', () => {
+    for (const e of [logged('go'), synced]) messageStore.ingestEvent(SID, e);
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, logged('a'));
+
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+    messageStore.ingestEvent(SID, logged('b'));
+    messageStore.ingestEvent(SID, ended);
+    expect(messageStore.getIsRunning(SID)).toBe(false);
+  });
+
+  it('and when the pane reads the history again before that result', () => {
+    messageStore.resumeQueue(SID);
+    messageStore.clearSession(SID);
+    messageStore.replayEvents(SID, [logged('go'), logged('a')]);
+    messageStore.applyTurnState(SID, { midTurn: true, pendingPromptIds: [], agentLive: true }, true);
+
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+
+  it("keeps the new turn going on the stopped one's result, come after main had the message", () => {
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, logged('a'));
+    messageStore.ingestEvent(SID, { ...ended, overtaken: true });
+    expect(sent()).toEqual(['go', 'a']);
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+
+  it('takes the result of a turn that had just ended when Stop came, and the next one', () => {
+    for (const e of [ended, synced]) messageStore.ingestEvent(SID, e);
+    expect(messageStore.getIsRunning(SID)).toBe(false);
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, logged('a'));
+    messageStore.ingestEvent(SID, ended);
     expect(sent()).toEqual(['go', 'a', 'b']);
   });
 
