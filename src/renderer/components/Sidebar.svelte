@@ -314,7 +314,7 @@
   $effect(() => { if (settingsStore.panelOpen) settingsOpened = true; });
   $effect(() => { if (memoryStore.panelOpen) memoryOpened = true; });
   let confirmDestroyId = $state<string | null>(null);
-  let destroying = $state<Set<string>>(new Set());
+  let destroying = $derived(store.deleting);
   let confirmRemoveRepo = $state<string | null>(null);
   let deleteBranchOnDestroy = $state(false);
   let renamingSessionId = $state<string | null>(null);
@@ -956,7 +956,7 @@
    *  by the per-row destroy flow and the bulk clean-up dialog. A failure is
    *  shown as the app's error unless `onError` takes it instead. */
   async function destroySessionById(id: string, deleteBranch: boolean, onError: (message: string) => void = (m) => store.setError(m)): Promise<boolean> {
-    destroying = new Set([...destroying, id]);
+    store.deleting = new Set([...store.deleting, id]);
 
     // Mark stopped immediately so the tab closes right away, and not as one
     // that reconnects when opened: Back (Alt+Left) would go to it.
@@ -976,9 +976,9 @@
       onError(errorMessage(e));
       return false;
     } finally {
-      const next = new Set(destroying);
+      const next = new Set(store.deleting);
       next.delete(id);
-      destroying = next;
+      store.deleting = next;
     }
   }
 

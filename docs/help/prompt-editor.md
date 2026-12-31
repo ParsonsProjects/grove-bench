@@ -49,6 +49,8 @@ Large images and files may not be saved, and saved ones may go again when there 
 
 If a new thread can't start, its first message goes back to the new thread's message box. If you have begun another by then, it waits under **Couldn't start** over the empty message box. Anything else you wrote in it, queued or not, is put aside for the next thread you start.
 
+Closing a new thread before it has started keeps its first message too: it waits in that thread's paused queue, or under **Couldn't start** if the thread couldn't be made.
+
 ## File References
 
 Type `@` followed by a filename to open the file picker. Select a file to reference it in your message: the agent will have that file's content as context, up to 100 KB of it. For an image, a PDF or another file that isn't text, it is told what the file is and opens it itself.

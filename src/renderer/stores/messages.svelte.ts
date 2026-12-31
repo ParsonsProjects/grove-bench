@@ -2657,6 +2657,17 @@ class MessageStore {
     );
   }
 
+  /** The thread was closed before its first message went to main: it waits in
+   *  the paused queue, ahead of anything else there. */
+  queueFirstMessage(sessionId: string, msg: Omit<QueuedMessage, 'id' | 'first'>) {
+    this.markSessionStopped(sessionId, { agentGone: true });
+    this.messagesBySession[sessionId] = this.getMessages(sessionId).filter((m) => m.kind !== 'user');
+    this.setQueue(sessionId, [{ ...msg, id: `first-${sessionId}`, first: true }, ...this.getQueue(sessionId)]);
+    // The queue's copy is the one now.
+    forgetFirstMessage(sessionId);
+    this.pauseQueue(sessionId);
+  }
+
   /** Add a user message to the display. `sent` is the text as sent to the
    *  agent: attached files' content blocks come off it and show as chips. */
   addUserMessage(sessionId: string, sent: string, images?: ThreadImage[], attachments?: ThreadFile[], flags?: { continued?: boolean }) {

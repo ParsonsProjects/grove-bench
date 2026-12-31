@@ -12,6 +12,7 @@ import { todoStore } from './todo.svelte.js';
 import { NEXT_THREAD, promptStash } from './promptStash.svelte.js';
 import { unsentStore } from './unsent.svelte.js';
 import { boardStore } from './board.svelte.js';
+import { forgetConversation } from '../lib/forget-conversation.js';
 import type { FollowUp } from '../../shared/follow-ups.js';
 import type { ControlDescriptor } from '../../shared/types.js';
 
@@ -926,7 +927,93 @@ describe('draftStore.start', () => {
     }
   });
 
-  it('lets a thread closed before main replied go: no draft back, no message sent', async () => {
+  it("keeps the first message of a thread closed before main replied in its paused queue, ahead of what is there", async () => {
+    let finish!: (v: unknown) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    promptStash.add(NEXT_THREAD, 'from before', []);
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    const started = draftStore.start();
+    messageStore.submitMessage('new1', { displayText: 'then this', outgoing: 'then this' });
+    store.updateStatus('new1', 'stopped');
+    finish({ id: 'new1', branch: 'grove/new1', agentType: 'claude-code' });
+    expect(await started).toBe(true);
+
+    const queue = () => messageStore.getQueue('new1').map((m) => m.outgoing);
+    expect(queue()).toEqual(['hello', 'then this']);
+    expect(messageStore.isQueuePaused('new1')).toBe(true);
+    expect(messageStore.getMessages('new1')).toEqual([]);
+    expect(messageStore.getIsRunning('new1')).toBe(false);
+    expect(arrivalScene.for('new1')).toBeNull();
+    expect(loadQueues().new1.map((m) => m.outgoing)).toEqual(['hello', 'then this']);
+    // It started, so what was put aside before is its own.
+    promptStash.clear('new1');
+    expect(promptStash.list(NEXT_THREAD)).toEqual([]);
+
+    // Opened again it waits for Resume, and goes once.
+    store.updateStatus('new1', 'running');
+    messageStore.ingestEvent('new1', { type: 'system_init', sessionId: 'p1', model: 'opus', tools: [] });
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+    messageStore.resumeQueue('new1');
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith('new1', 'hello', undefined, undefined);
+    expect(queue()).toEqual(['then this']);
+    messageStore.destroySession('new1');
+  });
+
+  it('keeps what was written in a thread closed while it started, when main refuses it', async () => {
+    promptStash.add(NEXT_THREAD, 'from before', []);
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    const started = draftStore.start();
+    messageStore.submitMessage('new1', { displayText: 'then this', outgoing: 'then this' });
+    store.updateStatus('new1', 'stopped');
+    fail(new Error('No'));
+    expect(await started).toBe(false);
+
+    expect(draftStore.refusedDrafts).toMatchObject([{ error: 'No', draft: { text: 'hello', repoPath: '/repo/one' } }]);
+    // Saved already.
+    expect(unsentStore.load(draftStore.refusedDrafts[0].id)?.text).toBe('hello');
+    expect(promptStash.list(NEXT_THREAD).map((p) => p.text)).toEqual(['then this', 'from before']);
+    // Nothing pops up over what the user is doing.
+    expect(draftStore.draft).toBeNull();
+    expect(store.error).toBeNull();
+    expect(loadQueues().new1).toBeUndefined();
+  });
+
+  it('forgets the message of a thread deleted while it starts, and keeps what was put aside before it', async () => {
+    for (const accepted of [true, false]) {
+      let finish!: () => void;
+      createSessionMock().mockReturnValueOnce(new Promise((resolve, reject) => {
+        finish = () => (accepted ? resolve({ id: 'new1', branch: 'grove/new1', agentType: 'claude-code' }) : reject(new Error('This operation was aborted')));
+      }));
+      promptStash.clear(NEXT_THREAD);
+      promptStash.add(NEXT_THREAD, 'from before', []);
+      draftStore.open('/repo/one');
+      await settle();
+      draftStore.setText('hello');
+      const started = draftStore.start();
+      promptStash.add('new1', 'put aside in it', []);
+      // As Delete does it: main is asked, and what is kept goes once it is done.
+      store.deleting = new Set(['new1']);
+      store.updateStatus('new1', 'stopped');
+      finish();
+      await started;
+      forgetConversation('new1');
+      store.deleting = new Set();
+
+      expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      expect(draftStore.refusedDrafts).toEqual([]);
+      expect(loadQueues().new1).toBeUndefined();
+      expect(promptStash.list('new1')).toEqual([]);
+      expect(promptStash.list(NEXT_THREAD).map((p) => p.text)).toEqual(['from before']);
+    }
+  });
+
+  it('opens no draft and shows no error for a thread closed before main replied', async () => {
     let finish!: (v: unknown) => void;
     createSessionMock().mockReturnValueOnce(new Promise((r) => { finish = r; }));
     draftStore.open('/repo/one');
@@ -940,7 +1027,7 @@ describe('draftStore.start', () => {
 
     arrivalScene.end('new1');
 
-    // Deleted while main checked: main stops, and that isn't an error to show.
+    // Main refuses it: that isn't an error to show.
     vi.mocked(crypto.randomUUID).mockReturnValueOnce('new2' as ReturnType<typeof crypto.randomUUID>);
     let fail!: (e: Error) => void;
     createSessionMock().mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
@@ -970,6 +1057,22 @@ describe('draftStore.start', () => {
     expect(await started).toBe(false);
     expect(createSessionMock()).not.toHaveBeenCalled();
     expect(store.sessions.find((s) => s.id === 'new1')).toBeUndefined();
+  });
+
+  it('keeps the message of one closed before main heard of it', async () => {
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    draftStore.setStart({ kind: 'new', branchName: '', baseBranch: '' });
+    let base!: (b: string) => void;
+    mockGroveBench.getDefaultBranch.mockReturnValueOnce(new Promise((r) => { base = r; }));
+    const started = draftStore.start();
+    store.updateStatus('new1', 'stopped');
+    base('main');
+    expect(await started).toBe(false);
+    expect(createSessionMock()).not.toHaveBeenCalled();
+    expect(draftStore.refusedDrafts).toMatchObject([{ error: 'This thread was closed before it started.', draft: { text: 'hello' } }]);
+    expect(draftStore.draft).toBeNull();
   });
 
   it('keeps a draft with a message opened meanwhile, and says what failed in a toast', async () => {
