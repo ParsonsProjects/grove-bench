@@ -279,9 +279,19 @@ Each server in the drawer shows a status dot:
 
 ## Skills
 
-The **Skills** row says how many skills the thread's agent can use and how many are on. Click it to open the Skills drawer on the right. **This thread** lists them, each with **Run** (a new thread that uses it now) and **Schedule**, and the rest in its **⋯** menu (or right-click the skill): **Edit SKILL.md**, **Open folder** (shows the skill's `SKILL.md` in Explorer), **Who can use it…** (below) and, for Claude Agent, **Disable**. A turned-off skill keeps **Enable** in view. **Scheduled** lists every project's schedules. A scheduled run is skipped while as many of its threads as you set are still open, or while three of its threads that failed are: close or delete them and it goes on. The clock on a project's header in the sidebar opens Scheduled too, and **Skills** at the foot of the sidebar opens it too. The drawer keeps the keyboard inside it until you close it with `Esc` or **×**. To start a thread with a skill and your own instructions, type `/` in a new thread's message box or use **Skills** at its foot (see [Starting a Thread](getting-started.md#starting-a-thread)).
+The **Skills** row says how many skills the thread's agent can use and how many are on. Click it to open the Skills drawer on the right. **This thread** lists them, each with **Run** (a new thread that uses it now) and **Schedule**, and the rest in its **⋯** menu (or right-click the skill): **Edit SKILL.md**, **Open folder** (shows the skill's `SKILL.md` in Explorer), **Who can use it…** (below) and, for Claude Agent, **Disable**. A turned-off skill keeps **Enable** in view. **Scheduled** lists every project's schedules. The clock on a project's header in the sidebar opens Scheduled too, and **Skills** at the foot of the sidebar opens it too. The drawer keeps the keyboard inside it until you close it with `Esc` or **×**. To start a thread with a skill and your own instructions, type `/` in a new thread's message box or use **Skills** at its foot (see [Starting a Thread](getting-started.md#starting-a-thread)).
 
 **This thread** puts skills in sections by where they live: **Project** (in the project, for anyone working on it), **Personal** (in your user folder, for all your projects) and **Plugin and built-in** (reported by the running agent, with no file to edit). Click a section's heading to fold it. The search box above them finds skills by name or description in every section, folded or not; `Esc` clears it before closing the drawer.
+
+### Scheduled skills
+
+**Scheduled** starts a thread that uses a skill every few hours, or each day at a time you set. Schedules run while Grove Bench is open, in the tray included, and each run starts a thread, which uses your plan or tokens like any other. **Mode** names the one its threads start in by default, the project's own (**Project Settings**) if it has one. A run doesn't start, and its schedule's card says why:
+
+- when its time passed more than 15 minutes ago, as Grove Bench was closed or the computer was asleep. Only the latest time counts: runs missed before it aren't caught up
+- while as many of its threads as you set are still open, or three of its threads that failed are. Close or delete them and it goes on
+- when its thread wouldn't have the skill. A thread on a new branch starts from the base branch, so a skill you haven't committed and merged there isn't in it yet: merge it, or set **Runs in** to **Project folder**. Claude Code needs neither when the base branch has no skills at all, for example because `.claude/skills` is in `.gitignore`: it then reads the ones in your project folder. The form says so when you pick such a skill, and **Run** in **This thread** says it too
+
+**Run now** on a schedule's card starts one straight away, whatever is open.
 
 ### Which agents, and which projects
 
@@ -297,16 +307,16 @@ Skills are folders with a `SKILL.md` file, a format every agent Grove Bench know
 
 Claude Agent doesn't read `.agents/skills`, so it finds a shared skill through a small link file in its own folder, with the same name and description, which tells it to read the shared one. Links are plain files, so they work in git for your whole team, with or without Grove Bench. In a Claude Agent thread Grove Bench keeps them up to date by itself each time the drawer opens: it adds missing ones (for a personal skill, in every Claude account's folder), updates ones whose skill's name or description changed, and removes ones to skills that were deleted. Only links Grove Bench made are touched, and a change to a project's shows in the Changes tab for you to commit.
 
-Each skill's card says who can use it, such as **Claude only · This project** or **All agents · All my projects**. To change it, choose **Who can use it…** in its menu and pick:
+Each skill's card says who can use it, such as **In .claude/skills · This project** or **All agents · All my projects**. To change it, choose **Who can use it…** in its menu and pick:
 
-- **Agents**: **Claude only** keeps it in Claude Agent's folder (for a personal skill, the thread's Claude account's own); **All agents** moves it to `.agents/skills` at the same level, leaving links. Only asked in a Claude Agent thread
-- **Projects**: **All my projects** copies a project skill to your user folder: `~/.agents/skills` for all agents, or the Claude account's own folder for Claude only. The project keeps its copy for your team. A personal skill is in all your projects already
+- **Agents**: **Claude's folder** keeps it in `.claude/skills` (a personal skill's choice is named after the thread's Claude account, and keeps it in that account's folder); **All agents** moves it to `.agents/skills` at the same level, leaving links. Only asked in a Claude Agent thread
+- **Projects**: **All my projects** copies a project skill to your user folder: `~/.agents/skills` for all agents, or the Claude account's own folder for Claude alone. The project keeps its copy for your team. A personal skill is in all your projects already
 
 A line under the choices says what **Apply** will do. When a personal and a project skill have the same name, Claude Agent uses the personal one, so a Claude Agent thread lists that one; other agents' threads list the project's. **Add skill** saves a new skill in `.agents/skills`, in the project or, for a personal one, in your home folder, with its links. Saving a project skill, or changing who can use one, changes files in the project, which show in the Changes tab. For Claude Agent you can also turn skills off and get suggestions from your past threads.
 
 ### Editing a skill
 
-**Edit SKILL.md** opens the skill's `SKILL.md` in the drawer as plain text, frontmatter included, so settings the Add skill form doesn't have (such as `allowed-tools`) stay as they are. **Save** (`Ctrl+S`) writes it back, keeping the file's line endings. For a shared skill it edits the file in `.agents/skills` and updates its links. Save refuses if the file changed after you opened it (**Reload** shows the new version, dropping your changes) or if the text changes the skill's `name`, since schedules, links and turned-off skills go by it. **Open in editor** opens the file in VS Code, Cursor or your default app instead. Leaving the editor, switching tab or closing the drawer with unsaved changes asks first.
+**Edit SKILL.md** opens the skill's `SKILL.md` in the drawer as plain text, frontmatter included, so settings the Add skill form doesn't have (such as `allowed-tools`) stay as they are. **Save** (`Ctrl+S`) writes it back, keeping the file's line endings. For a shared skill it edits the file in `.agents/skills` and updates its links. Save refuses if the file changed after you opened it (**Save over it** keeps your version, and **Reload** shows the new one, asking first as it drops yours) or if the text changes the skill's `name`, since schedules, links and turned-off skills go by it. **Open in editor** opens the file in VS Code, Cursor or your default app instead. Leaving the editor, switching tab or closing the drawer with unsaved changes asks first.
 
 ## Context
 

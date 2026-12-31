@@ -248,6 +248,19 @@ describe('DraftPane skills', () => {
     expect(screen.queryByText('Looking for skills…')).toBeNull();
   });
 
+  it("says it couldn't read the skills, with Try again, rather than that there are none", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockGroveBench.listAgentSkills.mockRejectedValue(new Error('EBUSY'));
+    render(DraftPane);
+    await fireEvent.input(screen.getByLabelText('First message'), { target: { value: '/' } });
+    expect(await screen.findByText("Couldn't read Claude Agent's skills in this project.")).toBeInTheDocument();
+    expect(screen.queryByText(/has no skills/)).toBeNull();
+    mockGroveBench.listAgentSkills.mockResolvedValue(skills);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('/triage')).toBeInTheDocument();
+    warn.mockRestore();
+  });
+
   it('says it is looking until the skills are in', async () => {
     let answer!: (list: typeof skills) => void;
     mockGroveBench.listAgentSkills.mockReturnValue(new Promise((r) => { answer = r; }));
@@ -801,6 +814,23 @@ describe('DraftPane follow-ups', () => {
     finish({ id: 'new1', branch: 'b', agentType: 'claude-code' });
     // Main's list says it from here on.
     await waitFor(() => expect(draftStore.followUpsTaken).toEqual([]));
+  });
+
+  it('says when the one it is about was done, closed or deleted meanwhile', async () => {
+    followUpsStore.list = [add('a')] as never;
+    followUpsStore.ready = true;
+    render(DraftPane);
+    await fireEvent.click(within(listed()!).getByRole('button', { name: 'Do a' }));
+    expect(screen.queryByText(/since you opened it here/)).toBeNull();
+    followUpsStore.list = [add('a', { doneAt: 3 })] as never;
+    expect(await screen.findByText(/was marked done since you opened it here/)).toBeInTheDocument();
+    followUpsStore.list = [add('a', { closedAt: 3 })] as never;
+    expect(await screen.findByText(/was closed since you opened it here/)).toBeInTheDocument();
+    followUpsStore.list = [];
+    expect(await screen.findByText(/was deleted since you opened it here/)).toBeInTheDocument();
+    // Now about something else.
+    draftStore.setText('Try dark mode');
+    await waitFor(() => expect(screen.queryByText(/since you opened it here/)).toBeNull());
   });
 
   it('goes once you write something of your own', async () => {

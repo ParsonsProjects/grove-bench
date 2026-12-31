@@ -71,13 +71,18 @@ vi.mock('./adapters/index.js', () => ({ adapterRegistry: m.adapterRegistry, regi
 vi.mock('./settings.js', () => m.settings);
 vi.mock('./app-state.js', () => m.appState);
 vi.mock('./project-path.js', () => m.projectPath);
+const movedProject = vi.hoisted(() => ({ leftBehind: vi.fn(), bringOver: vi.fn() }));
+vi.mock('./moved-project.js', () => movedProject);
 vi.mock('./prerequisites.js', () => m.prerequisites);
 vi.mock('./credentials.js', () => m.credentials);
 vi.mock('./bookmarks.js', () => m.bookmarks);
 vi.mock('./memory-compact.js', () => m.memoryCompact);
 vi.mock('./logger.js', () => ({ logger: m.logger }));
+/** What registerHandlers calls when a project's memory changes. */
+const memoryListeners = vi.hoisted(() => [] as Array<(repoPath: string) => void>);
 vi.mock('./memory.js', () => ({
   listMemoryFiles: vi.fn(), readMemoryFile: vi.fn(), writeMemoryFile: vi.fn(), deleteMemoryFile: vi.fn(), getMemoryStats: vi.fn(),
+  onMemoryChanged: (listener: (repoPath: string) => void) => { memoryListeners.push(listener); },
 }));
 vi.mock('./skill-suggestions.js', () => ({ getCachedSuggestions: vi.fn(), dismissSuggestion: vi.fn() }));
 const sharing = vi.hoisted(() => ({ skillSharing: vi.fn(), linkSkills: vi.fn(), setSkillReach: vi.fn() }));
@@ -282,6 +287,15 @@ describe('repos', () => {
     expect(m.worktreeManager.cleanupOrphans).not.toHaveBeenCalled();
   });
 
+  it('REPO_LEFT_BEHIND and REPO_BRING_OVER take full paths only', async () => {
+    movedProject.leftBehind.mockResolvedValue({ from: '/old/api', notes: 1, followUps: 0 });
+    expect(await invoke(IPC.REPO_LEFT_BEHIND, '/new/api')).toEqual({ from: '/old/api', notes: 1, followUps: 0 });
+    expect(await invoke(IPC.REPO_LEFT_BEHIND, 'api')).toBeNull();
+    await invoke(IPC.REPO_BRING_OVER, '/old/api', '/new/api');
+    await expect(invoke(IPC.REPO_BRING_OVER, undefined, '/new/api')).rejects.toThrow('two project folders');
+    expect(movedProject.bringOver.mock.calls).toEqual([['/old/api', '/new/api']]);
+  });
+
   it('REPO_REMOVE refuses while a thread in another project works in it, naming the thread', async () => {
     m.sessionManager.getSessionsByRepo.mockReturnValue([]);
     m.worktreeManager.threadsLinking.mockResolvedValue(['Fix login']);
@@ -321,6 +335,23 @@ describe('repos', () => {
 });
 
 // ─── Linking projects part way through ───
+
+describe('MEMORY_CHANGED', () => {
+  it("tells every window once for a project's changes close together", () => {
+    vi.useFakeTimers();
+    try {
+      for (const repo of ['/repo', '/repo', '/other', '/repo']) memoryListeners.forEach((l) => l(repo));
+      vi.runAllTimers();
+      const sent = () => win.webContents.send.mock.calls.filter(([channel]) => channel === IPC.MEMORY_CHANGED).map(([, repo]) => repo);
+      expect(sent()).toEqual(['/repo', '/other']);
+      memoryListeners.forEach((l) => l('/repo'));
+      vi.runAllTimers();
+      expect(sent()).toEqual(['/repo', '/other', '/repo']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('SESSION_LINK_PROJECT and SESSION_UNLINK_PROJECT', () => {
   const live = { id: 's1', status: 'running' };
@@ -478,9 +509,20 @@ describe('AGENT_LIST_ADAPTERS', () => {
     m.adapterRegistry.list.mockReturnValue([claude]);
     m.adapterRegistry.getBuiltInDefault.mockReturnValue(claude);
     vi.mocked(namedBackgroundModel).mockReturnValueOnce(undefined);
-    expect((await invoke(IPC.AGENT_LIST_ADAPTERS))[0]).not.toHaveProperty('backgroundModel');
+    const [unnamed] = await invoke(IPC.AGENT_LIST_ADAPTERS);
+    expect(unnamed).not.toHaveProperty('backgroundModel');
+    // It has one all the same, just not a name to show.
+    expect(unnamed).not.toHaveProperty('noCheapModel');
     vi.mocked(namedBackgroundModel).mockReturnValueOnce('claude-haiku-4-5-20251001');
     expect((await invoke(IPC.AGENT_LIST_ADAPTERS))[0].backgroundModel).toBe('claude-haiku-4-5-20251001');
+  });
+
+  it('says which agents have no cheap model of their own for background jobs', async () => {
+    const claude = { id: 'claude-code', displayName: 'Claude Agent', capabilities: {}, backgroundModel: 'haiku' };
+    m.adapterRegistry.list.mockReturnValue([claude, { id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {} }]);
+    m.adapterRegistry.getBuiltInDefault.mockReturnValue(claude);
+    const list: { noCheapModel?: boolean }[] = await invoke(IPC.AGENT_LIST_ADAPTERS);
+    expect(list.map((a) => a.noCheapModel)).toEqual([undefined, true]);
   });
 });
 
@@ -3195,7 +3237,7 @@ describe('adapters, skills and MCP config', () => {
     // Another agent's thread is told what Claude Code's folders have.
     m.worktreeManager.getAdapterType.mockResolvedValue('gemini-cli');
     expect(await invoke(IPC.SKILLS_SHARING, 's1', '/repo')).toEqual({ toShare: [{ name: 'own' }] });
-    expect(sharing.skillSharing).toHaveBeenLastCalledWith('/wt', { project: [path.join('.claude', 'skills')], user: [path.join('.claude', 'skills')], userFirst: true, userLinks: [] });
+    expect(sharing.skillSharing).toHaveBeenLastCalledWith('/wt', { project: [path.join('.claude', 'skills')], user: [path.join('.claude', 'skills')], userFirst: true, fromMain: true, userLinks: [] });
   });
 
   it("reads, saves and opens a skill in the thread's agent's folders and project root", async () => {

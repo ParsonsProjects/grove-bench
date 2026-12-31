@@ -4288,9 +4288,9 @@ class MessageStore {
   rewindDialogTarget = $state<Record<string, string | null>>({});
 
   /** Get available rewind points (user messages with UUIDs) for a session */
-  getRewindPoints(sessionId: string): { uuid: string; text: string; index: number }[] {
+  getRewindPoints(sessionId: string): { uuid: string; text: string; index: number; sentAt?: number }[] {
     const msgs = this.messagesBySession[sessionId] ?? [];
-    const points: { uuid: string; text: string; index: number }[] = [];
+    const points: ReturnType<typeof this.getRewindPoints> = [];
     for (let i = 0; i < msgs.length; i++) {
       const m = msgs[i];
       // A steer has no checkpoint to rewind to.
@@ -4299,6 +4299,7 @@ class MessageStore {
           uuid: m.uuid,
           text: userMessageLabel(m),
           index: i,
+          sentAt: m.sentAt,
         });
       }
     }

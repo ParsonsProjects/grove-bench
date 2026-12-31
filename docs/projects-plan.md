@@ -36,6 +36,11 @@ Everything below is what the code does now, so the plan can be checked against i
 - **Direct mode already means "no worktree".** `registerDirect()` in
   `src/main/worktree-manager.ts` records a conversation that runs in place on an
   existing checkout. This is the seed for folder workspaces.
+- **A moved folder is a new project.** Until projects have ids (below), adding
+  one offers to move over the memory and follow-ups of a project with the same
+  folder name whose folder is gone (`src/main/moved-project.ts`). The memory
+  folder's `_index.json` holds both paths until the move is done, so it can be
+  finished if it stops half way.
 - **Everything keyed by repo path.** Memory lives at
   `<userData>/memory/<sanitised repoPath>` (`src/main/memory.ts`). App state
   keys `collapsedRepos` and `skillSuggestions` by repo path

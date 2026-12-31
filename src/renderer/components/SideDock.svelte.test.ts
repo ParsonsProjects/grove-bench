@@ -115,6 +115,20 @@ describe('SideDock', () => {
     expect(bookmarkStore.drawerOpen).toBe(false);
   });
 
+  it("is never wider than its thread's pane, so its close button stays in the window", async () => {
+    // A 533px window with the sidebar open.
+    const { container, rerender } = render(SideDock, { sessionId: SID, shared: true, room: 213 });
+    followUpsStore.toggleDrawer(true);
+    await tick();
+    const dock = container.querySelector<HTMLElement>('[data-dock]')!;
+    expect(dock.style.width).toBe('213px');
+    expect(dock.style.minWidth).toBe('');
+    await rerender({ room: 500 });
+    expect(dock.style.width).toBe(`${DOCK_MIN_WIDTH}px`);
+    await rerender({ room: 960 });
+    expect(dock.style.width).toBe('384px');
+  });
+
   it('docks Follow-ups where Bookmarks docks, over Bookmarks when opened after it', async () => {
     const thread = render(SideDock, { sessionId: SID, shared: false });
     const landing = render(SideDock, { shared: true });

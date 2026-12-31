@@ -29,6 +29,7 @@ import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
+import { bringOver, leftBehind } from './moved-project.js';
 import { projectPickerStart } from './folder-picker.js';
 import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
@@ -62,11 +63,13 @@ import * as memoryCompact from './memory-compact.js';
 import * as memorySearch from './memory-search.js';
 import * as bookmarks from './bookmarks.js';
 import * as followUps from './follow-ups.js';
+import type { SkillRunTarget } from '../shared/skill-schedules.js';
 import { deleteSchedule, listSchedules, recordScheduleRun, saveSchedule } from './skill-schedules.js';
 import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
+import { skillMissing } from './skill-check.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
 import { accountLinkDirs } from './session-skills.js';
-import { listProjects, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
+import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
 import { logRendererError } from './crash-handling.js';
 import { freezeLog } from './freeze-log.js';
 import { isThreadId } from './session-event-store.js';
@@ -385,6 +388,16 @@ export function registerHandlers() {
   ipcMain.handle(IPC.REPO_KIND, async (_event, repoPath: string) => {
     if (typeof repoPath !== 'string' || !repoPath) return 'missing';
     return projectKind(repoPath);
+  });
+
+  ipcMain.handle(IPC.REPO_LEFT_BEHIND, async (_event, repoPath: string) => {
+    if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath)) return null;
+    return leftBehind(repoPath);
+  });
+
+  ipcMain.handle(IPC.REPO_BRING_OVER, async (_event, from: string, repoPath: string) => {
+    if (![from, repoPath].every((p) => typeof p === 'string' && path.isAbsolute(p))) throw new Error('Needs two project folders');
+    await bringOver(from, repoPath);
   });
 
   ipcMain.handle(IPC.GIT_HAS_IDENTITY, async (_event, dir: string) => {
@@ -1625,6 +1638,11 @@ export function registerHandlers() {
     // A gone agent lists nothing rather than the default agent's skills.
     const adapter = adapterRegistry.get(agentId);
     return adapter?.listSkills ? adapter.listSkills(repoPath) : [];
+  });
+
+  ipcMain.handle(IPC.SKILLS_MISSING, async (_event, run: SkillRunTarget) => {
+    const dirs = adapterRegistry.get(run.agentId)?.skillDirs;
+    return dirs ? skillMissing(dirs, run) : null;
   });
 
   ipcMain.handle(IPC.SKILLS_ADD, async (_event, sessionId: string, fallbackPath: string, def: unknown) => {
@@ -2877,6 +2895,7 @@ export function registerHandlers() {
         isDefault: a.id === defaultId,
         ...(a.stage ? { stage: a.stage } : {}),
         ...(backgroundModel ? { backgroundModel } : {}),
+        ...(a.backgroundModel ? {} : { noCheapModel: true }),
         ...(a.mcp ? { mcp: a.mcp } : {}),
         ...(a.generatedFiles?.length ? { generatedFiles: [...a.generatedFiles] } : {}),
         ...(a.account ? { account: { name: a.account.name, configDir: a.account.configDir, ...(saved.has(a.id) ? {} : { removed: true }) } } : {}),
@@ -2984,6 +3003,21 @@ export function registerHandlers() {
     return memory.deleteArchivedNote(repoPath, relativePath);
   });
 
+  // Whoever changes a project's memory (an agent, auto-save, the panel), the
+  // windows hear of it: once for changes close together, as a compaction
+  // writes many files.
+  const memoryToTell = new Set<string>();
+  memory.onMemoryChanged((repoPath) => {
+    if (memoryToTell.has(repoPath)) return;
+    memoryToTell.add(repoPath);
+    setTimeout(() => {
+      memoryToTell.delete(repoPath);
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed()) w.webContents.send(IPC.MEMORY_CHANGED, repoPath);
+      }
+    }, 100);
+  });
+
   // ─── Bookmarks ───
 
   ipcMain.handle(IPC.BOOKMARKS_LIST, () => {
@@ -3005,6 +3039,17 @@ export function registerHandlers() {
   // ─── Follow-ups ───
 
   ipcMain.handle(IPC.FOLLOW_UPS_LIST, () => followUps.listFollowUps());
+
+  const unseenFollowUpsCopies = () => {
+    const seen = new Set(loadSeenFollowUpsCopies());
+    return followUps.followUpsCopies().filter((copy) => !seen.has(copy));
+  };
+  ipcMain.handle(IPC.FOLLOW_UPS_COPIES, unseenFollowUpsCopies);
+  ipcMain.handle(IPC.FOLLOW_UPS_COPIES_DISMISS, () => saveSeenFollowUpsCopies(followUps.followUpsCopies()));
+  ipcMain.handle(IPC.FOLLOW_UPS_COPIES_OPEN, () => {
+    const copy = unseenFollowUpsCopies()[0];
+    if (copy) shell.showItemInFolder(copy);
+  });
 
   // Added by hand, from the Follow-ups drawer or the board. Nothing names
   // the thread it came from: it came from you.

@@ -20,6 +20,7 @@ beforeEach(() => {
   followUpsStore.list = [];
   followUpsStore.ready = true;
   followUpsStore.loadFailed = false;
+  followUpsStore.copies = [];
   followUpsStore.notice = null;
   followUpsStore.expanded = new Set();
   followUpsStore.unfolded = new Set();
@@ -67,9 +68,32 @@ describe('FollowUpsDrawer', () => {
     expect(screen.queryByRole('complementary', { name: 'Follow-ups' })).not.toBeInTheDocument();
   });
 
+  it("doesn't offer to start one whose thread is still being made", () => {
+    followUpsStore.list = [fu(), fu({ id: 'bbbbbb', title: 'Other' })];
+    vi.spyOn(draftStore, 'isStarting').mockImplementation((id) => id === 'a1b2c3');
+    render(FollowUpsDrawer);
+    expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Start thread' })).toBeEnabled();
+  });
+
   it('says what follow-ups are when there are none', () => {
     render(FollowUpsDrawer);
     expect(screen.getByText(/No follow-ups yet/)).toBeInTheDocument();
+  });
+
+  it("says where the copy of a file it couldn't read in full is, until dismissed", async () => {
+    mockGroveBench.listFollowUps.mockResolvedValueOnce([fu()]);
+    mockGroveBench.getFollowUpsCopies.mockResolvedValueOnce(['C:\\Data\\follow-ups-copy-1a2b3c4d.json']);
+    followUpsStore.ready = false;
+    await followUpsStore.load(0);
+    render(FollowUpsDrawer);
+    expect(await screen.findByText(/C:\\Data\\follow-ups-copy-1a2b3c4d\.json/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+    expect(mockGroveBench.openFollowUpsCopy).toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(mockGroveBench.dismissFollowUpsCopies).toHaveBeenCalled();
+    expect(screen.queryByText(/follow-ups-copy/)).toBeNull();
   });
 
   it('says it is loading until the list has been read', () => {
@@ -427,6 +451,19 @@ describe('FollowUpsDrawer', () => {
     first.unmount();
     const again = render(FollowUpsDrawer);
     expect(again.container.querySelector<HTMLElement>('aside > .overflow-y-auto')!.scrollTop).toBe(140);
+  });
+
+  it('takes the second of two quick clicks for the same one, not the next that moved up', async () => {
+    mockGroveBench.setFollowUpDone.mockClear();
+    mockGroveBench.closeFollowUp.mockClear();
+    followUpsStore.list = [fu()];
+    render(FollowUpsDrawer);
+    for (const name of ['Done', 'Close follow-up Add tests for refresh']) {
+      await fireEvent.click(screen.getByRole('button', { name }), { detail: 1 });
+      await fireEvent.click(screen.getByRole('button', { name }), { detail: 2 });
+    }
+    expect(mockGroveBench.setFollowUpDone).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.closeFollowUp).toHaveBeenCalledTimes(1);
   });
 
   it('closes on Esc', async () => {

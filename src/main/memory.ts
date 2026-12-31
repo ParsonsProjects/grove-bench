@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { MemoryEntry } from '../shared/types.js';
-import { memoryPathProblem } from '../shared/memory-file.js';
-import { writeFileAtomicSync } from './json-file.js';
+import { FRONTMATTER, memoryPathProblem } from '../shared/memory-file.js';
+import { withLockRetrySync, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
 
 // ─── Types ───
@@ -12,6 +12,9 @@ import { logger } from './logger.js';
 interface RepoIndex {
   repoPath: string;
   createdAt: string;
+  /** Being moved to this project (moveMemory): once its folder has that
+   *  project's name, it is that one's. */
+  movingTo?: string;
 }
 
 // ─── Constants ───
@@ -29,10 +32,12 @@ export const MAX_SYSTEM_PROMPT_BYTES = 16 * 1024;
  *  listed in the index, like every other folder. */
 export const FULL_CONVENTIONS_BYTES = 6 * 1024;
 
-/** Thread notes (sessions/) older than this are archived. */
+/** Thread notes (sessions/) older than this are archived, except the own
+ *  notes of a thread that still exists (memory-compact.ts). */
 export const SESSION_NOTE_MAX_AGE_DAYS = 30;
 
-/** Thread notes kept at most, newest first. */
+/** Thread notes kept at most besides those, and listed in the index at most,
+ *  newest first. */
 export const MAX_SESSION_NOTES = 20;
 
 /** Longest description an index line shows. */
@@ -54,6 +59,8 @@ export function sanitizeRepoPath(repoPath: string): string {
 
 /** A project's path however it's spelled: letter case and slashes. */
 const repoKey = (repoPath: string) => repoPath.toLowerCase().replace(/[\\/]+/g, '/').replace(/\/$/, '');
+
+export const samePath = (a: string, b: string): boolean => repoKey(a) === repoKey(b);
 
 /** Each project's memory folder, once its _index.json has settled which. */
 const memoryDirs = new Map<string, string>();
@@ -79,11 +86,11 @@ export function getMemoryDir(repoPath: string): string {
   if (fs.existsSync(own)) {
     result = own;
   } else {
-    const owner = indexedRepoPath(dir);
+    const index = readIndex(dir);
     // Not remembered: another project may still take the folder.
-    if (owner === null) return dir;
-    if (repoKey(owner) !== key) {
-      logger.warn(`[memory] ${dir} holds the memory of ${owner}, so ${repoPath} uses ${own}`);
+    if (index === null) return dir;
+    if (repoKey(index.repoPath) !== key && repoKey(index.movingTo ?? '') !== key) {
+      logger.warn(`[memory] ${dir} holds the memory of ${index.repoPath}, so ${repoPath} uses ${own}`);
       result = own;
     }
   }
@@ -91,15 +98,19 @@ export function getMemoryDir(repoPath: string): string {
   return result;
 }
 
-/** The project a memory folder was made for, or null when it doesn't say. */
-function indexedRepoPath(dir: string): string | null {
+/** What a memory folder says of the project it was made for, or null when it
+ *  doesn't say. */
+function readIndex(dir: string): RepoIndex | null {
   try {
     const index = JSON.parse(fs.readFileSync(path.join(dir, '_index.json'), 'utf-8')) as Partial<RepoIndex> | null;
-    return typeof index?.repoPath === 'string' && index.repoPath ? index.repoPath : null;
+    if (typeof index?.repoPath !== 'string' || !index.repoPath) return null;
+    return { ...index, repoPath: index.repoPath, createdAt: String(index.createdAt), movingTo: typeof index.movingTo === 'string' ? index.movingTo : undefined };
   } catch {
     return null;
   }
 }
+
+const writeIndex = (dir: string, index: RepoIndex) => writeFileAtomicSync(path.join(dir, '_index.json'), JSON.stringify(index, null, 2));
 
 /** Hidden folder where expired and pruned thread notes are archived instead
  *  of destroyed (memory-compact.ts). They are the only copy: compaction
@@ -151,10 +162,6 @@ function validateAndResolvePath(repoPath: string, relativePath: string, access: 
 }
 
 // ─── Frontmatter parsing ───
-
-/** Its opening line, the lines between and its closing line. Windows tools
- *  may put a byte order mark first. */
-const FRONTMATTER = /^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---)/;
 
 /** One frontmatter field: its value on one line, and the lines it takes up
  *  (`end` is the line after). Null when there is none. */
@@ -226,6 +233,27 @@ export function stripFrontmatter(content: string): string {
 
 // ─── Core operations ───
 
+const changeListeners = new Set<(repoPath: string) => void>();
+
+/** Call `listener` with the project after each change to its memory files,
+ *  whoever made it: an agent, the panel, auto-save, compaction. Returns a
+ *  way to stop. */
+export function onMemoryChanged(listener: (repoPath: string) => void): () => void {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+
+/** Tell the listeners. For a change made without the functions below. */
+export function memoryChanged(repoPath: string): void {
+  for (const listener of changeListeners) {
+    try {
+      listener(repoPath);
+    } catch (err) {
+      logger.warn('[memory] a change listener failed:', err);
+    }
+  }
+}
+
 export function ensureRepoMemory(repoPath: string): void {
   const dir = getMemoryDir(repoPath);
   if (fs.existsSync(dir)) return;
@@ -235,13 +263,67 @@ export function ensureRepoMemory(repoPath: string): void {
     fs.mkdirSync(path.join(dir, folder), { recursive: true });
   }
 
-  const index: RepoIndex = { repoPath, createdAt: new Date().toISOString() };
-  writeFileAtomicSync(path.join(dir, '_index.json'), JSON.stringify(index, null, 2));
+  writeIndex(dir, { repoPath, createdAt: new Date().toISOString() });
+}
+
+// ─── A project whose folder moved (moved-project.ts) ───
+
+/** Every project that has a memory folder, by the path in its index. */
+export function memoryProjects(): string[] {
+  const root = MEMORY_ROOT();
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root).flatMap((name) => readIndex(path.join(root, name))?.repoPath ?? []);
+}
+
+/** Whether a project's memory folder holds anything, archived notes and
+ *  backups too. */
+export function hasMemory(repoPath: string): boolean {
+  const holdsFile = (dir: string): boolean => fs.readdirSync(dir, { withFileTypes: true })
+    .some((item) => (item.isDirectory() ? holdsFile(path.join(dir, item.name)) : item.name !== '_index.json'));
+  const dir = getMemoryDir(repoPath);
+  return fs.existsSync(dir) && holdsFile(dir);
+}
+
+/**
+ * Give `to` the memory folder of `from`. Only when `to` has none (hasMemory).
+ * The folder's index names both until settleMemoryMove, so if Grove Bench
+ * stops anywhere in between, it is `from`'s before the rename and `to`'s
+ * after, and memoryMovingFrom says the move isn't finished.
+ */
+export function moveMemory(from: string, to: string): void {
+  const source = getMemoryDir(from);
+  const target = getMemoryDir(to);
+  try {
+    writeIndex(source, { createdAt: new Date().toISOString(), ...readIndex(source), repoPath: from, movingTo: to });
+    // Without files (hasMemory): only the folders and index it starts with
+    fs.rmSync(target, { recursive: true, force: true });
+    withLockRetrySync(() => fs.renameSync(source, target));
+  } catch (err) {
+    logger.warn(`[memory] could not move ${source} to ${target}:`, err);
+    throw new Error("Grove Bench couldn't move the memory folder. Close anything that has a file in it open and try again.", { cause: err });
+  }
+  memoryDirs.clear();
+  memoryChanged(from);
+  memoryChanged(to);
+}
+
+/** Where a project's memory came from, while that move isn't finished. */
+export function memoryMovingFrom(repoPath: string): string | null {
+  const index = readIndex(getMemoryDir(repoPath));
+  return index?.movingTo && samePath(index.movingTo, repoPath) && !samePath(index.repoPath, repoPath) ? index.repoPath : null;
+}
+
+/** The move is done: the folder is the project's, as if made for it. */
+export function settleMemoryMove(repoPath: string): void {
+  if (memoryMovingFrom(repoPath) === null) return;
+  const dir = getMemoryDir(repoPath);
+  writeIndex(dir, { ...readIndex(dir)!, repoPath, movingTo: undefined });
 }
 
 /** Every memory file, or only those under `folder` (e.g. 'sessions'), which
- *  reads just that folder. */
-export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[] {
+ *  reads just that folder. One that can't be read is left out, and
+ *  `onUnreadable` called. */
+export function listMemoryFiles(repoPath: string, folder?: string, onUnreadable?: () => void): MemoryEntry[] {
   const dir = getMemoryDir(repoPath);
   const root = folder ? path.join(dir, folder) : dir;
   if (!fs.existsSync(root)) return [];
@@ -252,7 +334,8 @@ export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[
     let items: fs.Dirent[];
     try {
       items = fs.readdirSync(currentDir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if (!isMissing(err)) onUnreadable?.();
       return;
     }
     for (const item of items) {
@@ -266,8 +349,8 @@ export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[
         try {
           const content = fs.readFileSync(fullPath, 'utf-8');
           entries.push(memoryEntry(relPath, prefix, content, fs.statSync(fullPath).mtimeMs));
-        } catch {
-          // Skip unreadable files
+        } catch (err) {
+          if (!isMissing(err)) onUnreadable?.();
         }
       }
     }
@@ -277,9 +360,15 @@ export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[
   return entries;
 }
 
-/** A file's index entry, from its frontmatter and modification time. */
+/** Clocks and time zones differ a little; past this, a date is a mistake. */
+const MAX_DATE_AHEAD_MS = 24 * 60 * 60 * 1000;
+
+/** A file's index entry, from its frontmatter and modification time. A date
+ *  still to come counts as none: the file would never expire, and would stay
+ *  first in its folder. */
 function memoryEntry(relativePath: string, folder: string, content: string, mtimeMs: number): MemoryEntry {
-  const { title, description, updatedAt } = parseFrontmatter(content);
+  const { title, description, updatedAt: date } = parseFrontmatter(content);
+  const updatedAt = timestamp(date) > Date.now() + MAX_DATE_AHEAD_MS ? '' : date;
   const touched = Math.max(timestamp(updatedAt), mtimeMs);
   return {
     relativePath,
@@ -344,6 +433,11 @@ export function readMemoryFile(repoPath: string, relativePath: string): string |
   }
 }
 
+/** Throws when a path isn't one the memory functions may write or delete. */
+export function checkMemoryPath(repoPath: string, relativePath: string): void {
+  validateAndResolvePath(repoPath, relativePath, 'change');
+}
+
 export function writeMemoryFile(repoPath: string, relativePath: string, content: string): void {
   if (!relativePath.endsWith('.md')) {
     throw new Error('Memory files must have a .md extension');
@@ -357,6 +451,7 @@ export function writeMemoryFile(repoPath: string, relativePath: string, content:
   ensureRepoMemory(repoPath);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   writeFileAtomicSync(filePath, content);
+  memoryChanged(repoPath);
 }
 
 /** Write a file from the Memory panel, unless it isn't as the panel last saw
@@ -378,11 +473,12 @@ export function deleteMemoryFile(repoPath: string, relativePath: string): boolea
   const filePath = validateAndResolvePath(repoPath, relativePath, 'change');
   try {
     fs.unlinkSync(filePath);
-    return true;
   } catch (err) {
     if (isMissing(err)) return false;
     throw err;
   }
+  memoryChanged(repoPath);
+  return true;
 }
 
 /** Delete an archived thread note: the Memory panel's Archived folder. The
@@ -395,11 +491,12 @@ export function deleteArchivedNote(repoPath: string, relativePath: string): bool
   const name = pathSegments(normalized)[1];
   try {
     fs.unlinkSync(path.join(getMemoryDir(repoPath), ARCHIVE_DIR, name));
-    return true;
   } catch (err) {
     if (isMissing(err)) return false;
     throw err;
   }
+  memoryChanged(repoPath);
+  return true;
 }
 
 // ─── What reaches the agent ───
@@ -413,10 +510,17 @@ export function deleteArchivedNote(repoPath: string, relativePath: string): bool
 export interface MemoryPromptPlan {
   /** conventions/ files loaded in full, newest first. */
   full: Array<{ entry: MemoryEntry; body: string }>;
-  /** Files listed in the index, thread notes last. */
+  /** Files listed in the index: conventions that aren't in `full` first,
+   *  thread notes last. */
   indexed: Array<{ entry: MemoryEntry; line: string }>;
+  /** conventions/ files whose text isn't in the prompt: past
+   *  FULL_CONVENTIONS_BYTES, or not readable just then. */
+  unloaded: string[];
   /** Files past the budget: the agent finds them only with memory_list. */
   unlisted: string[];
+  /** How many thread notes were left out as older than the MAX_SESSION_NOTES
+   *  newest, so many threads don't fill the prompt with their notes. */
+  olderNotes: number;
   /** Bytes the full files and index lines take in the prompt. */
   bytes: number;
 }
@@ -469,36 +573,46 @@ const bytesOf = (text: string) => Buffer.byteLength(text, 'utf-8');
 
 export function planMemoryPrompt(repoPath: string, files: MemoryEntry[] = listMemoryFiles(repoPath)): MemoryPromptPlan {
   const entries = [...files].sort(byIndexOrder);
-  const plan: MemoryPromptPlan = { full: [], indexed: [], unlisted: [], bytes: 0 };
+  const plan: MemoryPromptPlan = { full: [], indexed: [], unloaded: [], unlisted: [], olderNotes: 0, bytes: 0 };
 
+  // Rules the agent must know to read, so ahead of the rest: the end of the
+  // index is what the budget cuts.
+  const unloaded: MemoryEntry[] = [];
   const toIndex: MemoryEntry[] = [];
   let fullBytes = 0;
+  let notes = 0;
   for (const entry of entries) {
+    if (isSessionNote(entry) && ++notes > MAX_SESSION_NOTES) {
+      plan.olderNotes++;
+      continue;
+    }
     if (!isConventions(entry)) {
       toIndex.push(entry);
       continue;
     }
-    let body = '';
+    let body: string | null = null;
     try {
       body = stripFrontmatter(readMemoryFile(repoPath, entry.relativePath) ?? '');
     } catch {
       // Locked since it was listed: the index still names it
     }
-    const size = bytesOf(body);
-    // One with no text may still have a description, which the index shows
-    if (body && fullBytes + size <= FULL_CONVENTIONS_BYTES) {
+    const size = bytesOf(body ?? '');
+    if (body === '') {
+      // One with no text may still have a description, which the index shows
+      toIndex.push(entry);
+    } else if (body !== null && fullBytes + size <= FULL_CONVENTIONS_BYTES) {
       plan.full.push({ entry, body });
       fullBytes += size;
     } else {
-      toIndex.push(entry);
+      unloaded.push(entry);
     }
   }
-  toIndex.sort(byIndexOrder);
+  plan.unloaded = unloaded.map(e => e.relativePath);
 
   // Stop at the first line that doesn't fit, so what's left out is always
   // the end of the list (oldest thread notes first), never a file in between.
   let indexBytes = 0;
-  for (const entry of toIndex) {
+  for (const entry of [...unloaded, ...toIndex]) {
     const line = indexLine(entry);
     const size = bytesOf(line) + 1;
     if (plan.unlisted.length === 0 && fullBytes + indexBytes + size <= MAX_SYSTEM_PROMPT_BYTES) {
@@ -524,6 +638,8 @@ export interface MemoryStats {
   sessionNoteCount: number;
   /** conventions/ files loaded in full. */
   fullFiles: string[];
+  /** conventions/ files that aren't: agents only see their index line. */
+  unloadedConventions: string[];
   /** Files not listed in the index; the agent finds them only with memory_list. */
   unlistedFiles: string[];
 }
@@ -539,37 +655,82 @@ export function getMemoryStats(repoPath: string): MemoryStats {
     fileCount: entries.length - sessionNoteCount,
     sessionNoteCount,
     fullFiles: plan.full.map(f => f.entry.relativePath),
+    unloadedConventions: plan.unloaded,
     unlistedFiles: plan.unlisted,
   };
 }
 
 // ─── System prompt builder ───
 
+const UNLOADED_CONVENTIONS = 'Conventions NOT loaded above, as they didn\'t fit. They are rules to follow too, so read the ones that touch your task before you start on it:';
+
+const fullConventions = (plan: MemoryPromptPlan) =>
+  plan.full.map(({ entry, body }) => `### ${entry.title}\n${body}\n(File: ${entry.relativePath})`);
+
+/** What notes hold, marked as such. A note that holds the closing tag would
+ *  end the block early, and the rest of it would read as Grove's own
+ *  instructions. */
+function memoryBlock(notes: string): string {
+  return `<project_memory>\n${notes.replace(/<(?=\s*\/?\s*project_memory)/gi, '&lt;')}\n</project_memory>\n\n`;
+}
+
+/** The conventions as the prompt has them. Null when one can't be read just
+ *  now (locked by a virus scanner or a sync program): it isn't gone. */
+function planConventions(repoPath: string): MemoryPromptPlan | null {
+  let unreadable = false;
+  const files = listMemoryFiles(repoPath, 'conventions', () => { unreadable = true; });
+  return unreadable ? null : planMemoryPrompt(repoPath, files);
+}
+
+/** Stands for what the prompt says of a project's conventions, to tell
+ *  whether that changed since an agent was given it. In the order of their
+ *  text, so a file only saved again, which moves it up, is no change. Null
+ *  while they can't be read. */
+export function conventionsDigest(repoPath: string): string | null {
+  const plan = planConventions(repoPath);
+  if (!plan) return null;
+  const parts = [...fullConventions(plan), ...plan.indexed.map(i => i.line)].sort();
+  return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 12);
+}
+
+/** What an agent whose instructions hold older conventions is told, ahead of
+ *  its next message: all of them as they are now. Null while they can't be
+ *  read. */
+export function conventionsNote(repoPath: string): string | null {
+  const plan = planConventions(repoPath);
+  if (!plan) return null;
+  const parts = fullConventions(plan);
+  if (plan.indexed.length > 0) parts.push(`${UNLOADED_CONVENTIONS}\n${plan.indexed.map(i => i.line).join('\n')}`);
+  if (parts.length === 0) return 'Note from Grove Bench: this project has no conventions/ notes now. Any in your instructions, or in an earlier note like this one, no longer hold.\n';
+  return 'Note from Grove Bench: these are the project\'s conventions/ notes as they are now. They replace the ones in your instructions and in any earlier note like this one:\n'
+    + memoryBlock(parts.join('\n\n'));
+}
+
 /** `threadId` names the file the thread keeps its plan in. All of a project's
  *  threads share its memory, so one name for all would have them write over
- *  each other's plans. */
+ *  each other's plans. A project with no notes gets the instructions too, or
+ *  its agents would never start any. */
 export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thread'): string {
   const entries = listMemoryFiles(repoPath);
-  if (entries.length === 0) return '';
 
   const plan = planMemoryPrompt(repoPath, entries);
   const sections: string[] = [];
 
-  if (plan.full.length > 0) {
-    sections.push('## Conventions (loaded in full)\n\n'
-      + plan.full.map(({ entry, body }) => `### ${entry.title}\n${body}\n(File: ${entry.relativePath})`).join('\n\n'));
-  }
+  if (plan.full.length > 0) sections.push('## Conventions (loaded in full)\n\n' + fullConventions(plan).join('\n\n'));
 
-  const lasting = plan.indexed.filter(i => !isSessionNote(i.entry));
+  const unloaded = plan.indexed.filter(i => plan.unloaded.includes(i.entry.relativePath));
+  const lasting = plan.indexed.filter(i => !isSessionNote(i.entry) && !unloaded.includes(i));
   const notes = plan.indexed.filter(i => isSessionNote(i.entry));
   if (plan.indexed.length > 0 || plan.unlisted.length > 0) {
     let index = '## Index\n\n'
       + 'Read a file with memory_read when its topic touches your task, before you start on it. '
       + 'This list was taken when the thread started; memory_list shows the current files.';
-    if (lasting.length > 0) index += '\n\n' + lasting.map(i => i.line).join('\n');
+    if (unloaded.length > 0) index += `\n\n${UNLOADED_CONVENTIONS}\n${unloaded.map(i => i.line).join('\n')}`;
+    if (lasting.length > 0) index += (unloaded.length > 0 ? '\n\nOther files:\n' : '\n\n') + lasting.map(i => i.line).join('\n');
     if (notes.length > 0) {
-      index += `\n\nThread notes (sessions/, archived after ${SESSION_NOTE_MAX_AGE_DAYS} days):\n`
+      index += `\n\nThread notes (sessions/, archived after ${SESSION_NOTE_MAX_AGE_DAYS} days once their thread is gone):\n`
         + notes.map(i => i.line).join('\n');
+      if (plan.olderNotes > 0) index += `\n(${plan.olderNotes} older ${plan.olderNotes === 1 ? 'one' : 'ones'} not listed; memory_search finds them)`;
     }
     if (plan.unlisted.length > 0) {
       index += `\n\n${plan.unlisted.length} more ${plan.unlisted.length === 1 ? 'file is' : 'files are'} not listed here; memory_search finds them by topic and memory_list shows every file.`;
@@ -577,34 +738,28 @@ export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thre
     sections.push(index);
   }
 
-  let prompt = '';
-  if (sections.length > 0) {
-    // A note that holds the closing tag would end the block early, and the
-    // rest of it would read as Grove's own instructions.
-    const notesText = sections.join('\n\n').replace(/<(?=\s*\/?\s*project_memory)/gi, '&lt;');
-    prompt += '<project_memory>\n' + notesText + '\n</project_memory>\n\n';
-  }
+  let prompt = sections.length > 0 ? memoryBlock(sections.join('\n\n')) : '';
 
   prompt += `You have access to Grove memory tools (memory_list, memory_read, memory_search, memory_write, memory_delete)
 via the grove-memory MCP server to manage persistent notes about this project.
 These tools are your PRIMARY memory system — prefer them over any built-in memory.
 
-READING: only conventions/ is loaded in full above. Every other file is listed in the index by path, title and description: use memory_read on the ones that matter for your task.
-memory_search finds files by the words in them: use it when the index doesn't show which file covers something, or for a fact you expect memory to hold. It also searches archived thread notes (sessions/ notes archived after ${SESSION_NOTE_MAX_AGE_DAYS} days), which may be out of date, so check them against the code.
+${entries.length === 0 ? 'This project has no memory files yet.' : `READING: conventions/ is the only folder loaded in full above${plan.unloaded.length > 0 ? ', except the conventions the index lists first' : ''}. Every other file is listed in the index by path, title and description: use memory_read on the ones that matter for your task.
+memory_search finds files by the words in them: use it when the index doesn't show which file covers something, or for a fact you expect memory to hold. It also searches archived thread notes (sessions/ notes archived after ${SESSION_NOTE_MAX_AGE_DAYS} days), which may be out of date, so check them against the code.`}
 
 SAVING: save to memory without being asked.
-- On your FIRST interaction with a project that has no memory files, explore the codebase and save: tech stack, framework, language, build tools, project structure, and key architectural patterns.
-- When the user corrects you or clarifies how something works, save that correction (usually to conventions/) so it is never forgotten.
+${entries.every(isSessionNote) ? `- Nothing here says what this project is yet. Once your work for the user has shown you its basics (tech stack, how to build and test it, structure), save them to repo/overview.md. Don't explore the project only for this.
+` : ''}- When the user corrects you or clarifies how something works, save that correction (usually to conventions/) so it is never forgotten.
 - When you learn something that will help future threads in this project (a convention, a pattern, an important decision, a gotcha), save or update the relevant memory file.
 - At the end of a substantial conversation, save a summary of what was accomplished and any important context to a thread note in sessions/.
 - Always use memory_read before memory_write to check existing content and avoid duplicates or contradictions. Update existing files rather than creating new ones when the topic already has a file.
 
 WHERE THINGS GO:
 - repo/: overview, tech stack, project structure.
-- conventions/: rules to always follow (naming, patterns, user corrections). Loaded in full into every thread, so keep it short.
+- conventions/: rules to always follow (naming, patterns, user corrections). Up to ${FULL_CONVENTIONS_BYTES / 1024} KB of them load in full into every thread, so keep them short.
 - architecture/: data flow, modules and decisions that last and span features.
-- sessions/: notes about one feature, task, bug or investigation, and plans. They are archived after ${SESSION_NOTE_MAX_AGE_DAYS} days (at most ${MAX_SESSION_NOTES} are kept), so anything specific to one piece of work goes here, not in architecture/.
-- Memory files use markdown with YAML frontmatter: title, description (one line, under 100 characters, shown in the index so future threads know when to read the file) and updatedAt.
+- sessions/: notes about one feature, task, bug or investigation, and plans. They are archived after ${SESSION_NOTE_MAX_AGE_DAYS} days once their thread is gone (at most ${MAX_SESSION_NOTES} of those are kept), so anything specific to one piece of work goes here, not in architecture/.
+- Memory files use markdown with YAML frontmatter: title and description (one line, under 100 characters, shown in the index so future threads know when to read the file). Grove sets updatedAt itself.
 
 PLANS & TODO LISTS — When working on multi-step tasks or plans:
 - ALWAYS save your current plan and todo list to memory, in "sessions/plan-${threadId}.md", before starting work. That name is this thread's own: other threads in the project share this memory, so don't write to their plan files. This is critical because context compaction will erase your working memory.

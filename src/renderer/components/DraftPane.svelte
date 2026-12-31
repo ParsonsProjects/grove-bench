@@ -735,6 +735,15 @@
         {#if draftStore.error}<Notice tone="danger"><p>{draftStore.error}</p></Notice>{/if}
       </div>
     {/if}
+    {#if draftStore.followUpGone}
+      <div class="px-4 pt-2">
+        <Notice tone="warning">
+          <p>{draftStore.followUpGone === 'deleted'
+            ? 'This follow-up was deleted since you opened it here.'
+            : `This follow-up was ${draftStore.followUpGone === 'done' ? 'marked done' : 'closed'} since you opened it here. See why in Follow-ups before you start.`}</p>
+        </Notice>
+      </div>
+    {/if}
     {#if draft.attachments.length > 0}
       <AttachmentChips files={draft.attachments} onremove={removeAttachment} class="px-4 pt-2" />
     {/if}
@@ -757,6 +766,11 @@
               <p class="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
                 <Pulse size="xs" /> Looking for skills…
               </p>
+            {:else if draftStore.skillsFailed}
+              <div class="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
+                <span class="flex-1">Couldn't read {agentName || 'this agent'}'s skills in this project.</span>
+                <Button variant="subtle" size="2xs" onclick={() => draftStore.loadSkills()}>Try again</Button>
+              </div>
             {:else}
               <p class="px-3 py-2 text-xs text-muted-foreground">
                 {draftStore.skills.length > 0 ? 'No skill matches.' : `${agentName || 'This agent'} has no skills in this project.`}

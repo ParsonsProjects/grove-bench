@@ -24,7 +24,7 @@ To change one, click its priority (next to **Delete** here, or on the right of i
 
 ## Adding one yourself
 
-Click **+** at the top of the list (or in the board's Follow-ups column) to open **New follow-up**. Write what needs doing, and if you like the details a thread with none of your context needs to start: where, why, and what done looks like. Pick its **Priority** (it starts at **Normal**). With more than one project, pick the one it belongs to (it starts in the project of the thread you're in). Click **Add follow-up**, or press `Ctrl+Enter` in the details. **Cancel** or `Esc` closes it without adding anything.
+Click **+** at the top of the list (or in the board's Follow-ups column) to open **New follow-up**. Write what needs doing, and if you like the details a thread with none of your context needs to start: where, why, and what done looks like. Pick its **Priority** (it starts at **Normal**). With more than one project, pick the one it belongs to (it starts in the one picked over the thread list, or else in the project of the thread you're in). Click **Add follow-up**, or press `Ctrl+Enter` in the details. **Cancel** or `Esc` closes it without adding anything, and asks first if you typed something.
 
 One you add works like an agent's: start a thread from it, and that thread's agent marks it done. If the project already has an open follow-up with the same title, Grove Bench says so and doesn't add it twice. A done or closed one with the same title doesn't stop you: you can add it again.
 
@@ -38,13 +38,13 @@ A new thread also lists up to three of its project's follow-ups that nobody has 
 
 Click **Start thread**. The new thread opens in the follow-up's project with the follow-up as its first message: the title, the details and a line naming the follow-up, so the agent knows to mark it done. Pick the agent, model and branch as usual, change the message if you like, then send it.
 
-If you are already writing a new thread, Grove Bench shows that one instead and leaves your message as it is. Send or discard it, then start the follow-up.
+If you are already writing a new thread, Grove Bench shows that one instead and leaves your message as it is. Send or discard it, then start the follow-up. If the follow-up is done, closed or deleted while its message waits there, a line over the message box says so.
 
-Once the thread starts, the follow-up says **Started in** with a link to it, and the button becomes **Start another**. If that thread is closed before the work is done, the follow-up says **Started before** instead, as it does on the board.
+While the thread is being made, the button says **Starting…** and the follow-up is off the board. Once the thread starts, the follow-up says **Started in** with a link to it, and the button becomes **Start another**. If you replaced its message with something else before sending, the thread isn't linked to it. If that thread is closed before the work is done, the follow-up says **Started before** instead, as it does on the board.
 
 ## Marking one done
 
-When the thread's agent finishes the work, it marks the follow-up done and says what it did, and Grove Bench notes the branch it did it on. You can also click **Done** yourself. Done follow-ups fold under **Show done** in each project, with the note the agent left, the branch and the thread that did the work. **Reopen** puts one back on the list.
+When the thread's agent finishes the work, it marks the follow-up done and says what it did, and Grove Bench notes the branch it did it on. You can also click **Done** yourself. Done follow-ups fold under **Show done** in each project, with the note the agent left, the branch and the thread that did the work. **Reopen** puts one back on the list. When you [rewind](checkpoints-tab.md#rewind-options) the thread and its files to before it was marked, the question offers to reopen it.
 
 ## Closing one
 
@@ -52,7 +52,7 @@ When the thread's agent finishes the work, it marks the follow-up done and says 
 
 Agents close follow-ups too, when one of their project's turns out not to be needed or you tell them to drop it, and they say why. Grove Bench notes the branch, as for one done. They are told to close another project's only when you ask. An agent that later finishes the work of a closed one can still mark it done.
 
-Grove Bench keeps the 50 most recent done and closed follow-ups in each project, counted together.
+Grove Bench keeps the 50 most recent done and closed follow-ups in each project, counted together, and every one from the last two weeks, so nothing an agent closes goes before you've had time to look. Once a project has 300 from the last two weeks, agents can't finish or close more in it, but you can.
 
 **Delete** removes a follow-up for good, so it asks first.
 
@@ -77,4 +77,4 @@ An agent isn't limited to its own project's follow-ups. `followup_list` takes a 
 
 The list of open titles a new thread is given is still only its own project's.
 
-A project can have up to 100 open follow-ups. They are saved in `follow-ups.json` in Grove Bench's app data folder, not in your project, so they aren't committed or shared with your team.
+A project can have up to 100 open follow-ups. They are saved in `follow-ups.json` in Grove Bench's app data folder, not in your project, so they aren't committed or shared with your team. If something in that file can't be read (it is damaged, or another version of Grove Bench saved it), Grove Bench keeps what it can read and a copy of the file as it was, and the list says where the copy is.

@@ -1,6 +1,6 @@
 import type { TextSource } from './plain-model.js';
 import { MAX_USER_GOAL_LENGTH, type AgentEvent } from '../shared/types.js';
-import { assertTextGeneration, generateBackgroundText, unwrapFence } from './background-text.js';
+import { assertTextGeneration, generateBackgroundText, isChatter, notWhatWasAsked, unwrapFence } from './background-text.js';
 import { userEventParts, withAttachmentLabel } from '../shared/prompt-text.js';
 import { isSlashCommand } from '../shared/slash-command.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
@@ -197,11 +197,12 @@ export function cleanUserGoal(text: string): string {
 }
 
 /** Generate a goal on the agent's background model. Throws when the agent
- *  can't generate text, there is nothing to summarise, or the reply is empty. */
+ *  can't generate text, there is nothing to summarise, or the reply isn't a
+ *  goal. */
 export async function generateGoal(input: GoalInput, adapter: TextSource, cwd: string): Promise<string> {
   assertTextGeneration(adapter);
   if (input.prompts.length === 0) throw new Error('There are no messages to summarise yet');
   const goal = cleanGoal(await generateBackgroundText(adapter, GOAL_SYSTEM_PROMPT, buildGoalPrompt(input), cwd, { purpose: 'thread goal', instructionFiles: false }));
-  if (!goal) throw new Error('The agent returned an empty goal');
+  if (!goal || isChatter(goal)) throw notWhatWasAsked('goal', goal);
   return goal;
 }

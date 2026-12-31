@@ -151,8 +151,12 @@ export const FOLLOW_UP_LIMITS = {
   /** Open follow-ups one project can have: an agent that adds one per
    *  file it touched is told to stop. */
   openPerProject: 100,
-  /** Done and closed follow-ups kept per project, together, newest first. */
+  /** Done and closed follow-ups kept per project, together, newest first,
+   *  on top of every one that ended in the last two weeks. */
   endedPerProject: 50,
+  /** Done and closed in the last two weeks in one project: with this many,
+   *  agents can't finish or close more, as none of them would ever go. */
+  lateEndedPerProject: 300,
 } as const;
 
 /** Where the thread that added it was, in brackets: its branch, and its
@@ -163,6 +167,11 @@ export function followUpOriginDetail(f: Pick<FollowUp, 'fromBranch' | 'fromRepoP
   return project ? ` (in ${project})` : '';
 }
 
+/** Goes before a title in a first message that would start with a sign: an
+ *  agent can read a leading /, ! or # as a command, and that thread would run
+ *  it, or say there is no such command, instead of doing the work. */
+const FOLLOW_UP_OPENER = 'Follow-up: ';
+
 /** The first message of a thread started from a follow-up: the title, the
  *  details, and a line telling the agent which follow-up it is, so it can
  *  mark it done, or close it if it turns out not to be needed. You can edit
@@ -170,8 +179,41 @@ export function followUpOriginDetail(f: Pick<FollowUp, 'fromBranch' | 'fromRepoP
 export function followUpPrompt(f: Pick<FollowUp, 'id' | 'title' | 'details' | 'fromLabel' | 'fromBranch' | 'fromRepoPath'>): string {
   const from = f.fromLabel ? ` It was added in the thread "${f.fromLabel}"${followUpOriginDetail(f)}.`
     : f.fromRepoPath ? ` It was added from project ${projectName(f.fromRepoPath)}.` : '';
-  const parts = [f.title.trim(), f.details.trim()].filter(Boolean);
+  const title = f.title.trim();
+  const parts = [/^[^\p{L}\p{N}"'`([]/u.test(title) ? FOLLOW_UP_OPENER + title : title, f.details.trim()].filter(Boolean);
   parts.push(`(This is follow-up ${f.id}.${from} When it's done, mark it done with followup_done. `
     + "If it turns out it isn't needed, close it with followup_close and say why.)");
   return parts.join('\n\n');
+}
+
+/** The title in a followUpPrompt, for the thread's name: the first line of a
+ *  message that says which follow-up it is. Null for any other message. */
+export function followUpTitleOf(text: string): string | null {
+  if (!/\n\n\(This is follow-up \S+\. /.test(text)) return null;
+  const line = text.slice(0, text.indexOf('\n'));
+  return line.startsWith(FOLLOW_UP_OPENER) ? line.slice(FOLLOW_UP_OPENER.length) : line;
+}
+
+/** Scripts written without spaces, where a whole sentence reads as one word. */
+const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+function wordsOf(text: string): string[] {
+  const words = text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  if (!words.some((w) => NO_SPACES.test(w))) return words;
+  const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+  return words.flatMap((w) => (NO_SPACES.test(w) ? [...segmenter.segment(w)].map((s) => s.segment) : [w]));
+}
+
+/** Whether a first message is still about the follow-up it was opened from
+ *  (followUpPrompt), however you reworded it: it names it, has most of its
+ *  title's words, or a line of its details. */
+export function isAboutFollowUp(text: string, f: Pick<FollowUp, 'id' | 'title' | 'details'>): boolean {
+  const has = new Set(wordsOf(text));
+  if (has.has(f.id.toLowerCase())) return true;
+  const all = [...new Set(wordsOf(f.title))];
+  // Short ones ("add", "the") are in any message.
+  const long = all.filter((w) => w.length > 3);
+  const title = long.length > 0 ? long : all;
+  if (title.filter((w) => has.has(w)).length * 2 > title.length) return true;
+  return f.details.split('\n').map((line) => line.trim()).some((line) => line.length >= 20 && text.includes(line));
 }

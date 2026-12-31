@@ -87,6 +87,7 @@ afterEach(() => {
   store.sessions = [];
   store.repos = [];
   store.activeSessionId = null;
+  pickedProjectStore.pick(null);
   messageStore.isRunning = {};
   messageStore.messagesBySession = {};
   prStore.prsBySession = {};
@@ -360,6 +361,14 @@ describe('BoardPane follow-ups', () => {
     expect(boardStore.open).toBe(false);
   });
 
+  it('leaves out one whose thread is still being made', async () => {
+    followUpsStore.list = [fu('f1'), fu('f2')];
+    vi.spyOn(draftStore, 'isStarting').mockImplementation((id) => id === 'f1');
+    render(BoardPane);
+    expect(screen.queryByRole('article', { name: 'Follow-up: Follow-up f1' })).toBeNull();
+    expect(screen.getByRole('article', { name: 'Follow-up: Follow-up f2' })).toBeInTheDocument();
+  });
+
   it('marks one done', async () => {
     followUpsStore.list = [fu('f1')];
     render(BoardPane);
@@ -374,10 +383,47 @@ describe('BoardPane follow-ups', () => {
     expect(mockGroveBench.closeFollowUp).toHaveBeenCalledWith('f1');
   });
 
+  it('takes the second of two quick clicks for the same one, not the next that moved up', async () => {
+    mockGroveBench.setFollowUpDone.mockClear();
+    mockGroveBench.closeFollowUp.mockClear();
+    followUpsStore.list = [fu('f1')];
+    render(BoardPane);
+    for (const name of ['Done', 'Close']) {
+      await fireEvent.click(screen.getByRole('button', { name }), { detail: 1 });
+      await fireEvent.click(screen.getByRole('button', { name }), { detail: 2 });
+    }
+    expect(mockGroveBench.setFollowUpDone).toHaveBeenCalledTimes(1);
+    expect(mockGroveBench.closeFollowUp).toHaveBeenCalledTimes(1);
+  });
+
   it("opens the New follow-up dialog from the column's +", async () => {
     render(BoardPane);
     await fireEvent.click(screen.getByRole('button', { name: 'New follow-up' }));
     expect(followUpsStore.addingIn).toEqual({ repoPath: '' });
+    followUpsStore.closeAdd();
+  });
+
+  it('adds one to the project picked in the tiles, from the column and from the empty board', async () => {
+    pickedProjectStore.pick('/api');
+    render(BoardPane);
+    await fireEvent.click(screen.getByRole('button', { name: 'New follow-up' }));
+    expect(followUpsStore.addingIn).toEqual({ repoPath: '/api' });
+    followUpsStore.closeAdd();
+
+    cleanup();
+    store.sessions = [];
+    render(BoardPane);
+    expect(screen.getByText('No open threads')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'New follow-up' }));
+    expect(followUpsStore.addingIn).toEqual({ repoPath: '/api' });
+    followUpsStore.closeAdd();
+  });
+
+  it('adds one to the project of the thread last open, with none picked', async () => {
+    store.activeSessionId = store.sessions.find((s) => s.repoPath === '/web')!.id;
+    render(BoardPane);
+    await fireEvent.click(screen.getByRole('button', { name: 'New follow-up' }));
+    expect(followUpsStore.addingIn).toEqual({ repoPath: '/web' });
     followUpsStore.closeAdd();
   });
 

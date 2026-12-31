@@ -30,6 +30,9 @@
   import { keepFocus } from '../lib/return-focus.js';
   import { heldFocus, nearestLeft, pickerHasEscape, type HeldFocus } from '../lib/list-focus.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
+  import { firstClick } from '../lib/first-click.js';
+  import { nameList } from '../lib/name-list.js';
+  import { openNewFollowUp } from '../lib/new-follow-up.js';
   import { followUpEndedBranch, followUpPriority, followUpPrompt, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
   import CopyButton from './CopyButton.svelte';
   import FollowUpPriorityPicker from './FollowUpPriorityPicker.svelte';
@@ -211,7 +214,7 @@
     onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); void keepIt(f); } }}
   >
     <span class="mr-auto">Delete it for good?</span>
-    <Button variant="outline-destructive" size="2xs" onclick={() => { asking = null; void run(() => followUpsStore.remove(f.id)); }} aria-label="Delete {f.title} for good">Delete</Button>
+    <Button variant="outline-destructive" size="2xs" onclick={firstClick(() => { asking = null; void run(() => followUpsStore.remove(f.id)); })} aria-label="Delete {f.title} for good">Delete</Button>
     <Button variant="subtle" size="2xs" autofocus onclick={() => keepIt(f)}>Keep it</Button>
   </div>
 {/snippet}
@@ -220,6 +223,7 @@
   {@const long = f.details.length > 220 || f.details.split('\n').length > 4}
   <!-- A thread was started from it and closed before the work was done. -->
   {@const startedBefore = !started && !!f.startedSessionIds?.length}
+  {@const starting = draftStore.isStarting(f.id)}
   <article
     class="mb-2 border bg-card/80 p-2 {CARD_FOCUS} {followUpsStore.revealId === f.id ? 'border-ring' : followUpPriority(f) === 'high' ? 'border-amber-500/50' : 'border-border'}"
     aria-label={f.title}
@@ -269,12 +273,13 @@
         variant="subtle-primary"
         size="2xs"
         onclick={() => startThread(f)}
-        title="Open a new thread with this follow-up as its first message, to look over and send"
-      >{started || startedBefore ? 'Start another' : 'Start thread'}</Button>
+        disabled={starting}
+        title={starting ? 'A thread is being made from it' : 'Open a new thread with this follow-up as its first message, to look over and send'}
+      >{starting ? 'Starting…' : started || startedBefore ? 'Start another' : 'Start thread'}</Button>
       <Button
         variant="subtle"
         size="2xs"
-        onclick={() => run(() => followUpsStore.setDone(f.id, true))}
+        onclick={firstClick(() => void run(() => followUpsStore.setDone(f.id, true)))}
         title="Mark this follow-up done: the work is finished"
       >Done</Button>
       <!-- Named for the follow-up, so it isn't taken for the ✕ that
@@ -282,7 +287,7 @@
       <Button
         variant="subtle"
         size="2xs"
-        onclick={() => run(() => followUpsStore.close(f.id))}
+        onclick={firstClick(() => void run(() => followUpsStore.close(f.id)))}
         title="Close this follow-up without doing it: it isn't needed, or won't be done. You can reopen it."
         aria-label="Close follow-up {f.title}"
       >Close</Button>
@@ -342,14 +347,14 @@
         <Button
           variant="quiet"
           size="2xs"
-          onclick={() => run(() => followUpsStore.setDone(f.id, true))}
+          onclick={firstClick(() => void run(() => followUpsStore.setDone(f.id, true)))}
           title="Mark this follow-up done: the work is finished"
           aria-label="Mark {f.title} done"
         >Done</Button>
         <Button
           variant="quiet"
           size="2xs"
-          onclick={() => run(() => followUpsStore.close(f.id))}
+          onclick={firstClick(() => void run(() => followUpsStore.close(f.id)))}
           title="Close this follow-up without doing it: it isn't needed, or won't be done. You can reopen it."
           aria-label="Close follow-up {f.title}"
         >Close</Button>
@@ -389,7 +394,7 @@
       <Button
         variant="subtle"
         size="2xs"
-        onclick={() => run(() => followUpsStore.setDone(f.id, false))}
+        onclick={firstClick(() => void run(() => followUpsStore.setDone(f.id, false)))}
         title="Open it again"
       >Reopen</Button>
       <Button
@@ -423,7 +428,7 @@
         <Button
           variant="quiet"
           size="icon-2xs"
-          onclick={() => { followUpsStore.notice = null; followUpsStore.openAdd(picked ?? store.activeSession?.repoPath ?? draftStore.draft?.repoPath ?? ''); }}
+          onclick={() => { followUpsStore.notice = null; openNewFollowUp(); }}
           title="New follow-up: work for a later thread"
           aria-label="New follow-up"
         ><PlusIcon /></Button>
@@ -447,11 +452,19 @@
       {#if followUpsStore.notice}
         <Notice tone={followUpsStore.notice.tone} class="mb-2 break-words">{followUpsStore.notice.text}</Notice>
       {/if}
-
+      {#if followUpsStore.copies.length > 0}
+        <Notice tone="warning" title="Some follow-ups couldn't be read" layout="stacked" class="mb-2">
+          {#snippet actions()}
+            <Button variant="subtle" size="2xs" onclick={() => run(() => window.groveBench.openFollowUpsCopy())} title="Show the copy in File Explorer">Open folder</Button>
+            <Button variant="quiet" size="2xs" onclick={() => run(() => followUpsStore.dismissCopies())}>Dismiss</Button>
+          {/snippet}
+          <p class="wrap-anywhere">The file they were in is damaged, or another version of Grove Bench saved it. It is kept as it was: {nameList(followUpsStore.copies)}</p>
+        </Notice>
+      {/if}
 
       {#if !followUpsStore.ready && followUpsStore.loadFailed}
         <Notice tone="danger" class="break-words">
-          Couldn't read your follow-ups. Another program may be holding the file.
+          Couldn't read your follow-ups. Another program may be holding the file, or the disk may be full.
           {#snippet actions()}
             <Button variant="link" size="2xs" onclick={() => void followUpsStore.load()}>Try again</Button>
           {/snippet}

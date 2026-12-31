@@ -36,13 +36,14 @@ beforeEach(() => {
   agentsStore.loaded = true;
   mockGroveBench.listAgentSkills.mockResolvedValue(skills);
   mockGroveBench.getAdapterControls.mockResolvedValue([acpModes]);
+  mockGroveBench.skillMissing.mockResolvedValue(null);
   mockGroveBench.saveSkillSchedule.mockImplementation(async (input: SkillScheduleInput) => ({ ...input, id: input.id ?? 'new' }) as SkillSchedule);
 });
 
 afterEach(() => {
   cleanup();
   store.repos = [];
-  settingsStore.current = { ...settingsStore.current, disabledSkills: [] };
+  settingsStore.current = { ...settingsStore.current, disabledSkills: [], defaultModels: {}, adapterDefaults: {}, projectSettings: {} };
 });
 
 describe('ScheduleForm', () => {
@@ -85,23 +86,81 @@ describe('ScheduleForm', () => {
     render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose });
     const note = screen.getByLabelText<HTMLTextAreaElement>(/Note/);
     expect(note.value).toBe('Take the top agent-ready issue.');
+    await waitFor(() => expect(mockGroveBench.skillMissing).toHaveBeenCalled());
     await fireEvent.input(note, { target: { value: 'Take the two top issues.' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(onclose).toHaveBeenCalled());
     const sent = mockGroveBench.saveSkillSchedule.mock.calls[0][0];
     // What goes over IPC must survive structured cloning (no state proxies).
-    expect(structuredClone(sent)).toEqual({ ...existing, note: 'Take the two top issues.' });
+    expect(structuredClone(sent)).toEqual({ ...existing, note: 'Take the two top issues.', fromFile: true });
   });
 
   it("starts a new schedule for the skill it was given, with that agent's skills and modes", async () => {
     render(ScheduleForm, { repoPath: '/repo', initial: { agentId: 'gemini-cli', skill: 'triage' }, onclose: () => {} });
     await waitFor(() => expect(mockGroveBench.listAgentSkills).toHaveBeenCalledWith('gemini-cli', '/repo'));
-    expect(mockGroveBench.getAdapterControls).toHaveBeenCalledWith('gemini-cli');
+    expect(mockGroveBench.getAdapterControls).toHaveBeenCalledWith('gemini-cli', null);
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mockGroveBench.saveSkillSchedule).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'gemini-cli', skill: 'triage', note: '', timing: { kind: 'daily', time: '09:00', weekdaysOnly: true },
     })));
+  });
+
+  it('keeps what was typed for each kind of timing while the other is looked at', async () => {
+    render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose: () => {} });
+    await fireEvent.input(screen.getByLabelText('Hours between runs'), { target: { value: '7' } });
+    await fireEvent.click(screen.getByRole('radio', { name: 'Daily' }));
+    await fireEvent.input(await screen.findByLabelText('Time of day'), { target: { value: '18:30' } });
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Weekdays only' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Every' }));
+    expect(await screen.findByLabelText('Hours between runs')).toHaveValue(7);
+    await fireEvent.click(screen.getByRole('radio', { name: 'Daily' }));
+    expect(await screen.findByLabelText('Time of day')).toHaveValue('18:30');
+    expect(screen.getByRole('checkbox', { name: 'Weekdays only' })).not.toBeChecked();
+  });
+
+  it("says when a new branch wouldn't have the skill, and follows Runs in", async () => {
+    mockGroveBench.skillMissing.mockImplementation(async (run) => (run.start === 'new' ? { why: 'base', base: 'main' } : null));
+    render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose: () => {} });
+    expect(await screen.findByText(/Runs will be skipped for now: the skill isn't on main.*or run it in the project folder/)).toBeInTheDocument();
+    expect(mockGroveBench.skillMissing).toHaveBeenLastCalledWith({ repoPath: '/repo', agentId: 'gemini-cli', skill: 'work-linear-issue', start: 'new', fromFile: true });
+    await fireEvent.click(screen.getByRole('radio', { name: 'Project folder' }));
+    await waitFor(() => expect(screen.queryByText(/Runs will be skipped/)).toBeNull());
+    // Saved with what tells a deleted skill from a plugin's.
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mockGroveBench.saveSkillSchedule).toHaveBeenCalledWith(expect.objectContaining({ start: 'folder', fromFile: true })));
+  });
+
+  it('says so after saving, when the check was still going', async () => {
+    let finish!: (missing: { why: 'gone' }) => void;
+    mockGroveBench.skillMissing.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const onclose = vi.fn();
+    render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose });
+    await waitFor(() => expect(mockGroveBench.skillMissing).toHaveBeenCalled());
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onclose).toHaveBeenCalled());
+    cleanup();
+    finish({ why: 'gone' });
+    await waitFor(() => expect(store.error).toBe(`Runs of "work-linear-issue" will be skipped for now: the skill isn't in the project or in your own skills folders any more.`));
+    store.setError(null);
+  });
+
+  it('names the mode a run gets by default: the project\'s, else the agent\'s, else the one the agent falls back to', async () => {
+    const agent = (mode: string) => ({ adapterDefaults: { 'gemini-cli': { permissionMode: mode } } });
+    const project = (mode: string) => ({ projectSettings: { '/repo': { permissionModes: { 'gemini-cli': mode } } } });
+    for (const [saved, label] of [
+      [{}, "Agent's default (Ask)"],
+      [agent('acceptEdits'), "Agent's default (Edit)"],
+      [{ ...agent('acceptEdits'), ...project('readSafe') }, "Project's default (Read-safe)"],
+      // Not on this model: the run starts in the agent's own default.
+      [project('auto'), "Project's default (Ask)"],
+    ] as const) {
+      settingsStore.current = { ...settingsStore.current, adapterDefaults: {}, projectSettings: {}, defaultModels: { 'gemini-cli': 'small' }, ...saved };
+      render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose: () => {} });
+      await waitFor(() => expect(screen.getByLabelText('Mode')).toHaveTextContent(label));
+      expect(mockGroveBench.getAdapterControls).toHaveBeenLastCalledWith('gemini-cli', 'small');
+      cleanup();
+    }
   });
 
   it("drops a mode the agent doesn't have, which would quietly start in Ask", async () => {
@@ -125,7 +184,10 @@ describe('ScheduleForm', () => {
     mockGroveBench.listAgentSkills.mockRejectedValue(new Error('EACCES'));
     render(ScheduleForm, { repoPath: '/repo', initial: { agentId: 'gemini-cli' }, onclose: () => {} });
     expect(await screen.findByText(/Couldn't read Gemini CLI's skills/)).toBeInTheDocument();
-    expect(screen.queryByText(/has no skills/)).toBeNull();
+    expect(screen.queryByText(/has no skills|No skill to schedule|No skills found/)).toBeNull();
+    mockGroveBench.listAgentSkills.mockResolvedValue(skills);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Pick a skill above')).toBeInTheDocument();
   });
 
   it("doesn't offer a Claude Code skill that is turned off", async () => {

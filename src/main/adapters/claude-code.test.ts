@@ -1,4 +1,6 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import nodeFs from 'node:fs';
+import nodeOs from 'node:os';
 import path from 'node:path';
 import { transformMessage, isPathInside, ClaudeCodeAdapter, supportsLargeContext, CONTEXT_1M_BETA, THINKING_LEVEL_TOKENS, thinkingConfigFor, parseMcpListOutput, mcpServerManager, claudeMcpOrigin, mcpToolServerKey, mcpContextCostByServer, toMcpElicitationRequest, withMcpjsonApproval, mcpjsonApprovalsFrom, withoutLegacyDenyRules, buildMcpAddArgs, mcpAddFailure, quoteArg, validatePluginId, validateConfigScope, claudeControlsFor, supportsFastMode, supportsAutoMode, claudeModelCaps, effortFor, reasoningOptionsFor, toSdkPermissionMode, fromSdkSyncMode, stripAnsi, mapClaudeUsage, thinkingDisplayFor, TEXT_GENERATION_OPTIONS, textGenerationEnv, textReasoningOptions, collectGeneratedText, watchStart, textCallUsageOf, logTextUsage, contextBreakdownOf, missingConversationError, userMessageContent, sandboxDecision, DEFAULT_EFFORT, type LearnedModel } from './claude-code.js';
 import type { AgentEvent } from '../../shared/types.js';
@@ -437,6 +439,52 @@ describe('.mcp.json approvals', () => {
     } finally {
       await fsp.rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('settings.local.json of a folder that leads elsewhere', () => {
+  let root: string;
+  let repo: string;
+  let outside: string;
+  let wt: string;
+  beforeEach(() => {
+    root = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(nodeOs.tmpdir(), 'grove-link-')));
+    [repo, outside, wt] = ['repo', 'outside', 'wt'].map((name) => path.join(root, name));
+    for (const dir of [repo, outside, wt]) nodeFs.mkdirSync(dir);
+  });
+  afterEach(() => nodeFs.rmSync(root, { recursive: true, force: true }));
+  const linkOut = (dir: string) => nodeFs.symlinkSync(outside, path.join(dir, '.claude'), 'junction');
+  const settingsOf = (dir: string) => path.join(dir, '.claude', 'settings.local.json');
+
+  it('writes nothing outside a new worktree, whose thread still starts', async () => {
+    linkOut(wt);
+    await expect(new ClaudeCodeAdapter().generateWorktreeSettings(wt, repo)).resolves.toBeUndefined();
+    expect(nodeFs.readdirSync(outside)).toEqual([]);
+  });
+
+  it('leaves a file outside as it is when an old worktree is updated', async () => {
+    const old = JSON.stringify({ permissions: { deny: ['Read(../../**)'] } });
+    nodeFs.writeFileSync(path.join(outside, 'settings.local.json'), old);
+    linkOut(wt);
+    await new ClaudeCodeAdapter().updateWorktreeSettings(wt);
+    expect(nodeFs.readFileSync(path.join(outside, 'settings.local.json'), 'utf8')).toBe(old);
+  });
+
+  it('refuses to approve a server there, and changes none of the other folders', async () => {
+    linkOut(wt);
+    await expect(new ClaudeCodeAdapter().approveProjectMcpServer('x', [repo, wt])).rejects.toThrow(/leads outside the project/);
+    expect(nodeFs.readdirSync(outside)).toEqual([]);
+    expect(nodeFs.existsSync(settingsOf(repo))).toBe(false);
+  });
+
+  it('writes through a link that stays in the folder', async () => {
+    nodeFs.mkdirSync(path.join(wt, 'tools'));
+    nodeFs.symlinkSync(path.join(wt, 'tools'), path.join(wt, '.claude'), 'junction');
+    const adapter = new ClaudeCodeAdapter();
+    await adapter.generateWorktreeSettings(wt, repo);
+    await adapter.approveProjectMcpServer('x', [repo, wt]);
+    expect(JSON.parse(nodeFs.readFileSync(path.join(wt, 'tools', 'settings.local.json'), 'utf8')))
+      .toMatchObject({ attribution: { commit: '', pr: '' }, enabledMcpjsonServers: ['x'] });
   });
 });
 

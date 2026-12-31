@@ -1,13 +1,14 @@
 import { z } from 'zod';
 import { logger } from './logger.js';
 import * as memory from './memory.js';
+import { searchWords } from './memory-search.js';
 import * as memoryCompact from './memory-compact.js';
 import * as settings from './settings.js';
 import { subagentParent, type AgentEvent, type MemoryEntry } from '../shared/types.js';
 import { stampUpdatedAt } from '../shared/memory-file.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { backgroundAgentFor, backgroundModelFor } from './background-tasks.js';
-import { plainModelFor, type TextSource } from './plain-model.js';
+import { plainModelAttemptKey, plainModelFor, type TextSource } from './plain-model.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
 import { extractJsonObject } from './extract-json.js';
 
@@ -37,15 +38,24 @@ const MIN_ACTIVITY_FOR_AUTOSAVE = 20;
 const MAX_SESSION_SLUG_LENGTH = 60;
 const BRANCH_PREFIXES = /^(?:feature|bug|fix|hotfix)\//;
 /** The conversation the extraction is shown, at most: what's new since the
- *  last save, the user's messages first, then the newest of the rest. */
+ *  last save, the user's messages first, then what the agent said, then its
+ *  tool calls and their output, the newest of each. */
 const TRANSCRIPT_BYTES = 48 * 1024;
+/** Messages that didn't fit wait for the next save, this many at most. */
+const MAX_UNREAD = 500;
 const MAX_MESSAGE_CHARS = 4000;
 /** An update that keeps less than this share of a file's text is refused:
  *  models answer "(unchanged)" or a summary where the whole file belongs. */
 const MIN_KEPT_SHARE = 0.25;
 /** Files shorter than this may shrink freely. */
 const SHRINK_CHECK_CHARS = 200;
-const EXTRACTION_TIMEOUT_MS = 60_000;
+/** As long as the gap between two saves: a large memory and a long transcript
+ *  can take a slow agent more than a minute, and a save cut off is paid for. */
+const EXTRACTION_TIMEOUT_MS = 3 * 60_000;
+/** A thread's saves stop after this many failed in a row (Failures). */
+export const MAX_FAILED_SAVES = 3;
+/** Longest part of an error the thread's notice quotes. */
+const MAX_REASON_CHARS = 200;
 /** Full text of existing memory files the extraction is shown, at most. The
  *  others are listed by path, title and description, so a large memory
  *  doesn't go out in full with every save. */
@@ -70,23 +80,42 @@ interface ThreadSaves {
   running: AbortController | null;
   /** Asked for while one was running: they go next. Usually one, but a
    *  /clear gives the thread a new history, and the old one still counts. */
-  queue: { opts: AutoSaveOptions; now: boolean }[];
+  queue: { opts: SaveRequest; now: boolean }[];
   /** A turn's save waiting for the interval to pass. */
-  deferred: { timer: ReturnType<typeof setTimeout>; opts: AutoSaveOptions } | null;
+  deferred: { timer: ReturnType<typeof setTimeout>; opts: SaveRequest } | null;
   last: LastSave | null;
 }
 
-interface LastSave {
+/** How much of a history has been read for memory. */
+export interface ReadSoFar {
+  /** Read up to here (an index in the history). The next save starts there. */
+  savedTo: number;
+  /** Messages before that which didn't fit, by index, oldest first. The next
+   *  save takes them along when it has room: they never cause one. */
+  unread?: number[];
+}
+
+interface LastSave extends ReadSoFar {
   at: number;
   /** The history's first event: another one means another history (a /clear). */
   first: AgentEvent | undefined;
   /** How long the history was at the last extraction, which may have failed. */
   seen: number;
-  /** How much of it has been read and saved from. The next one starts there. */
-  savedTo: number;
 }
 
 const threads = new Map<string, ThreadSaves>();
+
+/** Saves of a thread that failed in a row, on one agent or model API and its
+ *  model: another one starts afresh. */
+interface Failures {
+  who: string;
+  count: number;
+  /** How many saves had worked there, in any thread, at the last failure. */
+  worked: number;
+}
+
+const failures = new Map<string, Failures>();
+const workedOn = new Map<string, number>();
 
 function savesOf(sessionId: string): ThreadSaves {
   let saves = threads.get(sessionId);
@@ -97,6 +126,8 @@ function savesOf(sessionId: string): ThreadSaves {
 /** Test hook: clear all tracking state. */
 export function _resetForTests(): void {
   for (const id of [...threads.keys()]) cancelAutoSave(id);
+  failures.clear();
+  workedOn.clear();
 }
 
 // ─── Helpers ───
@@ -128,7 +159,8 @@ export function memoryFilesTouched(events: AgentEvent[]): string[] {
   return paths;
 }
 
-/** Folder names and common words that say nothing about a file's topic. */
+/** Folder names and common words that say nothing about a file's topic, on
+ *  top of the ones searchWords leaves out. */
 const IGNORED_WORDS = new Set([
   'repo', 'conventions', 'architecture', 'sessions', 'memory', 'note', 'notes', 'file', 'files',
   'this', 'that', 'with', 'from', 'have', 'will', 'into', 'when', 'what', 'which', 'there', 'their',
@@ -136,13 +168,13 @@ const IGNORED_WORDS = new Set([
   'some', 'more', 'other', 'each', 'does', 'used', 'uses', 'using', 'make', 'need', 'like', 'just',
 ]);
 
-/** Distinct words of four letters or more, camelCase split, lower case. */
+/** Chinese, Japanese and Korean, whose words are often two characters. */
+const SHORT_WORDS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+/** Distinct words as memory search splits them, in any alphabet. Shorter
+ *  than four letters they say little, but where words are that short. */
 function topicWords(text: string): Set<string> {
-  const words = new Set<string>();
-  for (const w of text.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/)) {
-    if (w.length >= 4 && !IGNORED_WORDS.has(w)) words.add(w);
-  }
-  return words;
+  return new Set(searchWords(text).filter(w => (w.length >= 4 || SHORT_WORDS.test(w)) && !IGNORED_WORDS.has(w)));
 }
 
 export interface ExtractionContext {
@@ -282,25 +314,45 @@ function transcriptBlock(e: AgentEvent): string {
   }
 }
 
-/** The conversation for the extraction prompt, up to TRANSCRIPT_BYTES: the
- *  user's messages, then the rest, newest first, in the order they came. */
-function transcriptOf(events: AgentEvent[]): string {
-  const activity = events.filter(isActivity);
-  const blocks = activity.map(transcriptBlock);
+/** What is shown first: the user's messages, then what the agent said (and
+ *  errors), then the tool calls and their output. A long turn is mostly
+ *  output, which says least about what was decided. */
+const rank = (e: AgentEvent) => (e.type === 'user_message' ? 0 : e.type === 'assistant_text' || e.type === 'error' ? 1 : 2);
+
+/**
+ * The conversation for the extraction prompt, up to TRANSCRIPT_BYTES: what
+ * came after `savedTo` and the messages still unread from before it, by rank
+ * and newest first, in the order they came. Only what the agent doing the
+ * extraction took part in (agent-handoff.ts).
+ *
+ * `unread`: the messages that didn't fit. Output that didn't fit is left at
+ * that: what mattered in it, the agent mostly said.
+ */
+function transcriptOf(events: AgentEvent[], { savedTo, unread = [] }: ReadSoFar): { text: string; unread: number[] } {
+  const start = events.length - eventsSinceAgentChange(events).length;
+  const shown: { index: number; rank: number; block: string }[] = [];
+  const add = (index: number) => {
+    if (index >= start && isActivity(events[index])) shown.push({ index, rank: rank(events[index]), block: transcriptBlock(events[index]) });
+  };
+  unread.forEach(add);
+  for (let i = savedTo; i < events.length; i++) add(i);
+
   const kept = new Set<number>();
   let left = TRANSCRIPT_BYTES;
-  for (const users of [true, false]) {
-    for (let i = blocks.length - 1; i >= 0; i--) {
-      if ((activity[i].type === 'user_message') !== users) continue;
-      const size = Buffer.byteLength(blocks[i], 'utf-8') + 1;
+  for (const wanted of [0, 1, 2]) {
+    for (const { index, block } of shown.filter((e) => e.rank === wanted).reverse()) {
+      const size = Buffer.byteLength(block, 'utf-8') + 1;
       if (size > left) break;
       left -= size;
-      kept.add(i);
+      kept.add(index);
     }
   }
-  const shown = blocks.filter((_, i) => kept.has(i));
-  if (shown.length < blocks.length) shown.unshift(`(${blocks.length - shown.length} older messages and tool calls left out)`);
-  return shown.join('\n');
+  const lines = shown.filter((e) => kept.has(e.index)).map((e) => e.block);
+  if (lines.length < shown.length) lines.unshift(`(${shown.length - lines.length} messages and tool calls left out)`);
+  return {
+    text: lines.join('\n'),
+    unread: shown.filter((e) => e.rank < 2 && !kept.has(e.index)).map((e) => e.index).slice(-MAX_UNREAD),
+  };
 }
 
 /**
@@ -420,23 +472,18 @@ Respond with ONLY valid JSON matching this schema (no markdown fences):
 interface Extraction {
   result: ExtractionResult;
   context: ExtractionContext;
+  /** Messages it wasn't shown, for want of room. */
+  unread: number[];
 }
 
 /** The model's reply, without the entries that aren't in the format asked
- *  for, so one bad entry doesn't cost the rest. Null when none of it is. */
-function parseExtraction(reply: string): ExtractionResult | null {
-  // The first balanced object, so fences or trailing commentary don't waste
-  // the whole extraction.
+ *  for, so one bad entry doesn't cost the rest. Throws when none of it is. */
+function parseExtraction(reply: string): ExtractionResult {
+  // So fences or text around it don't waste the whole extraction.
   const jsonText = extractJsonObject(reply);
-  if (!jsonText) {
-    logger.warn(`[memory-autosave] No JSON object in extraction response (${reply.length} chars)`);
-    return null;
-  }
+  if (!jsonText) throw new Error('its answer was not in the format asked for');
   const raw = JSON.parse(jsonText) as { files?: unknown; sessionNote?: unknown };
-  if (!Array.isArray(raw.files) && !raw.sessionNote) {
-    logger.warn('[memory-autosave] Invalid extraction result structure');
-    return null;
-  }
+  if (!Array.isArray(raw.files) && !raw.sessionNote) throw new Error('its answer was not in the format asked for');
   const files = (Array.isArray(raw.files) ? raw.files : []).flatMap((entry: unknown) => {
     const parsed = extractionFile.safeParse(entry);
     if (!parsed.success) logger.warn('[memory-autosave] Left out an invalid entry of the extraction');
@@ -445,32 +492,36 @@ function parseExtraction(reply: string): ExtractionResult | null {
   return { files, sessionNote: extractionNote.catch({ shouldSave: false, content: '' }).parse(raw.sessionNote) };
 }
 
+/** Who reads the thread: the model API the user gave the job to, or the
+ *  thread's agent. Null when that agent is gone or can't write text. */
+function extractorFor({ adapterType }: AutoSaveOptions): TextSource | null {
+  const source: TextSource | null = plainModelFor('memoryNotes') ?? backgroundAgentFor(adapterType);
+  if (source?.generateText) return source;
+  logger.info(`[memory-autosave] The agent "${adapterType}" is gone or can't write text, so nothing is saved`);
+  return null;
+}
+
+/** That source and its model, for counting its failures. */
+const whoIs = (source: TextSource) => plainModelAttemptKey('memoryNotes') || JSON.stringify([source.id, backgroundModelFor(source)]);
+
+/** Throws when there is no usable answer, with the reason as the thread's
+ *  notice puts it. */
 async function runExtraction(
-  { repoPath, events, sessionId, adapterType }: AutoSaveOptions,
-  from: number,
+  source: TextSource,
+  { repoPath, events, sessionId }: AutoSaveOptions,
+  read: ReadSoFar,
   sessionNotePath: string,
   cancelled: AbortSignal,
-): Promise<Extraction | null> {
-  const adapter: TextSource | null | undefined = plainModelFor('memoryNotes') ?? backgroundAgentFor(adapterType);
-  if (!adapter) {
-    logger.info(`[memory-autosave] The agent "${adapterType}" is gone, so extraction is skipped`);
-    return null;
-  }
+): Promise<Extraction> {
+  const { text: transcript, unread } = transcriptOf(events, read);
+  const context = selectExtractionContext(repoPath, transcript, memoryFilesTouched(eventsSinceAgentChange(events)), sessionNotePath);
 
-  // If the adapter doesn't support text generation, skip extraction
-  if (!adapter.generateText) {
-    logger.info(`[memory-autosave] Adapter "${adapter.id}" does not support generateText — skipping extraction`);
-    return null;
-  }
+  logger.info(`[memory-autosave] Running extraction for session ${sessionId} (${events.length - read.savedTo} new of ${events.length} events)`);
 
+  const timeoutMs = Math.max(EXTRACTION_TIMEOUT_MS, source.textTimeoutMs ?? 0);
+  const timeout = AbortSignal.timeout(timeoutMs);
   try {
-    // Only what the agent doing the extraction took part in (agent-handoff.ts).
-    const transcript = transcriptOf(eventsSinceAgentChange(events.slice(from)));
-    const context = selectExtractionContext(repoPath, transcript, memoryFilesTouched(eventsSinceAgentChange(events)), sessionNotePath);
-
-    logger.info(`[memory-autosave] Running extraction for session ${sessionId} (${events.length - from} new of ${events.length} events)`);
-
-    const reply = await adapter.generateText(
+    const reply = await source.generateText!(
       buildExtractionPrompt(context, sessionNotePath),
       `<conversation>\n${transcript}\n</conversation>\n\nExtract memories from the conversation above. Respond with JSON only.`,
       {
@@ -479,29 +530,57 @@ async function runExtraction(
         // and Windows can't delete a folder a process runs in.
         cwd: repoPath,
         purpose: 'memory save',
-        abortSignal: AbortSignal.any([cancelled, AbortSignal.timeout(Math.max(EXTRACTION_TIMEOUT_MS, adapter.textTimeoutMs ?? 0))]),
-        model: backgroundModelFor(adapter),
+        abortSignal: AbortSignal.any([cancelled, timeout]),
+        model: backgroundModelFor(source),
         // Most of the request otherwise, and none of it is worth saving again.
         instructionFiles: false,
       },
     );
-    const result = parseExtraction(reply);
-    return result && { result, context };
+    return { result: parseExtraction(reply), context, unread };
   } catch (err) {
-    if (!cancelled.aborted) logger.error(`[memory-autosave] Extraction failed: ${err}`);
-    return null;
+    if (timeout.aborted) throw new Error(`it took longer than ${timeoutMs / 60_000} minutes`, { cause: err });
+    throw err;
   }
+}
+
+/** Whether saves of this thread have failed too often on `who` to go on. One
+ *  that worked there since, in another thread, is worth one more try: the
+ *  trouble may be over. If that fails too, it is this thread's own. */
+function hasGivenUp(sessionId: string, who: string): boolean {
+  const failed = failures.get(sessionId);
+  if (failed?.who !== who || failed.count < MAX_FAILED_SAVES) return false;
+  return failed.count > MAX_FAILED_SAVES || (workedOn.get(who) ?? 0) === failed.worked;
+}
+
+/** Count a failed save, and tell the thread when it is the last one tried.
+ *  `writing`: the model did its part, but a file couldn't be written. */
+function saveFailed({ sessionId, onGivenUp }: AutoSaveOptions, source: TextSource, who: string, err: unknown, writing = false): void {
+  const before = failures.get(sessionId);
+  const count = (before?.who === who ? before.count : 0) + 1;
+  failures.set(sessionId, { who, count, worked: workedOn.get(who) ?? 0 });
+  if (count !== MAX_FAILED_SAVES) return;
+  const reason = cut((err instanceof Error ? err.message : String(err)).trim().split('\n')[0], MAX_REASON_CHARS).replace(/\.$/, '');
+  if (writing) {
+    onGivenUp?.(`Saving this thread to memory failed ${count} times in a row, so Grove Bench stopped trying. The last time it ${reason}. Check that the disk isn't full and that nothing else has the project's memory folder locked, then restart Grove Bench to start it again. The thread itself is fine.`);
+    return;
+  }
+  const fix = plainModelAttemptKey('memoryNotes')
+    ? 'press Try it for the model API in Settings > Tending until it works'
+    : `pick another background model for ${source.displayName} in Settings > Agents, or give memory notes to a model API in Settings > Tending`;
+  onGivenUp?.(`Saving this thread to memory failed ${count} times in a row, so Grove Bench stopped trying. The last time: ${reason || 'no reason given'}. To start it again, ${fix}, or restart Grove Bench. The thread itself is fine.`);
 }
 
 /**
  * Write what the model returned. A file that changed while the model was
  * thinking (the user, the thread's own agent, another thread, a compaction)
  * is left as it is, and `conflict` says so: the next save reads the same part
- * of the conversation again. A file deleted meanwhile stays deleted.
+ * of the conversation again. So it does after one that couldn't be written
+ * just now (`failed`: why). A file deleted meanwhile stays deleted.
  */
-function applyExtraction(repoPath: string, { result, context }: Extraction, sessionNotePath: string): { written: string[]; conflict: boolean } {
+function applyExtraction(repoPath: string, { result, context }: Extraction, sessionNotePath: string): { written: string[]; conflict: boolean; failed: Error | null } {
   const written: string[] = [];
   let conflict = false;
+  let failed: Error | null = null;
   // The text each file had when the model saw it, or that this save gave it.
   const shown = new Map(Object.entries(context.full).map(([p, text]) => [memory.memoryPathKey(p), text]));
 
@@ -534,6 +613,9 @@ function applyExtraction(repoPath: string, { result, context }: Extraction, sess
       logger.info(`[memory-autosave] Saved ${path}: ${reason}`);
     } catch (err) {
       logger.warn(`[memory-autosave] Failed to write ${path}: ${err}`);
+      // A name memory doesn't take, or the disk can't, never works.
+      const { code } = err as NodeJS.ErrnoException;
+      if (code && code !== 'ENAMETOOLONG' && code !== 'EINVAL') failed ??= new Error(`couldn't write ${path} (${code})`, { cause: err });
     }
   };
 
@@ -545,43 +627,30 @@ function applyExtraction(repoPath: string, { result, context }: Extraction, sess
   const tooLong = context.sessionNoteExists && !(sessionNotePath in context.full);
   if (shouldSave && content) write(sessionNotePath, content, tooLong, 'thread note');
 
-  return { written, conflict };
+  return { written, conflict, failed };
 }
 
-// ─── Heuristic fallback (no API call) ───
+// ─── Notes that say nothing ───
 
-/**
- * Save minimal session metadata from event history without making an API call.
- * Used when the extraction fails and the thread has no note yet. None of the
- * user's own words: no model has left out the keys and passwords in them.
- */
-function saveSessionMetadata({ repoPath, sessionId, events, branchName }: AutoSaveOptions, sessionPath: string): void {
-  const userMessages = events.filter(e => e.type === 'user_message');
-  const resultEvents = events.filter(e => e.type === 'result');
+/** What a failed save used to leave: the turns, cost and message counts. */
+const EMPTY_NOTE = /^---\r?\ntitle: "Session:? .*"\r?\nupdatedAt: ".*"\r?\n---\s+- \*\*Turns\*\*: \d+\r?\n- \*\*Cost\*\*: \$\S+\r?\n- \*\*Messages\*\*: \d+ user messages, \d+ total events\s*$/;
 
-  if (userMessages.length === 0) return;
+const cleanedProjects = new Set<string>();
 
-  const lastResult = resultEvents[resultEvents.length - 1];
-  const cost = lastResult && 'totalCostUsd' in lastResult ? lastResult.totalCostUsd : undefined;
-  const turns = lastResult && 'numTurns' in lastResult ? lastResult.numTurns : userMessages.length;
-
-  const title = branchName ? `Session: ${branchName}` : `Session ${sessionId.slice(0, 8)}`;
-
-  const content = `---
-title: "${title}"
-updatedAt: "${new Date().toISOString()}"
----
-
-- **Turns**: ${turns}
-- **Cost**: $${cost?.toFixed(4) ?? 'unknown'}
-- **Messages**: ${userMessages.length} user messages, ${events.length} total events
-`;
-
-  try {
-    memory.writeMemoryFile(repoPath, sessionPath, content);
-    logger.info(`[memory-autosave] Saved session metadata: ${sessionPath}`);
-  } catch (err) {
-    logger.warn(`[memory-autosave] Failed to save session metadata: ${err}`);
+/** Delete the notes in sessions/ that say nothing (EMPTY_NOTE): only so many
+ *  notes are kept, and each took the place of a real one. Once a project and
+ *  run, as none are written any more. */
+export function deleteEmptyNotes(repoPath: string): void {
+  if (cleanedProjects.has(repoPath)) return;
+  cleanedProjects.add(repoPath);
+  for (const { relativePath } of memory.listMemoryFiles(repoPath, 'sessions')) {
+    try {
+      if (!EMPTY_NOTE.test(memory.readMemoryFile(repoPath, relativePath) ?? '')) continue;
+      memory.deleteMemoryFile(repoPath, relativePath);
+      logger.info(`[memory-autosave] Deleted ${relativePath}, which only had counts in it`);
+    } catch (err) {
+      logger.warn(`[memory-autosave] Could not check or delete ${relativePath}: ${err}`);
+    }
   }
 }
 
@@ -596,8 +665,20 @@ export interface AutoSaveOptions {
   branchName?: string;
   /** Which adapter to use for text generation (defaults to registry default). */
   adapterType?: string;
-  /** Called when a save changed memory, with the files it wrote. */
-  onSaved?: (filesWritten: string[]) => void;
+  /** Called when a save changed memory, with the files it wrote and how much
+   *  of `events` has been read, for the thread's history to keep (savedIn). */
+  onSaved?: (filesWritten: string[], read: ReadSoFar) => void;
+  /** Called when a save read the thread and found nothing to write. */
+  onNothingNew?: (read: ReadSoFar) => void;
+  /** Called when saves of this thread have failed too often, so it isn't
+   *  tried again: what to tell the user. */
+  onGivenUp?: (message: string) => void;
+}
+
+interface SaveRequest extends AutoSaveOptions {
+  /** How long `events` was when the save was asked for. A switch to another
+   *  agent after that ends what it reads: the rest is for the new agent. */
+  asked: number;
 }
 
 /**
@@ -606,7 +687,7 @@ export interface AutoSaveOptions {
  * last save.
  */
 export function triggerAutoSave(opts: AutoSaveOptions): void {
-  void requestSave(opts, true);
+  void requestSave({ ...opts, asked: opts.events.length }, true);
 }
 
 /**
@@ -616,13 +697,36 @@ export function triggerAutoSave(opts: AutoSaveOptions): void {
  * is skipped, and what there was is read by the next one.
  */
 export function triggerTurnAutoSave(opts: AutoSaveOptions): Promise<void> {
-  return requestSave(opts, false);
+  return requestSave({ ...opts, asked: opts.events.length }, false);
 }
 
-/** The thread's last save, if it was of this history. */
+/** The thread's last save, if it was of this history: this run's, or the one
+ *  its history tells of when the thread was opened again since. */
 function lastSaveOf(sessionId: string, events: AgentEvent[]): LastSave | null {
   const last = threads.get(sessionId)?.last;
-  return last && last.first === events[0] && events.length >= last.seen ? last : null;
+  return last && last.first === events[0] && events.length >= last.seen ? last : savedIn(events);
+}
+
+/**
+ * How far a history says its thread was saved: its last memory_autosave line.
+ * Kept there, not beside the thread, so a rewind or a /clear takes it out
+ * with the turns it was about.
+ *
+ * Lines from before they carried savedTo say only that a save ended there.
+ * That save read what came before the last message above the line; the turn
+ * that message started may have gone on after it, so it is read again. A
+ * thread with no line at all is read from its start, once.
+ */
+function savedIn(events: AgentEvent[]): LastSave | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.type !== 'memory_autosave') continue;
+    const savedTo = e.savedTo ?? events.slice(0, i).findLastIndex((before) => before.type === 'user_message');
+    if (!Number.isInteger(savedTo) || savedTo < 0 || savedTo > i) continue;
+    const unread = (e.unread ?? []).filter((index) => Number.isInteger(index) && index >= 0 && index < savedTo);
+    return { at: 0, first: events[0], seen: savedTo, savedTo, unread };
+  }
+  return null;
 }
 
 /**
@@ -644,23 +748,27 @@ export function planTurnAutoSave(
 }
 
 /** `now`: not throttled. Never rejects. */
-async function requestSave(opts: AutoSaveOptions, now: boolean): Promise<void> {
-  const { sessionId, events } = opts;
+async function requestSave(request: SaveRequest, now: boolean): Promise<void> {
+  const { sessionId } = request;
   // Asked again when a deferred or queued save's time comes, so turning the
   // setting off stops those too.
   if (settings.getSettings().memoryAutoSave === false) return;
   const saves = savesOf(sessionId);
 
   if (saves.running) {
-    const queued = saves.queue.find(q => q.opts.events === events);
+    const queued = saves.queue.find(q => q.opts.events === request.events && q.opts.adapterType === request.adapterType);
     if (queued) {
-      queued.opts = opts;
+      queued.opts = request;
       queued.now ||= now;
     } else {
-      saves.queue.push({ opts, now });
+      saves.queue.push({ opts: request, now });
     }
     return;
   }
+
+  const switched = request.events.findIndex((e, i) => i >= request.asked && e.type === 'agent_changed');
+  const events = switched === -1 ? request.events : request.events.slice(0, switched);
+  const opts: AutoSaveOptions = { ...request, events };
 
   const activity = eventsSinceAgentChange(events).filter(isActivity);
   const turns = activity.filter(e => e.type === 'user_message').length;
@@ -675,11 +783,11 @@ async function requestSave(opts: AutoSaveOptions, now: boolean): Promise<void> {
     if (plan.action === 'skip') return;
     if (plan.action === 'defer') {
       if (saves.deferred) {
-        saves.deferred.opts = opts;
+        saves.deferred.opts = request;
         return;
       }
       const deferred = saves.deferred = {
-        opts,
+        opts: request,
         timer: setTimeout(() => {
           saves.deferred = null;
           void requestSave(deferred.opts, true);
@@ -689,45 +797,60 @@ async function requestSave(opts: AutoSaveOptions, now: boolean): Promise<void> {
     }
   }
 
+  const source = extractorFor(opts);
+  if (!source || hasGivenUp(sessionId, whoIs(source))) return;
+
   if (saves.deferred) clearTimeout(saves.deferred.timer);
   saves.deferred = null;
   try {
-    await runAutoSave(saves, opts);
+    await runAutoSave(saves, opts, source);
   } catch (err) {
     logger.error(`[memory-autosave] Auto-save failed for session ${sessionId}: ${err}`);
   }
 }
 
-async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions): Promise<void> {
+async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions, source: TextSource): Promise<void> {
   const { sessionId, repoPath, events, branchName } = opts;
   const controller = saves.running = new AbortController();
+  const before = lastSaveOf(sessionId, events);
   // Set up front so a failing extraction doesn't re-run every turn.
   const last: LastSave = {
     at: Date.now(),
     first: events[0],
     seen: events.length,
-    savedTo: lastSaveOf(sessionId, events)?.savedTo ?? 0,
+    savedTo: before?.savedTo ?? 0,
+    unread: before?.unread,
   };
   saves.last = last;
 
   try {
     const notePath = sessionNotePathFor(repoPath, sessionId, branchName);
-    const extraction = await runExtraction(opts, last.savedTo, notePath, controller.signal);
-    // Rewound, deleted or handed to another agent meanwhile, or turned off.
-    if (controller.signal.aborted || settings.getSettings().memoryAutoSave === false) return;
-
-    if (!extraction) {
-      // Extraction failed or was unavailable: keep at least a heuristic
-      // session note so the work isn't lost, but never overwrite a richer
-      // note a previous successful extraction already wrote.
-      if (memory.readMemoryFile(repoPath, notePath) === null) saveSessionMetadata(opts, notePath);
+    const who = whoIs(source);
+    let extraction: Extraction;
+    try {
+      extraction = await runExtraction(source, opts, last, notePath, controller.signal);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      logger.error(`[memory-autosave] Extraction failed: ${err}`);
+      saveFailed(opts, source, who, err);
       return;
     }
+    // Rewound or deleted meanwhile, or turned off.
+    if (controller.signal.aborted || settings.getSettings().memoryAutoSave === false) return;
 
-    const { written, conflict } = applyExtraction(repoPath, extraction, notePath);
-    if (!conflict) last.savedTo = last.seen;
+    const { written, conflict, failed } = applyExtraction(repoPath, extraction, notePath);
+    if (failed) {
+      saveFailed(opts, source, who, failed, true);
+    } else {
+      failures.delete(sessionId);
+      workedOn.set(who, (workedOn.get(who) ?? 0) + 1);
+    }
+    const allRead = !conflict && !failed;
+    if (allRead) Object.assign(last, { savedTo: last.seen, unread: extraction.unread });
+    const read: ReadSoFar = { savedTo: last.savedTo, ...(last.unread?.length && { unread: last.unread }) };
     logger.info(`[memory-autosave] Session ${sessionId}: ${written.length > 0 ? `wrote ${written.join(', ')}` : 'nothing to save'}`);
-    if (written.length > 0) opts.onSaved?.(written);
+    if (written.length > 0) opts.onSaved?.(written, read);
+    else if (allRead) opts.onNothingNew?.(read);
 
     // Auto-saves add thread notes; archive the expired ones.
     memoryCompact.expireSessionNotes(repoPath);
@@ -742,8 +865,22 @@ async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions): Promise<v
 }
 
 /**
+ * The thread was switched to another agent, which its history says already:
+ * what the old one did since the last save is saved now, on the old one
+ * (`opts.adapterType`), as the new one's saves read only what came after the
+ * switch. After the save that runs, if one does.
+ */
+export function saveAfterSwitch(opts: AutoSaveOptions): void {
+  const saves = threads.get(opts.sessionId);
+  if (saves?.deferred) clearTimeout(saves.deferred.timer);
+  if (saves) saves.deferred = null;
+  const asked = opts.events.findLastIndex((e) => e.type === 'agent_changed');
+  void requestSave({ ...opts, asked: asked === -1 ? opts.events.length : asked }, true);
+}
+
+/**
  * Drop a thread's saves: the one waiting, and the one running, which writes
- * nothing any more. For a rewind, a delete and a switch to another agent.
+ * nothing any more. For a rewind and a delete.
  */
 export function cancelAutoSave(sessionId: string): void {
   const saves = threads.get(sessionId);

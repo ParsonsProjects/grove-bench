@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { PERMISSION_MODES } from '../shared/types.js';
-import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
+import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type ScheduleRunReport, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
 
 /**
  * Checks for skill schedules, both as saved in app-state.json and as the
@@ -27,6 +27,7 @@ const fields = {
   note: z.string().max(MAX_NOTE_LENGTH, `Keep the note under ${MAX_NOTE_LENGTH} characters`),
   start: z.enum(['new', 'folder']),
   permissionMode: z.union([z.enum(PERMISSION_MODES), z.literal('')]),
+  fromFile: z.boolean().optional().catch(undefined),
   timing: timingSchema,
   maxOpen: z.number({ error: 'Enter how many open threads to allow' }).int('Use a whole number of threads').min(1, 'Allow at least 1 open thread').max(MAX_OPEN_LIMIT, `Allow at most ${MAX_OPEN_LIMIT} open threads`),
   paused: z.boolean(),
@@ -60,4 +61,6 @@ export const skillSchedulesSchema = z.array(z.unknown()).transform((raw): SkillS
   }));
 
 /** What the renderer reports after a run, minus the time main adds. */
-export const outcomeInputSchema = outcomeSchema.omit({ at: true });
+export const outcomeInputSchema = outcomeSchema.omit({ at: true }).extend({
+  open: z.array(z.string()).optional(),
+}) satisfies z.ZodType<ScheduleRunReport, unknown>;

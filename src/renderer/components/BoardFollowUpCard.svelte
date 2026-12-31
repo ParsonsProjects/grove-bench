@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Button } from '$lib/components/ui/button/index.js';
   import FollowUpPriorityPicker from './FollowUpPriorityPicker.svelte';
+  import { firstClick } from '../lib/first-click.js';
   import { formatAge } from '../../shared/format-age.js';
   import { followUpPriority, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
 
@@ -65,11 +66,11 @@
       onclick={onstart}
       title="Open a new thread with this follow-up as its first message, to look over and send"
     >{startedBefore ? 'Start another' : 'Start thread'}</Button>
-    <Button variant="subtle" size="2xs" onclick={ondone} title="Mark it done: the work is finished">Done</Button>
+    <Button variant="subtle" size="2xs" onclick={firstClick(ondone)} title="Mark it done: the work is finished">Done</Button>
     <Button
       variant="subtle"
       size="2xs"
-      onclick={onclose}
+      onclick={firstClick(onclose)}
       title="Close it without doing it: it isn't needed, or won't be done. You can reopen it in Follow-ups."
     >Close</Button>
   </span>

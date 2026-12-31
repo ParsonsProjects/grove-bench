@@ -40,6 +40,7 @@ beforeEach(() => {
   schedulesStore.list = [];
   schedulesStore.starting = {};
   startThreadFor.mockResolvedValue({ id: 'new1' });
+  mockGroveBench.skillMissing.mockResolvedValue(null);
   mockGroveBench.recordSkillScheduleRun.mockImplementation(async (id: string, outcome: object) => ({ ...schedule({ id }), lastOutcome: { at: 1, ...outcome } }));
 });
 
@@ -59,6 +60,14 @@ describe('schedulesStore.runSkill', () => {
       quiet: true,
     });
     expect(mockGroveBench.recordSkillScheduleRun).not.toHaveBeenCalled();
+  });
+
+  it('starts one thread for two clicks, and another skill meanwhile', async () => {
+    const run = (skill: string) => schedulesStore.runSkill({ repoPath: '/repo', agentId: 'claude-code', skill, note: '', start: 'new', permissionMode: '' });
+    expect(await Promise.all([run('triage'), run('triage'), run('deploy')])).toEqual([true, false, true]);
+    expect(startThreadFor).toHaveBeenCalledTimes(2);
+    expect(schedulesStore.startingSkills).toEqual([]);
+    expect(await run('triage')).toBe(true);
   });
 
   it('says why it did not start, naming the skill', async () => {
@@ -157,6 +166,12 @@ describe('schedulesStore.run', () => {
     expect(await schedulesStore.run(schedule({ sessionIds: ['closed'] }), { scheduled: true })).toBe(true);
   });
 
+  it('notes which earlier threads are still open with the one it started', async () => {
+    sessionStore.sessions = [thread('open', 'running'), thread('closed', 'stopped')];
+    await schedulesStore.run(schedule({ sessionIds: ['open', 'closed', 'deleted'], maxOpen: 2 }), { scheduled: true });
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('s1', { sessionId: 'new1', open: ['open'] });
+  });
+
   it('notes why a thread did not start, and says so with the skill named', async () => {
     startThreadFor.mockResolvedValue({ error: "Branch 'x' already exists." });
     expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(false);
@@ -184,6 +199,38 @@ describe('schedulesStore.run', () => {
     schedulesStore.starting = { s1: 'schedule' };
     expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(false);
     expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('s1', { skipped: 'the last run was still starting' });
+  });
+
+  it("skips a due run whose skill a new thread wouldn't have, noting it and telling once", async () => {
+    mockGroveBench.skillMissing.mockResolvedValue({ why: 'base', base: 'main' });
+    const skipped = "the skill isn't on main, which new branches start from. Commit it and merge it there first";
+    const due = schedule({ fromFile: true });
+    expect(await schedulesStore.run(due, { scheduled: true })).toBe(false);
+    expect(await schedulesStore.run({ ...due, lastOutcome: { at: 1, skipped } }, { scheduled: true })).toBe(false);
+    expect(mockGroveBench.skillMissing).toHaveBeenCalledWith({ repoPath: due.repoPath, agentId: due.agentId, skill: due.skill, start: due.start, fromFile: true });
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenLastCalledWith(due.id, { skipped });
+    expect(mockGroveBench.notify).toHaveBeenCalledTimes(1);
+    expect(sessionStore.error).toBeNull();
+
+    // Pressed by hand, it says so there and then.
+    expect(await schedulesStore.run(due)).toBe(false);
+    expect(sessionStore.error).toContain("didn't start a thread: the skill isn't on main");
+    expect(await schedulesStore.runSkill({ ...due, note: '' })).toBe(false);
+    expect(startThreadFor).not.toHaveBeenCalled();
+  });
+
+  it("runs a skill that couldn't be checked, as its thread warns if it's missing", async () => {
+    mockGroveBench.skillMissing.mockRejectedValue(new Error('git is busy'));
+    expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(true);
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts one thread for two clicks on Run now, also while the agents still load', async () => {
+    const load = vi.spyOn(agentsStore, 'load').mockResolvedValue(undefined);
+    const both = [schedulesStore.run(schedule()), schedulesStore.run(schedule())];
+    expect(await Promise.all(both)).toEqual([true, false]);
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+    load.mockRestore();
   });
 
   it('marks who started a run while it starts', async () => {
@@ -233,6 +280,28 @@ describe('schedulesStore.load', () => {
     await schedulesStore.load(0);
     expect(mockGroveBench.listSkillSchedules).toHaveBeenCalledTimes(3);
     expect(schedulesStore.list.map((s) => s.id)).toEqual(['s1']);
+  });
+});
+
+describe('a list that could not be read', () => {
+  it('says so once it stops asking, and until it can be read', async () => {
+    schedulesStore.listState = 'loading';
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockGroveBench.listSkillSchedules.mockResolvedValue(null);
+    const loading = schedulesStore.load(0);
+    expect(schedulesStore.listState).toBe('loading');
+    await loading;
+    expect(schedulesStore.listState).toBe('failed');
+    mockGroveBench.listSkillSchedules.mockResolvedValue([schedule()]);
+    await schedulesStore.load(0);
+    expect(schedulesStore.listState).toBe('loaded');
+    // Read once, a later failure leaves the list as it was.
+    mockGroveBench.listSkillSchedules.mockResolvedValue(null);
+    await schedulesStore.load(0);
+    expect(schedulesStore.listState).toBe('loaded');
+    expect(schedulesStore.list).toHaveLength(1);
+    warn.mockRestore();
+    mockGroveBench.listSkillSchedules.mockResolvedValue([]);
   });
 });
 

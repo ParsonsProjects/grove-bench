@@ -422,6 +422,8 @@ const api: Record<string, unknown> = {
     archivedNotes = archivedNotes.filter(n => n.relativePath !== p);
     return archivedNotes.length < before;
   },
+  // Only this window changes the demo's memory, and it knows when it does.
+  onMemoryChanged: () => () => {},
   memoryWrite: async (_repo: string, p: string, content: string, before?: string | null) => {
     const existing = memoryFiles.find(f => f.relativePath === p);
     if (before !== undefined && (existing?.content ?? null) !== before) return false;
@@ -541,6 +543,7 @@ const api: Record<string, unknown> = {
       fileCount: nonSession.length,
       sessionNoteCount: memoryFiles.length - nonSession.length,
       fullFiles: conventions.map(f => f.relativePath),
+      unloadedConventions: [],
       unlistedFiles: ['sessions/spike-notes.md', 'sessions/perf-audit.md'],
       lastCompactedAt: new Date(now - 7 * 60 * min).toISOString(),
       lastFilesChanged: 2,
@@ -563,6 +566,7 @@ const api: Record<string, unknown> = {
   onSettingsChanged: () => () => {},
   listSkills: async () => DEMO_SKILLS,
   listAgentSkills: async () => DEMO_SKILLS,
+  skillMissing: async () => null,
   addSkill: async (_sid: string, _fallback: string, def: { name: string; description: string; scope: string }) => {
     const root = def.scope === 'project' ? 'C:/dev/grove-bench' : 'C:/Users/demo';
     const skill = {
@@ -631,6 +635,9 @@ const api: Record<string, unknown> = {
   // Adding a project picks a folder without git.
   addRepo: async () => ({ kind: 'folder', path: 'C:\\Users\\sam\\notes' }),
   repoKind: async (p: string) => (p.endsWith('notes') ? 'folder' : 'git'),
+  // The added one was elsewhere before, so the question shows.
+  leftBehind: async () => ({ from: 'C:\\Users\\sam\\Documents\\old laptop\\notes', notes: 12, followUps: 3 }),
+  bringOver: async () => {},
   hasGitIdentity: async () => true,
   listSessions: async () => [],
   hasThread: async () => true,
@@ -660,6 +667,7 @@ const api: Record<string, unknown> = {
   },
   listBookmarks: async () => [],
   listFollowUps: async () => structuredClone(demoFollowUps),
+  getFollowUpsCopies: async () => [],
   // Enough of follow-ups to try the drawer and the board's column: adding
   // one, starting a thread from one and marking one done show at once.
   onFollowUpsChanged: (callback: (change: FollowUpsChange) => void) => {
@@ -943,7 +951,7 @@ const api: Record<string, unknown> = {
       disconnectHint: 'Disconnect this server in this project. New threads here also start without it until you connect it again.',
     },
   }, {
-    id: 'codex', displayName: 'Codex', capabilities: { permissionModes: true },
+    id: 'codex', displayName: 'Codex', capabilities: { permissionModes: true }, noCheapModel: true,
   }],
   previewClaudeAccount: async ({ name }: { name: string }) => name.trim()
     ? { ok: true as const, configDir: `C:\\Users\\demo\\.claude-${name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')}` }

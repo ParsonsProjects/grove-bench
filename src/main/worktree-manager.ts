@@ -17,6 +17,7 @@ import { parseContextUsage } from './session-context-usage.js';
 import { getSettings } from './settings.js';
 import { chosenBaseBranch, projectSettings } from '../shared/project-settings.js';
 import { DEFAULT_COPY_PATTERNS, matchCopyFiles, MAX_COPIED_FILES } from './copy-files.js';
+import { leadsOutOf } from './real-folders.js';
 import { isPathInside } from './agent-utils.js';
 import { worktreeFolderError } from '../shared/worktree-folder.js';
 
@@ -126,6 +127,9 @@ interface ManifestEntry {
   /** How full the context was at the thread's latest reply, for its context
    *  meter when it is opened again (session-context-usage.ts). */
   contextUsage?: ThreadContextUsage;
+  /** Which of the project's conventions its agent was last told in its
+   *  conversation (memory.conventionsDigest). */
+  toldConventions?: string;
   /** One-line goal pinned at the top of the Thread tab (see session-goal). */
   goal?: string;
   /** Who wrote the goal. Absent until one is generated or typed, which is
@@ -1011,6 +1015,22 @@ export class WorktreeManager {
     return parseContextUsage((await this.loadManifest())[worktreeId]?.contextUsage);
   }
 
+  /** Record which conventions a thread's agent was told
+   *  (ManifestEntry.toldConventions), or '' for none. */
+  async saveToldConventions(worktreeId: string, digest: string): Promise<void> {
+    await this.withManifest((manifest) => {
+      const entry = manifest[worktreeId];
+      if (!entry || (entry.toldConventions ?? '') === digest) return false;
+      if (digest) entry.toldConventions = digest;
+      else delete entry.toldConventions;
+      return true;
+    }, (written) => written);
+  }
+
+  async getToldConventions(worktreeId: string): Promise<string | undefined> {
+    return (await this.loadManifest())[worktreeId]?.toldConventions;
+  }
+
   /** The agent a session runs, or undefined for an unknown session. */
   async getAdapterType(worktreeId: string): Promise<string | undefined> {
     const manifest = await this.loadManifest();
@@ -1540,6 +1560,13 @@ export class WorktreeManager {
     return Object.keys(manifest).filter((id) => !manifest[id].pendingRemoval);
   }
 
+  /** threadIds, for who can't wait. Null when the manifest hasn't been read
+   *  yet, so that is never taken for no threads. */
+  threadIdsNow(): string[] | null {
+    const { manifest } = this;
+    return manifest && Object.keys(manifest).filter((id) => !manifest[id].pendingRemoval);
+  }
+
   /** Drop the direct threads of a project being removed. With its folder not
    *  found they aren't listed, so the user can't delete them one by one, and
    *  left behind they would bring the project back at the next launch. */
@@ -1568,13 +1595,18 @@ export class WorktreeManager {
    *  One git tracks is skipped, and so is one the worktree already has: the
    *  worktree's branch has its own version, or none, and the project folder
    *  may be on another branch. Its version would show as a change, and go
-   *  into the branch with the agent's next commit. */
+   *  into the branch with the agent's next commit. So is one that would land
+   *  outside the worktree, through a link its branch has. */
   async copyConfigFiles(repoPath: string, worktreePath: string): Promise<number> {
     const { files, more } = await matchCopyFiles(repoPath, await this.copyPatterns(repoPath));
     if (more) logger.warn(`More than ${MAX_COPIED_FILES} files in ${repoPath} match the ones to copy: only the first ${MAX_COPIED_FILES} are`);
     let copied = 0;
     for (const file of files) {
       const dest = path.join(worktreePath, file);
+      if (leadsOutOf(worktreePath, dest)) {
+        logger.warn(`${file} isn't copied into ${worktreePath}: it would land outside it, through a link`);
+        continue;
+      }
       try {
         await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.copyFile(path.join(repoPath, file), dest, fs.constants.COPYFILE_EXCL);
@@ -1588,7 +1620,7 @@ export class WorktreeManager {
 
   /** The files to copy into a project's new worktrees: the user's list, else
    *  defaultCopyPatterns. */
-  private async copyPatterns(repoPath: string): Promise<readonly string[]> {
+  async copyPatterns(repoPath: string): Promise<readonly string[]> {
     return projectSettings(getSettings(), repoPath).copyFiles ?? await this.defaultCopyPatterns(repoPath);
   }
 

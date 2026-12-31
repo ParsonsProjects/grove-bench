@@ -161,6 +161,40 @@ describe('searchMemory', () => {
     expect(paths((await searchMemory(REPO, 'api')).hits)).toEqual(['repo/one.md']);
   });
 
+  it.each([
+    ['Łódź', 'lodz'], ['Łódź', 'Łódź'], ['Straße', 'strasse'], ['STRASSE', 'Straße'], ['Ångström blåbærgrød', 'blabaergrod'],
+    ['ＮＥＴ', 'net'], ['ﬁlter', 'filter'], ['İstanbul', 'istanbul'], ['ılık', 'ilik'],
+  ])('reads %s and %s as the same letters', async (text, query) => {
+    put('repo/a.md', note('A', '', `Something about ${text} here`));
+    put('repo/b.md', note('B', '', 'Nothing of the kind'));
+    const { hits } = await searchMemory(REPO, query);
+    expect(paths(hits)).toEqual(['repo/a.md']);
+    expect(hits[0].snippet).not.toBe('');
+  });
+
+  it.each([
+    ['query', 'queries'], ['queries', 'query'], ['Prüfung', 'Prüfungen'], ['настройка', 'настройки'], ['caching', 'cached'],
+  ])('finds %s for %s, when no file has the word itself', async (text, query) => {
+    put('repo/a.md', note('A', '', `Something about ${text} here`));
+    put('repo/b.md', note('B', '', 'Nothing of the kind'));
+    const { hits } = await searchMemory(REPO, query);
+    expect(paths(hits)).toEqual(['repo/a.md']);
+    expect(hits[0].snippet).toContain(text);
+  });
+
+  it('keeps to the word itself when a file has it', async () => {
+    put('repo/a.md', note('A', '', 'The cached copy'));
+    put('repo/b.md', note('B', '', 'All caching here'));
+    expect(paths((await searchMemory(REPO, 'cached')).hits)).toEqual(['repo/a.md']);
+  });
+
+  it('finds a single Chinese or Japanese character', async () => {
+    put('repo/a.md', note('A', '', 'メモリ検索の仕組み'));
+    put('repo/b.md', note('B', '', '猫 が好き'));
+    expect(paths((await searchMemory(REPO, '索')).hits)).toEqual(['repo/a.md']);
+    expect(paths((await searchMemory(REPO, '猫')).hits)).toEqual(['repo/b.md']);
+  });
+
   it('finds text anywhere in the frontmatter, but not its keys', async () => {
     put('repo/a.md', '---\ntitle: The "zebra" rules\ndescription: >-\n  folded giraffe\ntags: [hippo]\nupdatedAt: 2026-01-01\n---\n\nbody');
     for (const word of ['zebra', 'giraffe', 'hippo']) expect(paths((await searchMemory(REPO, word)).hits)).toEqual(['repo/a.md']);

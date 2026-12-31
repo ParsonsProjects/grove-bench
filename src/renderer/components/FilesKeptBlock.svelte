@@ -13,7 +13,7 @@
 
   const TEXT = {
     rewind: 'Kept a copy of the files from before the rewind.',
-    bring_back: 'Brought back a kept copy of the files, and kept a copy of the ones it replaced.',
+    bring_back: 'Brought back a kept copy of the files, and kept a copy of the ones it replaced. Follow-ups a rewind opened again stay open.',
     unfinished: "Couldn't finish restoring the files, so some may have changed. Kept a copy of them from just before.",
   } as const;
 

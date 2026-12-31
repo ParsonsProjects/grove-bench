@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { app } from 'electron';
 import type { AgentEvent, SkillInfo } from '../shared/types.js';
-import { appStateSaved, resetAppStateForTests } from './app-state.js';
+import { appStateSaved, resetAppStateForTests, saveSkillSuggestionCache } from './app-state.js';
 import {
   normalizeCommand,
   extractActivity,
@@ -63,6 +63,17 @@ describe('extractActivity skips what Grove wrote', () => {
   });
 });
 
+describe('extractActivity and the prompts of Grove\'s buttons', () => {
+  it('leaves them out: they are the same in every thread', () => {
+    const activity = extractActivity('s1', [
+      userMsg('Create a pull request for this branch (feat/x) targeting main.\n- Push the branch.'),
+      userMsg('CI is failing on PR #4 for this branch (feat/x). Failing checks: test.'),
+      userMsg('Fix the flaky checkout spec'),
+    ]);
+    expect(activity.prompts).toEqual(['Fix the flaky checkout spec']);
+  });
+});
+
 describe('tokenize / jaccard', () => {
   it('drops stopwords and short tokens', () => {
     const tokens = tokenize('Please can you update the changelog for release');
@@ -74,6 +85,28 @@ describe('tokenize / jaccard', () => {
     const a = tokenize('update changelog release');
     expect(jaccard(a, a)).toBe(1);
     expect(jaccard(a, tokenize('fix flaky checkout spec'))).toBe(0);
+  });
+});
+
+describe('requests in other alphabets', () => {
+  it.each([
+    ['Russian', ['обнови список изменений перед выпуском версии', 'обнови список изменений перед новым выпуском']],
+    ['Greek', ['ενημέρωσε το αρχείο αλλαγών πριν την έκδοση', 'ενημέρωσε το αρχείο αλλαγών πριν τη νέα έκδοση']],
+    ['Japanese', ['リリース前に変更履歴を更新してください', 'リリース前に変更履歴を更新して']],
+    ['Chinese', ['发布之前请更新更新日志', '发布之前请更新日志']],
+    ['Korean', ['릴리스 전에 변경 로그 업데이트', '릴리스 전에 변경 로그를 업데이트']],
+    ['Thai', ['อัปเดตบันทึกการเปลี่ยนแปลงก่อนออกรุ่น', 'อัปเดตบันทึกการเปลี่ยนแปลงก่อนออกรุ่นใหม่']],
+  ])('puts alike ones in %s together, and gives them a name Add skill takes', (_language, texts) => {
+    const clusters = clusterPrompts(texts.map((text, i) => ({ sessionId: `s${i}`, text })));
+    expect(clusters.map((c) => c.sessionCount)).toEqual([2]);
+    expect(suggestionFromPattern({ kind: 'prompt', label: texts[0], sessionCount: 2, occurrences: 2, examples: texts }).name).toBe('recurring-workflow');
+  });
+
+  it('keeps unlike ones apart', () => {
+    expect(clusterPrompts([
+      { sessionId: 's1', text: 'リリース前に変更履歴を更新してください' },
+      { sessionId: 's2', text: 'ログイン画面の不具合を直してください' },
+    ])).toHaveLength(2);
   });
 });
 
@@ -152,6 +185,13 @@ describe('filterCovered', () => {
     expect(filterCovered([covered], existing)).toHaveLength(0);
   });
 
+  it('counts a command as covered only by a skill that names that command', () => {
+    const command = (label: string) => suggestionFromPattern({ kind: 'command', label, sessionCount: 3, occurrences: 3, examples: [label] });
+    const lint: SkillInfo[] = [{ name: 'check-style', description: 'Use when the workflow needs: npm run lint', source: 'project' }];
+    const names = (list: { evidence: string[] }[]) => list.map((s) => s.evidence[0]);
+    expect(names(filterCovered(['npm run lint', 'npm run lint:fix', 'npm run dist'].map(command), lint))).toEqual(['npm run lint:fix', 'npm run dist']);
+  });
+
   it('keeps unrelated suggestions', () => {
     const unrelated = suggestionFromPattern({
       kind: 'command', label: 'npm run dist && installer.exe', sessionCount: 3, occurrences: 3, examples: [],
@@ -172,6 +212,9 @@ describe('parseDistilled', () => {
       .toEqual([item('fine-name')]);
     expect(parseDistilled('no json here')).toBeNull();
     expect(parseDistilled('[not json]')).toBeNull();
+    // None is an answer; items that are all wrong aren't one.
+    expect(parseDistilled('```json\n[]\n```')).toEqual([]);
+    expect(parseDistilled(JSON.stringify([item('Bad Name')]))).toBeNull();
   });
 });
 
@@ -254,21 +297,92 @@ describe('analyzeRepo (integration)', () => {
     expect(await analyzeRepo({ repoPath, sessionIds: ['s2', 's3', 's4'], eventsDir, existingSkills: [] })).toEqual([]);
   });
 
-  it('prefers distilled drafts and falls back to heuristics on garbage output', async () => {
-    const prompt = 'Update the changelog with merged PRs since the last tag';
-    for (const id of ['s1', 's2', 's3']) writeLog(id, [userMsg(prompt)]);
-    const opts = { repoPath, sessionIds: ['s1', 's2', 's3'], eventsDir, existingSkills: [] };
+  /** Three threads that each ran these commands. */
+  const writeCommands = (...commands: string[]) => {
+    for (const id of ['s1', 's2', 's3']) writeLog(id, commands.map(bash));
+  };
+  const threads = () => ({ repoPath, sessionIds: ['s1', 's2', 's3'], eventsDir, existingSkills: [] as SkillInfo[] });
+  /** A model that names a skill for each pattern `worth` says yes to. */
+  const model = (worth: (label: string) => boolean = () => true) => vi.fn(async (_system: string, user: string) => {
+    const patterns = JSON.parse(user) as { label: string }[];
+    return JSON.stringify(patterns.flatMap(({ label }, patternIndex) => (worth(label)
+      ? [{ patternIndex, name: `skill-${label.split(' ').at(-1)}`, description: `For ${label}`, instructions: 'i', rationale: 'r' }]
+      : [])));
+  });
+  const askedAbout = (generateText: ReturnType<typeof model>) => generateText.mock.calls.map(([, user]) => (JSON.parse(user) as { label: string }[]).map((p) => p.label));
+  const labels = (list: { evidence: string[] }[]) => list.map((s) => s.evidence[0]);
 
-    const distilled = await analyzeRepo({
-      ...opts,
-      generateText: async () => JSON.stringify([
-        { patternIndex: 0, name: 'changelog-refresh', description: 'polished', instructions: 'i', rationale: 'r' },
-      ]),
+  it("asks the model about each pattern once, and keeps what it said", async () => {
+    writeCommands('tool one', 'tool two');
+    const generateText = model((label) => label !== 'tool two');
+    const first = await analyzeRepo({ ...threads(), generateText });
+    expect(first.map((s) => s.name)).toEqual(['skill-one']);
+    expect(await analyzeRepo({ ...threads(), generateText })).toEqual(first);
+    expect(generateText).toHaveBeenCalledTimes(1);
+
+    // Only the new one is asked about.
+    writeCommands('tool one', 'tool two', 'tool three');
+    expect(labels(await analyzeRepo({ ...threads(), generateText }))).toEqual(['tool one', 'tool three']);
+    expect(askedAbout(generateText)).toEqual([['tool one', 'tool two'], ['tool three']]);
+  });
+
+  it('takes an empty answer for none, and asks no more', async () => {
+    writeCommands('tool one');
+    const generateText = vi.fn(async () => '[]');
+    expect(await analyzeRepo({ ...threads(), generateText })).toEqual([]);
+    expect(await analyzeRepo({ ...threads(), generateText })).toEqual([]);
+    expect(getCachedSuggestions(repoPath)).toEqual([]);
+    expect(generateText).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to its own drafts when the answer makes no sense, asking again only when there was none", async () => {
+    writeCommands('tool one');
+    const generateText = vi.fn(async () => 'not json at all');
+    generateText.mockRejectedValueOnce(new Error('offline'));
+    for (let i = 0; i < 3; i++) {
+      expect((await analyzeRepo({ ...threads(), generateText })).map((s) => s.name)).toEqual(['tool-one']);
+    }
+    expect(generateText).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves out dismissed and covered patterns before the cut, so the ones behind them get their turn', async () => {
+    const commands = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k'].map((x) => `tool ${x}`);
+    writeCommands(...commands);
+    const generateText = model();
+    const first = await analyzeRepo({ ...threads(), generateText });
+    expect(labels(first)).toEqual(commands.slice(0, 8));
+    for (const s of first) dismissSuggestion(repoPath, s.id);
+    const existingSkills: SkillInfo[] = [{ name: 'x', description: 'Use when the workflow needs: tool i', source: 'project' }];
+    expect(labels(await analyzeRepo({ ...threads(), existingSkills, generateText }))).toEqual(['tool j', 'tool k']);
+    expect(askedAbout(generateText)).toEqual([commands.slice(0, 8), ['tool j', 'tool k']]);
+  });
+
+  it('dismisses one command, not every one that starts like it', async () => {
+    writeCommands('npm run build', 'npm run lint', 'npm run dist');
+    const first = await analyzeRepo(threads());
+    expect(first.map((s) => s.name)).toEqual(['npm-run-build', 'npm-run-lint', 'npm-run-dist']);
+    dismissSuggestion(repoPath, first[0].id);
+    expect(labels(await analyzeRepo(threads()))).toEqual(['npm run lint', 'npm run dist']);
+  });
+
+  it("keeps the suggestions an earlier version saved, without asking about them again", async () => {
+    writeCommands('tool one');
+    const { kind: _, ...old } = suggestionFromPattern({ kind: 'command', label: 'tool one', sessionCount: 3, occurrences: 3, examples: ['tool one'] });
+    saveSkillSuggestionCache(repoPath, { suggestions: [{ ...old, name: 'by-the-model' }], dismissedIds: [], analyzedAt: 1 });
+    const generateText = model();
+    expect((await analyzeRepo({ ...threads(), generateText })).map((s) => s.name)).toEqual(['by-the-model']);
+    expect(generateText).not.toHaveBeenCalled();
+  });
+
+  it('leaves out one dismissed while the model answered', async () => {
+    writeCommands('tool one', 'tool two');
+    const [one] = await analyzeRepo(threads());
+    const answer = model();
+    const generateText = vi.fn(async (system: string, user: string) => {
+      dismissSuggestion(repoPath, one.id);
+      return answer(system, user);
     });
-    expect(distilled[0].name).toBe('changelog-refresh');
-
-    const fallback = await analyzeRepo({ ...opts, generateText: async () => 'not json at all' });
-    expect(fallback).toHaveLength(1); // heuristic draft survives
+    expect(labels(await analyzeRepo({ ...threads(), generateText }))).toEqual(['tool two']);
   });
 
   it('makes no model call when the heuristics find nothing', async () => {

@@ -8,6 +8,8 @@ const api: GroveBenchAPI = {
   removeRepo: (repoPath: string) => ipcRenderer.invoke(IPC.REPO_REMOVE, repoPath),
   validateRepo: (path: string) => ipcRenderer.invoke(IPC.REPO_VALIDATE, path),
   repoKind: (path: string) => ipcRenderer.invoke(IPC.REPO_KIND, path),
+  leftBehind: (repoPath: string) => ipcRenderer.invoke(IPC.REPO_LEFT_BEHIND, repoPath),
+  bringOver: (from: string, repoPath: string) => ipcRenderer.invoke(IPC.REPO_BRING_OVER, from, repoPath),
   rememberRepo: (path: string) => ipcRenderer.invoke(IPC.REPO_REMEMBER, path),
   hasGitIdentity: (path: string) => ipcRenderer.invoke(IPC.GIT_HAS_IDENTITY, path),
 
@@ -164,6 +166,9 @@ const api: GroveBenchAPI = {
 
   // Follow-ups
   listFollowUps: () => ipcRenderer.invoke(IPC.FOLLOW_UPS_LIST),
+  getFollowUpsCopies: () => ipcRenderer.invoke(IPC.FOLLOW_UPS_COPIES),
+  dismissFollowUpsCopies: () => ipcRenderer.invoke(IPC.FOLLOW_UPS_COPIES_DISMISS),
+  openFollowUpsCopy: () => ipcRenderer.invoke(IPC.FOLLOW_UPS_COPIES_OPEN),
   addFollowUp: (repoPath: string, title: string, details: string, priority?: import('../shared/follow-ups.js').FollowUpPriority) =>
     ipcRenderer.invoke(IPC.FOLLOW_UP_ADD, repoPath, title, details, priority),
   setFollowUpDone: (id: string, done: boolean) => ipcRenderer.invoke(IPC.FOLLOW_UP_SET_DONE, id, done),
@@ -254,6 +259,7 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.SKILLS_LIST, sessionId, fallbackPath),
   listAgentSkills: (agentId: string, repoPath: string) =>
     ipcRenderer.invoke(IPC.SKILLS_LIST_FOR_AGENT, agentId, repoPath),
+  skillMissing: (run: import('../shared/skill-schedules.js').SkillRunTarget) => ipcRenderer.invoke(IPC.SKILLS_MISSING, run),
   addSkill: (sessionId: string, fallbackPath: string, def: unknown) =>
     ipcRenderer.invoke(IPC.SKILLS_ADD, sessionId, fallbackPath, def),
   readSkill: (sessionId: string, fallbackPath: string, skillPath: string) =>
@@ -501,6 +507,13 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.MEMORY_LIST_ARCHIVED, repoPath),
   memoryDeleteArchived: (repoPath: string, relativePath: string) =>
     ipcRenderer.invoke(IPC.MEMORY_DELETE_ARCHIVED, repoPath, relativePath),
+  onMemoryChanged: (callback: (repoPath: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, repoPath: string) => callback(repoPath);
+    ipcRenderer.on(IPC.MEMORY_CHANGED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.MEMORY_CHANGED, handler);
+    };
+  },
 
   // PTY Terminal (per-session persistent shell)
   ptySpawn: (sessionId: string) =>
@@ -582,7 +595,7 @@ const api: GroveBenchAPI = {
   saveSkillSchedule: (schedule: import('../shared/skill-schedules.js').SkillScheduleInput) =>
     ipcRenderer.invoke(IPC.SKILL_SCHEDULES_SAVE, schedule) as Promise<import('../shared/skill-schedules.js').SkillSchedule>,
   deleteSkillSchedule: (id: string) => ipcRenderer.invoke(IPC.SKILL_SCHEDULES_DELETE, id) as Promise<void>,
-  recordSkillScheduleRun: (id: string, outcome: Omit<import('../shared/skill-schedules.js').ScheduleOutcome, 'at'>) =>
+  recordSkillScheduleRun: (id: string, outcome: import('../shared/skill-schedules.js').ScheduleRunReport) =>
     ipcRenderer.invoke(IPC.SKILL_SCHEDULES_RECORD_RUN, id, outcome) as Promise<import('../shared/skill-schedules.js').SkillSchedule | null>,
   onSkillScheduleDue: (callback: (id: string) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, id: string) => callback(id);

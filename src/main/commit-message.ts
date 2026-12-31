@@ -1,6 +1,6 @@
 import { git, gitPatch } from './git.js';
 import type { TextSource } from './plain-model.js';
-import { assertTextGeneration, generateBackgroundText, unwrapFence } from './background-text.js';
+import { assertTextGeneration, generateBackgroundText, isChatter, notWhatWasAsked, unwrapFence } from './background-text.js';
 
 /** Cap on the staged patch included in the prompt. The --stat summary goes in
  *  too, so a patch with files left out still yields a usable message. */
@@ -147,6 +147,8 @@ export function cleanCommitMessage(raw: string): string {
   let msg = unwrapFence(raw.trim());
   // "Commit message:" style prefix on its own line
   msg = msg.replace(/^commit message:?\s*\n?/i, '').trim();
+  // "Here is the commit message:", and the message under it, fenced or not
+  msg = unwrapFence(msg.replace(/^here(?:'s|’s| is)[^\n]*:[ \t]*\n+/i, '').trim());
   // Fully quoted single-line output
   const quoted = msg.match(/^"([^"\n]+)"$/);
   if (quoted) msg = quoted[1].trim();
@@ -175,6 +177,6 @@ export async function generateCommitMessage(worktreePath: string, adapter: TextS
     { purpose: 'commit message' },
   );
   const message = cleanCommitMessage(raw);
-  if (!message) throw new Error('The agent returned an empty commit message');
+  if (!message || isChatter(message)) throw notWhatWasAsked('commit message', message);
   return message;
 }

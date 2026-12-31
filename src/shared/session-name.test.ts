@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { deriveSessionName, legacySessionName } from './session-name.js';
+import { followUpPrompt } from './follow-ups.js';
 
 describe('deriveSessionName', () => {
   it('trims a short message and capitalises a plain first word', () => {
@@ -105,6 +106,15 @@ describe('deriveSessionName', () => {
     // Truncates on whole words — the original contains the kept prefix verbatim.
     const kept = result.slice(0, -1);
     expect('add OAuth login with Google and GitHub providers to the app').toContain(kept.slice(1));
+  });
+});
+
+describe('deriveSessionName for a follow-up', () => {
+  it('is its title, also when that starts with a sign', () => {
+    const name = (title: string) => deriveSessionName(followUpPrompt({ id: 'a1b2c3', title, details: 'See src/a.ts' }));
+    expect(name('Fix the blank page')).toBe('Fix the blank page');
+    expect(name('/settings shows a blank page')).toBe('/settings shows a blank page');
+    expect(name('/compact')).toBe('/compact');
   });
 });
 

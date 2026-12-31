@@ -22,7 +22,8 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { moveFocus } from '../lib/return-focus.js';
-  import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+  import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, skillMissingReason, type ScheduleTiming, type SkillMissing, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+  import { projectSettings, savedPermissionMode } from '../../shared/project-settings.js';
   import { CONTROL_IDS, type ControlOption, type PermissionMode, type SkillInfo } from '../../shared/types.js';
 
   let { repoPath, initial = null, onclose }: {
@@ -51,8 +52,10 @@
 
   /** The picked agent's skills in this project: loading, loaded or failed. */
   let skills = $state<{ agentId: string; list: SkillInfo[] | null; failed: boolean }>({ agentId: '', list: null, failed: false });
-  /** The picked agent's own modes (its Mode control). */
+  /** The picked agent's own modes on the model a run gets (its Mode
+   *  control), and the one it falls back to. */
   let modeOptions = $state<ControlOption[]>([]);
+  let fallbackMode = $state('');
 
   const agents = $derived(agentsStore.offered(settingsStore.current.enabledAlphaAgents));
   /** Claude Code's turned-off skills can't run, so they aren't offered. */
@@ -65,6 +68,11 @@
       ? [{ name: editing.skill, description: 'Not found in this project now', source: 'project' as const }, ...offered]
       : offered,
   );
+  /** Whether the skill is a file Grove found, now or when it was picked. */
+  const fromFile = $derived(
+    (skills.list ?? []).some((s) => s.name === editing.skill)
+    || (!!initial?.fromFile && initial.skill === editing.skill && initial.agentId === editing.agentId),
+  );
   const skillsLoaded = $derived(skills.agentId === editing.agentId && skills.list !== null);
 
   /** Why Save is off, in the words main would use (skill-schedule-schema.ts),
@@ -73,6 +81,7 @@
     if (!editing.agentId) return 'Pick an agent';
     if (!editing.skill) {
       if (!skillsLoaded) return "Loading the agent's skills…";
+      if (skills.failed) return "Couldn't read the agent's skills";
       // The picker says why the list is empty.
       return offered.length === 0 ? 'No skill to schedule' : 'Pick a skill above';
     }
@@ -89,7 +98,17 @@
 
   /** The Select's value for "the default": an empty value reads as nothing picked. */
   const DEFAULT = '_default';
-  const modes = $derived([{ value: DEFAULT, label: "Agent's default" }, ...modeOptions.map((o) => ({ value: o.value, label: o.label }))]);
+  const modeLabel = (mode: string) => modeOptions.find((o) => o.value === mode)?.label;
+  /** The default by name, the project's own included: a run asks about
+   *  nothing in some modes, so which one it gets mustn't be a guess. As main
+   *  picks it (startingPermissionMode). */
+  const defaultLabel = $derived.by(() => {
+    const { agentId } = editing;
+    const mode = modeLabel(savedPermissionMode(settingsStore.current, repoPath, agentId) || 'default') ?? modeLabel(fallbackMode);
+    const whose = projectSettings(settingsStore.current, repoPath).permissionModes?.[agentId] ? "Project's default" : "Agent's default";
+    return mode ? `${whose} (${mode})` : whose;
+  });
+  const modes = $derived([{ value: DEFAULT, label: defaultLabel }, ...modeOptions.map((o) => ({ value: o.value, label: o.label }))]);
 
   /** The fields as the form opened with them, once the agent is filled in:
    *  leaving with others asks first (skillsPanelStore.unlessUnsaved). */
@@ -128,18 +147,39 @@
   $effect(() => {
     const agentId = editing.agentId;
     if (!agentId || skills.agentId === agentId) return;
-    skills = { agentId, list: null, failed: false };
-    window.groveBench.listAgentSkills(agentId, repoPath)
-      .then((list) => { if (skills.agentId === agentId) skills = { agentId, list, failed: false }; })
-      .catch(() => { if (skills.agentId === agentId) skills = { agentId, list: [], failed: true }; });
-    window.groveBench.getAdapterControls(agentId)
+    loadSkills(agentId);
+    // A run gets the agent's default model, which may have fewer modes.
+    window.groveBench.getAdapterControls(agentId, untrack(() => settingsStore.current.defaultModels?.[agentId]) || null)
       .then((controls) => {
         if (editing.agentId !== agentId) return;
-        modeOptions = controls.find((c) => c.id === CONTROL_IDS.permissionMode)?.options ?? [];
+        const control = controls.find((c) => c.id === CONTROL_IDS.permissionMode);
+        modeOptions = control?.options ?? [];
+        fallbackMode = control?.default ?? '';
         // A mode this agent doesn't have would quietly start in Ask instead.
         if (editing.permissionMode && !modeOptions.some((o) => o.value === editing.permissionMode)) editing.permissionMode = '';
       })
       .catch(() => { modeOptions = []; });
+  });
+
+  function loadSkills(agentId: string) {
+    skills = { agentId, list: null, failed: false };
+    window.groveBench.listAgentSkills(agentId, repoPath)
+      .then((list) => { if (skills.agentId === agentId) skills = { agentId, list, failed: false }; })
+      .catch(() => { if (skills.agentId === agentId) skills = { agentId, list: [], failed: true }; });
+  }
+
+  /** Why the runs as set now wouldn't have the skill; undefined until it's
+   *  checked, which can take a fetch from GitHub. */
+  let missing = $state<SkillMissing | null | undefined>(undefined);
+  let checking: Promise<SkillMissing | null> | null = null;
+  $effect(() => {
+    const { agentId, skill, start } = editing;
+    missing = undefined;
+    checking = null;
+    if (!skill || !skillsLoaded) return;
+    const check = schedulesStore.missing({ repoPath, agentId, skill, start, fromFile });
+    checking = check;
+    void check.then((found) => { if (checking === check) missing = found; });
   });
 
   function setAgent(agentId: string) {
@@ -149,9 +189,16 @@
     editing.skill = '';
   }
 
+  /** What each kind of timing holds while the other shows, so a look at the
+   *  other doesn't lose what was typed. */
+  const timings: { [K in ScheduleTiming['kind']]: Extract<ScheduleTiming, { kind: K }> } = {
+    every: { kind: 'every', hours: 4 },
+    daily: { kind: 'daily', time: '09:00', weekdaysOnly: true },
+  };
   function setTimingKind(kind: string) {
-    if (kind === 'every') editing.timing = { kind: 'every', hours: 4 };
-    else if (kind === 'daily') editing.timing = { kind: 'daily', time: '09:00', weekdaysOnly: true };
+    if (kind === editing.timing.kind || (kind !== 'every' && kind !== 'daily')) return;
+    Object.assign(timings, { [editing.timing.kind]: $state.snapshot(editing.timing) });
+    editing.timing = timings[kind];
   }
 
   async function save() {
@@ -159,7 +206,13 @@
     saving = true;
     formError = '';
     try {
-      await schedulesStore.save(editing);
+      const { fromFile: _, ...fields } = editing;
+      await schedulesStore.save({ ...fields, ...(fromFile ? { fromFile } : {}) });
+      // Saved before the check was done: said once it is.
+      if (missing === undefined) {
+        const { skill } = fields;
+        void checking?.then((found) => { if (found) store.setError(`Runs of "${skill}" will be skipped for now: ${skillMissingReason(found)}.`); });
+      }
       skillsPanelStore.formDirty = false;
       onclose();
     } catch (e) {
@@ -195,7 +248,7 @@
       <Label for="schedule-skill">Skill</Label>
       <Select.Root type="single" value={editing.skill} onValueChange={(v) => { if (v) editing.skill = v; }}>
         <Select.Trigger id="schedule-skill" class="w-full font-mono" disabled={skillChoices.length === 0}>
-          {editing.skill || (!skillsLoaded ? 'Loading…' : skillChoices.length ? 'Pick a skill' : 'No skills found')}
+          {editing.skill || (!skillsLoaded ? 'Loading…' : skillChoices.length ? 'Pick a skill' : skills.failed ? "Couldn't read them" : 'No skills found')}
         </Select.Trigger>
         <Select.Content>
           {#each skillChoices as skill (skill.name)}
@@ -206,10 +259,21 @@
     </div>
   </div>
   {#if skillsLoaded && skills.failed}
-    <Notice tone="warning"><p>Couldn't read {agentName(editing.agentId)}'s skills in this project.</p></Notice>
+    <Notice tone="warning">
+      {#snippet actions()}
+        <Button variant="subtle" size="2xs" onclick={() => loadSkills(editing.agentId)}>Try again</Button>
+      {/snippet}
+      <p>Couldn't read {agentName(editing.agentId)}'s skills in this project.</p>
+    </Notice>
   {:else if skillsLoaded && skillChoices.length === 0}
     <Notice tone="info">
       <p>{agentName(editing.agentId)} has no skills in this project{managed ? ' that are turned on' : ''}. Add a <code>SKILL.md</code> to one of its skills folders, then open this again.</p>
+    </Notice>
+  {/if}
+
+  {#if missing}
+    <Notice tone="warning">
+      <p>Runs will be skipped for now: {skillMissingReason(missing)}{missing.why === 'base' ? ', or run it in the project folder, which has it' : ''}.</p>
     </Notice>
   {/if}
 
@@ -228,7 +292,7 @@
     <div class="flex flex-col gap-1">
       <Label for="schedule-mode">Mode</Label>
       <Select.Root type="single" value={editing.permissionMode || DEFAULT} onValueChange={(v) => { editing.permissionMode = !v || v === DEFAULT ? '' : v as PermissionMode; }}>
-        <Select.Trigger id="schedule-mode" class="w-44">{modes.find((m) => m.value === (editing.permissionMode || DEFAULT))?.label}</Select.Trigger>
+        <Select.Trigger id="schedule-mode" class="w-60"><span class="truncate">{modes.find((m) => m.value === (editing.permissionMode || DEFAULT))?.label ?? editing.permissionMode}</span></Select.Trigger>
         <Select.Content>
           {#each modes as mode (mode.value)}
             <Select.Item value={mode.value} label={mode.label} />

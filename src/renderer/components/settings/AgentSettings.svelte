@@ -51,6 +51,7 @@
     controls: ControlDescriptor[];
     /** The adapter's own model for background tasks, if it declares one. */
     backgroundModel?: string;
+    noCheapModel?: boolean;
     /** Offers the Show thinking summaries setting. */
     thinkingSummaries: boolean;
     /** Other accounts with this provider can be added (Add account). */
@@ -101,6 +102,7 @@
           models,
           controls,
           backgroundModel: a.backgroundModel,
+          noCheapModel: a.noCheapModel,
           thinkingSummaries: !!a.capabilities.thinkingSummaries,
           addsAccounts: !!a.capabilities.accounts && !a.account,
           ...(a.account ? { account: { name: a.account.name, configDir: a.account.configDir } } : {}),
@@ -406,7 +408,7 @@
         setting="background-model"
         label="Background model"
         for="settings-{agent.id}-background-model"
-        description="Used for memory notes, memory compaction, commit messages and skill suggestions in this agent's threads. These run often, so a cheap model is best."
+        description="Used for this agent's background jobs: memory notes, memory compaction, commit messages, branch names, thread goals and skill suggestions. These run often, so a cheap model is best.{agent.noCheapModel ? ` Default is the model ${agent.displayName} starts on by itself, which may be a large one: pick a small one here.` : ''}"
       >
         <Select.Root
           type="single"

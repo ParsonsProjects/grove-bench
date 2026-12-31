@@ -36,6 +36,7 @@ import {
   deleteSchedule, listSchedules, recordScheduleRun, resetSkillSchedulerForTests, saveSchedule,
   startSkillScheduler, stopSkillScheduler, takeDue,
 } from './skill-schedules.js';
+import { skillSchedulesSchema } from './skill-schedule-schema.js';
 import { IPC } from '../shared/types.js';
 
 const HOUR = 3_600_000;
@@ -66,6 +67,12 @@ describe('saveSchedule', () => {
     expect(schedule).toMatchObject({ skill: 'work-linear-issue', scheduledFrom: 1000, checkedThrough: 1000, sessionIds: [] });
     expect(listSchedules()).toEqual([schedule]);
     expect(saved.writes).toEqual([true]);
+  });
+
+  it('keeps whether the skill was a file, and does without on a schedule from before', () => {
+    expect(saveSchedule(input({ fromFile: true }), 1000).fromFile).toBe(true);
+    const old = saveSchedule(input(), 1000);
+    expect(skillSchedulesSchema.parse([{ ...old, fromFile: true }, old]).map((s) => s.fromFile)).toEqual([true, undefined]);
   });
 
   it('keeps the timing position and history when only the note changes', () => {
@@ -124,6 +131,18 @@ describe('recordScheduleRun', () => {
     expect(after.lastOutcome).toEqual({ at: 10 + MAX_SCHEDULE_SESSIONS + 1, sessionId: `s${MAX_SCHEDULE_SESSIONS + 1}` });
   });
 
+  it('keeps a thread still open however many runs came after it, and lets closed ones go first', () => {
+    const schedule = saveSchedule(input(), 1);
+    recordScheduleRun(schedule.id, { sessionId: 'old' }, 5);
+    for (let i = 0; i < MAX_SCHEDULE_SESSIONS + 2; i++) recordScheduleRun(schedule.id, { sessionId: `s${i}`, open: ['old'] }, 10 + i);
+    const after = listSchedules()![0];
+    // An older Grove drops a schedule with more than this.
+    expect(after.sessionIds).toHaveLength(MAX_SCHEDULE_SESSIONS);
+    expect(after.sessionIds.slice(0, 2)).toEqual(['old', 's3']);
+    expect(after.sessionIds.at(-1)).toBe(`s${MAX_SCHEDULE_SESSIONS + 1}`);
+    expect(after.lastOutcome).not.toHaveProperty('open');
+  });
+
   it('keeps the thread for the cap when the file is locked, and saves it once it can', () => {
     const schedule = saveSchedule(input(), 1);
     const before = saved.list!;
@@ -176,6 +195,24 @@ describe('takeDue', () => {
     const due = takeDue([schedule({ checkedThrough: HOUR / 2 })], 6 * HOUR + 5 * 60_000);
     expect(due.run).toEqual(['s1']);
     expect(due.schedules[0].lastOutcome).toBeUndefined();
+  });
+
+  it('counts from now once a clock that was ahead is put right, and runs again', () => {
+    const now = 100 * HOUR;
+    const ahead = now + 365 * 24 * HOUR;
+    // Set, or only checked, while the clock was a year ahead.
+    const due = takeDue([schedule({ id: 'set', scheduledFrom: ahead, checkedThrough: ahead }), schedule({ id: 'checked', checkedThrough: ahead })], now);
+    expect(due).toMatchObject({ run: [], changed: true });
+    expect(due.schedules.map((s) => [s.scheduledFrom, s.checkedThrough])).toEqual([[now, now], [0, now]]);
+    expect(due.schedules[0].lastOutcome).toBeUndefined();
+    expect(takeDue(due.schedules, now + 2 * HOUR).run).toEqual(['set', 'checked']);
+  });
+
+  it("doesn't run a time twice when the clock is put back a few minutes", () => {
+    const ran = takeDue([schedule()], 2 * HOUR).schedules;
+    const back = takeDue(ran, 2 * HOUR - 5 * 60_000);
+    expect(back).toMatchObject({ run: [], changed: false });
+    expect(takeDue(back.schedules, 2 * HOUR + 60_000).run).toEqual([]);
   });
 
   it("runs today's daily time when Grove opens just after it, days later", () => {
@@ -246,6 +283,18 @@ describe('startSkillScheduler', () => {
     vi.advanceTimersByTime(60_000);
     expect(saved.list![0].lastOutcome?.error).toMatch(/didn't say it started a thread/);
     expect(send).toHaveBeenLastCalledWith(IPC.SKILL_SCHEDULES_CHANGED, saved.list);
+  });
+
+  it('notes a due run the window never answered though the clock was put back meanwhile', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10 * HOUR);
+    saveSchedule(input({ timing: { kind: 'every', hours: 1 } }), 10 * HOUR);
+    const { win } = fakeWindow();
+    startSkillScheduler(() => win);
+    vi.advanceTimersByTime(HOUR);
+    vi.setSystemTime(HOUR);
+    vi.advanceTimersByTime(60_000);
+    expect(saved.list![0].lastOutcome?.error).toMatch(/didn't say it started a thread/);
   });
 
   it('leaves a due run the window answered alone', () => {

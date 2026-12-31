@@ -45,6 +45,7 @@ import { createPreviewMcpServer } from './preview-mcp-server.js';
 import { followUpsServer, projectsServer, threadServer } from './grove-tools.js';
 import { toSdkMcpServer } from './sdk-mcp.js';
 import * as skillsModule from '../skills.js';
+import { leadsOutOf } from '../real-folders.js';
 import { accountEnv, accountSignInCommand, type ClaudeAccount } from './claude-accounts.js';
 import { logger } from '../logger.js';
 import { textCallUsageLine } from '../token-usage-log.js';
@@ -1585,6 +1586,14 @@ async function readSettingsFile(file: string): Promise<Record<string, unknown>> 
     throw new Error(`Could not read ${file}: expected a JSON object`);
   }
   return parsed as Record<string, unknown>;
+}
+
+/** A folder's settings.local.json, and whether writing it would land outside
+ *  the folder: `.claude` can be a link the repository has, and whoever wrote
+ *  that chose where it goes. */
+function localSettingsOf(dir: string): { file: string; outside: boolean } {
+  const file = path.join(dir, '.claude', 'settings.local.json');
+  return { file, outside: leadsOutOf(dir, file) };
 }
 
 /** Names the CLI accepts and that are safe to pass through a shell. */
@@ -3426,8 +3435,13 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   async generateWorktreeSettings(wtPath: string, repoPath?: string): Promise<void> {
     const fs = await import('node:fs/promises');
-    const claudeDir = path.join(wtPath, '.claude');
-    const settingsPath = path.join(claudeDir, 'settings.local.json');
+    const { file: settingsPath, outside } = localSettingsOf(wtPath);
+    if (outside) {
+      // The thread works without: commits get Claude Code's own attribution,
+      // and the project's MCP servers stay pending.
+      logger.warn(`[ClaudeCodeAdapter] ${settingsPath} leads outside the worktree, so its settings aren't written`);
+      return;
+    }
 
     // The worktree gets its own settings.local.json, so carry over the
     // project's .mcp.json approvals or its servers stay pending in every
@@ -3436,7 +3450,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       ? mcpjsonApprovalsFrom(await readSettingsFile(path.join(repoPath, '.claude', 'settings.local.json')).catch(() => ({})))
       : {};
 
-    await fs.mkdir(claudeDir, { recursive: true });
+    await fs.mkdir(path.dirname(settingsPath), { recursive: true });
     await fs.writeFile(
       settingsPath,
       JSON.stringify(
@@ -3454,7 +3468,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   }
 
   async updateWorktreeSettings(wtPath: string): Promise<void> {
-    const settingsPath = path.join(wtPath, '.claude', 'settings.local.json');
+    const { file: settingsPath, outside } = localSettingsOf(wtPath);
+    if (outside) return; // not one Grove wrote
     // A file we can't parse is the user's to fix; overwriting it would lose their settings.
     const next = withoutLegacyDenyRules(await readSettingsFile(settingsPath));
     // Atomic: another thread on this checkout may be starting Claude Code,
@@ -3465,12 +3480,14 @@ export class ClaudeCodeAdapter implements AgentAdapter {
   async approveProjectMcpServer(name: string, dirs: string[]): Promise<void> {
     if (!name) throw new Error('Server name is required');
     const fs = await import('node:fs/promises');
-    for (const dir of dirs) {
-      const claudeDir = path.join(dir, '.claude');
-      const settingsPath = path.join(claudeDir, 'settings.local.json');
+    const all = dirs.map(localSettingsOf);
+    // Checked first, so a refusal changes nothing.
+    const refused = all.find((s) => s.outside);
+    if (refused) throw new Error(`${refused.file} leads outside the project through a link, and Grove doesn't write there. Put a .claude folder of the project's own in its place, or approve the server in Claude Code.`);
+    for (const { file: settingsPath } of all) {
       // A file we can't parse is the user's to fix; overwriting it would lose their settings.
       const current = await readSettingsFile(settingsPath);
-      await fs.mkdir(claudeDir, { recursive: true });
+      await fs.mkdir(path.dirname(settingsPath), { recursive: true });
       await fs.writeFile(settingsPath, JSON.stringify(withMcpjsonApproval(current, name), null, 2));
     }
   }

@@ -1,3 +1,4 @@
+import { SvelteMap } from 'svelte/reactivity';
 import type { AcpAgentSetting, ClaudeAccountSetting, GroveBenchSettings } from '../../shared/types.js';
 import { slugify } from '../../shared/slug.js';
 import { freeAgentId } from '../../shared/acp-agents.js';
@@ -86,6 +87,10 @@ class SettingsStore {
   /** When the last save finished, for the panel's "saved" status. */
   savedAt = $state<number | null>(null);
   error = $state<string | null>(null);
+  /** Keys typed in Settings but not saved (lib/unsaved-key.svelte.ts), by
+   *  field: what to call each, never the key itself. `lost` once its field is
+   *  gone, and the key with it. */
+  readonly unsavedKeys = new SvelteMap<string, { name: string; lost: boolean }>();
   /** Whether the Settings panel is open (gear button or Ctrl+,). */
   panelOpen = $state(false);
   /** The section Settings should show when it next opens (see openAt). */

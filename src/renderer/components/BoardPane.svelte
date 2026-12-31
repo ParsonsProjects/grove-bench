@@ -25,6 +25,7 @@
   import { getRepoColor } from '../lib/repo-colors.js';
   import { threadSubtitle } from '../lib/thread-subtitle.js';
   import { threadLabel } from '../lib/thread-label.js';
+  import { openNewFollowUp } from '../lib/new-follow-up.js';
   import { ipcErrorText } from '../lib/mcp-errors.js';
   import { keepFocus } from '../lib/return-focus.js';
   import { heldFocus, nearestLeft, takeFocusOnShow, type HeldFocus } from '../lib/list-focus.js';
@@ -158,7 +159,7 @@
 
   const openThreadIds = $derived(new Set(store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id)));
 
-  const allFollowUps = $derived(boardFollowUps(followUpsStore.list, pickedProjectStore.path ? [pickedProjectStore.path] : store.repos, (id) => openThreadIds.has(id)).map(
+  const allFollowUps = $derived(boardFollowUps(followUpsStore.list.filter((f) => !draftStore.isStarting(f.id)), pickedProjectStore.path ? [pickedProjectStore.path] : store.repos, (id) => openThreadIds.has(id)).map(
     ({ followUp, startedBefore }): FollowUpItem => ({
       kind: 'follow-up',
       id: `follow-up:${followUp.id}`,
@@ -314,7 +315,7 @@
         <p class="text-xs text-muted-foreground">Start one with New thread in the sidebar (Ctrl+N), or add a follow-up for later. Their cards show up here.</p>
       {/if}
       {#if canAddFollowUp}
-        <Button variant="subtle" size="xs" onclick={() => followUpsStore.openAdd()}>
+        <Button variant="subtle" size="xs" onclick={openNewFollowUp}>
           <PlusIcon />New follow-up
         </Button>
       {/if}
@@ -363,7 +364,7 @@
                   variant="quiet"
                   size="icon-2xs"
                   class="ml-auto"
-                  onclick={() => followUpsStore.openAdd()}
+                  onclick={openNewFollowUp}
                   disabled={!canAddFollowUp}
                   title={canAddFollowUp ? 'New follow-up: work for a later thread' : 'Add a project first: a follow-up belongs to one'}
                   aria-label="New follow-up"

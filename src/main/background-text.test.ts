@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 vi.mock('./background-tasks.js', () => ({ backgroundModelFor: () => 'small-model' }));
 
-import { assertTextGeneration, generateBackgroundText, unwrapFence } from './background-text.js';
+import { assertTextGeneration, generateBackgroundText, isChatter, unwrapFence } from './background-text.js';
 import type { AgentAdapter } from './adapters/types.js';
 
 function makeAdapter(generateText?: (sys: string, user: string, opts?: any) => Promise<string>): AgentAdapter {
@@ -98,5 +98,31 @@ describe('unwrapFence', () => {
     expect(unwrapFence('```\nfeat: x\n```')).toBe('feat: x');
     expect(unwrapFence('```text\nfeat: x\n\nBody\n```')).toBe('feat: x\n\nBody');
     expect(unwrapFence('feat: `x`')).toBe('feat: `x`');
+  });
+});
+
+describe('isChatter', () => {
+  it.each([
+    "I'm sorry, but I can't help with that request.",
+    'I’m unable to see the diff.',
+    'I cannot do that',
+    "I'd be happy to help! What is the task about?",
+    'Sorry, I need more to go on.',
+    'Unfortunately the diff is empty.',
+    'Could you tell me what the task is about?',
+    'Please provide the staged changes.',
+    'There are no changes to describe.',
+  ])('is what a model says instead of an answer: %s', (reply) => {
+    expect(isChatter(reply)).toBe(true);
+  });
+
+  it.each([
+    'Sorry page: say what went wrong',
+    'Add CSV export to the reports page',
+    "Don't save old turns again",
+    'I18n: load the texts once',
+    "Can't open a thread twice any more",
+  ])('is not an answer that starts a little like it: %s', (reply) => {
+    expect(isChatter(reply)).toBe(false);
   });
 });

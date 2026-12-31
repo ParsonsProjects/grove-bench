@@ -17,6 +17,7 @@ import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, type ArchivedScope as MemorySea
 import { groveToolOf, type GroveServerName } from '../../shared/grove-tools.js';
 import { ALL_PROJECTS, FOLLOW_UP_LIMITS, followUpEndedBranch, followUpOriginDetail, followUpPriority, isFollowUpOpen, projectName, toFollowUpPriority, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
 import { formatAge } from '../../shared/format-age.js';
+import { withoutHidden } from '../../shared/drawn-text.js';
 
 export { groveToolOf, type GroveServerName };
 
@@ -191,11 +192,12 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
       {
         name: 'memory_write',
         description: 'Write or update a memory file. Notes about one feature, task or bug go in sessions/, which expire; '
-          + 'repo/, conventions/ and architecture/ are for knowledge that lasts.',
+          + 'repo/, conventions/ and architecture/ are for knowledge that lasts. '
+          + 'The content replaces the whole file. A file you haven\'t read, or that changed since you did, is left alone and you get its text to bring together with yours.',
         shape: {
           path: z.string().describe('Relative path (must end in .md), e.g. "architecture/ipc.md". '
             + 'Name a plan or thread note after this thread (its branch, say): other threads in the project write to the same folders.'),
-          content: z.string().describe('Full file content including YAML frontmatter: title, description (one line, shown in the memory index) and updatedAt'),
+          content: z.string().describe('Full file content including YAML frontmatter: title and description (one line, shown in the memory index). updatedAt is set for you'),
         },
         run: ({ path, content }: { path: string; content: string }) => guarded(async () => {
           ops.write(path, content);
@@ -205,7 +207,7 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
       },
       {
         name: 'memory_delete',
-        description: 'Delete a memory file',
+        description: 'Delete a memory file. One you haven\'t read, or that changed since you did, is left alone and you get its text to check first.',
         shape: {
           path: z.string().describe('Relative path of the file to delete'),
         },
@@ -250,6 +252,26 @@ function describeFollowUp(f: FollowUp, now: number, full: boolean, withProject =
   return lines.join('\n');
 }
 
+/** `list` with only the latest done and closed ones of each project: a list of
+ *  all that are kept could fill an agent's context. */
+function withoutOldEnded(list: readonly FollowUp[]): FollowUp[] {
+  const ended = new Map<string, number>();
+  return list.filter((f) => {
+    if (isFollowUpOpen(f)) return true;
+    const count = (ended.get(f.repoPath) ?? 0) + 1;
+    ended.set(f.repoPath, count);
+    return count <= FOLLOW_UP_LIMITS.endedPerProject;
+  });
+}
+
+/** Whether the store cuts what an agent wrote at `max` (follow-ups.ts). */
+const isCut = (written: string | undefined, max: number) => withoutHidden(written ?? '').trim().length > max;
+
+/** What to tell an agent about a note or a reason that was cut. */
+function noteCut(written: string | undefined, what: string): string {
+  return isCut(written, FOLLOW_UP_LIMITS.note) ? `. Only the first ${FOLLOW_UP_LIMITS.note} characters of your ${what} were kept.` : '';
+}
+
 /** Tool bodies, separate from the tool definitions so they can be tested alone. */
 export function followUpToolHandlers(ops: FollowUpOperations, now: () => number = Date.now) {
   return {
@@ -257,26 +279,33 @@ export function followUpToolHandlers(ops: FollowUpOperations, now: () => number 
       const { followUp, existing, raised, sameBranch } = await ops.add({ title, details: details ?? '', priority: toFollowUpPriority(priority), project });
       const level = `${followUpPriority(followUp)} priority`;
       const where = project?.trim() ? ` in project ${projectName(followUp.repoPath)}` : '';
-      if (raised) return text(`An open follow-up with that title is already listed${where}: ${followUp.id}. It is now ${level}; nothing else was changed.`);
+      const titleCut = isCut(title.replace(/\s+/g, ' '), FOLLOW_UP_LIMITS.title);
+      // Compared as they are saved, so another that only starts the same counts.
+      const sameStart = titleCut
+        ? ` Titles are cut to ${FOLLOW_UP_LIMITS.title} characters, and yours is the same up to there: if it is other work, add it with a shorter title.` : '';
+      if (raised) return text(`An open follow-up with that title is already listed${where}: ${followUp.id}. It is now ${level}; nothing else was changed.${sameStart}`);
       // Done or closed lately (addFollowUp returns those to an agent too).
       if (existing && !isFollowUpOpen(followUp)) {
         const branchName = followUpEndedBranch(followUp);
         const branch = !branchName ? '' : sameBranch ? ` on this branch (${branchName})` : ` on branch ${branchName}`;
         if (followUp.doneAt !== undefined) {
           const head = `Follow-up ${followUp.id} has that title and was done ${formatAge(followUp.doneAt, { now: now(), long: true })}${branch}${where}. Nothing was added. `;
-          if (sameBranch) return text(`${head}If the problem is still there, add a follow-up whose title says what is still wrong, and name ${followUp.id} in its details.`);
+          if (sameBranch) return text(`${head}If the problem is still there, add a follow-up whose title says what is still wrong, and name ${followUp.id} in its details.${sameStart}`);
           return text(head + `Its work may not be merged into your branch yet, which would leave the problem in your code: tell the user it was done${branchName ? ' there' : ''} instead of adding it again. `
-            + `If that work is already in your branch and the problem is still there, add a follow-up whose title says what is still wrong, and name ${followUp.id} in its details.`);
+            + `If that work is already in your branch and the problem is still there, add a follow-up whose title says what is still wrong, and name ${followUp.id} in its details.${sameStart}`);
         }
         return text(`Follow-up ${followUp.id} has that title and was closed without being done ${formatAge(followUp.closedAt ?? 0, { now: now(), long: true })}${branch}${where}`
           + `${followUp.closeReason ? ` (${followUp.closeReason})` : ''}. Nothing was added. `
           + (branchName && !sameBranch ? 'If it was closed because it was fixed on that branch, the fix may not be merged into yours yet: tell the user. ' : '')
-          + 'Don\'t add it again; if the user wants it back, they can reopen it in Grove Bench\'s Follow-ups drawer.');
+          + 'Don\'t add it again; if the user wants it back, they can reopen it in Grove Bench\'s Follow-ups drawer.' + sameStart);
       }
       return text(existing
-        ? `An open follow-up with that title is already listed${where}: ${followUp.id} (${level}). Nothing was added.`
+        ? `An open follow-up with that title is already listed${where}: ${followUp.id} (${level}). Nothing was added.${sameStart}`
         : `Added follow-up ${followUp.id} (${level})${where}: ${followUp.title}. `
-          + 'The user can start a thread from it in Grove Bench\'s Follow-ups drawer.');
+          + 'The user can start a thread from it in Grove Bench\'s Follow-ups drawer.'
+          + (titleCut ? ` The title was cut to ${FOLLOW_UP_LIMITS.title} characters.` : '')
+          + (isCut(details, FOLLOW_UP_LIMITS.details) ? ` Only the first ${FOLLOW_UP_LIMITS.details} characters of the details were kept: `
+            + 'if the rest matters, add it as another follow-up that names this one.' : ''));
     }),
 
     list: ({ includeDone, id, project }: { includeDone?: boolean; id?: string; project?: string }) => guarded(async () => {
@@ -289,7 +318,8 @@ export function followUpToolHandlers(ops: FollowUpOperations, now: () => number 
         return text(describeFollowUp(one, at, true, true));
       }
       const named = project?.trim();
-      const list = await ops.list({ includeDone, project: named });
+      const found = await ops.list({ includeDone, project: named });
+      const list = withoutOldEnded(found);
       if (list.length === 0) {
         const what = includeDone ? 'follow-ups' : 'open follow-ups';
         if (!named) return text(`This project has no ${what}.`);
@@ -297,19 +327,24 @@ export function followUpToolHandlers(ops: FollowUpOperations, now: () => number 
       }
       const listed = list.map((f) => describeFollowUp(f, at, false, !!named)).join('\n\n');
       const cut = list.some((f) => f.details.length > FOLLOW_UP_LIMITS.detailsInList);
-      return text(cut ? `${listed}\n\nDetails longer than ${FOLLOW_UP_LIMITS.detailsInList} characters are cut here; `
-        + 'call followup_list with an id to read one in full.' : listed);
+      const older = found.length - list.length;
+      return text(listed
+        + (older > 0 ? `\n\n${older} more, done or closed before these, not listed.` : '')
+        + (cut ? `\n\nDetails longer than ${FOLLOW_UP_LIMITS.detailsInList} characters are cut here; `
+          + 'call followup_list with an id to read one in full.' : ''));
     }),
 
     done: ({ id, note }: { id: string; note?: string }) => guarded(async () => {
       const f = ops.done(id, note);
-      return text(`Marked follow-up ${f.id} done: ${f.title}`);
+      if (f.already) return text(`Follow-up ${f.id} was already marked done ${formatAge(f.doneAt ?? 0, { now: now(), long: true })}, so nothing was changed: ${f.title}`);
+      return text(`Marked follow-up ${f.id} done: ${f.title}${noteCut(note, 'note')}`);
     }),
 
     close: ({ id, reason }: { id: string; reason?: string }) => guarded(async () => {
       const f = ops.close(id, reason);
       if (f.doneAt !== undefined) return text(`Follow-up ${f.id} is already done, so it was left as it is: ${f.title}`);
-      return text(`Closed follow-up ${f.id} without doing it: ${f.title}`);
+      if (f.already) return text(`Follow-up ${f.id} was already closed ${formatAge(f.closedAt ?? 0, { now: now(), long: true })}, so nothing was changed: ${f.title}`);
+      return text(`Closed follow-up ${f.id} without doing it: ${f.title}${noteCut(reason, 'reason')}`);
     }),
   };
 }

@@ -22,6 +22,8 @@
   import { PanelHeader } from '$lib/components/ui/panel-header/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
+  import ReopenFollowUps from './ReopenFollowUps.svelte';
+  import { endedSince, reopenFollowUps } from '../lib/rewind-follow-ups.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { keepFocus } from '../lib/return-focus.js';
 
@@ -86,6 +88,7 @@
     if (mode !== 'conversation') void otherThreadsHere(sessionId).then((names) => { others = names; });
     askedFrom = document.activeElement;
     confirming = { mode, uuid: selectedUuid };
+    reopen = true;
     // Show what it would undo: everything since this checkpoint, as of now.
     if (mode !== 'conversation') void checkpointStore.showSinceNow(sessionId);
   }
@@ -103,12 +106,14 @@
 
   async function handleRewind({ mode, uuid }: { mode: RewindMode; uuid: string }) {
     if (rewinding) return;
+    const toReopen = reopen ? undone : [];
     confirming = null;
     rewinding = true;
     error = '';
     void keepFocus(() => askedFrom);
     try {
       await messageStore.executeRewind(sessionId, uuid, REWIND_OPTIONS[mode]);
+      void reopenFollowUps(toReopen);
       // The selected checkpoint (and any later ones) may now be pruned — drop the
       // stale selection/diff before reloading the list.
       checkpointStore.clearSelection(sessionId);
@@ -153,6 +158,9 @@
         return { message: `Rewind to ${at}? Files go back to before this turn: ${FILES_REPLACED}.${shared} ${thread}${afresh}`, confirm: 'Rewind' };
     }
   });
+  /** Follow-ups whose work goes when the files go back. */
+  let undone = $derived(!prompt || confirming?.mode === 'conversation' ? [] : endedSince(sessionId, selectedCheckpoint?.at));
+  let reopen = $state(true);
   /** Why the pending question can't show what it would change in the files,
    *  or null. Until it can, they aren't put back: they'd go unseen. */
   let filesUnread = $derived(confirming && confirming.mode !== 'conversation' ? files?.error ?? files?.scopeError ?? null : null);
@@ -478,7 +486,9 @@
             onkeydown={(e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); cancelAsk(); } }}
             oncancel={cancelAsk}
             onconfirm={() => confirming && handleRewind(confirming)}
-          />
+          >
+            <ReopenFollowUps followUps={undone} bind:checked={reopen} />
+          </Confirm>
         {/if}
 
         {#if prompt && filesUnread !== null}

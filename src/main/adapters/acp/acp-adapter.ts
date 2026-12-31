@@ -291,6 +291,18 @@ export function acpTextCallUsage(usage: AcpPromptResponse['usage'], model: strin
 
 class TimedOut extends Error {}
 
+/** Why a background request's reply isn't a whole answer, or undefined when
+ *  it is one. */
+function unfinished(stopReason: AcpStopReason | undefined): string | undefined {
+  switch (stopReason) {
+    case 'refusal': return 'refused to answer';
+    case 'max_tokens': return 'hit its output token limit before its answer was done';
+    case 'max_turn_requests': return 'hit its limit of model requests before its answer was done';
+    case 'cancelled': return 'stopped before its answer was done';
+    default: return undefined;
+  }
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
@@ -523,6 +535,7 @@ export class AcpAdapter implements AgentAdapter {
     imageAttachments: true,
     structuredOutput: false,
     sandbox: false,
+    instructionsByMessage: true,
   };
 
   /** Grove's own servers only: the agent has no list of its others. */
@@ -902,7 +915,9 @@ export class AcpAdapter implements AgentAdapter {
             `${this.displayName} background request`,
           );
           usage = withCachedInput(this.def, res?.usage) ?? null;
-          note = undefined;
+          note = unfinished(res?.stopReason);
+          // Half an answer, or a refusal, isn't what was asked for.
+          if (note) throw new Error(`${this.displayName} ${note}.`);
           return text.trim();
         } catch (e) {
           const message = errorText(e);
@@ -1276,8 +1291,13 @@ class AcpQuery {
   }
 
   private instructions(): string | null {
-    const text = this.config.customSystemPrompt || this.config.appendSystemPrompt;
-    return text?.trim() ? `Instructions from Grove Bench, the app running this conversation:\n\n${text.trim()}` : null;
+    const { customSystemPrompt, freshInstructions, appendSystemPrompt } = this.config;
+    const text = customSystemPrompt || (freshInstructions ? freshInstructions() : appendSystemPrompt);
+    // They name Grove's tools, which an agent in a folder it doesn't trust
+    // doesn't get: without this it looks for them.
+    const off = this.mcp && this.mcpOff
+      ? `In this conversation you can't use the tools these instructions name (${this.mcp.endpoints.map((e) => e.name).join(', ')}): skip what they ask you to do with them.\n\n` : '';
+    return text?.trim() ? `Instructions from Grove Bench, the app running this conversation:\n\n${off}${text.trim()}` : null;
   }
 
   /** `fresh`: a new session, so its values are the agent's defaults. */

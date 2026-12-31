@@ -71,6 +71,23 @@ describe('cleanBranchName()', () => {
   it('turns spaces into hyphens and drops characters git rejects', () => {
     expect(cleanBranchName('feat/add login page!')).toBe('feat/add-login-page');
     expect(cleanBranchName('feat/a~b^c:d?e*f[g]')).toBe('feat/abcdefg');
+    expect(cleanBranchName('fix: login page')).toBe('fix-login-page');
+  });
+
+  it.each([
+    "I'm sorry, but I can't help with that request.",
+    "I'd be happy to help! Could you tell me what the task is about?",
+    'The task is to fix the login page of the app',
+    'What should this branch do?',
+    'Sure!',
+  ])('takes no refusal, question or sentence for a name: %s', (reply) => {
+    expect(cleanBranchName(reply)).toBe('');
+  });
+
+  it('finds the name under what a model says first', () => {
+    expect(cleanBranchName('The task is unclear, so here is a guess:\n\nfix/login')).toBe('fix/login');
+    expect(cleanBranchName('Sure!\n`fix/login`')).toBe('fix/login');
+    expect(cleanBranchName("Here's a branch name for this: fix/login")).toBe('fix/login');
   });
 
   it('removes dot runs, doubled separators and .lock endings', () => {
@@ -191,6 +208,11 @@ describe('generateBranchName()', () => {
       .rejects.toThrow('empty branch name');
     await expect(generateBranchName({ repoPath: '/r', cwd: '/w', task: 't' }, makeAdapter(async () => 'grove/a1b2c3d4')))
       .rejects.toThrow('placeholder');
+  });
+
+  it('throws with what the agent said instead of a name', async () => {
+    await expect(generateBranchName({ repoPath: '/r', cwd: '/w', task: 't' }, makeAdapter(async () => "I'm sorry, but I can't help\nwith that.")))
+      .rejects.toThrow(`didn't give a branch name. It said: "I'm sorry, but I can't help with that."`);
   });
 
   it('throws when git rejects the name', async () => {

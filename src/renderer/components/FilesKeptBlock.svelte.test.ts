@@ -32,7 +32,7 @@ describe('FilesKeptBlock', () => {
 
   it('says what each kind of copy holds', () => {
     render(FilesKeptBlock, { sessionId: SID, reason: 'bring_back', copy: 'c2' });
-    expect(screen.getByText('Brought back a kept copy of the files, and kept a copy of the ones it replaced.')).toBeInTheDocument();
+    expect(screen.getByText('Brought back a kept copy of the files, and kept a copy of the ones it replaced. Follow-ups a rewind opened again stay open.')).toBeInTheDocument();
     cleanup();
     render(FilesKeptBlock, { sessionId: SID, reason: 'unfinished', copy: 'c3' });
     expect(screen.getByText("Couldn't finish restoring the files, so some may have changed. Kept a copy of them from just before.")).toBeInTheDocument();

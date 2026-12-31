@@ -7,6 +7,8 @@
    */
   import { Button } from '$lib/components/ui/button/index.js';
   import { Confirm } from '$lib/components/ui/confirm/index.js';
+  import { Notice } from '$lib/components/ui/notice/index.js';
+  import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { schedulesStore } from '../stores/schedules.svelte.js';
   import { skillsPanelStore, type ScheduleFormState } from '../stores/skillsPanel.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
@@ -133,6 +135,16 @@
   <p class="text-xs text-muted-foreground mb-3">
     Run a skill in a new thread every few hours or each day. Schedules run only while Grove Bench is open.
   </p>
+  {#if schedulesStore.listState === 'loading' && schedulesStore.list.length === 0}
+    <p class="flex items-center gap-2 mb-3 text-xs text-muted-foreground" role="status"><Pulse size="xs" /> Reading your schedules…</p>
+  {:else if schedulesStore.listState === 'failed'}
+    <Notice tone="danger" class="mb-3">
+      {#snippet actions()}
+        <Button variant="subtle" size="2xs" onclick={() => schedulesStore.load()}>Try again</Button>
+      {/snippet}
+      Couldn't read your schedules. Another program may have the file open.
+    </Notice>
+  {/if}
   {#each groups as group (group.repoPath)}
     {@const color = getRepoColor(store.repos, group.repoPath, settingsStore.current.repoColors)}
     {@const label = group.removed ? `${group.repoPath} (removed project)` : store.repoDisplayName(group.repoPath)}
@@ -203,14 +215,18 @@
             {/snippet}
           </SkillCard>
         {:else}
-          <p class="text-caption text-muted-foreground">No scheduled skills in this project.</p>
+          {#if schedulesStore.listState === 'loaded'}
+            <p class="text-caption text-muted-foreground">No scheduled skills in this project.</p>
+          {/if}
         {/each}
       </div>
     </section>
   {:else}
-    <p class="text-xs text-muted-foreground mt-4 text-center">
-      No scheduled skills yet. Use Schedule on a skill in This thread.
-    </p>
+    {#if schedulesStore.listState === 'loaded'}
+      <p class="text-xs text-muted-foreground mt-4 text-center">
+        No scheduled skills yet. Use Schedule on a skill in This thread.
+      </p>
+    {/if}
   {/each}
 {/if}
 </div>
