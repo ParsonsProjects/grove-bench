@@ -2909,11 +2909,15 @@ class MessageStore {
         // in the log wins, so a replay ends on the right one too.
         const entry = sessionStore.sessions.find((s) => s.id === sessionId);
         if (entry) entry.agentType = event.to;
+        // The old agent's usage limit says nothing about this one's plan.
+        if (this.sideEffects) rateLimitStore.destroy(sessionId);
         if (this._replayBuffer === null) {
           // The old agent's model and controls no longer apply; the new
           // agent's arrive with its controls_sync.
           delete this.controlsBySession[sessionId];
           delete this.modelBySession[sessionId];
+          // A queue that waited for that limit's reset waits for Resume.
+          this.keepQueuePaused(sessionId);
           // So does its context, until this one replies.
           if (event.returned) {
             this.noteContextChange(sessionId);

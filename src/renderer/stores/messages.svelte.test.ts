@@ -4348,6 +4348,51 @@ describe('queued messages and a message for after /clear', () => {
   });
 });
 
+describe("a usage limit of an agent the thread was switched from", () => {
+  const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+  const limit = (): AgentEvent => ({ type: 'rate_limit', status: 'rejected', rateLimitType: 'five_hour', resetsAt: Date.now() / 1000 + 3600 });
+  const switched: AgentEvent = { type: 'agent_changed', from: 'claude-code', to: 'codex', fromName: 'Claude Code', toName: 'Codex', transcript: true };
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const sent = () => vi.mocked(mockGroveBench.sendMessage).mock.calls.map(([, text]) => text);
+
+  it('no longer holds the queue', () => {
+    say('go');
+    messageStore.ingestEvent(SID, limit());
+    messageStore.ingestEvent(SID, ended);
+    messageStore.ingestEvent(SID, switched);
+
+    say('carry on');
+    say('one');
+    messageStore.ingestEvent(SID, ended);
+
+    expect(sent()).toEqual(['go', 'carry on', 'one']);
+    expect(rateLimitStore.get(SID)).toBeNull();
+  });
+
+  it("leaves a queue it paused to Resume, not to the old plan's reset", () => {
+    say('go');
+    say('one');
+    messageStore.ingestEvent(SID, limit());
+    messageStore.ingestEvent(SID, ended);
+    messageStore.resumeQueueAtReset(SID);
+    expect(messageStore.getQueueResumeAt(SID)).not.toBeNull();
+
+    messageStore.ingestEvent(SID, switched);
+
+    expect(messageStore.getQueueResumeAt(SID)).toBeNull();
+    expect(messageStore.queueLimitReset(SID)).toBeNull();
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+    expect(sent()).toEqual(['go']);
+  });
+
+  it('is gone from a history that is played back too', () => {
+    messageStore.replayEvents(SID, [limit(), switched]);
+    expect(rateLimitStore.get(SID)).toBeNull();
+    messageStore.replayEvents(SID, [switched, limit()]);
+    expect(rateLimitStore.get(SID)).not.toBeNull();
+  });
+});
+
 describe('loadOlderEvents replays only messages', () => {
   const ID = 'older-page';
   const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;
