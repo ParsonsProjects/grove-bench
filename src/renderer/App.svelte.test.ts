@@ -244,17 +244,19 @@ describe('App startup', () => {
   }
 
   it('brings threads back open, unread and snoozed after a launch without their project\'s folder', async () => {
+    // Ids of its own: a turn that ended in another test is still settling, and
+    // its end would end the snooze of a thread with the same id.
     const later = Date.now() + 3_600_000;
     try {
-      const without = await launch({ tabs: ['a', 'w', 'z'], unread: ['w'], snoozed: { z: later }, web: 'missing', known: ['a', 'w', 'z'] });
+      const without = await launch({ tabs: ['a', 'web-1', 'web-2'], unread: ['web-1'], snoozed: { 'web-2': later }, web: 'missing', known: ['a', 'web-1', 'web-2'] });
       expect(without.open).toEqual(['a']);
-      expect(without.saved).toEqual({ tabs: ['a', 'w', 'z'], unread: ['w'], snoozed: { z: later } });
+      expect(without.saved).toEqual({ tabs: ['a', 'web-1', 'web-2'], unread: ['web-1'], snoozed: { 'web-2': later } });
       without.quit();
 
-      const back = await launch({ ...without.saved, web: ['w', 'z'], known: ['a', 'w', 'z'] });
-      expect(back.open).toEqual(['a', 'w', 'z']);
-      expect(back.flagged).toEqual(['w']);
-      expect(snoozeStore.all).toEqual({ z: later });
+      const back = await launch({ ...without.saved, web: ['web-1', 'web-2'], known: ['a', 'web-1', 'web-2'] });
+      expect(back.open).toEqual(['a', 'web-1', 'web-2']);
+      expect(back.flagged).toEqual(['web-1']);
+      expect(snoozeStore.all).toEqual({ 'web-2': later });
       back.quit();
     } finally {
       resetLaunch();
