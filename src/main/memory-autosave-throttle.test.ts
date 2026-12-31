@@ -403,6 +403,45 @@ describe('saves that keep failing', () => {
     expect(told[1]).toContain('Try it');
   });
 
+  describe('as a file could not be written', () => {
+    const REPLY = '{"files":[{"action":"create","path":"repo/a.md","content":"A"},{"action":"create","path":"repo/b.md","content":"B"}]}';
+    const locked = (file: string) => (_repo: unknown, path: unknown) => {
+      if (path === file) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    };
+    afterEach(() => { mockMemory.writeMemoryFile.mockReset(); });
+
+    it('read the same turns again, and stop after a few with the reason', async () => {
+      adapter.generateText.mockResolvedValue(REPLY);
+      mockMemory.writeMemoryFile.mockImplementation(locked('repo/b.md'));
+      const events = makeEvents(3);
+      const { o, saved } = opts(events);
+      const told: string[] = [];
+      const read: ReadSoFar[] = [];
+      const asked = { ...o, onSaved: (files: string[], r: ReadSoFar) => { saved.push(files); read.push(r); }, onGivenUp: (m: string) => told.push(m) };
+      for (let i = 0; i < MAX_FAILED_SAVES + 2; i++) {
+        triggerAutoSave(asked);
+        await vi.waitFor(() => expect(saved).toHaveLength(Math.min(i + 1, MAX_FAILED_SAVES)));
+        events.push(...makeEvents(1));
+      }
+      expect(adapter.generateText).toHaveBeenCalledTimes(MAX_FAILED_SAVES);
+      expect(transcript(1)).toContain('msg 0');
+      expect(saved[0]).toEqual(['repo/a.md']);
+      expect(read.map((r) => r.savedTo)).toEqual(Array(MAX_FAILED_SAVES).fill(0));
+      expect(told).toHaveLength(1);
+      expect(told[0]).toContain("couldn't write repo/b.md (EBUSY)");
+      expect(told[0]).not.toMatch(/model/);
+    });
+
+    it("go on when it never could be: the name isn't one memory takes", async () => {
+      adapter.generateText.mockResolvedValueOnce(REPLY);
+      mockMemory.writeMemoryFile.mockImplementation((_repo: unknown, path: unknown) => { if (path === 'repo/b.md') throw new Error("Can't write repo/b.md"); });
+      const events = makeEvents(3);
+      const read: ReadSoFar[] = [];
+      await triggerTurnAutoSave({ ...opts(events).o, onSaved: (_files: string[], r: ReadSoFar) => read.push(r) });
+      expect(read).toEqual([{ savedTo: 6 }]);
+    });
+  });
+
   it('are counted in a row: one that works starts the count again', async () => {
     const { told, turns } = thread();
     await turns(MAX_FAILED_SAVES - 1);
@@ -529,9 +568,9 @@ describe('when a save runs', () => {
     }
 
     it('runs the one that waits at once, on the agent it was for', async () => {
-      const { events } = await waiting();
+      const { events, o } = await waiting();
       events.push(switched, { type: 'user_message', text: 'FOR THE NEW AGENT' } as unknown as AgentEvent);
-      saveAfterSwitch('s1');
+      saveAfterSwitch(o);
       expect(adapter.generateText).toHaveBeenCalledTimes(2);
       expect(transcript(1)).toContain('LAST TURN');
       expect(transcript(1)).not.toContain('FOR THE NEW AGENT');
@@ -544,6 +583,41 @@ describe('when a save runs', () => {
       expect(other.generateText).toHaveBeenCalledTimes(1);
       expect(String(other.generateText.mock.calls[0][1])).toContain('FOR THE NEW AGENT');
       expect(String(other.generateText.mock.calls[0][1])).not.toContain('LAST TURN');
+    });
+
+    it('saves turns no save was waiting for, once', async () => {
+      const events = makeEvents(3);
+      const o = { ...opts(events).o, adapterType: 'mock' };
+      await triggerTurnAutoSave(o);
+      // Too little for a save of its own, in a turn that was stopped.
+      events.push({ type: 'user_message', text: 'STOPPED' } as unknown as AgentEvent, ...makeEvents(0, 1), switched);
+      saveAfterSwitch(o);
+      expect(adapter.generateText).toHaveBeenCalledTimes(2);
+      expect(transcript(1)).toContain('STOPPED');
+
+      events.push({ type: 'agent_changed', from: 'other', to: 'mock', transcript: false } as unknown as AgentEvent);
+      saveAfterSwitch({ ...o, adapterType: 'other' });
+      await vi.advanceTimersByTimeAsync(MIN_SAVE_INTERVAL_MS);
+      expect(adapter.generateText).toHaveBeenCalledTimes(2);
+      expect(other.generateText).not.toHaveBeenCalled();
+    });
+
+    it("doesn't drop one queued by a turn behind another", async () => {
+      const answer = heldReply();
+      const events = makeEvents(3);
+      const o = { ...opts(events).o, adapterType: 'mock' };
+      const first = triggerTurnAutoSave(o);
+      events.push({ type: 'user_message', text: 'LAST TURN' } as unknown as AgentEvent, ...makeEvents(0, MIN_NEW_EVENTS));
+      void triggerTurnAutoSave(o);
+      events.push(switched);
+      saveAfterSwitch(o);
+      events.push(...makeEvents(3, 20));
+      void triggerTurnAutoSave({ ...o, adapterType: 'other' });
+      answer();
+      await first;
+      await vi.advanceTimersByTimeAsync(MIN_SAVE_INTERVAL_MS);
+      expect(adapter.generateText).toHaveBeenCalledTimes(2);
+      expect(transcript(1)).toContain('LAST TURN');
     });
 
     it('runs one queued behind another on its own agent, up to the switch', async () => {

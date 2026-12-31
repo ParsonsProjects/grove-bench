@@ -552,13 +552,18 @@ function hasGivenUp(sessionId: string, who: string): boolean {
   return failed.count > MAX_FAILED_SAVES || (workedOn.get(who) ?? 0) === failed.worked;
 }
 
-/** Count a failed save, and tell the thread when it is the last one tried. */
-function saveFailed({ sessionId, onGivenUp }: AutoSaveOptions, source: TextSource, who: string, err: unknown): void {
+/** Count a failed save, and tell the thread when it is the last one tried.
+ *  `writing`: the model did its part, but a file couldn't be written. */
+function saveFailed({ sessionId, onGivenUp }: AutoSaveOptions, source: TextSource, who: string, err: unknown, writing = false): void {
   const before = failures.get(sessionId);
   const count = (before?.who === who ? before.count : 0) + 1;
   failures.set(sessionId, { who, count, worked: workedOn.get(who) ?? 0 });
   if (count !== MAX_FAILED_SAVES) return;
   const reason = cut((err instanceof Error ? err.message : String(err)).trim().split('\n')[0], MAX_REASON_CHARS).replace(/\.$/, '');
+  if (writing) {
+    onGivenUp?.(`Saving this thread to memory failed ${count} times in a row, so Grove Bench stopped trying. The last time it ${reason}. Check that the disk isn't full and that nothing else has the project's memory folder locked, then restart Grove Bench to start it again. The thread itself is fine.`);
+    return;
+  }
   const fix = plainModelAttemptKey('memoryNotes')
     ? 'press Try it for the model API in Settings > Tending until it works'
     : `pick another background model for ${source.displayName} in Settings > Agents, or give memory notes to a model API in Settings > Tending`;
@@ -569,11 +574,13 @@ function saveFailed({ sessionId, onGivenUp }: AutoSaveOptions, source: TextSourc
  * Write what the model returned. A file that changed while the model was
  * thinking (the user, the thread's own agent, another thread, a compaction)
  * is left as it is, and `conflict` says so: the next save reads the same part
- * of the conversation again. A file deleted meanwhile stays deleted.
+ * of the conversation again. So it does after one that couldn't be written
+ * just now (`failed`: why). A file deleted meanwhile stays deleted.
  */
-function applyExtraction(repoPath: string, { result, context }: Extraction, sessionNotePath: string): { written: string[]; conflict: boolean } {
+function applyExtraction(repoPath: string, { result, context }: Extraction, sessionNotePath: string): { written: string[]; conflict: boolean; failed: Error | null } {
   const written: string[] = [];
   let conflict = false;
+  let failed: Error | null = null;
   // The text each file had when the model saw it, or that this save gave it.
   const shown = new Map(Object.entries(context.full).map(([p, text]) => [memory.memoryPathKey(p), text]));
 
@@ -606,6 +613,9 @@ function applyExtraction(repoPath: string, { result, context }: Extraction, sess
       logger.info(`[memory-autosave] Saved ${path}: ${reason}`);
     } catch (err) {
       logger.warn(`[memory-autosave] Failed to write ${path}: ${err}`);
+      // A name memory doesn't take, or the disk can't, never works.
+      const { code } = err as NodeJS.ErrnoException;
+      if (code && code !== 'ENAMETOOLONG' && code !== 'EINVAL') failed ??= new Error(`couldn't write ${path} (${code})`, { cause: err });
     }
   };
 
@@ -617,7 +627,7 @@ function applyExtraction(repoPath: string, { result, context }: Extraction, sess
   const tooLong = context.sessionNoteExists && !(sessionNotePath in context.full);
   if (shouldSave && content) write(sessionNotePath, content, tooLong, 'thread note');
 
-  return { written, conflict };
+  return { written, conflict, failed };
 }
 
 // ─── Notes that say nothing ───
@@ -825,17 +835,22 @@ async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions, source: Te
       saveFailed(opts, source, who, err);
       return;
     }
-    failures.delete(sessionId);
-    workedOn.set(who, (workedOn.get(who) ?? 0) + 1);
     // Rewound or deleted meanwhile, or turned off.
     if (controller.signal.aborted || settings.getSettings().memoryAutoSave === false) return;
 
-    const { written, conflict } = applyExtraction(repoPath, extraction, notePath);
-    if (!conflict) Object.assign(last, { savedTo: last.seen, unread: extraction.unread });
+    const { written, conflict, failed } = applyExtraction(repoPath, extraction, notePath);
+    if (failed) {
+      saveFailed(opts, source, who, failed, true);
+    } else {
+      failures.delete(sessionId);
+      workedOn.set(who, (workedOn.get(who) ?? 0) + 1);
+    }
+    const allRead = !conflict && !failed;
+    if (allRead) Object.assign(last, { savedTo: last.seen, unread: extraction.unread });
     const read: ReadSoFar = { savedTo: last.savedTo, ...(last.unread?.length && { unread: last.unread }) };
     logger.info(`[memory-autosave] Session ${sessionId}: ${written.length > 0 ? `wrote ${written.join(', ')}` : 'nothing to save'}`);
     if (written.length > 0) opts.onSaved?.(written, read);
-    else if (!conflict) opts.onNothingNew?.(read);
+    else if (allRead) opts.onNothingNew?.(read);
 
     // Auto-saves add thread notes; archive the expired ones.
     memoryCompact.expireSessionNotes(repoPath);
@@ -850,17 +865,17 @@ async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions, source: Te
 }
 
 /**
- * The thread was switched to another agent: a save waiting for its time runs
- * now, on the agent it was asked for on, as the new one's saves read only
- * what came after the switch. One running or queued behind it goes on.
+ * The thread was switched to another agent, which its history says already:
+ * what the old one did since the last save is saved now, on the old one
+ * (`opts.adapterType`), as the new one's saves read only what came after the
+ * switch. After the save that runs, if one does.
  */
-export function saveAfterSwitch(sessionId: string): void {
-  const saves = threads.get(sessionId);
-  if (!saves?.deferred) return;
-  const { timer, opts } = saves.deferred;
-  clearTimeout(timer);
-  saves.deferred = null;
-  void requestSave(opts, true);
+export function saveAfterSwitch(opts: AutoSaveOptions): void {
+  const saves = threads.get(opts.sessionId);
+  if (saves?.deferred) clearTimeout(saves.deferred.timer);
+  if (saves) saves.deferred = null;
+  const asked = opts.events.findLastIndex((e) => e.type === 'agent_changed');
+  void requestSave({ ...opts, asked: asked === -1 ? opts.events.length : asked }, true);
 }
 
 /**

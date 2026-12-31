@@ -3701,7 +3701,7 @@ class AgentSessionManager {
       }
       for (const e of switchEvents(previous, adapter, opts.transcript, left, !!back)) session.emit?.(e);
       // In the background, on the old agent.
-      memoryAutosave.saveAfterSwitch(id);
+      memoryAutosave.saveAfterSwitch({ ...this.autoSaveOptions(session), adapterType: previous.id });
     };
 
     // The swap happens once the old agent is closed and its event loop has

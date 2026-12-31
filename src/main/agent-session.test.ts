@@ -8234,9 +8234,9 @@ describe('AgentSessionManager.switchAgent', () => {
     await sessionManager.createSession({ id: 'sw-save', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
     await vi.waitFor(() => expect(sessionManager.getSession('sw-save')?.queryHandle).toBeTruthy());
     let atSave: string[] = [];
-    vi.mocked(saveAfterSwitch).mockImplementationOnce((id) => { atSave = [id, ...sessionManager.getEventHistory(id).map((e) => e.type)]; });
+    vi.mocked(saveAfterSwitch).mockImplementationOnce(({ sessionId, adapterType }) => { atSave = [sessionId, adapterType!, ...sessionManager.getEventHistory(sessionId).map((e) => e.type)]; });
     await sessionManager.switchAgent('sw-save', 'other', { transcript: false });
-    expect(atSave[0]).toBe('sw-save');
+    expect(atSave.slice(0, 2)).toEqual(['sw-save', 'mock']);
     expect(atSave).toContain('agent_changed');
     expect(cancelAutoSave).not.toHaveBeenCalledWith('sw-save');
     await sessionManager.destroySession('sw-save');
