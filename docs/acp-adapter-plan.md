@@ -78,9 +78,14 @@ Code: `src/main/adapters/acp/`.
   its own requests to read a prompt's files (`promptFile`: allowed for files in
   the thread's attachments folder, unless a rule denies the read),
   OpenCode's cached tokens kept out of `inputTokens`. `readCall` reads what an
-  agent says about a call outside the protocol's fields, such as the folder a
-  command runs in: one other than the thread's (`ToolView.otherFolder`) is
-  never approved by a rule that names the command, or by Read-safe.
+  agent says about a call outside the protocol's fields.
+- **Where a command runs**: `folderOf` reads it from the call's input, for
+  every agent (`cwd`, `workdir` and the like); Gemini CLI says it in text
+  (`readCall`). A command in a folder other than the thread's
+  (`ToolView.otherFolder`) is never approved by a rule that names the command,
+  or by Read-safe. OpenCode 1 asks with the command alone
+  (`requestOmitsFolder`), so its request waits up to half a second for the
+  call that names the folder, and asks the user if none comes.
 - **Modes**: Grove applies Ask, Edit and Read-safe itself, on the agent's
   permission requests. An agent that edits or runs a command without sending
   one is out of their reach; the thread says so once (`warnIfUnasked`). The agent's own modes and select options (Gemini's

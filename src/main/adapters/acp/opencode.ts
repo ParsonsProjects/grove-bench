@@ -44,12 +44,10 @@
  * for 1.18.33 too.
  */
 import crypto from 'node:crypto';
-import path from 'node:path';
 import { isRecord, type RawRecord } from '../../persisted-state.js';
 import { GROVE_TOOL_NAMES, type GroveServerName } from '../../../shared/grove-tools.js';
 import { isAutoAllowedGroveTool } from '../grove-tools.js';
 import { checkKeyWithGet, type KeyCheckFetch } from '../key-check.js';
-import type { AcpToolCall } from './protocol.js';
 
 /** Where a new conversation starts when the OpenRouter key is Grove's. */
 export const OPENCODE_DEFAULT_MODEL = 'openrouter/deepseek/deepseek-v4.1-flash';
@@ -96,15 +94,6 @@ function withSavedKey(provider: unknown): RawRecord {
 /** The agent threads start on, and the one that plans. */
 const BUILD = 'build';
 const PLAN = 'plan';
-
-/** A command's folder, which OpenCode's shell tool takes as `workdir`. It
- *  sends that with the call; a request in version 1 has the command alone
- *  (1.19.6, tool/shell.ts; 2.7.0, tool/plugin/shell.ts). */
-export function readOpenCodeCall(call: AcpToolCall, _version: string | undefined, cwd: string): AcpToolCall {
-  const workdir = call.kind === 'execute' && isRecord(call.rawInput) ? call.rawInput.workdir : undefined;
-  if (typeof workdir !== 'string' || !workdir) return call;
-  return { ...call, otherFolder: path.relative(cwd, path.resolve(cwd, workdir)) === '' ? false : workdir };
-}
 
 /** What to say when a thread uses an agent Grove gives no permissions of its
  *  own (see the top of this file), or null. */

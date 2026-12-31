@@ -1763,6 +1763,27 @@ describe('AcpAdapter', () => {
     expect(folders).toEqual(['sub', '']);
   });
 
+  it('asks about a command when the agent has not said where it runs, whichever comes first', async () => {
+    const run = async (text: string, requestOmitsFolder?: true) => {
+      const onPermissionRequest = vi.fn(async (_req: PermissionRequest): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'no' }));
+      const handle = await new AcpAdapter({ ...def(), requestOmitsFolder }).start(config({ onPermissionRequest, toolAllowRules: [{ pattern: 'shell(git status)' }] }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text });
+      await until(handle, 'result');
+      handle.close();
+      return onPermissionRequest.mock.calls.map(([req]) => req.toolView);
+    };
+    expect(ACP_PRESETS.find((p) => p.id === 'opencode')?.requestOmitsFolder).toBe(true);
+    for (const when of ['before', 'after']) {
+      expect(await run(`bare-ask ${when}`, true)).toEqual([]);
+      expect(await run(`bare-ask ${when} sub`, true)).toEqual([expect.objectContaining({ command: 'git status', otherFolder: 'sub' })]);
+    }
+    expect(await run('bare-ask never', true)).toEqual([expect.objectContaining({ command: 'git status', otherFolder: '' })]);
+    // Any other agent: what its call named counts, and nothing said is no reason to ask.
+    expect(await run('bare-ask before sub')).toEqual([expect.objectContaining({ otherFolder: 'sub' })]);
+    expect(await run('bare-ask never')).toEqual([]);
+  });
+
   it('takes the install command from the ACP Registry, and context sizes from models.dev', async () => {
     const missing = path.join(cwd, 'no-such-agent.exe');
     const listed: AcpAgentDefinition = { ...def(), command: missing, registryId: 'fake', modelProvider: 'fakeco', installCommand: 'npm install -g fake-old' };

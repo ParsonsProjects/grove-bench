@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import path from 'node:path';
-import { openCodeEnv, openCodeModeNote, openRouterMayHaveRefused, readOpenCodeCall, verifyOpenRouterKey } from './opencode.js';
+import { openCodeEnv, openCodeModeNote, openRouterMayHaveRefused, verifyOpenRouterKey } from './opencode.js';
 import { ACP_PRESETS } from './presets.js';
 import { AcpAdapter } from './acp-adapter.js';
 
@@ -24,17 +23,6 @@ const FLASH = 'openrouter/deepseek/deepseek-v4.1-flash';
 describe('the OpenCode preset', () => {
   it('is built in as an alpha agent', () => {
     expect(new AcpAdapter(ACP_PRESETS.find((p) => p.id === 'opencode')!).stage).toBe('alpha');
-  });
-});
-
-describe('readOpenCodeCall', () => {
-  it('says when a command runs in another folder', () => {
-    const cwd = path.resolve('thread');
-    const folder = (rawInput: unknown) => readOpenCodeCall({ toolCallId: '1', kind: 'execute', rawInput }, '1.19.6', cwd).otherFolder;
-    expect(folder({ command: 'git status', workdir: 'sub' })).toBe('sub');
-    for (const workdir of ['.', cwd]) expect(folder({ command: 'git status', workdir })).toBe(false);
-    // A request in version 1 has the command alone: what the call said stays.
-    for (const rawInput of [{ command: 'git status' }, undefined]) expect(folder(rawInput)).toBeUndefined();
   });
 });
 

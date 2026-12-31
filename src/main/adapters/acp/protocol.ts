@@ -103,9 +103,9 @@ export interface AcpToolCall {
   rawOutput?: unknown;
   /** What the agent adds of its own. */
   _meta?: Record<string, unknown> | null;
-  /** Not in the protocol: Grove's reading of what the agent says elsewhere
-   *  (readCall). A command's ToolView.otherFolder, or false when it runs in
-   *  the thread's own folder. */
+  /** Not in the protocol: where a command runs, as Grove reads it from the
+   *  input (folderOf) or from what the agent says elsewhere (readCall). Its
+   *  ToolView.otherFolder, or false when that is the thread's own folder. */
   otherFolder?: string | false;
 }
 
