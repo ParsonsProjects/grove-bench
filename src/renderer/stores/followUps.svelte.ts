@@ -15,6 +15,7 @@ import {
   type FollowUpsChange,
 } from '../../shared/follow-ups.js';
 import { nextOpening } from './dock.svelte.js';
+import { readSaved } from './saved-thread-state.svelte.js';
 
 /** How often, and how many times, to ask again while follow-ups.json can't
  *  be read (a passing lock, usually an antivirus scan). */
@@ -66,7 +67,8 @@ class FollowUpsStore {
   /** Changes that arrived before the list was read, applied to it once it is. */
   private pending: FollowUpsChange[] = [];
   private collapsedLoad: Promise<void> | null = null;
-  /** The saved folds have been read (or couldn't be): changes are saved. */
+  /** The saved folds have been read. Until then, or if they can't be, changes
+   *  aren't saved: they would replace all of them. */
   private collapsedReady = false;
   /** Folds and unfolds made while the saved ones load: true folded. Laid
    *  over the saved list once it is read, then saved, so neither undoes the
@@ -77,15 +79,10 @@ class FollowUpsStore {
   private revealUnfolded: string | null = null;
 
   /** The folded projects, read once. A fold made while it loads wins. */
-  loadCollapsed(): Promise<void> {
+  loadCollapsed(retryMs?: number): Promise<void> {
     this.collapsedLoad ??= (async () => {
-      let saved: string[] = [];
-      try {
-        const read = await window.groveBench.getCollapsedFollowUpProjects();
-        if (Array.isArray(read)) saved = read;
-      } catch (e) {
-        console.warn('[follow-ups] could not read the folded projects:', e);
-      }
+      const saved = await readSaved('folded follow-ups', () => window.groveBench.getCollapsedFollowUpProjects(), retryMs);
+      if (!saved) return;
       const next = new Set(saved);
       for (const [repoPath, fold] of this.foldsWhileLoading) {
         if (fold) next.add(repoPath);
@@ -139,7 +136,7 @@ class FollowUpsStore {
   }
 
   async load(retryMs = LOAD_RETRY_MS): Promise<void> {
-    void this.loadCollapsed();
+    void this.loadCollapsed(retryMs);
     // Listen first, so a change while the list loads isn't missed.
     this.unsubscribe ??= window.groveBench.onFollowUpsChanged((change) => {
       if (this.ready) {

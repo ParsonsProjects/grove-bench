@@ -177,6 +177,17 @@ describe('followUpsStore folded projects', () => {
     expect(mockGroveBench.setCollapsedFollowUpProjects).not.toHaveBeenCalled();
   });
 
+  it('saves no fold over the saved ones while they can\'t be read', async () => {
+    mockGroveBench.getCollapsedFollowUpProjects.mockReset().mockResolvedValue(null);
+    vi.resetModules();
+    const { followUpsStore: fresh } = await import('./followUps.svelte.js');
+    await fresh.loadCollapsed(0);
+    fresh.toggleCollapsed('/a');
+    expect([...fresh.collapsed]).toEqual(['/a']);
+    expect(mockGroveBench.setCollapsedFollowUpProjects).not.toHaveBeenCalled();
+    mockGroveBench.getCollapsedFollowUpProjects.mockReset().mockResolvedValue([]);
+  });
+
   it('forgets folds of projects with no follow-ups left, once both lists are read', async () => {
     mockGroveBench.getCollapsedFollowUpProjects.mockResolvedValueOnce(['/kept', '/gone']);
     mockGroveBench.listFollowUps.mockResolvedValueOnce([fu('a', '/kept')]);

@@ -26,7 +26,7 @@ import { groupStore } from './stores/groups.svelte.js';
 import type { SessionStatus } from '../shared/types.js';
 
 // Bridge calls the whole app makes that the shared mock doesn't define.
-const getOpenTabs = vi.fn(async (): Promise<string[]> => []);
+const getOpenTabs = vi.fn(async (): Promise<string[] | null> => []);
 Object.assign(mockGroveBench, {
   getOpenTabs,
   setOpenTabs: vi.fn(),
@@ -255,6 +255,45 @@ describe('App startup', () => {
       expect(snoozeStore.all).toEqual({ z: later });
       back.quit();
     } finally {
+      resetLaunch();
+    }
+  });
+
+  it('asks again for the open and unread threads while they can\'t be read, and closes and saves nothing if they stay so', async () => {
+    const wt = (id: string) => ({ id, branch: `feat-${id}`, repoPath: '/api', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 });
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/api']);
+    mockGroveBench.listWorktrees.mockResolvedValue([wt('a'), wt('b')]);
+    mockGroveBench.listThreadIds.mockResolvedValue(['a', 'b']);
+    // Its agent outlived a renderer reload.
+    mockGroveBench.listSessions.mockResolvedValue([{ id: 'a', branch: 'feat-a', repoPath: '/api', status: 'running' }] as never);
+    getOpenTabs.mockResolvedValue(null);
+    mockGroveBench.getUnreadSessions.mockResolvedValue(null);
+    mockGroveBench.listThreadIds.mockClear();
+    mockGroveBench.closeSession.mockClear();
+    vi.mocked(mockGroveBench.setOpenTabs).mockClear();
+    mockGroveBench.setUnreadSessions.mockClear();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      render(App);
+      await vi.advanceTimersByTimeAsync(20_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(mockGroveBench.listThreadIds).toHaveBeenCalled(), { timeout: 5000 });
+      await new Promise((r) => setTimeout(r));
+      flushSync();
+      expect(getOpenTabs.mock.calls.length).toBeGreaterThan(1);
+      expect(store.sessions.map((s) => s.id).sort()).toEqual(['a', 'b']);
+      expect(store.openUnknown).toBe(true);
+      expect(mockGroveBench.closeSession).not.toHaveBeenCalled();
+      store.markNeedsAttention('b');
+      flushSync();
+      expect(mockGroveBench.setOpenTabs).not.toHaveBeenCalled();
+      expect(mockGroveBench.setUnreadSessions).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      store.openUnknown = false;
+      store.needsAttention = {};
+      mockGroveBench.listSessions.mockReset().mockResolvedValue([]);
       resetLaunch();
     }
   });

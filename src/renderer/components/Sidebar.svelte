@@ -1238,7 +1238,8 @@
       const current = store.sessionSort;
       if (current.key === sort.key && current.dir === sort.dir) return;
       store.sessionSort = sort;
-      window.groveBench.setSessionSort(sort);
+      // Not from the starter views, standing in for ones that couldn't be read.
+      if (!sidebarViewsStore.readFailed) window.groveBench.setSessionSort(sort);
     });
   });
   let viewCtx = $derived(viewContext(now));

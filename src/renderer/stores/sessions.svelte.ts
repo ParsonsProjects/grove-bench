@@ -83,6 +83,10 @@ class SessionStore {
    *  reconnect the first time the user focuses them. */
   deferredResume = $state<Record<string, boolean>>({});
 
+  /** Which threads were open couldn't be read (app-state.json is locked), so
+   *  they all look closed. That isn't saved, and nothing is deleted for it. */
+  openUnknown = $state(false);
+
   /** Threads that were open, and unread, when Grove Bench last ran but didn't
    *  load this time (their project's folder is missing, say). Saved with the
    *  loaded ones, so they come back as they were. */

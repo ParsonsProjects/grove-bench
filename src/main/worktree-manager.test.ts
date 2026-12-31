@@ -69,6 +69,7 @@ import {
   git, excludeFromGit, branchExists, branchHasRemote, getGitIdentity, getDefaultBranch, validateBranchName, currentBranch,
   localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch,
 } from './git.js';
+import * as appState from './app-state.js';
 import { WorktreeManager } from './worktree-manager.js';
 import { checkoutId } from '../shared/checkout-id.js';
 import { adapterRegistry } from './adapters/index.js';
@@ -1774,6 +1775,19 @@ describe('worktree trash', () => {
       expect(await manager.purgeRemoving(now)).toBe(0);
       expect(mockRemoveTree).not.toHaveBeenCalled();
     });
+  });
+
+  it('deletes nothing from the trash while it can\'t read which threads you were told of', async () => {
+    const told = vi.spyOn(appState, 'loadTrashedThreads').mockReturnValue(null);
+    const now = Date.now();
+    mockFs.readdir.mockResolvedValue([`${now - 8 * DAY}-${hash}-a0000001`]);
+    try {
+      expect(await manager.purgeTrash(now)).toBe(0);
+      expect(mockRemoveTree).not.toHaveBeenCalled();
+      expect(manager.trashedThreads()).toEqual([]);
+    } finally {
+      told.mockRestore();
+    }
   });
 
   it('purges only folders older than the retention period', async () => {

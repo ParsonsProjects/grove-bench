@@ -539,25 +539,25 @@ const api: GroveBenchAPI = {
   openSettingsCopy: () => ipcRenderer.invoke(IPC.SETTINGS_LEFT_OUT_OPEN),
 
   // App state persistence
-  getOpenTabs: () => ipcRenderer.invoke(IPC.APP_STATE_GET_OPEN_TABS) as Promise<string[]>,
+  getOpenTabs: () => ipcRenderer.invoke(IPC.APP_STATE_GET_OPEN_TABS) as Promise<string[] | null>,
   setOpenTabs: (ids: string[]) => ipcRenderer.send(IPC.APP_STATE_SET_OPEN_TABS, ids),
   getSessionSort: () =>
     ipcRenderer.invoke(IPC.APP_STATE_GET_SESSION_SORT) as Promise<import('../shared/types.js').SessionSortState>,
   setSessionSort: (sort: import('../shared/types.js').SessionSortState) =>
     ipcRenderer.send(IPC.APP_STATE_SET_SESSION_SORT, sort),
   getBoardViews: () =>
-    ipcRenderer.invoke(IPC.APP_STATE_GET_BOARD_VIEWS) as Promise<import('../shared/board-views.js').BoardViewsState>,
+    ipcRenderer.invoke(IPC.APP_STATE_GET_BOARD_VIEWS) as Promise<import('../shared/board-views.js').BoardViewsState | null>,
   setBoardViews: (state: import('../shared/board-views.js').BoardViewsState) =>
     ipcRenderer.send(IPC.APP_STATE_SET_BOARD_VIEWS, state),
   getSidebarViews: () =>
-    ipcRenderer.invoke(IPC.APP_STATE_GET_SIDEBAR_VIEWS) as Promise<import('../shared/sidebar-views.js').SidebarViewsState>,
+    ipcRenderer.invoke(IPC.APP_STATE_GET_SIDEBAR_VIEWS) as Promise<import('../shared/sidebar-views.js').SidebarViewsState | null>,
   setSidebarViews: (state: import('../shared/sidebar-views.js').SidebarViewsState) =>
     ipcRenderer.send(IPC.APP_STATE_SET_SIDEBAR_VIEWS, state),
   getSidebarViewFolds: () =>
-    ipcRenderer.invoke(IPC.APP_STATE_GET_SIDEBAR_VIEW_FOLDS) as Promise<import('../shared/sidebar-views.js').SidebarViewFolds>,
+    ipcRenderer.invoke(IPC.APP_STATE_GET_SIDEBAR_VIEW_FOLDS) as Promise<import('../shared/sidebar-views.js').SidebarViewFolds | null>,
   setSidebarViewFolds: (folds: import('../shared/sidebar-views.js').SidebarViewFolds) =>
     ipcRenderer.send(IPC.APP_STATE_SET_SIDEBAR_VIEW_FOLDS, folds),
-  getUnreadSessions: () => ipcRenderer.invoke(IPC.APP_STATE_GET_UNREAD) as Promise<string[]>,
+  getUnreadSessions: () => ipcRenderer.invoke(IPC.APP_STATE_GET_UNREAD) as Promise<string[] | null>,
   setUnreadSessions: (ids: string[]) => ipcRenderer.send(IPC.APP_STATE_SET_UNREAD, ids),
   getTodoSessions: () => ipcRenderer.invoke(IPC.APP_STATE_GET_TODO) as Promise<string[] | null>,
   setTodoSessions: (ids: string[]) => ipcRenderer.send(IPC.APP_STATE_SET_TODO, ids),
@@ -593,11 +593,11 @@ const api: GroveBenchAPI = {
   setSidebarWidth: (width: number) =>
     ipcRenderer.send(IPC.APP_STATE_SET_SIDEBAR_WIDTH, width),
   getCollapsedPanels: () =>
-    ipcRenderer.invoke(IPC.APP_STATE_GET_COLLAPSED_PANELS) as Promise<import('../shared/types.js').CollapsedPanels>,
+    ipcRenderer.invoke(IPC.APP_STATE_GET_COLLAPSED_PANELS) as Promise<import('../shared/types.js').CollapsedPanels | null>,
   setCollapsedPanels: (panels: import('../shared/types.js').CollapsedPanels) =>
     ipcRenderer.send(IPC.APP_STATE_SET_COLLAPSED_PANELS, panels),
   getCollapsedFollowUpProjects: () =>
-    ipcRenderer.invoke(IPC.APP_STATE_GET_COLLAPSED_FOLLOW_UP_PROJECTS) as Promise<string[]>,
+    ipcRenderer.invoke(IPC.APP_STATE_GET_COLLAPSED_FOLLOW_UP_PROJECTS) as Promise<string[] | null>,
   setCollapsedFollowUpProjects: (repoPaths: string[]) =>
     ipcRenderer.send(IPC.APP_STATE_SET_COLLAPSED_FOLLOW_UP_PROJECTS, repoPaths),
   getConversationGroups: () =>

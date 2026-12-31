@@ -1,3 +1,4 @@
+import { readSaved } from './saved-thread-state.svelte.js';
 import type { ViewFilter, ViewIcon } from '../../shared/sidebar-views.js';
 
 /**
@@ -30,7 +31,8 @@ export interface ViewsStoreOptions<V extends BaseView> {
   defaultId: string;
   /** What New view starts from. */
   blank(): V;
-  read(): Promise<ViewsState<V> | null | undefined>;
+  /** Null while they can't be read. */
+  read(): Promise<ViewsState<V> | null>;
   write(state: ViewsState<V>): void;
   /** Settles a draft after each change (a Then by that matches Group by goes). */
   tidy?(draft: V): void;
@@ -83,24 +85,19 @@ export class ViewsStore<V extends BaseView> {
     return this.opts.starters().map((v) => v.name);
   }
 
-  async load(): Promise<void> {
-    const [read] = await Promise.allSettled([this.opts.read(), this.loadMore()]);
-    if (read.status === 'fulfilled') {
-      const state = read.value;
-      if (state?.views.length) {
-        this.views = state.views;
-        this.activeId = state.views.some((v) => v.id === state.activeId) ? state.activeId : state.views[0].id;
-      }
-    } else {
-      this.readFailed = true;
-      console.warn(`[${this.opts.label}] could not load the saved views; changes won't be saved until Grove Bench restarts:`, read.reason);
+  async load(retryMs?: number): Promise<void> {
+    const [state] = await Promise.all([readSaved(this.opts.label, () => this.opts.read(), retryMs), this.loadMore(retryMs)]);
+    if (state?.views.length) {
+      this.views = state.views;
+      this.activeId = state.views.some((v) => v.id === state.activeId) ? state.activeId : state.views[0].id;
     }
+    this.readFailed = !state;
     this.ready = true;
   }
 
   /** Anything else to read with the views. Its own failure is its own:
    *  the views still load. */
-  protected async loadMore(): Promise<void> {}
+  protected async loadMore(_retryMs?: number): Promise<void> {}
 
   select(id: string): void {
     if (!this.ready) return;

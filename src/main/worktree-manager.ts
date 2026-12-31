@@ -8,7 +8,7 @@ import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from 
 import { removeTree } from './remove-tree.js';
 import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, PermissionMode, ThreadContextUsage, TrashedThread, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
 import { isPermissionMode, TRASH_RETENTION_MS } from '../shared/types.js';
-import { loadTrashedThreads, saveTrashedThreads } from './app-state.js';
+import { loadTrashedThreads, updateTrashedThreads } from './app-state.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
 import { adapterRegistry } from './adapters/index.js';
 import type { AutoNameDecision, DisplayNameSource, DisplayNameState } from './session-auto-name.js';
@@ -2117,35 +2117,38 @@ export class WorktreeManager {
    *  the thread is gone and where its files are. */
   private async trashThreadFolder(name: string, repoPath: string, dirPath: string): Promise<void> {
     const moved = await this.moveToTrash(dirPath);
-    saveTrashedThreads([...loadTrashedThreads(), { name, repoPath, path: moved }]);
+    updateTrashedThreads((all) => [...all, { name, repoPath, path: moved }]);
     this.onThreadsTrashed?.();
   }
 
   /** The threads in the trash the user hasn't closed the notice of. */
   trashedThreads(): TrashedThread[] {
-    return loadTrashedThreads().filter((t) => !t.dismissed);
+    return (loadTrashedThreads() ?? []).filter((t) => !t.dismissed);
   }
 
   /** The user can see the notice: the folders' last week starts now, for
    *  those not shown before. */
   trashedThreadsShown(now = Date.now()): TrashedThread[] {
-    const all = loadTrashedThreads();
-    if (all.some((t) => t.shownAt === undefined)) saveTrashedThreads(all.map((t) => ({ ...t, shownAt: t.shownAt ?? now })));
+    if (loadTrashedThreads()?.some((t) => t.shownAt === undefined)) {
+      updateTrashedThreads((all) => all.map((t) => ({ ...t, shownAt: t.shownAt ?? now })));
+    }
     return this.trashedThreads();
   }
 
   dismissTrashedThreads(): void {
-    saveTrashedThreads(loadTrashedThreads().map((t) => ({ ...t, shownAt: t.shownAt ?? Date.now(), dismissed: true })));
+    // Not one the notice couldn't show: only those in the list now.
+    if (!loadTrashedThreads()) return;
+    updateTrashedThreads((all) => all.map((t) => ({ ...t, shownAt: t.shownAt ?? Date.now(), dismissed: true })));
   }
 
   /** Forget the threads whose folders are no longer in the trash. One whose
    *  trash isn't there either (a drive not connected) stays. */
   private async forgetPurged(): Promise<void> {
     const gone = new Set<string>();
-    for (const t of loadTrashedThreads()) {
+    for (const t of loadTrashedThreads() ?? []) {
       if (!(await pathExists(t.path)) && await pathExists(path.dirname(t.path))) gone.add(t.path);
     }
-    if (gone.size > 0) saveTrashedThreads(loadTrashedThreads().filter((t) => !gone.has(t.path)));
+    if (gone.size > 0) updateTrashedThreads((all) => all.filter((t) => !gone.has(t.path)));
   }
 
   /** Delete trashed folders older than TRASH_RETENTION_MS, from the trash
@@ -2155,7 +2158,10 @@ export class WorktreeManager {
   async purgeTrash(now = Date.now()): Promise<number> {
     // A manifest that can't be read still leaves the data folder's trash.
     const manifest = await this.loadManifest().catch((): ReadonlyManifest => ({}));
-    const told = new Map(loadTrashedThreads().map((t) => [pathKey(t.path), t.shownAt ?? Infinity]));
+    const trashed = loadTrashedThreads();
+    // Which ones the user was told of can't be read: nothing goes until it can.
+    if (!trashed) return 0;
+    const told = new Map(trashed.map((t) => [pathKey(t.path), t.shownAt ?? Infinity]));
     let purged = 0;
     for (const root of this.worktreeRoots(manifest)) {
       const trash = path.join(root, TRASH_DIR);

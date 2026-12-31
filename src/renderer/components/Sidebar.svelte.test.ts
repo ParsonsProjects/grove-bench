@@ -3238,6 +3238,24 @@ describe('Sidebar views', () => {
   });
 
   it('makes a new view under the name given, and uses it', async () => {
+  it('doesn\'t save the order of the starter views while they stand in for ones that can\'t be read', async () => {
+    const views = starterViews();
+    views[0] = { ...views[0], order: 'name', dir: 'asc' };
+    sidebarViewsStore.views = views;
+    const load = vi.spyOn(sidebarViewsStore, 'load').mockImplementation(async () => {
+      sidebarViewsStore.readFailed = true;
+      sidebarViewsStore.ready = true;
+    });
+    try {
+      await renderSidebar();
+      await waitFor(() => expect(store.sessionSort).toEqual({ key: 'name', dir: 'asc' }));
+      expect(mockGroveBench.setSessionSort).not.toHaveBeenCalled();
+    } finally {
+      load.mockRestore();
+      sidebarViewsStore.readFailed = false;
+    }
+  });
+
     await renderSidebar();
     await openMenu();
     await fireEvent.click(screen.getByRole('button', { name: 'New view' }));
