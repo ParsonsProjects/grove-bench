@@ -70,7 +70,8 @@ function mcpServerFor(def: GroveServer, { gate, keepAliveMs = KEEP_ALIVE_MS }: G
       // The MCP layer has validated args against the shape.
       async (args: unknown, extra) => {
         const input = (args ?? {}) as Record<string, unknown>;
-        if (!gate) return tool.run(input);
+        const signal = AbortSignal.any([extra.signal, givenUp(extra.requestId)]);
+        // Until it's answered: the gate may ask the user, and so may a tool.
         const progressToken = extra._meta?.progressToken;
         let progress = 0;
         const waiting = setInterval(() => {
@@ -80,16 +81,15 @@ function mcpServerFor(def: GroveServer, { gate, keepAliveMs = KEEP_ALIVE_MS }: G
             params: { progressToken, progress: ++progress, message: 'Waiting for an answer in Grove Bench' },
           }).catch(() => { /* gone: its signal says so */ });
         }, keepAliveMs);
-        const signal = AbortSignal.any([extra.signal, givenUp(extra.requestId)]);
         try {
-          const refusal = await gate({ server: def.name, tool: tool.name, args: input, signal });
+          const refusal = gate ? await gate({ server: def.name, tool: tool.name, args: input, signal }) : null;
           // Nobody would hear of what it did.
           const why = refusal ?? (signal.aborted ? 'The agent stopped waiting for this call, so it did not run.' : null);
           if (why !== null) return { content: [{ type: 'text' as const, text: why }], isError: true };
+          return await tool.run(input, signal);
         } finally {
           clearInterval(waiting);
         }
-        return tool.run(input);
       },
     );
   }

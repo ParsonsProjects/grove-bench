@@ -902,6 +902,7 @@ const api: Record<string, unknown> = {
   }],
   linkProject: async (_sessionId: string, repoPath: string) => ({ link: { repoPath, path: repoPath, branch: 'main' } }),
   unlinkProject: async () => {},
+  onLinksChanged: () => () => {},
   getGitSyncStatus: async (id: string) => ({ upstream: id === 's-readme' ? null : 'origin/demo', ahead: id === 's-sidebar' ? 3 : id === 's-oauth' ? 1 : 0, behind: 0 }),
   listCheckpoints: async () => [],
   getCheckpointDiff: async () => [

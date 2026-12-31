@@ -740,6 +740,8 @@
     // reconnects now; the others stay in the Active list and reconnect when
     // the user focuses them, as at startup. (The focused session is also
     // covered by the auto-resume effect; resumingIds dedupes.)
+    const unsubLinks = window.groveBench.onLinksChanged((sessionId, repos) => linkedStore.linksChanged(sessionId, repos));
+
     const unsubPower = window.groveBench.onPowerResume((resumeIds) => {
       for (const id of resumeIds) {
         const session = store.sessions.find((s) => s.id === id);
@@ -785,6 +787,7 @@
 
     return () => {
       unsub();
+      unsubLinks();
       unsubPower();
       unsubClosing();
       unsubFocus();

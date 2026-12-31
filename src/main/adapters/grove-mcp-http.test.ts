@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { startGroveMcpHttp, type GroveCall, type GroveMcpHttp } from './grove-mcp-http.js';
-import { memoryServer } from './grove-tools.js';
+import { memoryServer, projectsServer } from './grove-tools.js';
 import type { MemoryOperations } from './types.js';
 
 vi.mock('../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
@@ -70,6 +70,25 @@ describe('startGroveMcpHttp', () => {
     const result = await client.callTool({ name: 'memory_read', arguments: { path: 'repo/overview.md' } }, undefined, { onprogress });
     expect(result).toMatchObject({ content: [{ text: '# Overview' }] });
     expect(onprogress).toHaveBeenCalled();
+    await client.close();
+  });
+
+  it('tells a client that a tool is still at work, and the tool when the client stops waiting', async () => {
+    let finish!: (text: string) => void;
+    const link = vi.fn((_project: string, _reason?: string, _signal?: AbortSignal) => new Promise<string>((resolve) => { finish = resolve; }));
+    running = await startGroveMcpHttp([projectsServer({ link })], { keepAliveMs: 5 });
+    const client = await connect(running.endpoints[0]);
+    const onprogress = vi.fn(() => finish('Its worktree is at /wt/b1'));
+    expect(await client.callTool({ name: 'project_link', arguments: { project: 'b' } }, undefined, { onprogress })).toMatchObject({ content: [{ text: 'Its worktree is at /wt/b1' }] });
+    expect(onprogress).toHaveBeenCalled();
+
+    const abort = new AbortController();
+    const given = client.callTool({ name: 'project_link', arguments: { project: 'b' } }, undefined, { signal: abort.signal }).catch(() => {});
+    await vi.waitFor(() => expect(link).toHaveBeenCalledTimes(2));
+    abort.abort();
+    await given;
+    await vi.waitFor(() => expect(link.mock.calls[1][2]!.aborted).toBe(true));
+    finish('');
     await client.close();
   });
 

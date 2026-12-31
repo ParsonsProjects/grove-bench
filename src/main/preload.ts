@@ -30,6 +30,13 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.SESSION_LINK_PROJECT, sessionId, repoPath),
   unlinkProject: (sessionId: string, repoPath: string, deleteBranch: boolean) =>
     ipcRenderer.invoke(IPC.SESSION_UNLINK_PROJECT, sessionId, repoPath, deleteBranch),
+  onLinksChanged: (callback: (sessionId: string, repos: string[]) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, sessionId: string, repos: string[]) => callback(sessionId, repos);
+    ipcRenderer.on(IPC.SESSION_LINKS_CHANGED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.SESSION_LINKS_CHANGED, handler);
+    };
+  },
   destroySession: (id: string, deleteBranch?: boolean) =>
     ipcRenderer.invoke(IPC.SESSION_DESTROY, id, deleteBranch),
   renameSession: (sessionId: string, displayName: string) =>

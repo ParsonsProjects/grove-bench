@@ -33,7 +33,7 @@ import type { AgentStage, ControlDescriptor, ControlOption, McpServerInfo, McpSu
 import { CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
 import { commandFor, type ShellCommand } from '../../../shared/shell-command.js';
 import { cleanEnv, withEnv } from '../../agent-utils.js';
-import { decideToolCall, groveServersOf } from '../../tool-policy.js';
+import { decideToolCall, filesToEdit, groveServersOf, type PolicyCall } from '../../tool-policy.js';
 import { RunningCost } from '../running-cost.js';
 import { runProcess, spawnProcess } from '../../process-host.js';
 import { runInAgentHost } from '../../process-host-run.js';
@@ -47,7 +47,7 @@ import { loadAgentSignIn, loadModelCatalog, saveAgentSignIn, saveModelCatalog } 
 import { catalogs, installFor } from '../../catalogs.js';
 import { AUDIO_INLINE_BUDGET_BYTES, inlineAudioType } from '../file-attachments.js';
 import { groveToolOf, type GroveServerName } from '../../../shared/grove-tools.js';
-import { followUpsServer, isAutoAllowedGroveTool, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
+import { followUpsServer, isAutoAllowedGroveTool, memoryServer, previewServer, projectsServer, threadServer, type GroveServer } from '../grove-tools.js';
 import { isSlashCommand } from '../../../shared/slash-command.js';
 import { startGroveMcpHttp, type GroveCall, type GroveMcpHttp } from '../grove-mcp-http.js';
 import { stdioBridgeLaunch } from '../mcp-bridge/launch.js';
@@ -1150,7 +1150,7 @@ class AcpQuery {
     this.noteMode();
   }
 
-  /** Grove's memory, Preview, follow-up and thread tools. They are served over HTTP on this
+  /** Grove's memory, Preview, follow-up, thread and project tools. They are served over HTTP on this
    *  computer; an agent that can connect by address (the optional
    *  mcpCapabilities.http) gets the address, and any other starts Grove's
    *  stdio bridge to it (stdio is the one transport every agent supports). */
@@ -1160,6 +1160,7 @@ class AcpQuery {
     if (this.config.previewOperations) servers.push(previewServer(this.config.previewOperations));
     if (this.config.followUpOperations) servers.push(followUpsServer(this.config.followUpOperations));
     if (this.config.threadOperations) servers.push(threadServer(this.config.threadOperations));
+    if (this.config.projectOperations) servers.push(projectsServer(this.config.projectOperations));
     if (servers.length === 0) return [];
     this.groveServers = servers;
     this.mcp = await startGroveMcpHttp(servers, {
@@ -2056,6 +2057,12 @@ class AcpQuery {
     }
     const decision = this.autoDecision(d);
     if (decision === 'deny') return answer(decision);
+    // An edit in another of the user's projects. The agent hears only a no.
+    const files = this.config.beforeProjectEdit ? filesToEdit(this.policyCall(d), this.config) : [];
+    if (files.length > 0) {
+      const refusal = await this.unlessTurnEnds(this.config.beforeProjectEdit!(files, { toolUseId: call.toolCallId, tellsAgent: false }));
+      if (refusal !== null) return typeof refusal === 'string' ? answer('deny') : refusal;
+    }
     // A yes would hold for good with this agent, so it has to be the user's.
     const standing = pickPermissionOption(options, 'allow')?.kind === 'allow_always';
 
@@ -2180,17 +2187,15 @@ class AcpQuery {
     return decisions.includes('allow') ? 'allow' : 'ask';
   }
 
-  private decide({ toolName, toolCategory, toolView }: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
-    const { config } = this;
+  private policyCall({ toolName, toolCategory, toolView }: ReturnType<AcpQuery['describe']>): PolicyCall {
     // Without a command (an agent that sends only a title) the specifier is
     // empty: rules with a glob can't match it, tool-wide ones still apply.
-    return decideToolCall({
-      toolName,
-      category: toolCategory,
-      view: toolView,
-      specifier: specifierFor(toolView),
-      shells: ['bash', 'powershell'],
-    }, {
+    return { toolName, category: toolCategory, view: toolView, specifier: specifierFor(toolView), shells: ['bash', 'powershell'] };
+  }
+
+  private decide(call: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
+    const { config } = this;
+    return decideToolCall(this.policyCall(call), {
       cwd: config.cwd,
       attachmentsDir: config.attachmentsDir,
       allowedTools: config.allowedTools,

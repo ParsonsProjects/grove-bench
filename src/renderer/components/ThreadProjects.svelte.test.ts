@@ -76,8 +76,8 @@ describe('The projects in a thread', () => {
     groveBench().getLinkedStatus.mockResolvedValue([status()]);
     await openProjects();
 
-    expect(screen.getByTestId('thread-project-button').textContent).toMatch(/app\s*\+1/);
-    expect(within(row('app')).getByText('this thread')).toBeInTheDocument();
+    expect(screen.getByTestId('thread-project-button').textContent).toMatch(/app\s*\+\s*billing/);
+    expect(within(row('app')).getByText('started here')).toBeInTheDocument();
     await waitFor(() => expect(row('app').textContent).toContain('1 to push · no PR yet'));
     await waitFor(() => expect(row('billing').textContent).toContain('3 files not committed · 2 to push · PR #42 open'));
     // The thread's own branch name goes without saying.
@@ -137,6 +137,26 @@ describe('The projects in a thread', () => {
     render(ThreadProjects, { sessionId: SID });
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.getByText('app')).toBeInTheDocument();
+  });
+
+  it('counts the projects after the first linked one, and says why none can be added', async () => {
+    store.repos = [...store.repos, '/code/docs', '/code/web'];
+    store.sessions = [{ ...store.sessions[0], status: 'stopped', linkedRepos: ['/code/billing', '/code/docs'] }];
+    groveBench().getLinkedStatus.mockResolvedValue([status(), status({ repoPath: '/code/docs' })]);
+    await openProjects();
+    expect(screen.getByTestId('thread-project-button').textContent).toMatch(/app\s*\+\s*billing\s*\+1/);
+    const add = screen.getByRole('button', { name: 'Add a project…' });
+    expect(add).toBeDisabled();
+    expect(add.title).toBe('Open the thread first');
+  });
+
+  it("shows a project the agent asked for at once", async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status()]);
+    store.sessions = [{ ...store.sessions[0], linkedRepos: undefined }];
+    render(ThreadProjects, { sessionId: SID });
+    linkedStore.linksChanged(SID, ['/code/billing']);
+    await waitFor(() => expect(screen.getByTestId('thread-project-button').textContent).toContain('billing'));
+    await waitFor(() => expect(linkedStore.uncommitted(SID)).toBe(3));
   });
 
   it("drops a link main doesn't have, once the thread is set up", async () => {

@@ -142,13 +142,15 @@ const shellsOf = (call: PolicyCall): readonly ShellSyntax[] => (call.shells?.len
 /** The Grove servers an agent is given for a session: memory and
  *  follow-ups when the session has their operations, Preview when the user
  *  left the agent's browser tools on, the thread's earlier messages when
- *  they switched it to this agent with its transcript. */
-export function groveServersOf(config: Pick<AdapterConfig, 'memoryOperations' | 'previewOperations' | 'followUpOperations' | 'threadOperations'>): ReadonlySet<GroveServerName> {
+ *  they switched it to this agent with its transcript, and linking other
+ *  projects when it can. */
+export function groveServersOf(config: Pick<AdapterConfig, 'memoryOperations' | 'previewOperations' | 'followUpOperations' | 'threadOperations' | 'projectOperations'>): ReadonlySet<GroveServerName> {
   const servers = new Set<GroveServerName>();
   if (config.memoryOperations) servers.add('grove-memory');
   if (config.previewOperations) servers.add('grove-preview');
   if (config.followUpOperations) servers.add('grove-followups');
   if (config.threadOperations) servers.add('grove-thread');
+  if (config.projectOperations) servers.add('grove-projects');
   return servers;
 }
 
@@ -220,6 +222,33 @@ function linkTarget(cwd: string, p: string): string | null {
   if (!isPathInside(cwd, file)) return null;
   const target = realTarget(file);
   return path.relative(realTarget(cwd), target) === path.relative(cwd, file) ? null : target;
+}
+
+/** The files an edit names, in full, when it should be looked at for another
+ *  project's folder (AdapterConfig.beforeProjectEdit): where a link in the
+ *  thread's folders leads, not the link. None for other calls, nor for an
+ *  edit in a folder one of the user's allow rules names: they have said yes
+ *  to that. A rule that names only files (`edit(*.md)`) says nothing of where. */
+export function filesToEdit(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'toolAllowRules' | 'toolDenyRules' | 'linkedWorktrees'>): string[] {
+  if (call.category !== 'edit') return [];
+  const own = [ctx.cwd, ...(ctx.linkedWorktrees ?? [])];
+  const files = pathsOf(call.view).flatMap((p) => {
+    const file = path.resolve(ctx.cwd, p);
+    const dir = own.find((d) => isPathInside(d, file));
+    if (!dir) return [file];
+    const target = linkTarget(dir, file);
+    return target && !own.some((d) => isPathInside(realTarget(d), target)) ? [target] : [];
+  });
+  if (files.length === 0) return [];
+  const named = ruleVerdict({ ...call, view: { ...call.view, path: files[0], morePaths: files.slice(1) } }, { ...ctx, toolAllowRules: ctx.toolAllowRules.filter((rule) => namesOutsideFolder(rule.pattern)) });
+  return named?.behavior === 'allow' ? [] : files;
+}
+
+/** Whether a rule says which folder outside the worktree it is for:
+ *  `edit(D:/notes/*.md)`, `edit(../api/**)`. */
+function namesOutsideFolder(pattern: string): boolean {
+  const dir = /\(([^*?]*)[\\/]/.exec(pattern)?.[1] ?? '';
+  return path.isAbsolute(dir) || /^\.\.(?:[\\/]|$)/.test(dir);
 }
 
 /** The paths a view names. */

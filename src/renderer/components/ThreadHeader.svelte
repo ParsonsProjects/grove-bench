@@ -9,6 +9,7 @@
   import { goalStore } from '../stores/goals.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
+  import { linkedStore } from '../stores/linked.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
   import { threadItemsStore } from '../stores/threadItems.svelte.js';
@@ -46,7 +47,8 @@
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
   let title = $derived(session ? threadLabel(session) : '');
   let project = $derived(session ? store.repoDisplayName(session.repoPath) : '');
-  let changed = $derived(gitStatusStore.getChanged(sessionId).length);
+  let changedLinked = $derived(linkedStore.uncommitted(sessionId));
+  let changed = $derived(gitStatusStore.getChanged(sessionId).length + changedLinked);
   let terminalRunning = $derived(terminalStore.isAlive(sessionId));
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
@@ -154,7 +156,7 @@
         class="px-2 gap-1.5"
         onclick={() => onopen('changes')}
         aria-label={changed ? `Changes, ${changed} file${changed === 1 ? '' : 's'}` : 'Changes'}
-        title="Changes (Alt+2). By turn: Alt+3"
+        title="Changes (Alt+2). By turn: Alt+3{changedLinked ? `. ${changedLinked} of the files ${changedLinked === 1 ? 'is' : 'are'} in linked projects, not committed` : ''}"
       >
         <FileDiffIcon />
         {#if changed}<Badge tone="muted" count>{changed}</Badge>{/if}
@@ -263,7 +265,7 @@
       <!-- By place: two groups can share a name, and so their actions. -->
       {#each listed?.actions ?? [] as item, i (i)}
         {#if item.separator || i === 0}<div class={menuSeparator}></div>{/if}
-        <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} onclick={() => runAction(item)}>{item.label}</button>
+        <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} disabled={item.disabled} title={item.title} onclick={() => runAction(item)}>{item.label}</button>
       {/each}
     </StatusBarPopover>
     </div>

@@ -5,9 +5,10 @@
 import type { BrowserWindow } from 'electron';
 import type { TurnFiles } from './turn-files.js';
 import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, ScheduledPrompt, SessionStatus, ThreadContextUsage, ToolCategory } from '../shared/types.js';
-import type { AgentAdapter, AgentQueryHandle, PermissionResponse, UserMessage } from './adapters/types.js';
+import type { AdapterConfig, AgentAdapter, AgentQueryHandle, PermissionResponse, UserMessage } from './adapters/types.js';
 import type { Checkpoints } from './no-git-checkpoints.js';
 import type { SessionLimits } from './session-limits.js';
+import type { SessionProjectLinks } from './session-project-links.js';
 import type { StreamDeltas } from './session-stream.js';
 import type { PromptPartSize } from './token-usage-log.js';
 
@@ -109,6 +110,17 @@ export interface ManagedSession {
   /** The user's own part of it (the thread's, or the setting's), kept so
    *  the prompt can be built again when the linked projects change. */
   userAppendPrompt: string | null;
+  /** The user's other git projects when the thread opened (otherGitProjects),
+   *  for the prompt. Null: this thread can't link any. */
+  otherProjects: string[] | null;
+  /** What the user said when its agent asked to work in one. */
+  projectLinks: SessionProjectLinks;
+  /** What the running agent was given: kept up to date with the thread's
+   *  linked projects, so an edit in one's own folder is refused at once. */
+  runConfig: AdapterConfig | null;
+  /** Projects (folderKey) the running agent was given without a restart, so
+   *  its prompt doesn't have them: only its conversation does. */
+  takenLinks: Set<string>;
   /** Said ahead of the next message, once: a project linked or unlinked
    *  since the last one (linkChangeNote). */
   linkNote?: string | null;

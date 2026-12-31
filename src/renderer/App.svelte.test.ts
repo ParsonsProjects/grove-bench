@@ -32,6 +32,7 @@ Object.assign(mockGroveBench, {
   getOpenTabs,
   setOpenTabs: vi.fn(),
   onSessionStatus: vi.fn(() => () => {}),
+  onLinksChanged: vi.fn(() => () => {}),
   onPowerResume: vi.fn(() => () => {}),
   onFocusSession: vi.fn(() => () => {}),
   onUpdateStatus: vi.fn(() => () => {}),

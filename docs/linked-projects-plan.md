@@ -1,6 +1,7 @@
 # Linked Projects: One Thread Working in a Second Project
 
-> **Status: Phases 0 to 3 built.** The open
+> **Status: Phases 0 to 4 built** (phase 4, the agent asks for a project
+> itself, is under "When the agent needs another project"). The open
 > questions are settled (see "Decisions"). Where the build differs from
 > this plan, "What was built" says so. This is a smaller slice of Goal 2
 > in `docs/projects-plan.md` ("one conversation, several repositories"). It
@@ -386,10 +387,56 @@ All four phases, with these differences from the plan above:
   says so, as `openSession` already does.
 - **Code:** `createLink`, `removeLinks`, `cleanupOrphanLinks` and the
   linked rename in `worktree-manager.ts`; `planLinks` and
-  `GIT_LINKED_STATUS` in `ipc.ts`; `linked-projects.ts` (folders, deny
+  `linkProject` in `link-project.ts`; `GIT_LINKED_STATUS` in `ipc.ts`; `linked-projects.ts` (folders, deny
   roots, instruction files); `linkedProjectsPrompt` in `session-config.ts`;
   `ThreadProjects` (the header), `ProjectSwitch` (Changes and the Branch tab) in
   the renderer, with `linkedStore`.
+
+## When the agent needs another project
+
+Phase 4, December 2026. Before it, only the user could link a project, so an
+agent that needed one edited the project's own folder.
+
+- **`project_link`** (`grove-projects`, `adapters/grove-tools.ts`) is offered
+  to every agent in a thread that can link. It takes the name of one of the
+  user's projects, or the path of any git repository. The prompt lists the
+  projects, so the agent finds one by its name, and says to call it before
+  changing any repository (`otherProjectsPrompt` in `session-config.ts`).
+- **The check on edits.** `AdapterConfig.beforeProjectEdit` gets the files of
+  an edit outside the thread's folder before it runs (`filesToEdit` in
+  `tool-policy.ts`). For Claude Code that is a PreToolUse hook, so it holds
+  in every mode; for ACP agents it is their permission request, so an agent
+  that edits without asking isn't caught. Shell commands aren't checked.
+- **Any git repository**, added to Grove or not (`git-repo-of.ts`): the
+  nearest `.git` above the file, read as a file, so no process starts for
+  each edit. A worktree stands for its repository and a submodule for its
+  project. Not asked about: other threads' worktrees, temporary clones, and
+  a repository with no commits, which can have no worktree. A network path
+  isn't looked at, as that alone signs in to the other computer. **Add a
+  project…** and a new thread still take only the user's projects.
+- **One question for each project in a thread** (`session-project-links.ts`),
+  asked by Grove through the question block, so it is the same for every
+  agent. Per thread, not for good, as each link makes a branch and a
+  worktree. A no is kept in the thread's history. No answer isn't a no, but
+  the same turn doesn't ask twice. The turn's limits don't run meanwhile.
+- **Nothing runs in the project's own folder.** After a yes the edit is still
+  refused, with the file's path in the new worktree. An ACP agent only hears
+  that the edit was refused, so `linkChangeNote` goes ahead of the next
+  message.
+- **Without a restart, where the agent can.** `AgentQueryHandle.takeFolders`:
+  Claude Code takes `permissions.additionalDirectories` through
+  `applyFlagSettings`. It replaces the whole `permissions` key, so the deny
+  and ask rules go with it. Checked with Claude Code 2.1.354 on Linux, in the
+  default mode. It has no effect on a sandbox or on loading the project's
+  `CLAUDE.md`, so a sandboxed thread restarts once its turn ends, and the
+  agent is told to read that file. Agents without `takeFolders` restart once
+  the turn ends.
+- Such an agent's prompt doesn't have the project, only its conversation
+  does, so the note is said again after a `/clear` or a compaction
+  (`sayTakenLinks`).
+- `linkProject` (`link-project.ts`) makes the link for this and for Add a
+  project…, one for both when they want it at once. Deleting the thread stops
+  its setup (`stopLinking`).
 
 ## Decisions
 

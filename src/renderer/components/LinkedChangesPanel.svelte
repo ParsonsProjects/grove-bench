@@ -175,7 +175,7 @@
   <!-- Clear of the grove on the message box's top border (16px), which this
        stands on when it covers the thread. -->
   <p class="border-t border-border px-2 pt-2 pb-5 shrink-0 text-micro text-muted-foreground" data-testid="linked-changes-note">
-    Read only. Commit, push and open pull requests in {name} yourself, or ask the agent.
+    To push {name} or open its pull request, go to Branch. To stage, revert or commit there, ask the agent.
   </p>
 {/snippet}
 

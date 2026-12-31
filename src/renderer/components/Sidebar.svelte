@@ -232,8 +232,9 @@
       { label: 'Export Thread…', icon: 'export', action: () => void exportThread(sessionId) },
     ];
     // Another project to work in, through a worktree of its own.
-    if (linkedStore.canLink(sessionId)) {
-      items.push({ label: 'Add a Project…', icon: 'link', action: () => linkedStore.openLinkDialog(sessionId) });
+    if (linkedStore.linkableFor(sessionId).length > 0) {
+      const whyNot = linkedStore.whyNotLink(sessionId);
+      items.push({ label: 'Add a Project…', icon: 'link', action: () => linkedStore.openLinkDialog(sessionId), ...(whyNot ? { disabled: true, title: whyNot } : {}) });
     }
     // Close Conversation stops a live session (it was called Stop, then Mark
     // Completed) but keeps it resumable from Ctrl+R; not shown for
