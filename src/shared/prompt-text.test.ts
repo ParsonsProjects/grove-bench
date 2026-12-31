@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { attachedFilesFromSent, buildContentBlock, cutSentBlocks, cutWhole, displayTextFromSent, parseSentPrompt, stripFileContext, userEventParts, userEventText } from './prompt-text.js';
+import { attachedFilesFromSent, buildContentBlock, cutSentBlocks, cutWhole, displayTextFromSent, mergeSent, parseSentPrompt, stripFileContext, userEventParts, userEventText } from './prompt-text.js';
 
 /** Half of a character that takes two. */
 const HALF = /\p{Surrogate}/u;
@@ -154,5 +154,15 @@ describe('userEventParts', () => {
     const sent = `${buildContentBlock('file', 'a.ts', 'x')}\n\n  fix it`;
     expect(userEventParts({ text: sent, images: [{ name: 'shot.png' }, {}], files: [{ name: 'spec.pdf' }] }))
       .toEqual({ typed: '  fix it', names: ['a.ts', 'shot.png', 'spec.pdf'] });
+  });
+});
+
+describe('mergeSent', () => {
+  it('keeps what an attached pull request is known by', () => {
+    const pr = buildContentBlock('file', 'PR #7: Fix it', 'the note', 'pr:C:/app#7');
+    expect(attachedFilesFromSent(mergeSent(['first', `${pr}\n\nsecond`]))).toEqual({
+      files: [{ path: 'PR #7: Fix it', content: 'the note', ref: 'pr:C:/app#7' }],
+      typed: 'first\n\nsecond',
+    });
   });
 });
