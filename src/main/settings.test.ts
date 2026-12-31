@@ -19,8 +19,10 @@ vi.mock('node:fs', () => ({
 
 vi.mock('./logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  setLogLevel: vi.fn(),
 }));
 
+import { setLogLevel } from './logger.js';
 import { loadSettings, saveSettings, getSettings, applyImmediateEffects, windowBackground, upgradeSettings, validateSettings, resetSettingsCache, forgetProjectSettings, SETTINGS_SCHEMA_VERSION } from './settings.js';
 import { NIGHT, PAPER } from '../shared/brand.js';
 import { nativeTheme, type BrowserWindow } from 'electron';
@@ -225,6 +227,11 @@ describe('applyImmediateEffects', () => {
     applyImmediateEffects(win, s);
     expect(win.setBackgroundColor).toHaveBeenLastCalledWith(PAPER.background);
     expect(windowBackground()).toBe(PAPER.background);
+  });
+
+  it('has the app log keep what the setting says', () => {
+    applyImmediateEffects(null, { ...loadSettings(), logLevel: 'warn' });
+    expect(setLogLevel).toHaveBeenLastCalledWith('warn');
   });
 
   it('applies the theme even without a window', () => {

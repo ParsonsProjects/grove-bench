@@ -166,7 +166,7 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [ ] Prettier config
 - [x] Tests for the IPC layer: `ipc.test.ts` covers handler validation, file access bounds, setup cancel and history paging
 - [ ] Component tests (54 of 122 app components have their own test file) and E2E tests (Playwright)
-- [ ] In-app log viewer and a log level setting. Today Settings > Diagnostics can open the logs folder ("Show performance log"), and the level is set with the `GROVE_LOG_LEVEL` env var (`logger.ts`)
+- [x] In-app log viewer and a log level setting (Settings > Diagnostics, or App log in the command palette): the newest 1 MB, by level and search, to copy or show in its folder (`main/app-log.ts`, `AppLogDialog.svelte`)
 - [x] Worktree disk-usage reporting and a "reclaim space" tool: the Disk space dialog (Settings > Git & worktrees), which deletes packages and caches from closed threads' worktrees
 - [ ] Measure live conversation memory: a running conversation keeps every non-streaming event in memory for its whole life (`SessionEventStore.append`); log history size per conversation, and if it's large, keep only recent events in memory and read older ones from the JSONL log
 - [ ] Purge userData on uninstall (NSIS currently leaves settings/logs/worktrees behind)

@@ -264,6 +264,8 @@ const mockGroveBench = {
   logIdle: vi.fn(),
   recordPerformanceTrace: vi.fn(() => Promise.resolve({ name: 'trace-test.pftrace', sizeBytes: 1024, seconds: 10 })),
   showPerformanceFile: vi.fn(() => Promise.resolve()),
+  readAppLog: vi.fn(() => Promise.resolve<import('../../shared/types.js').AppLogPart>({ text: '', more: false })),
+  showAppLog: vi.fn(() => Promise.resolve()),
   setAttentionBadge: vi.fn(),
   onSpellcheckMenu: vi.fn(() => () => {}),
   spellcheckReplace: vi.fn(),
