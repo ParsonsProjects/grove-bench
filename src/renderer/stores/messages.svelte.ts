@@ -3925,17 +3925,18 @@ class MessageStore {
     this.firstMessageSent(sessionId, event.text);
     if (this._replayBuffer === null) delete this.stoppedTurns[sessionId];
     if (waits) return;
-    // When replay-user-messages is enabled, the SDK replays user messages
-    // with UUIDs. We stamp the UUID onto the most recent user message
-    // that doesn't already have one. Text matching is unreliable because
-    // the SDK sees the full message (with @-ref file tags prepended) while
-    // the store has the display text. So we match by position: the most
-    // recent UUID-less user message is the one the SDK is replaying.
+    // Main says what it logged, with the UUID, which goes onto the message
+    // added when it was sent. Two can wait for theirs (one sent, stopped and
+    // another sent before main had the first), so it is the one that reads
+    // the same. When none does, the most recent one without a UUID.
     if (event.uuid) {
       const msgs = this.getMessagesForMutation(sessionId);
-      const existingIdx = msgs.findLastIndex(
-        (m) => m.kind === 'user' && !m.uuid,
-      );
+      let existingIdx = msgs.findLastIndex((m) => m.kind === 'user' && !m.uuid);
+      if (existingIdx >= 0) {
+        const { typed } = attachedFilesFromSent(event.text);
+        const same = msgs.findLastIndex((m) => m.kind === 'user' && !m.uuid && m.text === typed);
+        if (same >= 0) existingIdx = same;
+      }
       if (existingIdx >= 0) {
         const updated = [...msgs];
         const msg = updated[existingIdx] as ChatUserMessage;

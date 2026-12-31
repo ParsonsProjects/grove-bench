@@ -2418,6 +2418,16 @@ describe('ingestEvent — user_message UUID stamping', () => {
     expect((msgs[0] as any).uuid).toBeUndefined();
   });
 
+  it("gives each of two messages on their way its own, whichever main has first", () => {
+    const sent = '<file path="a.txt" length="2">\nhi\n</file>\n\nfirst';
+    messageStore.addUserMessage(SID, sent);
+    messageStore.markSessionStopped(SID, { byUser: true });
+    messageStore.addUserMessage(SID, 'second');
+    messageStore.ingestEvent(SID, { type: 'user_message', text: sent, uuid: 'uuid-first' });
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'second', uuid: 'uuid-second' });
+    expect(messageStore.getMessages(SID)).toMatchObject([{ text: 'first', uuid: 'uuid-first' }, { text: 'second', uuid: 'uuid-second' }]);
+  });
+
   it('stamps UUIDs in reverse order (findLastIndex) when replaying multiple', () => {
     messageStore.addUserMessage(SID, 'first');
     messageStore.addUserMessage(SID, 'second');
