@@ -57,6 +57,7 @@ describe('App: closing a thread while its agent starts', () => {
   /** Two open threads restored, with `a` opened and its agent starting. */
   async function openStarting() {
     starts = [];
+    store.error = null;
     mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
     mockGroveBench.listRepos.mockResolvedValue(['/repo']);
     mockGroveBench.listWorktrees.mockResolvedValue(['a', 'b'].map((id) => (
