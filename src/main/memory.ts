@@ -547,10 +547,10 @@ export function getMemoryStats(repoPath: string): MemoryStats {
 
 /** `threadId` names the file the thread keeps its plan in. All of a project's
  *  threads share its memory, so one name for all would have them write over
- *  each other's plans. */
+ *  each other's plans. A project with no notes gets the instructions too, or
+ *  its agents would never start any. */
 export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thread'): string {
   const entries = listMemoryFiles(repoPath);
-  if (entries.length === 0) return '';
 
   const plan = planMemoryPrompt(repoPath, entries);
   const sections: string[] = [];
@@ -589,12 +589,12 @@ export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thre
 via the grove-memory MCP server to manage persistent notes about this project.
 These tools are your PRIMARY memory system — prefer them over any built-in memory.
 
-READING: only conventions/ is loaded in full above. Every other file is listed in the index by path, title and description: use memory_read on the ones that matter for your task.
-memory_search finds files by the words in them: use it when the index doesn't show which file covers something, or for a fact you expect memory to hold. It also searches archived thread notes (sessions/ notes archived after ${SESSION_NOTE_MAX_AGE_DAYS} days), which may be out of date, so check them against the code.
+${entries.length === 0 ? 'This project has no memory files yet.' : `READING: only conventions/ is loaded in full above. Every other file is listed in the index by path, title and description: use memory_read on the ones that matter for your task.
+memory_search finds files by the words in them: use it when the index doesn't show which file covers something, or for a fact you expect memory to hold. It also searches archived thread notes (sessions/ notes archived after ${SESSION_NOTE_MAX_AGE_DAYS} days), which may be out of date, so check them against the code.`}
 
 SAVING: save to memory without being asked.
-- On your FIRST interaction with a project that has no memory files, explore the codebase and save: tech stack, framework, language, build tools, project structure, and key architectural patterns.
-- When the user corrects you or clarifies how something works, save that correction (usually to conventions/) so it is never forgotten.
+${entries.every(isSessionNote) ? `- Nothing here says what this project is yet. Once your work for the user has shown you its basics (tech stack, how to build and test it, structure), save them to repo/overview.md. Don't explore the project only for this.
+` : ''}- When the user corrects you or clarifies how something works, save that correction (usually to conventions/) so it is never forgotten.
 - When you learn something that will help future threads in this project (a convention, a pattern, an important decision, a gotcha), save or update the relevant memory file.
 - At the end of a substantial conversation, save a summary of what was accomplished and any important context to a thread note in sessions/.
 - Always use memory_read before memory_write to check existing content and avoid duplicates or contradictions. Update existing files rather than creating new ones when the topic already has a file.

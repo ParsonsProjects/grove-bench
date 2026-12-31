@@ -203,8 +203,25 @@ describe('memory prompt', () => {
     expect(stats.promptBytes).toBe(50 + 29 + 46);
   });
 
-  it('adds nothing to the prompt for a project without memory files', () => {
-    expect(memory.getMemoryForSystemPrompt(REPO)).toBe('');
+  it('has the first thread of a project without memory files start them, as part of its work', () => {
+    const prompt = memory.getMemoryForSystemPrompt(REPO, 'ab12cd34');
+
+    expect(prompt).toContain('memory_write');
+    expect(prompt).toContain('This project has no memory files yet.');
+    expect(prompt).toContain('repo/overview.md');
+    expect(prompt).toContain("Don't explore the project only for this");
+    expect(prompt).toContain('sessions/plan-ab12cd34.md');
+    // Nothing to list, and nothing to read
+    expect(prompt).not.toContain('<project_memory>');
+    expect(prompt).not.toContain('READING:');
+  });
+
+  it('asks for the overview until the project has a file that lasts', () => {
+    writeMemory('sessions/note.md', 'Note', 'x');
+    expect(memory.getMemoryForSystemPrompt(REPO)).toContain('save them to repo/overview.md');
+
+    writeMemory('conventions/naming.md', 'Naming', 'x');
+    expect(memory.getMemoryForSystemPrompt(REPO)).not.toContain('save them to repo/overview.md');
   });
 
   it('loads conventions in subfolders in full too', () => {

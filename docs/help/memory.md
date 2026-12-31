@@ -11,6 +11,8 @@ When a thread starts, the agent gets:
 - **conventions/ in full**, up to 6 KB, newest first (by `updatedAt`, or when the file was last changed if it has none). These are the rules it should always follow.
 - **An index** of every other file, conventions past those 6 KB included: one line each with its path, title and description. The agent reads a file with `memory_read` when its topic matters to the task.
 
+A project with no notes yet starts with its first thread: the agent is told how to save notes, and to write down the project's basics (tech stack, how to build and test it) once its work has shown it them. It isn't told to explore the project only for that.
+
 The index is taken when the thread starts. Notes saved during the thread don't appear in it, but the agent can see them with `memory_list`. Each file's one-line `description` (in its frontmatter) is what the agent sees before it decides to read the file, so keep it accurate.
 
 ## Search
