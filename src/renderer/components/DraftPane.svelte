@@ -261,8 +261,7 @@
   }
 
   async function attach(added: File[], pasted: boolean) {
-    // Clipboard images all arrive named "image.png", and text is named to the
-    // second, so a repeat is renamed rather than skipped.
+    // Pasting the same thing twice attaches it twice.
     const { files, skipped } = await processFiles(added, draftStore.draft?.attachments ?? [], { allowImages, renameDuplicates: pasted });
     draftStore.addAttachments(files);
     if (skipped.length > 0) showDropMessage(`Skipped: ${skipped.join(', ')}`, true, 3000);

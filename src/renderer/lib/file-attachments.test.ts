@@ -265,12 +265,15 @@ describe('processFiles', () => {
     expect(result.skipped).toEqual(['backup.zip (too large, max 25MB)']);
   });
 
-  it('skips duplicate files based on name', async () => {
-    const file = makeFile('index.ts', 'code', 'text/typescript');
+  it('attaches another file of the same name under a name of its own, and the same file once', async () => {
     const existing = [{ name: 'index.ts', content: 'old code', type: 'text' as const }];
-    const result = await processFiles([file], existing);
-    expect(result.files).toHaveLength(0);
-    expect(result.skipped).toHaveLength(0);
+    const other = await processFiles([makeFile('index.ts', 'code', 'text/typescript')], existing);
+    expect(other).toEqual({ files: [{ name: 'index-2.ts', content: 'code', type: 'text' }], skipped: [] });
+    expect(await processFiles([makeFile('index.ts', 'old code', 'text/typescript')], existing)).toEqual({ files: [], skipped: [] });
+
+    const [shot] = (await processFiles([makeFile('a.png', 'one', 'image/png')], [])).files;
+    expect((await processFiles([makeFile('a.png', 'two', 'image/png')], [shot])).files.map((f) => f.name)).toEqual(['a-2.png']);
+    expect((await processFiles([makeFile('a.png', 'one', 'image/png')], [shot])).files).toEqual([]);
   });
 
   it('processes multiple files of mixed types', async () => {

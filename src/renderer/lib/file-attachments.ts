@@ -134,10 +134,8 @@ export function uniquifyFileName(name: string, taken: Set<string>): string {
 }
 
 export interface ProcessFilesOptions {
-  /** When a file's name collides with an existing attachment, rename it
-   *  (image.png → image-2.png) instead of silently skipping it. Clipboard
-   *  images all arrive named "image.png", so pasting must rename — otherwise
-   *  every paste after the first is dropped. */
+  /** Attach a file again that is there already, name and content, under
+   *  another name: for a paste, where asking twice means wanting two. */
   renameDuplicates?: boolean;
   /** False when the conversation's agent can't take images: they are
    *  attached as files instead, which it gets by path. */
@@ -157,8 +155,9 @@ function readFile(file: File, as: 'text' | 'dataUrl'): Promise<string | null> {
 
 /**
  * Process a FileList into attached files. Returns a promise because files are read asynchronously.
- * `existing` is used to detect duplicates: by default a same-named file is skipped;
- * with `renameDuplicates` it is attached under a uniquified name instead.
+ * `existing` are those attached already: the same file again is skipped, unless
+ * `renameDuplicates` is set. Another by the same name (two folders' index.ts, or a
+ * clipboard image, always "image.png") is attached as index-2.ts.
  */
 export function processFiles(
   files: FileList | File[],
@@ -185,11 +184,7 @@ export function processFiles(
       continue;
     }
 
-    let name = file.name;
-    if (takenNames.has(name)) {
-      if (!options.renameDuplicates) continue;
-      name = uniquifyFileName(name, takenNames);
-    }
+    const name = uniquifyFileName(file.name, takenNames);
     if (total + file.size > MAX_TOTAL_SIZE) {
       skipped.push(`${file.name} (over the 50MB limit for one message)`);
       continue;
@@ -202,6 +197,8 @@ export function processFiles(
     promises.push(readFile(file, kind === 'text' ? 'text' : 'dataUrl').then((read) => {
       if (read === null) {
         skipped.push(`${file.name} (could not be read)`);
+      } else if (!options.renameDuplicates && existing.some((f) => f.name === file.name && (f.type === 'text' ? f.content : f.dataUrl) === read)) {
+        // The same file again: one is enough.
       } else if (kind === 'text') {
         result.push({ name, content: read, type: 'text' });
       } else if (kind === 'image') {
