@@ -2462,6 +2462,68 @@ describe('OutputPanel: turns in Summary', () => {
     expect(container.querySelector('[data-msg-id="n1"]')).toBeNull();
   });
 
+  it('keeps an answer where it is when the agent carries on after its turn ended, with the new work under it', async () => {
+    const ended = [prompt('u1'), reply('n1'), bash('b1', 'ls'), reply('a1'), reply('a2'), done('r1')];
+    messageStore.messagesBySession = { [SID]: ended };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    const row = (id: string) => container.querySelector(`[data-msg-id="${id}"]`);
+    const answer = row('a1');
+    expect(answer).not.toBeNull();
+
+    // A background task woke it: no prompt, so it's still this turn.
+    messageStore.setIsRunning(SID, true);
+    messageStore.activityBySession = { [SID]: { activity: 'tool_starting', toolName: 'Bash', toolSummary: 'npm test' } };
+    await tick();
+    expect(row('a1')).toBe(answer);
+    expect(row('a2')).not.toBeNull();
+    // What it does now is under the answer, where it carries on.
+    const now = Array.from(container.querySelectorAll('[data-turn="u1"] *')).findLast((e) => e.textContent?.includes('Running Bash'))!;
+    expect(row('a2')!.compareDocumentPosition(now) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Its new text takes one slot under them, as in any running turn.
+    messageStore.messagesBySession = { [SID]: [...ended, reply('n2')] };
+    await tick();
+    expect(row('a1')).toBe(answer);
+    expect(row('a2')!.compareDocumentPosition(row('n2')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    messageStore.messagesBySession = { [SID]: [...ended, reply('n2'), bash('b2', 'npm test'), reply('a3')] };
+    await tick();
+    expect(row('n2')).toBeNull();
+    expect(row('a3')).not.toBeNull();
+
+    messageStore.messagesBySession = { [SID]: [...ended, reply('n2'), bash('b2', 'npm test'), reply('a3'), done('r2')] };
+    messageStore.setIsRunning(SID, false);
+    await tick();
+    expect(row('a1')).toBe(answer);
+    for (const id of ['a2', 'a3']) expect(row(id)).not.toBeNull();
+    for (const id of ['n1', 'n2']) expect(row(id)).toBeNull();
+  });
+
+  it('keeps the open steps of a turn that ended when the agent carries on with it', async () => {
+    const steps = (from: string) => Array.from({ length: 8 }, (_, i) => bash(`${from}${i}`, `${from} ${i}`));
+    const ended = [prompt('u1'), ...steps('b'), reply('a1'), done('r1')];
+    messageStore.messagesBySession = { [SID]: ended };
+    const { container, getByRole, getByTitle, queryByRole } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    await fireEvent.click(getByTitle('Show the steps'));
+    const row = (id: string) => container.querySelector(`[data-msg-id="${id}"]`);
+    expect(row('b0')).not.toBeNull();
+
+    messageStore.setIsRunning(SID, true);
+    messageStore.messagesBySession = { [SID]: [...ended, ...steps('c')] };
+    await tick();
+    // Only the new ones are cut to the last few.
+    for (const id of ['b0', 'b7', 'a1', 'c3', 'c7']) expect(row(id)).not.toBeNull();
+    expect(row('c2')).toBeNull();
+    const earlier = getByRole('button', { name: 'Show 3 earlier steps' });
+    expect(row('a1')!.compareDocumentPosition(earlier) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    earlier.focus();
+    await fireEvent.click(earlier);
+    expect(queryByRole('button', { name: /earlier step/ })).toBeNull();
+    // The keyboard goes to the first step it stood for.
+    await vi.waitFor(() => expect(row('c0')!.contains(document.activeElement)).toBe(true));
+  });
+
   it("shows an image the agent wrote while the turn's steps are folded", async () => {
     messageStore.messagesBySession = {
       [SID]: [prompt('u1'), { kind: 'tool_call', id: 'w1', toolName: 'Write', toolInput: { file_path: 'chart.svg', content: '<svg/>' }, toolUseId: 'tu-w1', uuid: '', pending: false, result: 'ok' }, reply('a1'), done('r1')],

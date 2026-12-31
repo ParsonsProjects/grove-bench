@@ -27,7 +27,7 @@
   import { arrivalScene } from '../stores/arrivalScene.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { filterVisibleMessages, foldNarration, hasAgentReply, narrationIds, threadMessages, type MessageViewMode, type ThreadRow } from '$lib/message-view.js';
-  import { drawnInTurn, groupTurns, isPrompt, isWorkStep, turnStatus, turnViewMessages, type Turn, type TurnStatus } from '$lib/turns.js';
+  import { drawnInTurn, groupTurns, isPrompt, isWorkStep, settledCount, turnStatus, turnViewMessages, type Turn, type TurnStatus } from '$lib/turns.js';
   import { coveredByPlan } from '$lib/plan-cost.svelte.js';
   import { usageStore } from '../stores/usage.svelte.js';
   import { dayDividers, dayStart } from '$lib/message-dates.js';
@@ -363,7 +363,8 @@
       const at = turnState.get(g.turn.id);
       if (!at) return;
       foldedByReader[at.key] = false;
-      if (isWorkStep(msg, notes, at.status === 'working' || at.status === 'attention')) {
+      const running = at.status === 'working' || at.status === 'attention';
+      if (isWorkStep(msg, notes, running && g.turn.msgs.indexOf(msg) >= settledCount(g.turn))) {
         stepsByReader[at.key] = true;
         allStepsByReader[at.key] = true;
       }
@@ -1647,8 +1648,8 @@
   {/if}
 
   <!-- What the agent is doing now (its thinking, or the working line) and
-       the reply it's writing: in the running turn in Summary (the first
-       under its summary line, the second where its answer goes), else
+       the reply it's writing: in the running turn in Summary (where
+       ThreadTurn puts the first, the second where its answer goes), else
        under the thread. -->
   {#snippet liveActivity()}
     <!-- Streaming thinking (live) — suppressed in focus mode -->

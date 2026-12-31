@@ -7,6 +7,7 @@ import {
   lastTurnFailed,
   lineChanges,
   retryLinks,
+  settledCount,
   showsImagesFolded,
   tallyTurn,
   turnStatus,
@@ -187,6 +188,16 @@ describe('isWorkStep', () => {
   it('counts any text as a step while the turn runs', () => {
     expect(isWorkStep(text('answer'), notes, true)).toBe(true);
     expect(isWorkStep(text('answer'), notes, false)).toBe(false);
+  });
+});
+
+describe('settledCount', () => {
+  const turn = (...msgs: ChatMessage[]): Turn => ({ id: 'u', msgs });
+
+  it('counts up to where the turn last ended', () => {
+    expect(settledCount(turn(text('a'), bash('b', 'ls')))).toBe(0);
+    expect(settledCount(turn(text('a'), result('r')))).toBe(2);
+    expect(settledCount(turn(text('a'), result('r'), text('b'), result('r2', true), bash('c', 'ls')))).toBe(4);
   });
 });
 

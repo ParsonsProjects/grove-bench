@@ -100,6 +100,13 @@ export function groupTurns(drawn: readonly ChatMessage[], continuesTurn: boolean
   return groups;
 }
 
+/** How many of a turn's messages came before it last ended. The agent can
+ *  carry on after that with no new prompt (a background task wakes it), and
+ *  the turn runs again: these stay as they were drawn once it ended. */
+export function settledCount(turn: Turn): number {
+  return turn.msgs.findLastIndex((m) => m.kind === 'result') + 1;
+}
+
 /** Waits for the user: a permission, question, MCP form or limit not yet answered. */
 function waitsForUser(msg: ChatMessage): boolean {
   return (msg.kind === 'permission' || msg.kind === 'question' || msg.kind === 'elicitation' || msg.kind === 'limit') && !msg.resolved;
@@ -146,6 +153,7 @@ export function lastTurnFailed(msgs: readonly ChatMessage[], partial = false): b
  * be a note (a tool call after it makes it one). It counts as a step until
  * the turn ends, rather than showing and then folding away; ThreadTurn
  * shows the newest in a slot of its own meanwhile.
+ * Not for messages from before the turn last ended (settledCount).
  */
 export function isWorkStep(msg: ChatMessage, notes: ReadonlySet<string>, running = false): boolean {
   switch (msg.kind) {
