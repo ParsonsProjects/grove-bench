@@ -102,6 +102,7 @@
     lastInsertNonce = req.nonce;
     // An insert with no text (a queued image-only prompt) adds no new line.
     value = req.replace ? req.text : value && req.text ? `${value}\n${req.text}` : value || req.text;
+    if (req.replace) boxFill++;
     if (req.replaceAttachments) attachedFiles = [...(req.attachments ?? [])];
     else if (req.attachments?.length) attachedFiles = [...attachedFiles, ...req.attachments];
     void tick().then(() => { textarea?.focus(); autoResize(); });
@@ -120,6 +121,8 @@
   /** The # list of pull requests, for what is typed after the #. */
   let prQuery = $state<string | null>(null);
   let prStart = -1;
+  /** Where the cursor was after what an open list is for. */
+  let typedTo = -1;
   let prPopup: { handleKeydown(e: KeyboardEvent): boolean } | undefined = $state();
   let prListed = $state(false);
   let prActiveId = $state<string>();
@@ -501,7 +504,12 @@
     return true;
   }
 
+  /** Counts the times the box was emptied or given another message, so what
+   *  was being read for the one before isn't attached to it. */
+  let boxFill = 0;
+
   function emptyBox() {
+    boxFill++;
     value = '';
     attachedFiles = [];
     closePicker();
@@ -711,6 +719,7 @@
     }
 
     const pos = textarea?.selectionStart ?? 0;
+    typedTo = pos;
     const textBefore = value.slice(0, pos);
     // Same characters extractAtRefs accepts: anything but whitespace.
     const atMatch = textBefore.match(/@(\S*)$/);
@@ -749,10 +758,16 @@
     commandSelectedIndex = 0;
   }
 
-  /** Put `text` where what was typed for a list is, up to the cursor. */
+  /** The cursor moved off what was typed: the lists were for that. */
+  function handleSelectionChange() {
+    if (!pickerOpen && prQuery === null) return;
+    if (textarea.selectionStart !== typedTo || textarea.selectionEnd !== typedTo) closePicker();
+  }
+
+  /** Put `text` where what was typed for a list is. */
   function replaceTyped(start: number, text: string) {
     const before = `${value.slice(0, start)}${text} `;
-    value = before + value.slice(textarea?.selectionStart ?? value.length).replace(/^ /, '');
+    value = before + value.slice(typedTo).replace(/^ /, '');
     closePicker();
     textarea?.focus();
     void tick().then(() => {
@@ -780,11 +795,16 @@
   /** Attach one once it is read. Send waits for it, as for a file. */
   function attachReference(read: () => Promise<AttachedFile>, note: string) {
     showDropMessage(note, false, 60_000);
+    const fill = boxFill;
     reading++;
     lastRead = lastRead
       .then(read)
       .then(
         (added) => {
+          if (boxFill !== fill) {
+            showDropMessage(`${added.name} wasn't attached, as the message changed while it was read. Pick it again.`, false, 6000);
+            return;
+          }
           attachedFiles = withReference(attachedFiles, added);
           clearTimeout(dropMessageTimer);
           dropMessage = null;
@@ -1040,6 +1060,7 @@
       bind:value
       spellcheck={settingsStore.current.spellcheck}
       oninput={handleInput}
+      onselectionchange={handleSelectionChange}
       onkeydown={handleKeydown}
       onkeyup={handleKeyup}
       onblur={() => (altHeld = false)}

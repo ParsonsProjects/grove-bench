@@ -108,9 +108,15 @@
   });
 
   /** Few enough beside files that those stay in view under them. */
-  let threads = $derived(threadsFrom === null || loading
-    ? []
-    : threadChoices(query, { repoPath: threadsFrom, exclude: sessionId, limit: results.items.length > 0 ? 3 : 20 }));
+  let threadLimit = $derived(results.items.length > 0 ? 3 : 20);
+  // In the order they had when this was typed: another thread at work would
+  // otherwise move the rows while you choose.
+  let threads = $derived.by(() => {
+    if (threadsFrom === null || loading) return [];
+    const opts = { repoPath: threadsFrom, exclude: sessionId, limit: threadLimit };
+    const q = query;
+    return untrack(() => threadChoices(q, opts));
+  });
   let count = $derived(threads.length + results.items.length);
 
   // A different list starts at its first file, or first thread when no file

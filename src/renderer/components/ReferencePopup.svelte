@@ -5,6 +5,7 @@
    * keyboard stays in the box (comboboxAria). With nothing to offer it shows
    * nothing: a # is often only a heading or an issue's number.
    */
+  import { untrack } from 'svelte';
   import { moveSelection } from '$lib/file-picker.js';
   import { knownOpenPrs, openPrs, type OpenPrs } from '$lib/open-prs.js';
   import { prChoices, threadChoices } from '$lib/prompt-references.js';
@@ -52,7 +53,10 @@
     | { key: string } & ReturnType<typeof prChoices>[number];
   const rows = $derived.by((): Row[] => {
     if (kind === 'thread') {
-      return threadChoices(query, { repoPath, limit: LIMIT }).map((thread) => ({ key: thread.id, kind: 'thread', thread }));
+      // In the order they had when this was typed: another thread at work
+      // would otherwise move the rows while you choose.
+      const [q, repo] = [query, repoPath];
+      return untrack(() => threadChoices(q, { repoPath: repo, limit: LIMIT })).map((thread) => ({ key: thread.id, kind: 'thread', thread }));
     }
     if (!read || read.error) return [];
     return prChoices(read.prs, query, LIMIT).map((c) => ({ key: String(c.kind === 'pr' ? c.pr.number : c.number), ...c }));

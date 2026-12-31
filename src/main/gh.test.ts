@@ -751,6 +751,20 @@ describe('prReviewComments()', () => {
     expect((await prReviewComments('/repo', 42)).more).toBe(false);
   });
 
+  it('reads every page when all are asked for', async () => {
+    const total = 230;
+    mockRun.mockImplementation(async (_cmd, args) => {
+      if (!args[1]?.includes('issues/42')) return printed('[]');
+      const page = Number(/&page=(\d+)/.exec(args[1])?.[1] ?? 1);
+      const ids = Array.from({ length: total }, (_, i) => i + 1).slice((page - 1) * 100, page * 100);
+      return printed(JSON.stringify(ids.map((id) => ({ id, body: `c${id}` }))));
+    });
+    const all = await prReviewComments('/repo', 42, null, { all: true });
+    expect(all.list).toHaveLength(total);
+    expect(all.list.at(-1)!.body).toBe('c230');
+    expect(all.more).toBe(false);
+  });
+
   it('returns conversation comments even when a review never happened', async () => {
     mockRun
       .mockResolvedValueOnce(printed('[]')) // pulls/N/comments

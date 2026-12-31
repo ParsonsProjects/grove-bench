@@ -1,3 +1,4 @@
+import type { PrReference } from '../../shared/types.js';
 import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/svelte';
@@ -386,6 +387,13 @@ describe('PromptEditor: @ file picker', () => {
 });
 
 describe('PromptEditor: threads and pull requests', () => {
+  const READ: PrReference = {
+    pr: {
+      number: 12, title: 'Branch picker', body: 'What it changes', author: 'sam', state: 'OPEN', isDraft: false, url: '',
+      baseRefName: 'main', headRefName: 'feat/picker', additions: 1, deletions: 0, changedFiles: 0, files: [],
+    },
+    comments: null,
+  };
   const PR = { number: 12, title: 'Branch picker', headRefName: 'feat/picker', author: 'sam', isDraft: false, isCrossRepository: false, url: '' };
 
   beforeEach(() => {
@@ -397,7 +405,7 @@ describe('PromptEditor: threads and pull requests', () => {
     mockGroveBench.listFiles.mockResolvedValue(['src/app.ts']);
     mockGroveBench.listOpenPrs.mockResolvedValue([PR]);
     mockGroveBench.getThreadReference.mockResolvedValue({ title: 'Login "fix"', text: 'What was said' });
-    mockGroveBench.getPrReference.mockResolvedValue({ title: 'Branch picker', text: 'What it changes' });
+    mockGroveBench.getPrReference.mockResolvedValue(READ);
     sessionStore.sessions = [
       { id: SID, branch: 'grove/me', repoPath: '/repo', status: 'running' },
       { id: 'other', branch: 'grove/login', repoPath: '/repo', status: 'stopped', displayName: 'Login "fix"' },
@@ -468,7 +476,7 @@ describe('PromptEditor: threads and pull requests', () => {
 
   it('waits for one still being read before it sends', async () => {
     const submit = sentTo();
-    let done!: (r: { title: string; text: string }) => void;
+    let done!: (r: PrReference) => void;
     mockGroveBench.getPrReference.mockReturnValueOnce(new Promise((r) => { done = r; }));
     render(PromptEditor, { sessionId: SID });
     const box = await type('#12');
@@ -477,10 +485,38 @@ describe('PromptEditor: threads and pull requests', () => {
     expect(screen.getByText('Reading pull request #12…')).toBeInTheDocument();
     await fireEvent.keyDown(box, { key: 'Enter' });
     expect(submit).not.toHaveBeenCalled();
-    done({ title: 'Branch picker', text: 'x' });
+    done(READ);
     await screen.findByText('PR #12: Branch picker');
     await fireEvent.keyDown(box, { key: 'Enter' });
     expect(submit).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't attach one to another message opened in the box while it is read", async () => {
+    let done!: (r: PrReference) => void;
+    mockGroveBench.getPrReference.mockReturnValueOnce(new Promise((r) => { done = r; }));
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('#12');
+    await screen.findByRole('option');
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    messageStore.requestPromptInsert(SID, 'a queued message', { replace: true, attachments: [], replaceAttachments: true });
+    await waitFor(() => expect(box.value).toBe('a queued message'));
+    done(READ);
+    expect(await screen.findByText(/^PR #12: Branch picker wasn't attached/)).toBeInTheDocument();
+    expect(screen.queryByText('PR #12: Branch picker')).not.toBeInTheDocument();
+  });
+
+  it('closes the list when the cursor moves off what was typed', async () => {
+    const submit = sentTo();
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('see #12');
+    await screen.findByRole('option');
+    await fireEvent(box, new Event('selectionchange'));
+    expect(screen.getByRole('option')).toBeInTheDocument();
+    box.setSelectionRange(0, 0);
+    await fireEvent(box, new Event('selectionchange'));
+    expect(screen.queryByRole('option')).not.toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({ outgoing: 'see #12' }));
   });
 
   it('offers neither after a command, which takes no attachments', async () => {

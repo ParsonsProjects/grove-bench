@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen } from '@testing-library/svelte';
+import { tick } from 'svelte';
 
 import FilePickerPopup from './FilePickerPopup.svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
@@ -115,6 +116,15 @@ describe('FilePickerPopup: threads', () => {
     component.handleKeydown(key('Enter'));
     expect(onthread).toHaveBeenCalledWith('t1');
     expect(onselect).not.toHaveBeenCalled();
+  });
+
+  it('keeps its rows and selection when another thread becomes the last used', async () => {
+    const { component, onthread } = await withThreads('thread-');
+    component.handleKeydown(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    store.sessions = store.sessions.map((s) => (s.id === 't0' ? { ...s, lastActiveAt: 99 } : s));
+    await tick();
+    component.handleKeydown(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(onthread).toHaveBeenCalledWith('t2');
   });
 
   it('starts at the first thread when no file matches', async () => {

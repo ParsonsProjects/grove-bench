@@ -2432,17 +2432,18 @@ describe('pull requests', () => {
     expect(gh.openPrs).not.toHaveBeenCalled();
   });
 
-  it('PR_REFERENCE writes a PR up, without its comments when they can\'t be read', async () => {
+  it('PR_REFERENCE reads a PR and all its comments, or none when they can\'t be read', async () => {
     m.worktreeManager.validateRepo.mockResolvedValue(true);
-    vi.mocked(gh.ghLogin).mockResolvedValue('me');
-    vi.mocked(gh.prDetails).mockResolvedValue({
+    const pr = {
       number: 7, title: 'Fix login', body: 'Why', author: 'sam', state: 'OPEN', isDraft: false, url: 'https://github.com/o/r/pull/7',
       baseRefName: 'main', headRefName: 'fix/login', additions: 2, deletions: 1, changedFiles: 0, files: [],
-    });
+    };
+    vi.mocked(gh.prDetails).mockResolvedValue(pr);
+    vi.mocked(gh.prReviewComments).mockResolvedValueOnce({ list: [], more: false });
+    expect(await invoke(IPC.PR_REFERENCE, '/repo', 7)).toEqual({ pr, comments: { list: [], more: false } });
+    expect(gh.prReviewComments).toHaveBeenCalledWith('/repo', 7, null, { all: true });
     vi.mocked(gh.prReviewComments).mockRejectedValue(new Error('no'));
-    const { title, text } = await invoke(IPC.PR_REFERENCE, '/repo', 7) as { title: string; text: string };
-    expect(title).toBe('Fix login');
-    expect(text).toContain("Its comments couldn't be read.");
+    expect(await invoke(IPC.PR_REFERENCE, '/repo', 7)).toEqual({ pr, comments: null });
   });
 
   it('PR_REFERENCE says why there is nothing to attach', async () => {

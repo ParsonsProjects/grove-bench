@@ -18,6 +18,7 @@ import { subagentParent } from '../shared/types.js';
 import { changesFiles, toolViewOf } from '../shared/tool-view.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { ownEventIndexes } from './agent-conversation.js';
+import { toolCalls } from './tool-calls.js';
 
 /** The longest transcript for a model whose context size isn't known, in
  *  characters (roughly 8k tokens). */
@@ -142,10 +143,10 @@ export function firstAgentName(history: readonly AgentEvent[], now = 'Agent'): s
 /** The files the agents' tools changed, as their calls name them. */
 export function changedPaths(events: readonly AgentEvent[]): string[] {
   const files = new Set<string>();
-  for (const e of events) {
-    if (e.type !== 'assistant_tool_use') continue;
-    const view = toolViewOf(e);
-    if (view.path && changesFiles(view, e.toolCategory)) files.add(view.path);
+  for (const call of toolCalls(events).values()) {
+    const view = toolViewOf(call);
+    if (!changesFiles(view, call.toolCategory)) continue;
+    for (const p of [view.path, ...(view.morePaths ?? [])]) if (p) files.add(p);
   }
   return [...files];
 }

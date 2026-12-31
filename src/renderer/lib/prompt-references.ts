@@ -7,6 +7,7 @@
 import { store } from '../stores/sessions.svelte.js';
 import { threadLabel } from './thread-label.js';
 import { uniquifyFileName, type AttachedFile } from './file-attachments.js';
+import { prReference } from './pr-reference.js';
 import type { OpenPrSummary } from '../../shared/types.js';
 
 /** What a dragged thread row carries: the thread's id. */
@@ -86,8 +87,8 @@ export async function threadAttachment(id: string): Promise<AttachedFile> {
 
 /** Read a pull request to attach. Throws with a message to show. */
 export async function prAttachment(repoPath: string, number: number): Promise<AttachedFile> {
-  const { title, text } = await window.groveBench.getPrReference(repoPath, number);
-  return { type: 'text', name: `PR #${number}: ${oneLine(title)}`, content: text, ref: `pr:${repoPath}#${number}` };
+  const read = await window.groveBench.getPrReference(repoPath, number);
+  return { type: 'text', name: `PR #${number}: ${oneLine(read.pr.title)}`, content: prReference(read), ref: `pr:${repoPath}#${number}` };
 }
 
 /** `attached` with one more. The same thread or PR again takes the place of

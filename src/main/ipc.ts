@@ -4,7 +4,7 @@ import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode } from '../shared/types.js';
 import { commandFor } from '../shared/shell-command.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
-import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PromptReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
+import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { linkChangeNote } from './session-config.js';
@@ -28,7 +28,7 @@ import { agentForProject, namedBackgroundModel, recordedAgent } from './backgrou
 import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { projectPickerStart } from './folder-picker.js';
-import { prsForBranches, prCreate, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
+import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
@@ -39,7 +39,6 @@ import { JobAttempts } from './job-attempts.js';
 import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import { threadReference } from './thread-reference.js';
-import { readPrReference } from './pr-reference.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
 import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
@@ -1099,7 +1098,7 @@ export function registerHandlers() {
 
   // ─── Threads and PRs attached to a message ───
 
-  ipcMain.handle(IPC.SESSION_REFERENCE, async (_event, sessionId: unknown): Promise<PromptReference> => {
+  ipcMain.handle(IPC.SESSION_REFERENCE, async (_event, sessionId: unknown): Promise<ThreadReference> => {
     const thread = isThreadId(sessionId) ? await threadInfo(sessionId) : null;
     if (!thread) throw new Error('That thread is gone.');
     const { info, folder } = thread;
@@ -1109,18 +1108,20 @@ export function registerHandlers() {
     return { title: info.title, text };
   });
 
-  ipcMain.handle(IPC.PR_REFERENCE, async (_event, repoPath: unknown, prNumber: unknown): Promise<PromptReference> => {
+  ipcMain.handle(IPC.PR_REFERENCE, async (_event, repoPath: unknown, prNumber: unknown): Promise<PrReference> => {
     if (typeof prNumber !== 'number' || !Number.isSafeInteger(prNumber) || prNumber < 1) throw new Error('Not a pull request number.');
     if (typeof repoPath !== 'string' || !(await worktreeManager.validateRepo(repoPath))) throw new Error('This project has no pull requests.');
-    let pr: PromptReference | null;
+    let pr: PrDetails | null;
     try {
-      pr = await readPrReference(repoPath, prNumber);
+      pr = await prDetails(repoPath, prNumber);
     } catch (e) {
       if (isNetworkError(e) || isRateLimitError(e)) rethrowGhFailure(e);
       throw new Error(ghReason(e), { cause: e });
     }
     if (!pr) throw new Error(`This project has no pull request #${prNumber}.`);
-    return pr;
+    // All of them: a page holds the oldest, and the newest matter most.
+    const comments = await prReviewComments(repoPath, prNumber, null, { all: true }).catch(() => null);
+    return { pr, comments };
   });
 
   // ─── Session rename ───

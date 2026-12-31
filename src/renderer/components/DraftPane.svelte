@@ -29,7 +29,7 @@
   import DraftWhere from './DraftWhere.svelte';
   import SlashMenu from './SlashMenu.svelte';
   import ReferencePopup from './ReferencePopup.svelte';
-  import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention } from '../lib/prompt-references.js';
+  import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
   import ContextGrove from './ContextGrove.svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
@@ -270,16 +270,19 @@
     refocus();
   }
 
-  /** Attach a thread or pull request once it is read. Start waits for it, as
+  /** Attach a thread or pull request once it is read, to the draft it was
+   *  picked for, which may have been discarded since. Start waits for it, as
    *  for a file. */
   function attachReference(read: () => Promise<AttachedFile>, note: string) {
+    const picking = draftStore.draft;
+    if (!picking) return;
     showDropMessage(note, false, 60_000);
     reading++;
     lastRead = lastRead
       .then(read)
       .then(
         (added) => {
-          draftStore.attachReference(added);
+          picking.attachments = withReference(picking.attachments, added);
           clearTimeout(dropMessageTimer);
           dropMessage = null;
         },
@@ -410,7 +413,7 @@
   function pickReference(text: string, read: () => Promise<AttachedFile>, note: string) {
     if (!reference || !draft) return;
     const before = `${draft.text.slice(0, reference.start)}${text} `;
-    const after = draft.text.slice(textEl?.selectionStart ?? draft.text.length).replace(/^ /, '');
+    const after = draft.text.slice(caret).replace(/^ /, '');
     draftStore.setText(before + after);
     caret = before.length;
     reference = null;
@@ -729,6 +732,11 @@
         bind:this={textEl}
         value={draft.text}
         oninput={(e) => handleInput(e.currentTarget)}
+        onselectionchange={(e) => {
+          // The cursor moved off what was typed: the list was for that.
+          const box = e.currentTarget;
+          if (box.selectionStart !== caret || box.selectionEnd !== caret) reference = null;
+        }}
         onkeydown={handleKeydown}
         onpaste={handlePaste}
         spellcheck={settingsStore.current.spellcheck}

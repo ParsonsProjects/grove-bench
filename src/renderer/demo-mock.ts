@@ -996,7 +996,10 @@ const api: Record<string, unknown> = {
   },
   exportThread: async () => null,
   getThreadReference: async (sessionId: string) => ({ title: 'Demo thread', text: `What was said in ${sessionId}` }),
-  getPrReference: async (_repoPath: string, prNumber: number) => ({ title: 'Branch picker in the message box', text: `Pull request #${prNumber}` }),
+  getPrReference: async (_repoPath: string, prNumber: number) => ({
+    pr: { number: prNumber, title: 'Branch picker in the message box', body: 'Why', author: 'sam', state: 'OPEN', isDraft: false, url: '', baseRefName: 'main', headRefName: 'x', additions: 1, deletions: 0, changedFiles: 0, files: [] },
+    comments: { list: [], more: false },
+  }),
   exportUsage: async () => null,
   // A thread image's Download and Open file location (no disk in a browser).
   // The demo's worktrees: <anything>\wt\<id>\<file>, or a relative path.

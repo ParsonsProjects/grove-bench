@@ -873,8 +873,33 @@ export interface ReviewRequest extends OpenPrSummary {
   checkedOutAt?: string;
 }
 
-/** A thread or PR attached to a message: its title, and what the agent reads. */
-export interface PromptReference {
+/** One PR's details, for the agent it is attached for (lib/pr-reference.ts). */
+export interface PrDetails {
+  number: number;
+  title: string;
+  body: string;
+  author: string;
+  /** OPEN, CLOSED or MERGED. */
+  state: string;
+  isDraft: boolean;
+  url: string;
+  baseRefName: string;
+  headRefName: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** The first 100: gh lists no more. */
+  files: { path: string; additions: number; deletions: number }[];
+}
+
+/** A PR attached to a message. `comments` is null when they couldn't be read. */
+export interface PrReference {
+  pr: PrDetails;
+  comments: PrReviewComments | null;
+}
+
+/** A thread attached to a message: its title, and what the agent reads. */
+export interface ThreadReference {
   title: string;
   text: string;
 }
@@ -1915,7 +1940,7 @@ export interface GroveBenchAPI {
   exportThread(sessionId: string): Promise<string | null>;
   /** Another thread, written up for an agent it is attached for. Throws, with
    *  a message to show, when it's gone or has no messages. */
-  getThreadReference(sessionId: string): Promise<PromptReference>;
+  getThreadReference(sessionId: string): Promise<ThreadReference>;
   /** Refresh a conversation's automatic name (provider title, else a name
    *  from the first prompt). Resolves to the new name, or null when it is
    *  unchanged or was set by the user. */
@@ -2264,10 +2289,9 @@ export interface GroveBenchAPI {
   getPrs(sessionId: string): Promise<PrInfo[]>;
   /** Open PRs in a project, newest first. Throws when gh can't list them. */
   listOpenPrs(repoPath: string): Promise<OpenPrSummary[]>;
-  /** A PR of the project, open or not, written up for an agent it is attached
-   *  for. Throws, with a message to show, when there is none by that number
+  /** A PR of the project, open or not, to attach to a message. Throws, with a message to show, when there is none by that number
    *  or GitHub can't be read. */
-  getPrReference(repoPath: string, prNumber: number): Promise<PromptReference>;
+  getPrReference(repoPath: string, prNumber: number): Promise<PrReference>;
   /** Open PRs in a project that ask the signed-in GitHub user, or one of
    *  their teams, for a review. Background work: throws while GitHub is
    *  offline or rate limited, or when gh can't list them. */

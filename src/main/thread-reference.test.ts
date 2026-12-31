@@ -24,6 +24,16 @@ describe('threadReference', () => {
     expect(text).not.toContain('tool output');
   });
 
+  it('lists files an agent names in an update, and every file of an edit', () => {
+    const text = threadReference([
+      user('Go'),
+      { type: 'assistant_tool_use', toolName: 'edit', toolInput: {}, toolUseId: 't1', uuid: 'a1', toolCategory: 'edit' },
+      { type: 'tool_update', toolUseId: 't1', toolView: { kind: 'edit', path: 'C:\\wt\\s1\\a.ts', morePaths: ['C:\\wt\\s1\\b.ts'] } },
+      reply('Done.'),
+    ], info, FOLDER)!;
+    expect(text).toContain('Files changed there: a.ts, b.ts');
+  });
+
   it('names each agent that had the thread', () => {
     const text = threadReference([
       user('One'), reply('From the first.'),

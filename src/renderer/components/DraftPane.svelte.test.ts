@@ -780,7 +780,13 @@ describe('DraftPane: threads and pull requests', () => {
     clearOpenPrsForTests();
     store.sessions = [{ id: 'old', branch: 'grove/login', repoPath: '/repo/one', status: 'stopped', displayName: 'Login fix' }];
     mockGroveBench.getThreadReference.mockResolvedValue({ title: 'Login fix', text: 'What was said' });
-    mockGroveBench.getPrReference.mockResolvedValue({ title: 'Branch picker', text: 'What it changes' });
+    mockGroveBench.getPrReference.mockResolvedValue({
+      pr: {
+        number: 12, title: 'Branch picker', body: 'What it changes', author: 'sam', state: 'OPEN', isDraft: false, url: '',
+        baseRefName: 'main', headRefName: 'feat/picker', additions: 1, deletions: 0, changedFiles: 0, files: [],
+      },
+      comments: null,
+    });
     mockGroveBench.listOpenPrs.mockResolvedValue([{ number: 12, title: 'Branch picker', headRefName: 'x', author: 'sam', isDraft: false, isCrossRepository: false, url: '' }]);
   });
   afterEach(() => { mockGroveBench.listOpenPrs.mockResolvedValue([]); });
@@ -801,6 +807,31 @@ describe('DraftPane: threads and pull requests', () => {
     expect(mockGroveBench.getPrReference).toHaveBeenCalledWith('/repo/one', 12);
     expect(draftStore.draft?.attachments.map((a) => a.name)).toEqual(['Thread: Login fix', 'PR #12: Branch picker']);
     expect(createSessionMock()).not.toHaveBeenCalled();
+  });
+
+  it('attaches to the draft it was picked for, discarded meanwhile or not', async () => {
+    let done!: (r: { title: string; text: string }) => void;
+    mockGroveBench.getThreadReference.mockReturnValueOnce(new Promise((r) => { done = r; }));
+    render(DraftPane);
+    const box = screen.getByLabelText<HTMLTextAreaElement>('First message');
+    await fireEvent.input(box, { target: { value: 'Go on from @login' } });
+    await screen.findByRole('option', { name: /Login fix/ });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    draftStore.discardWithUndo();
+    done({ title: 'Login fix', text: 'What was said' });
+    await waitFor(() => expect(draftStore.discarded?.attachments).toHaveLength(1));
+    draftStore.undoDiscard();
+    expect(draftStore.draft?.attachments.map((a) => a.name)).toEqual(['Thread: Login fix']);
+  });
+
+  it('closes the list when the cursor moves off what was typed', async () => {
+    render(DraftPane);
+    const box = screen.getByLabelText<HTMLTextAreaElement>('First message');
+    await fireEvent.input(box, { target: { value: 'Go on from @login' } });
+    await screen.findByRole('option', { name: /Login fix/ });
+    box.setSelectionRange(0, 0);
+    await fireEvent(box, new Event('selectionchange'));
+    expect(screen.queryByRole('option')).not.toBeInTheDocument();
   });
 
   it('starts on Enter when @ names no thread', async () => {
