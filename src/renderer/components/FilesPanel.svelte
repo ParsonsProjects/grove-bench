@@ -32,8 +32,10 @@
   const lightbox = new ThreadImages();
 
   /** Files that turned out to be gone (a cleared folder, a deleted worktree
-   *  file, a message a rewind took), by threadFileKey. */
+   *  file, a message a rewind took), by goneKey. */
   let missing = $state<Record<string, true>>({});
+  /** A file and when it came in: one the agent makes again is there again. */
+  const goneKey = (f: ThreadFile) => `${threadFileKey(f)}@${f.eventIndex}`;
 
   const GROUPS: { title: string; has: (f: ThreadFile) => boolean }[] = [
     { title: 'You attached', has: (f) => f.kind === 'text' || f.kind === 'file' || (f.kind === 'image' && f.from === 'user') },
@@ -44,7 +46,7 @@
 
   /** What F6 and Alt+7 land on: the first file still there. */
   let firstKey = $derived.by(() => {
-    const first = groups.flatMap((g) => g.files).find((f) => !missing[threadFileKey(f)]);
+    const first = groups.flatMap((g) => g.files).find((f) => !missing[goneKey(f)]);
     return first && threadFileKey(first);
   });
 
@@ -62,7 +64,7 @@
   }
 
   function openTitle(f: ThreadFile, name: string): string {
-    if (missing[threadFileKey(f)]) return `${name} is no longer available`;
+    if (missing[goneKey(f)]) return `${name} is no longer available`;
     const size = threadFileSize(f);
     const where = f.kind === 'text' ? ' in the Focus panel' : f.kind === 'made' && f.made.kind === 'html' ? ' in the Preview tab' : '';
     return `Open ${name}${size !== undefined ? ` (${formatFileSize(size)})` : ''}${where}`;
@@ -73,22 +75,22 @@
     const name = threadFileName(f);
     if (threadFileImage(f)) {
       // Every image in the list that still loads, in the order it shows them.
-      const images = groups.flatMap((g) => g.files).filter((i) => threadFileImage(i) && !missing[threadFileKey(i)]);
+      const images = groups.flatMap((g) => g.files).filter((i) => threadFileImage(i) && !missing[goneKey(i)]);
       lightbox.show(images.map((i) => shown(i)!), images.findIndex((i) => threadFileKey(i) === key));
       return;
     }
     try {
       if (f.kind === 'text') {
-        const content = await attachedTextContent(sessionId, f.eventIndex, f.name);
+        const content = await attachedTextContent(sessionId, f.eventIndex, f.place);
         if (content === null) {
-          missing[key] = true;
+          missing[goneKey(f)] = true;
           return;
         }
         showAttachedText(f.name, content, sessionId);
       } else if (f.kind === 'file') {
-        if (!(await window.groveBench.openAttachedFile(sessionId, f.file.file))) missing[key] = true;
+        if (!(await window.groveBench.openAttachedFile(sessionId, f.file.file))) missing[goneKey(f)] = true;
       } else if (f.kind === 'made') {
-        if (!(await openWorktreeFile(sessionId, f.made.path))) missing[key] = true;
+        if (!(await openWorktreeFile(sessionId, f.made.path))) missing[goneKey(f)] = true;
       }
     } catch (err) {
       console.warn(`Could not open ${name}:`, err);
@@ -106,7 +108,7 @@
         : f.kind === 'file' ? await window.groveBench.showAttachedFileInFolder(sessionId, f.file.file)
         : f.kind === 'made' ? await window.groveBench.showWorktreeFileInFolder(sessionId, f.made.path)
         : true;
-      if (!shown) missing[threadFileKey(f)] = true;
+      if (!shown) missing[goneKey(f)] = true;
     } catch (err) {
       console.warn(`Could not open the location of ${threadFileName(f)}:`, err);
     }
@@ -138,7 +140,7 @@
           {@const name = threadFileName(f)}
           {@const size = threadFileSize(f)}
           {@const src = threadImageSrc(sessionId, f)}
-          {@const gone = !!missing[key]}
+          {@const gone = !!missing[goneKey(f)]}
           <li class="flex items-center gap-2">
             <button
               type="button"
@@ -156,7 +158,7 @@
                   alt=""
                   loading="lazy"
                   decoding="async"
-                  onerror={() => (missing[key] = true)}
+                  onerror={() => (missing[goneKey(f)] = true)}
                   class="size-10 shrink-0 object-cover border border-border/60
                     bg-[repeating-conic-gradient(var(--checker-a)_0_25%,var(--checker-b)_0_50%)] bg-[length:8px_8px]"
                 />

@@ -40,8 +40,9 @@ export type ThreadFile =
   /** An image you attached, or one a tool returned. */
   | { kind: 'image'; from: 'user' | 'tool'; image: StoredImage; toolName?: string; eventIndex: number }
   /** A text file you attached. It went inside the message, so it has no
-   *  saved copy: its content is in that message's text. */
-  | { kind: 'text'; name: string; size: number; eventIndex: number }
+   *  saved copy: its content is in that message's text. `place`: which of
+   *  the message's files it is, as two can share a name. */
+  | { kind: 'text'; name: string; size: number; place: number; eventIndex: number }
   /** Any other file you attached (a PDF, audio), saved in the attachments folder. */
   | { kind: 'file'; file: StoredFile; eventIndex: number }
   /** A file the agent made in its worktree during a turn. */
@@ -110,13 +111,12 @@ function hasTaskList(toolInput: unknown): boolean {
 
 const byteLength = (text: string) => new TextEncoder().encode(text).length;
 
-/** One key per file, so a file that comes in again is listed once: an image
- *  by its saved copy (named by a hash of its bytes), a text file by its name,
- *  a file the agent made by its path. */
+/** One key per file: an image by its saved copy (named by a hash of its
+ *  bytes), a file the agent made by its path, a text file by where it is. */
 export function threadFileKey(f: ThreadFile): string {
   switch (f.kind) {
     case 'image': return `image:${f.image.file}`;
-    case 'text': return `text:${f.name}`;
+    case 'text': return `text:${f.eventIndex}:${f.place}`;
     case 'file': return `file:${f.file.file}`;
     case 'made': return `made:${f.made.path}`;
   }
@@ -135,8 +135,7 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
   /** By a key per file, so a file that comes in again moves to its latest
    *  event (Map keeps insertion order; delete then set moves it last). */
   const files = new Map<string, ThreadFile>();
-  const addFile = (file: ThreadFile) => {
-    const key = threadFileKey(file);
+  const addFile = (file: ThreadFile, key = threadFileKey(file)) => {
     files.delete(key);
     files.set(key, file);
   };
@@ -198,9 +197,10 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         break;
       }
       case 'user_message': {
-        for (const sent of attachedFilesFromSent(event.text).files) {
-          addFile({ kind: 'text', name: sent.path, size: byteLength(sent.content), eventIndex: i });
-        }
+        attachedFilesFromSent(event.text).files.forEach((sent, place) => {
+          // The same file again is listed once; another by its name is not it.
+          addFile({ kind: 'text', name: sent.path, size: byteLength(sent.content), place, eventIndex: i }, `text:${sent.path}\n${sent.content}`);
+        });
         addAttached(event, i);
         break;
       }

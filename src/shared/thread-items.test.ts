@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { taskListOf, taskProgress, threadItems, touchesThreadItems } from './thread-items.js';
+import { taskListOf, taskProgress, threadFileKey, threadItems, touchesThreadItems } from './thread-items.js';
 import { buildContentBlock } from './prompt-text.js';
 import type { AgentEvent } from './types.js';
 
@@ -138,8 +138,19 @@ describe('threadItems files', () => {
     expect(threadItems(events).files).toEqual([
       { kind: 'file', file: { file: 'bb.pdf', name: 'spec.pdf', mediaType: 'application/pdf', size: 10 }, eventIndex: 1 },
       { kind: 'image', from: 'user', image: { file: 'aa.png', name: 'shot.png' }, eventIndex: 0 },
-      { kind: 'text', name: 'notes.md', size: 6, eventIndex: 0 },
+      { kind: 'text', name: 'notes.md', size: 6, place: 0, eventIndex: 0 },
     ]);
+  });
+
+  it('lists two different text files by one name, and the same one once', () => {
+    const attached = (...contents: string[]): AgentEvent => ({ type: 'user_message', text: `${contents.map((c) => buildContentBlock('file', 'log.txt', c)).join('\n\n')}\n\nRead` });
+    const { files } = threadItems([attached('one'), attached('two!', 'three'), attached('one')]);
+    expect(files).toEqual([
+      { kind: 'text', name: 'log.txt', size: 3, place: 0, eventIndex: 2 },
+      { kind: 'text', name: 'log.txt', size: 5, place: 1, eventIndex: 1 },
+      { kind: 'text', name: 'log.txt', size: 4, place: 0, eventIndex: 1 },
+    ]);
+    expect(new Set(files.map(threadFileKey)).size).toBe(3);
   });
 
   it('leaves @-references out of the attached text files', () => {

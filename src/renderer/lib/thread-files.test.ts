@@ -21,7 +21,7 @@ describe('threadFileName and threadFileSize', () => {
       { kind: 'image', from: 'user', image: { file: 'a.png' }, eventIndex: 0 },
       { kind: 'image', from: 'tool', image: { file: 'b.png' }, toolName: 'mcp__grove-preview__screenshot', eventIndex: 0 },
       { kind: 'image', from: 'tool', image: { file: 'b.png' }, eventIndex: 0 },
-      { kind: 'text', name: 'notes.md', size: 5, eventIndex: 0 },
+      { kind: 'text', name: 'notes.md', size: 5, place: 0, eventIndex: 0 },
       { kind: 'file', file: { file: 'c.pdf', name: 'spec.pdf', mediaType: 'application/pdf', size: 7 }, eventIndex: 0 },
       { kind: 'made', made: { path: 'out/r.html', kind: 'html', size: 9 }, eventIndex: 0 },
     ];
@@ -41,23 +41,30 @@ describe('threadImageSrc', () => {
     expect(threadImageSrc(SID, { kind: 'made', made: { path: 'out/c.png', kind: 'image', size: 1 }, eventIndex: 0 }))
       .toBe(`grove-attachment://worktree/${SID}/out%2Fc.png`);
     expect(threadImageSrc(SID, { kind: 'made', made: { path: 'r.pdf', kind: 'pdf', size: 1 }, eventIndex: 0 })).toBeNull();
-    expect(threadImageSrc(SID, { kind: 'text', name: 'a.png', size: 1, eventIndex: 0 })).toBeNull();
+    expect(threadImageSrc(SID, { kind: 'text', name: 'a.png', size: 1, place: 0, eventIndex: 0 })).toBeNull();
   });
 });
 
 describe('attachedTextContent', () => {
+  it('reads the one asked for of two by one name', async () => {
+    const text = `${buildContentBlock('file', 'log.txt', 'one')}\n${buildContentBlock('file', 'log.txt', 'two')}\n\nLook`;
+    mockGroveBench.getEventHistoryPage.mockResolvedValue({ events: [{ type: 'user_message', text }], totalCount: 9, startIndex: 4 } as never);
+    expect([await attachedTextContent(SID, 4, 0), await attachedTextContent(SID, 4, 1)]).toEqual(['one', 'two']);
+    mockGroveBench.getEventHistoryPage.mockReset();
+  });
+
   it("reads a text file from its message's text", async () => {
     const text = `${buildContentBlock('file', 'a.ts', 'one')}\n${buildContentBlock('file', 'b.ts', 'two')}\n\nLook`;
     mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({ events: [{ type: 'user_message', text }], totalCount: 9, startIndex: 4 } as never);
-    expect(await attachedTextContent(SID, 4, 'b.ts')).toBe('two');
+    expect(await attachedTextContent(SID, 4, 1)).toBe('two');
     expect(mockGroveBench.getEventHistoryPage).toHaveBeenCalledWith(SID, 1, 5);
   });
 
   it('gives null when the message is gone or is something else', async () => {
     mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({ events: [], totalCount: 2, startIndex: 2, turn: IDLE_TURN });
-    expect(await attachedTextContent(SID, 4, 'a.ts')).toBeNull();
+    expect(await attachedTextContent(SID, 4, 0)).toBeNull();
     mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({ events: [{ type: 'assistant_text', text: 'x', uuid: 'u' }], totalCount: 9, startIndex: 4 } as never);
-    expect(await attachedTextContent(SID, 4, 'a.ts')).toBeNull();
+    expect(await attachedTextContent(SID, 4, 0)).toBeNull();
   });
 });
 
