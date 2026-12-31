@@ -48,10 +48,13 @@
 
   const draft = $derived(draftStore.draft);
 
+  /** A message to put in the empty box, over it. */
+  const LISTED_ROW = 'w-full truncate border border-b-0 border-border bg-card px-3 py-1.5 text-left text-xs text-foreground/80 transition-colors last:border-b hover:bg-accent hover:text-foreground';
+
   /** The project's follow-ups no thread has started on, most urgent first. */
   const SHOWN_FOLLOW_UPS = 3;
   const leftForLater = $derived(byFollowUpPriority(followUpsStore.list.filter((f) =>
-    f.repoPath === draft?.repoPath && isFollowUpOpen(f) && !f.startedSessionIds?.length)));
+    f.repoPath === draft?.repoPath && isFollowUpOpen(f) && !f.startedSessionIds?.length && !draftStore.followUpsTaken.includes(f.id))));
   const agentId = $derived(draft?.agentId ?? '');
   const agentName = $derived(agentsStore.get(agentId)?.displayName ?? agentId);
   const agentStatus = $derived(agentId ? store.prerequisites?.agents[agentId] : undefined);
@@ -348,7 +351,7 @@
       startExpanded();
     } else if (startsInBackground(e)) {
       e.preventDefault();
-      startExpanded(true);
+      if (!e.repeat) startExpanded(true);
     }
   }
   /** Why Start is off, said in the editor. What to do about credentials or
@@ -506,7 +509,10 @@
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (canStart) void draftStore.start({ background: startsInBackground(e) });
+      const background = startsInBackground(e);
+      // Held down: the box stays, unlike after Enter.
+      if (background && e.repeat) return;
+      if (canStart) void draftStore.start({ background });
       else if (startBlocker) nudged = true;
     }
   }
@@ -652,6 +658,19 @@
         </div>
       {/if}
 
+      <!-- Messages whose thread main refused while the next was being
+           written. One goes back in the empty box, with why. -->
+      {#if draftStore.refusedDrafts.length > 0 && !draftStore.hasMessage}
+        <section class="flex flex-col mb-3" aria-label="Couldn't start">
+          <SectionLabel class="pb-1">Couldn't start</SectionLabel>
+          {#each draftStore.refusedDrafts as r (r)}
+            <button type="button" class={LISTED_ROW} onclick={() => { draftStore.takeBack(r); void focusEnd(); }} title={r.error}>
+              {r.draft.text.trim() || r.draft.attachments.map((a) => a.name).join(', ')}
+            </button>
+          {/each}
+        </section>
+      {/if}
+
       <!-- Down by the message box: what still needs doing first, then the
            project's follow-ups while the message is empty. One becomes the
            first message, to look over and send. -->
@@ -672,7 +691,7 @@
             {#each leftForLater.slice(0, SHOWN_FOLLOW_UPS) as f (f.id)}
               <button
                 type="button"
-                class="w-full truncate border border-b-0 border-border bg-card px-3 py-1.5 text-left text-xs text-foreground/80 transition-colors last:border-b hover:bg-accent hover:text-foreground"
+                class={LISTED_ROW}
                 onclick={() => { draftStore.openFollowUp(f); void focusEnd(); }}
                 title={f.title}
               >{f.title}</button>

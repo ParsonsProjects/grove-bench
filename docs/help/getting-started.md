@@ -60,7 +60,7 @@ The first time you use an agent, the new thread may ask for its credentials firs
 
 ### Start in the background
 
-Press `Alt+Enter` in the message box or the larger editor to start the thread without opening it. You get an empty new thread on the same project, agent and model, so you can write the next one straight away. A message at the bottom right offers to open the thread you just started. If it can't start, your message comes back; if you have begun another by then, that one is kept and an error says the first didn't start.
+Press `Alt+Enter` in the message box or the larger editor to start the thread without opening it. You get an empty new thread on the same project, agent and model, so you can write the next one straight away. A message at the bottom right offers to open the thread you just started. If it can't start, your message comes back; if you have begun another by then, that one stays, and the first waits under **Couldn't start** over the empty message box. Click it to put it back. An empty message box starts nothing on `Alt+Enter`.
 
 ## Interacting with an Agent
 
