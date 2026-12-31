@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent, LinkedCheckout } from '../shared/types.js';
@@ -36,6 +37,7 @@ beforeEach(() => {
     session: session as unknown as Host['session'],
     projects: async () => [api, nested],
     workingDirectories: () => [path.resolve('/shared')],
+    beingAdded: () => false,
     ask, link,
   };
 });
@@ -106,6 +108,15 @@ describe('project_link', () => {
     expect(link).toHaveBeenCalledTimes(1);
   });
 
+  it("doesn't ask about one the user is adding by hand, even after a no", async () => {
+    ask.mockResolvedValueOnce(said(LEAVE_IT));
+    const links = new SessionProjectLinks([]);
+    await expect(links.link(host, 'api')).rejects.toThrow("doesn't want");
+    host.beingAdded = (repo) => repo === api;
+    expect(await links.link(host, 'api')).toContain(apiWorktree);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
   it('tries a link that failed again without asking again', async () => {
     link.mockRejectedValueOnce(new Error('feat is checked out elsewhere.'));
     const links = new SessionProjectLinks([]);
@@ -164,6 +175,14 @@ describe('an edit in another project', () => {
   it('goes by the nearest project', async () => {
     await edit(new SessionProjectLinks([]), path.join(nested, 'a.ts'));
     expect(link).toHaveBeenCalledWith(nested, expect.any(Function));
+  });
+
+  it("doesn't take the user's home, or a folder that holds the thread's own, for a project it edits", async () => {
+    host.projects = async () => [os.homedir(), path.resolve('/wt')];
+    const links = new SessionProjectLinks([]);
+    expect(await edit(links, path.join(os.homedir(), '.claude', 'plans', 'a.md'))).toBeNull();
+    expect(await edit(links, path.resolve('/wt/notes.md'))).toBeNull();
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it('leaves alone files that are nobody else\'s', async () => {

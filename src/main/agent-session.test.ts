@@ -216,11 +216,13 @@ vi.mock('./app-state.js', async (importOriginal) => {
 
 // ─── Mock Adapter ───
 
-const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn() }));
+const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}) }));
 vi.mock('./link-project.js', () => ({
   folderKey: (p: string) => path.resolve(p),
   otherGitProjects: async () => linkProject.others,
   linkProject: linkProject.make,
+  isLinking: () => false,
+  stopLinking: linkProject.stop,
 }));
 
 interface MockQueryControl {
@@ -1603,6 +1605,36 @@ describe('AgentSessionManager: the agent asks to work in another project', () =>
     expect(second.session.eventHistory).toContainEqual(expect.objectContaining({ type: 'status', level: 'warning', message: expect.stringContaining("Couldn't add b") }));
     expect(session.linked).toEqual([]);
     await sessionManager.destroySession('test-ask-fail');
+  });
+
+  it('says it again after a /clear or a compaction, as the running prompt has no word of it', async () => {
+    const { session, config } = await working('test-ask-clear', async () => true);
+    const result = config.projectOperations!.link('b');
+    await answer('test-ask-clear', 'Add it to this thread');
+    await result;
+    expect(session.linkNote ?? '').toBe('');
+    mockAdapter.control!.emitEvent({ type: 'compact_boundary', trigger: 'auto', preTokens: 1 });
+    await vi.waitFor(() => expect(session.linkNote).toContain(b.path));
+    mockAdapter.control!.emitEvent({ type: 'conversation_cleared' });
+    await vi.waitFor(() => expect(session.eventHistory).toHaveLength(0));
+    // Once, not for each.
+    expect(session.linkNote!.split('Note from Grove Bench').length).toBe(2);
+    await sessionManager.destroySession('test-ask-clear');
+  });
+
+  it("refuses edits in a project's own folder as soon as the user has added it, mid-turn", async () => {
+    const { config } = await working('test-manual-mid-turn');
+    expect(config.protectedEditRoots).toEqual([]);
+    await sessionManager.setLinked('test-manual-mid-turn', [b], 'Note: b is linked.\n');
+    expect(config).toMatchObject({ protectedEditRoots: [b.repoPath], linkedWorktrees: [b.path] });
+    await sessionManager.destroySession('test-manual-mid-turn');
+  });
+
+  it('waits for a project being added before a deleted thread goes', async () => {
+    const { session } = await working('test-ask-delete');
+    linkProject.stop.mockImplementationOnce(async () => { expect(session.destroying).toBeFalsy(); });
+    await sessionManager.destroySession('test-ask-delete');
+    expect(linkProject.stop).toHaveBeenCalledWith('test-ask-delete');
   });
 
   it('offers nothing in a thread that can link no project', async () => {

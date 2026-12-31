@@ -423,8 +423,12 @@ agent that needed one edited the project's own folder.
   `CLAUDE.md`, so a sandboxed thread restarts once its turn ends, and the
   agent is told to read that file. Agents without `takeFolders` restart once
   the turn ends.
+- Such an agent's prompt doesn't have the project, only its conversation
+  does, so the note is said again after a `/clear` or a compaction
+  (`sayTakenLinks`).
 - `linkProject` (`link-project.ts`) makes the link for this and for Add a
-  project….
+  project…, one for both when they want it at once. Deleting the thread stops
+  its setup (`stopLinking`).
 
 ## Decisions
 

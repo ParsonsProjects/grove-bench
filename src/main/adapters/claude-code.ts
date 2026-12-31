@@ -2591,9 +2591,11 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         ? { behavior: 'ask', reason: "You have a deny rule for shell commands, and Grove Bench can't tell whether it applies to a part of this one." }
         : null;
     };
+    const claudeFolder = path.resolve(this.account?.configDir ?? (process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude')));
     const beforeProjectEdit = async (toolName: string, input: Record<string, unknown>, toolUseId: string, signal: AbortSignal) => {
       const call = policyCall(toolName, input);
-      const files = filesToEdit(call, config);
+      // Not Claude's own files (its plans, its memory), if its folder is a project.
+      const files = filesToEdit(call, config).filter((file) => !isPathInside(claudeFolder, file));
       // One that is refused anyway needs no answer.
       if (files.length === 0 || (config.allowedTools && !config.allowedTools.has(toolName)) || refusedToolCall(call, config)) return null;
       return config.beforeProjectEdit!(files, { toolUseId, tellsAgent: true }, signal);

@@ -7,6 +7,7 @@
  * is left alone (docs/linked-projects-plan.md). Grove asks, not the agent,
  * so it is the same for every agent and in every mode.
  */
+import os from 'node:os';
 import path from 'node:path';
 import type { AgentEvent, LinkedCheckout } from '../shared/types.js';
 import { drawnLine } from '../shared/drawn-text.js';
@@ -45,6 +46,8 @@ export interface ProjectLinksHost {
   projects(): Promise<readonly string[]>;
   /** Folders outside the worktree the user lets the agent work in. */
   workingDirectories(): readonly string[];
+  /** The user is adding it to the thread by hand: they have said yes. */
+  beingAdded(repoPath: string): boolean;
   ask(request: PermissionRequest, signal: AbortSignal): Promise<PermissionResponse>;
   /** Make the link and hand it to the agent. `told`: whether the agent has
    *  heard, or will as its call ends. Read once the link is made. */
@@ -139,7 +142,11 @@ export class SessionProjectLinks {
     const own = [session.worktreePath, ...session.linked.map((l) => l.path), ...host.workingDirectories()];
     const outside = files.filter((file) => !own.some((dir) => isPathInside(dir, file)));
     if (outside.length === 0) return null;
-    const projects = [session.repoPath, ...await host.projects()];
+    // Not one that holds the thread's own folders or the user's home, such as
+    // a home folder kept in git: the agents and other programs keep their
+    // own files under it.
+    const holds = [...own, os.homedir()];
+    const projects = [session.repoPath, ...(await host.projects()).filter((repo) => !holds.some((dir) => isPathInside(repo, dir)))];
     for (const file of outside) {
       // The nearest, when one project's folder is inside another's.
       const repoPath = projects.filter((dir) => isPathInside(dir, file)).sort((a, b) => b.length - a.length).at(0);
@@ -163,7 +170,7 @@ export class SessionProjectLinks {
   private async settle(host: ProjectLinksHost, repoPath: string, asker: Asker): Promise<Outcome> {
     const key = folderKey(repoPath);
     const name = path.basename(repoPath);
-    if (this.refused.has(key)) return { refusal: keptOutMessage(name) };
+    if (this.refused.has(key) && !host.beingAdded(repoPath)) return { refusal: keptOutMessage(name) };
     const { turn } = host.session.limits;
     if (turn && this.unanswered.get(key) === turn) {
       return { refusal: `The user hasn't answered whether this thread may work in ${name}, so nothing was changed there. Carry on with what doesn't need it, or finish and say what is waiting for their answer.` };
@@ -195,7 +202,7 @@ export class SessionProjectLinks {
   private async askAndLink(host: ProjectLinksHost, repoPath: string, asker: Asker, signal: AbortSignal, told: () => boolean): Promise<Outcome> {
     const key = folderKey(repoPath);
     const name = path.basename(repoPath);
-    if (!this.agreed.has(key)) {
+    if (!this.agreed.has(key) && !host.beingAdded(repoPath)) {
       const { turn } = host.session.limits;
       const response = await host.ask(question(repoPath, host.session.branch, asker), signal);
       const answer = response.behavior === 'deny' ? response.message : '';

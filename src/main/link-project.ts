@@ -17,10 +17,9 @@ import { branchExistsAnywhere, getDefaultBranch, worktreeBranches } from './git.
 import { logger } from './logger.js';
 import { projectKind } from './project-path.js';
 import * as settings from './settings.js';
+import { within } from './within.js';
 import { ThreadBranchMovedError, worktreeManager } from './worktree-manager.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleEnv } from './worktree-submodules.js';
-
-const NEVER = new AbortController().signal;
 
 /** A folder's path as the file system tells folders apart. */
 export const folderKey = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
@@ -101,7 +100,7 @@ export async function planLinks(repoPath: string, linkedRepos: unknown, branch: 
 
 /** A project's untracked files (.env, ...) copied into its new worktree and
  *  its dependencies installed, as Settings ask. What didn't work, or null. */
-async function setUpLink(link: LinkedCheckout, project: string): Promise<string | null> {
+async function setUpLink(link: LinkedCheckout, project: string, signal: AbortSignal): Promise<string | null> {
   try {
     await worktreeManager.copyConfigFiles(link.repoPath, link.path);
   } catch (e) {
@@ -112,7 +111,7 @@ async function setUpLink(link: LinkedCheckout, project: string): Promise<string 
   try {
     await fs.access(path.join(link.path, 'package.json'));
     manager = await detectPackageManager(link.path);
-    await installDependencies(link.path, manager, NEVER);
+    await installDependencies(link.path, manager, signal);
     return null;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -132,12 +131,42 @@ export interface MadeLink {
   warning?: string;
 }
 
+/** The links being made, by thread and then project (folderKey). */
+const making = new Map<string, Map<string, { made: Promise<MadeLink>; stop: AbortController }>>();
+
 /**
  * Have an open thread also work in `repoPath`: the same checks as when a
  * thread starts with it, on its branch now, then the worktree and its setup.
+ * The user and the agent may both want it at once: they get the same one.
  * The caller tells the agent. Throws, with words for the user, when it can't.
  */
-export async function linkProject(thread: WorktreeInfo, repoPath: string): Promise<MadeLink> {
+export function linkProject(thread: WorktreeInfo, repoPath: string): Promise<MadeLink> {
+  const key = folderKey(repoPath);
+  const links = making.get(thread.id) ?? new Map<string, { made: Promise<MadeLink>; stop: AbortController }>();
+  const underway = links.get(key);
+  if (underway) return underway.made;
+  const stop = new AbortController();
+  const made = makeLink(thread, repoPath, stop.signal).finally(() => {
+    links.delete(key);
+    if (links.size === 0) making.delete(thread.id);
+  });
+  links.set(key, { made, stop });
+  making.set(thread.id, links);
+  return made;
+}
+
+/** Whether a thread is being given a project now, by the user or its agent. */
+export const isLinking = (threadId: string, repoPath: string) => making.get(threadId)?.has(folderKey(repoPath)) ?? false;
+
+/** Stop the setup of a thread's links, for one being deleted, and wait until
+ *  nothing writes to their worktrees any more. */
+export async function stopLinking(threadId: string): Promise<void> {
+  const links = [...making.get(threadId)?.values() ?? []];
+  for (const { stop } of links) stop.abort(new Error('The thread was deleted while its linked project was being set up.'));
+  await Promise.allSettled(links.map(({ made }) => made));
+}
+
+async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSignal): Promise<MadeLink> {
   // Said as it is, not as its branch being checked out in its own worktree.
   if (thread.linked?.some((l) => folderKey(l.repoPath) === folderKey(repoPath))) {
     throw new Error(`This thread already works in ${path.basename(repoPath)}.`);
@@ -160,23 +189,43 @@ export async function linkProject(thread: WorktreeInfo, repoPath: string): Promi
   const project = path.basename(link.repoPath);
   const warning = [
     hookError && linkHookFailed(project, hookError),
-    await linkSubmodules(link.path, project, NEVER),
-    await setUpLink(link, project),
+    await linkSubmodules(link.path, project, signal),
+    await setUpLink(link, project, signal),
   ].filter(Boolean).join('\n\n');
+  signal.throwIfAborted();
   logger.info(`Linked ${link.repoPath} to thread ${thread.id} at ${link.path}`);
   return { link, links: worktreeManager.getWorktree(thread.id)?.linked ?? [], ...(warning ? { warning } : {}) };
+}
+
+/** How long a project's folder has to answer. */
+const PROJECT_LOOK_MS = 1000;
+
+/** Looks under way: a folder that doesn't answer keeps one waiting, not one
+ *  for each time it is asked about. */
+const looking = new Map<string, Promise<boolean>>();
+
+function hasGitFolder(repo: string): Promise<boolean> {
+  const underway = looking.get(repo);
+  if (underway) return underway;
+  const look = fs.access(path.join(repo, '.git')).then(() => true, () => false).finally(() => looking.delete(repo));
+  looking.set(repo, look);
+  return look;
 }
 
 /**
  * The user's other git projects, linked ones too, which a thread's agent can
  * ask to work in and is told about. Null for a thread in its project's
  * folder, which can't link any. Goes by a `.git` in the folder, as asking git about each would
- * start a process per project with every agent.
+ * start a process per project with every agent. One whose folder doesn't
+ * answer soon (a drive that is away) is left out, or with `unsure` kept.
  */
-export async function otherGitProjects(threadId: string): Promise<string[] | null> {
+export async function otherGitProjects(threadId: string, { unsure = false } = {}): Promise<string[] | null> {
   const thread = await worktreeManager.getWorktreeOrManifest(threadId);
   if (!thread || thread.direct || thread.noGit) return null;
   const others = listProjects(await worktreeManager.listRepos()).filter((repo) => folderKey(repo) !== folderKey(thread.repoPath));
-  const hasGit = await Promise.all(others.map((repo) => fs.access(path.join(repo, '.git')).then(() => true, () => false)));
+  const hasGit = await Promise.all(others.map(async (repo) => {
+    const look = hasGitFolder(repo);
+    return await within(look, PROJECT_LOOK_MS) ? look : unsure;
+  }));
   return others.filter((_, i) => hasGit[i]);
 }

@@ -86,6 +86,8 @@
       }
     } catch (e) {
       const why = stripIpcErrorPrefix(errorMessage(e));
+      // A thread deleted meanwhile took the project with it.
+      if (closed && !store.sessions.some((s) => s.id === sessionId)) return;
       if (closed) store.setError(`Couldn't add ${name} to the thread: ${why}`);
       else error = why;
     }
