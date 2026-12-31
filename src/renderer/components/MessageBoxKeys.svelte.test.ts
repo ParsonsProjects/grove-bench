@@ -228,3 +228,49 @@ describe('a file still being read when the message in the box changes', () => {
     expect(draftStore.draft?.attachments).toEqual([]);
   });
 });
+
+describe('Ctrl+C with nothing selected', () => {
+  const ctrlC = { key: 'c', code: 'KeyC', ctrlKey: true };
+
+  it('puts the message aside, files and all, and says how to get it back', async () => {
+    messageStore.setAttachments(SID, [{ type: 'text', name: 'log.txt', content: 'boom' }]);
+    render(PromptEditor, { sessionId: SID });
+    await type('a long message');
+    expect(await fireEvent.keyDown(messageBox(), ctrlC)).toBe(false);
+    expect(messageBox().value).toBe('');
+    expect(promptStash.list(SID)).toMatchObject([{ text: 'a long message', attachments: [{ name: 'log.txt' }] }]);
+    expect(screen.getByText('Put aside. Alt+S in the empty box brings it back.')).toBeInTheDocument();
+
+    // The empty box has nothing to put aside, and nothing comes back.
+    expect(await fireEvent.keyDown(messageBox(), ctrlC)).toBe(true);
+    expect(promptStash.list(SID)).toHaveLength(1);
+    expect(messageBox().value).toBe('');
+  });
+
+  it('leaves copying, and the letters AltGr types, alone', async () => {
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('a long message');
+    box.setSelectionRange(0, 6);
+    expect(await fireEvent.keyDown(box, ctrlC)).toBe(true);
+    box.setSelectionRange(3, 3);
+    for (const more of [{ altKey: true }, { shiftKey: true }]) expect(await fireEvent.keyDown(box, { ...ctrlC, ...more })).toBe(true);
+    expect(box.value).toBe('a long message');
+    expect(promptStash.list(SID)).toEqual([]);
+  });
+
+  it('keeps a queued message being edited, and the draft behind it', async () => {
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    await type('queued');
+    await press('Enter');
+    await type('my draft');
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    await waitFor(() => expect(messageBox().value).toBe('queued'));
+    await type('queued, edited');
+    await fireEvent.keyDown(messageBox(), ctrlC);
+    expect(messageBox().value).toBe('queued, edited');
+    expect(screen.getByText('Finish editing the queued message first.')).toBeInTheDocument();
+    await press('Escape');
+    await waitFor(() => expect(messageBox().value).toBe('my draft'));
+  });
+});

@@ -646,14 +646,14 @@
       return;
     }
 
-    // Ctrl+C with no selection clears the input (terminal-style)
-    if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
-      const sel = window.getSelection()?.toString() || '';
-      if (!sel && (value.length > 0 || attachedFiles.length > 0)) {
-        e.preventDefault();
-        emptyBox();
-        return;
-      }
+    // Ctrl+C with nothing to copy empties the box, as in a terminal, but
+    // puts the message aside. With Alt it is AltGr, which types a letter.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && matchesKey(e, 'c')
+      && (value.trim() || attachedFiles.length > 0)
+      && textarea.selectionStart === textarea.selectionEnd && !window.getSelection()?.toString()) {
+      e.preventDefault();
+      if (boxIsFree()) putAside();
+      return;
     }
 
     // Tab takes the suggested prompt. Without one, Tab moves focus as usual.

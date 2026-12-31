@@ -329,7 +329,8 @@ describe('PromptEditor: attachments', () => {
     });
   });
 
-  it('clears a box holding only an attachment on Ctrl+C', async () => {
+  it('puts a message that is only an attachment aside on Ctrl+C', async () => {
+    onTestFinished(() => promptStash.clear(SID));
     const { container, queryByText, getByRole } = render(PromptEditor, { sessionId: SID });
     messageStore.requestPromptInsert(SID, '', { attachments: [{ type: 'image', name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' }] });
     await tick();
@@ -338,6 +339,7 @@ describe('PromptEditor: attachments', () => {
 
     expect(queryByText('shot.png')).not.toBeInTheDocument();
     expect(getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(promptStash.list(SID).map((p) => p.attachments.map((f) => f.name))).toEqual([['shot.png']]);
   });
 });
 
