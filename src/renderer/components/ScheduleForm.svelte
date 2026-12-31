@@ -22,7 +22,7 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { moveFocus } from '../lib/return-focus.js';
-  import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+  import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type ScheduleTiming, type SkillScheduleInput } from '../../shared/skill-schedules.js';
   import { CONTROL_IDS, type ControlOption, type PermissionMode, type SkillInfo } from '../../shared/types.js';
 
   let { repoPath, initial = null, onclose }: {
@@ -149,9 +149,16 @@
     editing.skill = '';
   }
 
+  /** What each kind of timing holds while the other shows, so a look at the
+   *  other doesn't lose what was typed. */
+  const timings: { [K in ScheduleTiming['kind']]: Extract<ScheduleTiming, { kind: K }> } = {
+    every: { kind: 'every', hours: 4 },
+    daily: { kind: 'daily', time: '09:00', weekdaysOnly: true },
+  };
   function setTimingKind(kind: string) {
-    if (kind === 'every') editing.timing = { kind: 'every', hours: 4 };
-    else if (kind === 'daily') editing.timing = { kind: 'daily', time: '09:00', weekdaysOnly: true };
+    if (kind === editing.timing.kind || (kind !== 'every' && kind !== 'daily')) return;
+    Object.assign(timings, { [editing.timing.kind]: $state.snapshot(editing.timing) });
+    editing.timing = timings[kind];
   }
 
   async function save() {

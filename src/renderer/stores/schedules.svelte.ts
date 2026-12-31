@@ -1,5 +1,5 @@
 import { CONTROL_IDS } from '../../shared/types.js';
-import { MAX_FAILED_OPEN, skillRunPrompt, type ScheduleOutcome, type SkillRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+import { MAX_FAILED_OPEN, skillRunPrompt, type ScheduleRunReport, type SkillRun, type SkillSchedule, type SkillScheduleInput } from '../../shared/skill-schedules.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { draftStore, type ThreadStart } from './draft.svelte.js';
 import { agentsStore } from './agents.svelte.js';
@@ -72,14 +72,14 @@ class SchedulesStore {
    *  deleted. Threads waiting to reconnect after a restart or a wake count.
    *  `failed`: how many of them show as failed (red): the agent couldn't
    *  start, or the last turn ended with an error or a crash. */
-  private openOnes(schedule: SkillSchedule): { open: number; failed: number } {
+  private openOnes(schedule: SkillSchedule): { open: string[]; failed: number } {
     const ids = new Set(schedule.sessionIds);
     const open = sessionStore.sessions.filter((s) => ids.has(s.id) && sessionStore.isOpenTab(s));
-    return { open: open.length, failed: open.filter((s) => s.status === 'error' || threadFailed(s)).length };
+    return { open: open.map((s) => s.id), failed: open.filter((s) => s.status === 'error' || threadFailed(s)).length };
   }
 
   openThreads(schedule: SkillSchedule): number {
-    return this.openOnes(schedule).open;
+    return this.openOnes(schedule).open.length;
   }
 
   /** Tell a user in another app that a scheduled run started no thread. Once
@@ -174,7 +174,7 @@ class SchedulesStore {
     }
     if (scheduled) {
       const { open: all, failed } = this.openOnes(schedule);
-      const open = all - failed;
+      const open = all.length - failed;
       if (open >= schedule.maxOpen) {
         // The cap working as set: noted, no toast.
         await this.record(schedule.id, { skipped: open === 1 ? '1 thread from it is still open' : `${open} threads from it are still open` });
@@ -196,7 +196,8 @@ class SchedulesStore {
         await this.record(schedule.id, { error: result.error });
         return false;
       }
-      await this.record(schedule.id, { sessionId: result.id });
+      const { open } = this.openOnes(this.list.find((s) => s.id === schedule.id) ?? schedule);
+      await this.record(schedule.id, { sessionId: result.id, ...(open.length > 0 ? { open } : {}) });
       return true;
     } finally {
       const { [schedule.id]: _, ...rest } = this.starting;
@@ -204,7 +205,7 @@ class SchedulesStore {
     }
   }
 
-  private async record(id: string, outcome: Omit<ScheduleOutcome, 'at'>): Promise<void> {
+  private async record(id: string, outcome: ScheduleRunReport): Promise<void> {
     try {
       const saved = await window.groveBench.recordSkillScheduleRun(id, outcome);
       if (saved) this.put(saved);

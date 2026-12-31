@@ -2,7 +2,7 @@ import type { ToolView } from './tool-view.js';
 import type { GitConflictCode } from './git-conflicts.js';
 import type { LimitKind } from './limits.js';
 import type { ThreadItems } from './thread-items.js';
-import type { ScheduleOutcome, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
+import type { ScheduleRunReport, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
 import type { CiLogTail } from './ci-log.js';
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.js';
 import type { PreviewEmulation } from './preview-emulation.js';
@@ -2593,7 +2593,7 @@ export interface GroveBenchAPI {
   deleteSkillSchedule(id: string): Promise<void>;
   /** Note what a run did; the schedule as saved, or null if it was deleted
    *  or the file can't be read just now. */
-  recordSkillScheduleRun(id: string, outcome: Omit<ScheduleOutcome, 'at'>): Promise<SkillSchedule | null>;
+  recordSkillScheduleRun(id: string, outcome: ScheduleRunReport): Promise<SkillSchedule | null>;
   /** A schedule's time came: start its thread. */
   onSkillScheduleDue(callback: (id: string) => void): () => void;
   /** The scheduler changed the schedules (a run taken or missed). */

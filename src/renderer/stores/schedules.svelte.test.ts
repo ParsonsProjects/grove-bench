@@ -157,6 +157,12 @@ describe('schedulesStore.run', () => {
     expect(await schedulesStore.run(schedule({ sessionIds: ['closed'] }), { scheduled: true })).toBe(true);
   });
 
+  it('notes which earlier threads are still open with the one it started', async () => {
+    sessionStore.sessions = [thread('open', 'running'), thread('closed', 'stopped')];
+    await schedulesStore.run(schedule({ sessionIds: ['open', 'closed', 'deleted'], maxOpen: 2 }), { scheduled: true });
+    expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('s1', { sessionId: 'new1', open: ['open'] });
+  });
+
   it('notes why a thread did not start, and says so with the skill named', async () => {
     startThreadFor.mockResolvedValue({ error: "Branch 'x' already exists." });
     expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(false);

@@ -104,6 +104,19 @@ describe('ScheduleForm', () => {
     })));
   });
 
+  it('keeps what was typed for each kind of timing while the other is looked at', async () => {
+    render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose: () => {} });
+    await fireEvent.input(screen.getByLabelText('Hours between runs'), { target: { value: '7' } });
+    await fireEvent.click(screen.getByRole('radio', { name: 'Daily' }));
+    await fireEvent.input(await screen.findByLabelText('Time of day'), { target: { value: '18:30' } });
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Weekdays only' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Every' }));
+    expect(await screen.findByLabelText('Hours between runs')).toHaveValue(7);
+    await fireEvent.click(screen.getByRole('radio', { name: 'Daily' }));
+    expect(await screen.findByLabelText('Time of day')).toHaveValue('18:30');
+    expect(screen.getByRole('checkbox', { name: 'Weekdays only' })).not.toBeChecked();
+  });
+
   it("drops a mode the agent doesn't have, which would quietly start in Ask", async () => {
     render(ScheduleForm, { repoPath: '/repo', initial: { ...existing, permissionMode: 'auto' }, onclose: () => {} });
     await waitFor(() => expect(mockGroveBench.getAdapterControls).toHaveBeenCalled());

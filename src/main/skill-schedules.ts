@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import { MAX_SCHEDULE_SESSIONS, MISSED_AFTER_MS, scheduleDueAt, type ScheduleOutcome, type SkillSchedule } from '../shared/skill-schedules.js';
+import { MAX_SCHEDULE_SESSIONS, MISSED_AFTER_MS, scheduleDueAt, type ScheduleRunReport, type SkillSchedule } from '../shared/skill-schedules.js';
 import { loadSkillSchedules, saveSkillSchedules, updateSkillSchedules } from './app-state.js';
 import { outcomeInputSchema, scheduleInputSchema } from './skill-schedule-schema.js';
 import { logger } from './logger.js';
@@ -65,12 +65,25 @@ export function deleteSchedule(id: string): void {
 
 /** Note a run's outcome, and the thread it started (which the open-thread
  *  cap counts). Applied once app-state.json can be read, if it can't now. */
-function applyOutcome(id: string, outcome: Omit<ScheduleOutcome, 'at'>, now: number): void {
+function applyOutcome(id: string, { open, ...outcome }: ScheduleRunReport, now: number): void {
   updateSkillSchedules((schedules) => schedules.map((s) => (s.id !== id ? s : {
     ...s,
     lastOutcome: { at: now, ...outcome },
-    sessionIds: outcome.sessionId ? [...s.sessionIds, outcome.sessionId].slice(-MAX_SCHEDULE_SESSIONS) : s.sessionIds,
+    sessionIds: outcome.sessionId ? keepThreads([...s.sessionIds, outcome.sessionId], [...open ?? [], outcome.sessionId]) : s.sessionIds,
   })));
+}
+
+/** The threads to remember of `ids`, oldest first: over the limit, the
+ *  oldest closed ones go first, as the cap counts one still open however
+ *  many runs came after it. */
+function keepThreads(ids: string[], open: string[]): string[] {
+  let over = ids.length - MAX_SCHEDULE_SESSIONS;
+  const kept = ids.filter((id) => {
+    if (over <= 0 || open.includes(id)) return true;
+    over--;
+    return false;
+  });
+  return kept.slice(-MAX_SCHEDULE_SESSIONS);
 }
 
 /** Note what a scheduled run did. The schedule as saved, or null when it was

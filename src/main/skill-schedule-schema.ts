@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { PERMISSION_MODES } from '../shared/types.js';
-import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
+import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, MAX_SCHEDULE_SESSIONS, parseTime, type ScheduleRunReport, type SkillSchedule, type SkillScheduleInput } from '../shared/skill-schedules.js';
 
 /**
  * Checks for skill schedules, both as saved in app-state.json and as the
@@ -60,4 +60,6 @@ export const skillSchedulesSchema = z.array(z.unknown()).transform((raw): SkillS
   }));
 
 /** What the renderer reports after a run, minus the time main adds. */
-export const outcomeInputSchema = outcomeSchema.omit({ at: true });
+export const outcomeInputSchema = outcomeSchema.omit({ at: true }).extend({
+  open: z.array(z.string()).optional(),
+}) satisfies z.ZodType<ScheduleRunReport, unknown>;

@@ -28,6 +28,13 @@ export interface ScheduleOutcome {
   error?: string;
 }
 
+/** What the window reports after a run: main adds the time. */
+export interface ScheduleRunReport extends Omit<ScheduleOutcome, 'at'> {
+  /** The schedule's earlier threads that are still open, so the record keeps
+   *  those over closed ones. Not saved. */
+  open?: string[];
+}
+
 /** A skill run in a new thread: by hand once, or each time a schedule comes due. */
 export interface SkillRun {
   repoPath: string;
@@ -62,7 +69,8 @@ export interface SkillSchedule extends SkillScheduleFields {
   /** Scheduled times up to here have been run or skipped. */
   checkedThrough: number;
   lastOutcome?: ScheduleOutcome;
-  /** Threads its runs started, oldest first (the last MAX_SCHEDULE_SESSIONS). */
+  /** Threads its runs started, oldest first: at most MAX_SCHEDULE_SESSIONS,
+   *  open ones kept over closed ones. */
   sessionIds: string[];
 }
 

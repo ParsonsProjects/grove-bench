@@ -124,6 +124,18 @@ describe('recordScheduleRun', () => {
     expect(after.lastOutcome).toEqual({ at: 10 + MAX_SCHEDULE_SESSIONS + 1, sessionId: `s${MAX_SCHEDULE_SESSIONS + 1}` });
   });
 
+  it('keeps a thread still open however many runs came after it, and lets closed ones go first', () => {
+    const schedule = saveSchedule(input(), 1);
+    recordScheduleRun(schedule.id, { sessionId: 'old' }, 5);
+    for (let i = 0; i < MAX_SCHEDULE_SESSIONS + 2; i++) recordScheduleRun(schedule.id, { sessionId: `s${i}`, open: ['old'] }, 10 + i);
+    const after = listSchedules()![0];
+    // An older Grove drops a schedule with more than this.
+    expect(after.sessionIds).toHaveLength(MAX_SCHEDULE_SESSIONS);
+    expect(after.sessionIds.slice(0, 2)).toEqual(['old', 's3']);
+    expect(after.sessionIds.at(-1)).toBe(`s${MAX_SCHEDULE_SESSIONS + 1}`);
+    expect(after.lastOutcome).not.toHaveProperty('open');
+  });
+
   it('keeps the thread for the cap when the file is locked, and saves it once it can', () => {
     const schedule = saveSchedule(input(), 1);
     const before = saved.list!;

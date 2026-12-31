@@ -573,7 +573,7 @@ const api: GroveBenchAPI = {
   saveSkillSchedule: (schedule: import('../shared/skill-schedules.js').SkillScheduleInput) =>
     ipcRenderer.invoke(IPC.SKILL_SCHEDULES_SAVE, schedule) as Promise<import('../shared/skill-schedules.js').SkillSchedule>,
   deleteSkillSchedule: (id: string) => ipcRenderer.invoke(IPC.SKILL_SCHEDULES_DELETE, id) as Promise<void>,
-  recordSkillScheduleRun: (id: string, outcome: Omit<import('../shared/skill-schedules.js').ScheduleOutcome, 'at'>) =>
+  recordSkillScheduleRun: (id: string, outcome: import('../shared/skill-schedules.js').ScheduleRunReport) =>
     ipcRenderer.invoke(IPC.SKILL_SCHEDULES_RECORD_RUN, id, outcome) as Promise<import('../shared/skill-schedules.js').SkillSchedule | null>,
   onSkillScheduleDue: (callback: (id: string) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, id: string) => callback(id);
