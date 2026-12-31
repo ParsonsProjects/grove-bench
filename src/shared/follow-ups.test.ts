@@ -54,6 +54,16 @@ describe('isAboutFollowUp', () => {
     expect(isAboutFollowUp(text, f)).toBe(false);
   });
 
+  it('finds the words of a title in a language written without spaces', () => {
+    const f = fu('x', { title: '修复登录页面的错误' });
+    expect(isAboutFollowUp('请先修复登录页面的错误，谢谢', f)).toBe(true);
+    expect(isAboutFollowUp('修复一下登录页面', f)).toBe(true);
+    expect(isAboutFollowUp('添加深色主题', f)).toBe(false);
+    const ja = fu('y', { title: 'ログイン画面の不具合を直す' });
+    expect(isAboutFollowUp('まずログイン画面の不具合を見てください', ja)).toBe(true);
+    expect(isAboutFollowUp('テストを追加してください', ja)).toBe(false);
+  });
+
   it('goes by every word of a title of short ones', () => {
     expect(isAboutFollowUp('Please fix it all', fu('x', { title: 'Fix it' }))).toBe(true);
     expect(isAboutFollowUp('Is it done?', fu('x', { title: 'Fix it' }))).toBe(false);

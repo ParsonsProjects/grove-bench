@@ -194,14 +194,23 @@ export function followUpTitleOf(text: string): string | null {
   return line.startsWith(FOLLOW_UP_OPENER) ? line.slice(FOLLOW_UP_OPENER.length) : line;
 }
 
+/** Scripts written without spaces, where a whole sentence reads as one word. */
+const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+function wordsOf(text: string): string[] {
+  const words = text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+  if (!words.some((w) => NO_SPACES.test(w))) return words;
+  const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+  return words.flatMap((w) => (NO_SPACES.test(w) ? [...segmenter.segment(w)].map((s) => s.segment) : [w]));
+}
+
 /** Whether a first message is still about the follow-up it was opened from
  *  (followUpPrompt), however you reworded it: it names it, has most of its
  *  title's words, or a line of its details. */
 export function isAboutFollowUp(text: string, f: Pick<FollowUp, 'id' | 'title' | 'details'>): boolean {
-  const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
-  const has = new Set(words(text));
+  const has = new Set(wordsOf(text));
   if (has.has(f.id.toLowerCase())) return true;
-  const all = [...new Set(words(f.title))];
+  const all = [...new Set(wordsOf(f.title))];
   // Short ones ("add", "the") are in any message.
   const long = all.filter((w) => w.length > 3);
   const title = long.length > 0 ? long : all;
