@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { extractAtRefs, buildRefTags, buildOutgoingMessage } from './prompt-file-refs.js';
+import { attachedFilesFromSent, buildContentBlock } from '../../shared/prompt-text.js';
 
 describe('extractAtRefs()', () => {
   it('extracts a single file reference', () => {
@@ -36,7 +37,30 @@ describe('extractAtRefs()', () => {
   });
 });
 
+describe('extractAtRefs() on pasted code', () => {
+  it('ends a name at a character no Windows name has', () => {
+    expect(extractAtRefs('@app.route("/api") <button @click="save">')).toEqual(['app.route(', 'click=']);
+    expect(extractAtRefs('see @src/a.ts:12, or @src/b.ts|x')).toEqual(['src/a.ts', 'src/b.ts']);
+  });
+
+  it('keeps a drive, and leaves out an alias', () => {
+    expect(extractAtRefs('@C:\\wt\\a.ts')).toEqual(['C:\\wt\\a.ts']);
+    expect(extractAtRefs('import { cn } from "@/lib/utils"')).toEqual([]);
+  });
+});
+
 describe('buildRefTags()', () => {
+  it('leaves out a reference that names nothing in the project', async () => {
+    const readFile = vi.fn(async (p: string) => (p === 'a.ts' ? 'x' : null));
+    expect(await buildRefTags(['Override', 'a.ts'], readFile)).toEqual(['<file path="a.ts" length="1">\nx\n</file>']);
+  });
+
+  it('keeps an attached file of the same name apart from one that names nothing', async () => {
+    const [tag] = await buildRefTags(['notes.md'], async () => null, ['notes.md']);
+    const sent = buildOutgoingMessage([buildContentBlock('file', 'notes.md', 'steps'), tag], 'see @notes.md');
+    expect(attachedFilesFromSent(sent).files).toEqual([{ path: 'notes.md', content: 'steps' }]);
+  });
+
   it('wraps file content in a <file> tag with the path', async () => {
     const readFile = vi.fn().mockResolvedValue('const x = 1;');
     const tags = await buildRefTags(['src/a.ts'], readFile);

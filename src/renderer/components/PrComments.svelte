@@ -198,6 +198,9 @@
   {#if read?.more}
     <p class="text-muted-foreground">There are more than fit here. The rest are on GitHub.</p>
   {/if}
+  {#if read?.hidden}
+    <p class="text-muted-foreground">{read.hidden} hidden on GitHub {read.hidden === 1 ? "isn't" : "aren't"} shown.</p>
+  {/if}
   {#if settled.length > 0}
     <Button bind:ref={settledToggle} variant="link" size="inline" class="self-start" aria-expanded={showSettled} onclick={() => { showSettled = !showSettled; }}>
       {showSettled ? 'Hide' : 'Show'} {settledText}

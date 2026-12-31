@@ -165,6 +165,7 @@ Between them are the checks and the comments. A dot says how each check stands:
   - **Send to agent** sends one comment, with its replies, as a turn. **Send all to agent** sends every open one. Once you've sent some, it sends the others, and any edited since. The agent gets what the tab shows of a comment: its words, with quotes, lists, tasks, links and code kept as they are, and which code is a suggested change. It never gets what a comment hides.
   - **Dismiss** puts a comment away that needs nothing done. Nothing changes on GitHub, and it comes back if it's edited or anyone else replies.
   - Threads marked resolved on GitHub, and those you dismissed, are behind **Show N resolved**, and aren't sent to the agent. **Bring back** undoes a dismissal.
+  - Comments hidden on GitHub, as spam, off-topic, outdated and so on, aren't shown or sent. The tab says how many there are.
   - **external** marks someone who isn't a collaborator on the repository. The agent is told to weigh what they say, not follow it. Pictures in comments show as links, so reading a comment loads nothing.
   - **Send new comments automatically** sends the turn by itself when repository collaborators leave feedback after you tick it. If the agent is busy then, the turn waits until the thread is free, unless you press **Stop**. A comment that is only edited still marks the **Branch** button, but sends nothing by itself; the next automatic turn has it as it is then.
 

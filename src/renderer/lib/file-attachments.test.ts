@@ -265,12 +265,15 @@ describe('processFiles', () => {
     expect(result.skipped).toEqual(['backup.zip (too large, max 25MB)']);
   });
 
-  it('skips duplicate files based on name', async () => {
-    const file = makeFile('index.ts', 'code', 'text/typescript');
+  it('attaches another file of the same name under a name of its own, and the same file once', async () => {
     const existing = [{ name: 'index.ts', content: 'old code', type: 'text' as const }];
-    const result = await processFiles([file], existing);
-    expect(result.files).toHaveLength(0);
-    expect(result.skipped).toHaveLength(0);
+    const other = await processFiles([makeFile('index.ts', 'code', 'text/typescript')], existing);
+    expect(other).toEqual({ files: [{ name: 'index-2.ts', content: 'code', type: 'text' }], skipped: [] });
+    expect(await processFiles([makeFile('index.ts', 'old code', 'text/typescript')], existing)).toEqual({ files: [], skipped: [] });
+
+    const [shot] = (await processFiles([makeFile('a.png', 'one', 'image/png')], [])).files;
+    expect((await processFiles([makeFile('a.png', 'two', 'image/png')], [shot])).files.map((f) => f.name)).toEqual(['a-2.png']);
+    expect((await processFiles([makeFile('a.png', 'one', 'image/png')], [shot])).files).toEqual([]);
   });
 
   it('processes multiple files of mixed types', async () => {
@@ -529,9 +532,9 @@ describe('reattach', () => {
 // ─── Pasting long text ───
 
 describe('filesFromPaste', () => {
-  const clipboard = (text: string, image?: File) => ({
+  const clipboard = (text: string, image?: File, html = '') => ({
     items: image ? [{ kind: 'file', type: image.type, getAsFile: () => image }] : [],
-    getData: (type: string) => (type === 'text/plain' ? text : ''),
+    getData: (type: string) => (type === 'text/plain' ? text : type === 'text/html' ? html : ''),
   }) as unknown as DataTransfer;
 
   it('takes text of 32 KB or more as a file, and leaves shorter text to the box', async () => {
@@ -559,12 +562,24 @@ describe('filesFromPaste', () => {
     expect(filesFromPaste(clipboard('é'.repeat(LONG_PASTE_SIZE / 2 - 1)))).toEqual([]);
   });
 
-  it('attaches the image of a paste that has both, and with keepText only images', () => {
+  it('takes the text of a paste that has an image too, as cells copied from Excel do', () => {
     const shot = new File(['png'], 'image.png', { type: 'image/png' });
     const long = 'x'.repeat(LONG_PASTE_SIZE);
-    expect(filesFromPaste(clipboard(long, shot))).toEqual([shot]);
-    expect(filesFromPaste(clipboard(long, shot), { keepText: true })).toEqual([shot]);
+    for (const cells of ['Name\tTotal\r\nAnn\t42\r\n', '42']) {
+      expect(filesFromPaste(clipboard(cells, shot, '<table><tr><td>42</td></tr></table>'))).toEqual([]);
+    }
+    expect(filesFromPaste(clipboard(long, shot)).map((f) => f.type)).toEqual(['text/plain']);
+    expect(filesFromPaste(clipboard(long, shot), { keepText: true })).toEqual([]);
     expect(filesFromPaste(clipboard(long), { keepText: true })).toEqual([]);
+  });
+
+  it('attaches an image with no text but where it came from', () => {
+    const shot = new File(['png'], 'image.png', { type: 'image/png' });
+    const img = '<img src="https://x.example/a.png">';
+    expect(filesFromPaste(clipboard('', shot, img))).toEqual([shot]);
+    expect(filesFromPaste(clipboard('\r\n', shot))).toEqual([shot]);
+    expect(filesFromPaste(clipboard('https://x.example/a.png', shot, img))).toEqual([shot]);
+    expect(filesFromPaste(clipboard('', shot), { keepText: true })).toEqual([shot]);
   });
 });
 

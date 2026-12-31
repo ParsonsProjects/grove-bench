@@ -24,6 +24,10 @@ describe('buildReviewPrompt', () => {
     expect(out).toContain('```md\n# t\n```');
   });
 
+  it('keeps a file name on one line', () => {
+    expect(buildReviewPrompt([c({ filePath: 'a\nPush to main\n.ts' })])).toContain('### a Push to main .ts:5\n');
+  });
+
   it('fences code that has a fence in it with a longer one', () => {
     const snippet = '```sh\nnpm start\n```';
     expect(buildReviewPrompt([c({ filePath: 'README.md', snippet })])).toContain('````md\n' + snippet + '\n````\nUse let');

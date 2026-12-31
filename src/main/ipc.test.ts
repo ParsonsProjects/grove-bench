@@ -1770,6 +1770,37 @@ describe('file handlers', () => {
     expect(text.length).toBe(100 * 1024 + '\n... (truncated at 100KB)'.length);
   });
 
+  it('FILE_READ gives null for a name with no file, and fails for one it can\'t read', async () => {
+    write('a.ts', 'x');
+    expect(await invoke(IPC.FILE_READ, 's1', 'example.com')).toBeNull();
+    expect(await invoke(IPC.FILE_READ, 's1', 'a.ts/b')).toBeNull();
+    // Any other failure counts as a file that is there.
+    await expect(invoke(IPC.FILE_READ, 's1', 'a\0b')).rejects.toThrow();
+  });
+
+  it('FILE_READ reads UTF-16 as text', async () => {
+    write('le.log', Buffer.from('\uFEFFerror: café', 'utf16le'));
+    write('be.log', Buffer.from('\uFEFFerror: café', 'utf16le').swap16());
+    expect(await invoke(IPC.FILE_READ, 's1', 'le.log')).toBe('error: café');
+    expect(await invoke(IPC.FILE_READ, 's1', 'be.log')).toBe('error: café');
+  });
+
+  it('FILE_READ cuts between characters', async () => {
+    write('big.txt', `a${'é'.repeat(100 * 1024)}`);
+    expect(await invoke(IPC.FILE_READ, 's1', 'big.txt')).not.toContain('\uFFFD');
+  });
+
+  it('FILE_READ says what a file that isn\'t text is, in place of its bytes', async () => {
+    write('logo.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]));
+    write('spec.pdf', '%PDF-1.7\n1 0 obj');
+    write('data.bin', Buffer.from([1, 0, 2]));
+    expect(await invoke(IPC.FILE_READ, 's1', 'logo.png')).toMatch(/^\(This is an image, .* Open it with your own tools/);
+    expect(await invoke(IPC.FILE_READ, 's1', 'spec.pdf')).toMatch(/^\(This is a PDF, /);
+    expect(await invoke(IPC.FILE_READ, 's1', 'data.bin')).toMatch(/^\(This is not a text file, /);
+    write('icon.svg', '<svg/>');
+    expect(await invoke(IPC.FILE_READ, 's1', 'icon.svg')).toBe('<svg/>');
+  });
+
   it('FILE_READ on a folder lists the files under it', async () => {
     fs.mkdirSync(path.join(wt, 'src'), { recursive: true });
     vi.mocked(git.listProjectFiles).mockResolvedValue(['src/a.ts', 'src/b/c.ts', 'srcx/d.ts', 'README.md']);

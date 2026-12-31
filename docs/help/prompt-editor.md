@@ -41,7 +41,9 @@ Each thread has its own list, and it is still there after a restart. Large image
 
 ## File References
 
-Type `@` followed by a filename to open the file picker. Select a file to reference it in your message — the agent will have that file's content as context.
+Type `@` followed by a filename to open the file picker. Select a file to reference it in your message: the agent will have that file's content as context, up to 100 KB of it. For an image, a PDF or another file that isn't text, it is told what the file is and opens it itself.
+
+An `@` that names nothing in the project, as in an email address or pasted code, is only text.
 
 ## Threads and Pull Requests
 
@@ -53,7 +55,7 @@ You can attach another thread or a pull request to a message, so the agent knows
 What you pick shows as a chip above the box. Click × to take it off again. In the sent message, click its chip to see exactly what the agent got:
 
 - **A thread** gives its name, project, branch, messages, and the names of the files it changed. It has no tool output. A long thread keeps its first message and its newest ones.
-- **A pull request** gives its title, state, description, list of changed files, and the comments that aren't resolved, as GitHub shows them: text hidden in them isn't sent, and comments from people outside the repository are marked. The agent can read the changes themselves with `gh pr diff`.
+- **A pull request** gives its title, state, description, list of changed files, and the comments that aren't resolved or hidden on GitHub, as GitHub shows them: text hidden in them isn't sent, and comments from people outside the repository are marked. The agent can read the changes themselves with `gh pr diff`.
 
 Both are as they were when you picked them. Pick one again to get a newer copy, which replaces the old one. If the other thread ran on a different agent, attaching it sends its messages to this thread's provider. `/` and `!` commands can't take attachments, so they can't take these either.
 
@@ -80,6 +82,10 @@ Drag and drop files into the prompt editor, paste an image or a long piece of te
 - **Any other file** up to 25 MB is saved with the thread and the agent gets its path, so it can open the file with its own tools. Reading it doesn't ask you, unless one of your tool rules denies it. Text files over 100 KB and images over 5 MB are attached this way too, and so are images sent to an agent that can't take images.
 
 **Long text you paste** (32 KB or more, such as a log) is attached as a text file, named by when you pasted it, instead of filling the box, here and in a new thread's first message. To paste it into the box anyway, press **Ctrl+Shift+V**. After a `/` or `!` command it always goes in the box, as those can't take files.
+
+**Cells you copy from Excel** paste as their text, though Excel puts a picture of them on the clipboard too. To attach the picture, use **Copy as Picture** in Excel, or a screenshot.
+
+Another file with the same name is attached under a new one, such as `index-2.ts`.
 
 One message's attachments can add up to 50 MB. Hover a file's chip to see its size. Click × to remove it before sending.
 

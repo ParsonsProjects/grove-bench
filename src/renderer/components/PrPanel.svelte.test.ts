@@ -535,6 +535,13 @@ describe('The Branch button and tab', () => {
       await waitFor(() => expect(within(comments()).queryByText(/There are more than fit here/)).toBeNull());
     });
 
+    it('counts those hidden on GitHub', async () => {
+      vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment()], more: false, hidden: 2 });
+      await renderWithPrs(pr());
+      await openBranch();
+      expect(await within(comments()).findByText("2 hidden on GitHub aren't shown.")).toBeInTheDocument();
+    });
+
     it('shows the code a comment is on', async () => {
       vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment({ hunk: ' const a = 1;\n+const b = 2;' })], more: false });
       await renderWithPrs(pr());

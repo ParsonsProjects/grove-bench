@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { shell } from 'electron';
 import type { ChangedFileLocation, LinkedCheckout, OpenWorktreeFileResult } from '../shared/types.js';
-import { isMarkdownFile, madeFileKind, worktreeImageType } from '../shared/attachments.js';
+import { isMarkdownFile, isPdfType, knownMediaType, madeFileKind, worktreeImageType } from '../shared/attachments.js';
 import { isPathInside } from './agent-utils.js';
 import { looksBinary } from './git.js';
 
@@ -169,4 +169,38 @@ export async function showWorktreeFileInFolder(worktreePath: string, filePath: s
   if (!real) return false;
   shell.showItemInFolder(real);
   return true;
+}
+
+/** A text file's encoding, by the mark it starts with. PowerShell 5 writes
+ *  UTF-16. */
+const ENCODINGS: [mark: number[], encoding: string][] = [
+  [[0xff, 0xfe], 'utf-16le'],
+  [[0xfe, 0xff], 'utf-16be'],
+];
+/** The most of a file that goes in a message. */
+const MESSAGE_MAX_BYTES = 100 * 1024;
+
+/**
+ * A file named with @ in a message, as the agent reads it: its text, or for
+ * an image, a PDF or anything else that isn't text, a line saying what it is
+ * and to open it. The agent has its path, which leads the block.
+ */
+export async function readForMessage(file: string, size: number): Promise<string> {
+  const buf = Buffer.alloc(Math.min(size, MESSAGE_MAX_BYTES));
+  const handle = await fs.promises.open(file, 'r');
+  let read: Buffer;
+  try {
+    read = buf.subarray(0, (await handle.read(buf, 0, buf.length, 0)).bytesRead);
+  } finally {
+    await handle.close();
+  }
+  const encoding = ENCODINGS.find(([mark]) => mark.every((byte, i) => read[i] === byte))?.[1];
+  if (!encoding && (looksBinary(read) || read.subarray(0, 5).toString('latin1') === '%PDF-')) {
+    const kind = worktreeImageType(file) ? 'an image' : isPdfType(knownMediaType(file)) ? 'a PDF' : 'not a text file';
+    return `(This is ${kind}, so its content isn't included here. Open it with your own tools, at this path in the project.)`;
+  }
+  const cut = size > MESSAGE_MAX_BYTES;
+  // `stream` leaves out a character the cut goes through.
+  const text = new TextDecoder(encoding).decode(read, { stream: cut });
+  return cut ? `${text}\n... (truncated at 100KB)` : text;
 }

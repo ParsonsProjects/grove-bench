@@ -1193,6 +1193,9 @@ export interface PrReviewComments {
   list: PrReviewComment[];
   /** GitHub may have more: it filled a page with one kind of them. */
   more: boolean;
+  /** How many were left out as hidden on GitHub (spam, off-topic, outdated and
+   *  so on). Null when it didn't say of all of them, so some may be in `list`. */
+  hidden?: number | null;
 }
 
 export interface PrCreateOpts {
@@ -2249,7 +2252,7 @@ export interface GroveBenchAPI {
 
   // File operations (for @ file picker)
   listFiles(sessionId: string): Promise<string[]>;
-  readFile(sessionId: string, filePath: string): Promise<string>;
+  readFile(sessionId: string, filePath: string): Promise<string | null>;
   openInEditor(sessionId: string, filePath: string, line?: number, opts?: { linkedRepo?: string }): Promise<void>;
 
   // File revert (for changes review). `renamedFrom`: a rename's old path,

@@ -34,7 +34,7 @@ import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
 import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showAttachedFileInFolder, showImageInFolder } from './attachments.js';
-import { locateChangedFile, openWorktreeFile, showWorktreeFileInFolder } from './worktree-files.js';
+import { locateChangedFile, openWorktreeFile, readForMessage, showWorktreeFileInFolder } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
 import { JobAttempts } from './job-attempts.js';
 import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
@@ -3266,7 +3266,8 @@ export function registerHandlers() {
     return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
   });
 
-  ipcMain.handle(IPC.FILE_READ, async (_event, sessionId: string, filePath: string) => {
+  // A file or folder for an @ reference. Null when there is none by the name.
+  ipcMain.handle(IPC.FILE_READ, async (_event, sessionId: string, filePath: string): Promise<string | null> => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     const resolved = path.resolve(worktree.path, filePath.replace(/\/$/, ''));
@@ -3274,7 +3275,12 @@ export function registerHandlers() {
     if (!path.normalize(resolved).startsWith(path.normalize(worktree.path) + path.sep)) {
       throw new Error('Path traversal not allowed');
     }
-    const stat = await fs.stat(resolved);
+    const stat = await fs.stat(resolved).catch((e: unknown) => {
+      const code = (e as NodeJS.ErrnoException).code ?? '';
+      if (['ENOENT', 'ENOTDIR', 'EINVAL', 'ENAMETOOLONG'].includes(code)) return null;
+      throw e;
+    });
+    if (!stat) return null;
     if (stat.isDirectory()) {
       // Return a listing of the files under this directory
       const prefix = path.relative(worktree.path, resolved).replace(/\\/g, '/');
@@ -3282,17 +3288,7 @@ export function registerHandlers() {
         .filter(f => f.startsWith(prefix ? prefix + '/' : ''));
       return entries.join('\n');
     }
-    // Cap at 100KB, reading no more than that.
-    const maxBytes = 100 * 1024;
-    const handle = await fs.open(resolved, 'r');
-    try {
-      const buf = Buffer.alloc(Math.min(stat.size, maxBytes));
-      const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-      const text = buf.subarray(0, bytesRead).toString('utf-8');
-      return stat.size > maxBytes ? text + '\n... (truncated at 100KB)' : text;
-    } finally {
-      await handle.close();
-    }
+    return readForMessage(resolved, stat.size);
   });
 
   // ─── Auto-updater ───

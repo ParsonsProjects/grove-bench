@@ -110,6 +110,18 @@ describe('attachedFilesFromSent', () => {
     expect(attachedFilesFromSent(sent).files).toEqual([{ path: 'notes.md', content: 'n' }]);
   });
 
+  it('reads a message older versions saved with a quote in a path', () => {
+    const typed = 'Why does @app.route("/api") 404 in @src/a.ts:12?';
+    const sent = `<file path="app.route("/api" length="16">\n(could not read)\n</file>\n<file path="src/a.ts:12" length="16">\n(could not read)\n</file>\n\n${typed}`;
+    expect(attachedFilesFromSent(sent)).toEqual({ files: [], typed });
+    expect(attachedFilesFromSent(`${buildContentBlock('file', 'notes.md', 'n')}\n${sent}`)).toEqual({ files: [{ path: 'notes.md', content: 'n' }], typed });
+  });
+
+  it('leaves typed text that only looks like a block', () => {
+    const typed = '<file path="a" kind="b">\nx\n</file>';
+    expect(attachedFilesFromSent(typed)).toEqual({ files: [], typed });
+  });
+
   it('returns no files for a plain prompt', () => {
     expect(attachedFilesFromSent('plain prompt')).toEqual({ files: [], typed: 'plain prompt' });
   });
