@@ -1,5 +1,7 @@
 <script lang="ts">
   import { settingsStore } from '../../stores/settings.svelte.js';
+  import { diskSpaceStore } from '../../stores/diskSpace.svelte.js';
+  import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import SettingRow from './SettingRow.svelte';
   import CheckboxSetting from './CheckboxSetting.svelte';
@@ -92,5 +94,13 @@
       <Segmented.Item value="top" title="Only the project's own submodules">Top level only</Segmented.Item>
       <Segmented.Item value="off" title="Leave them empty (the default); check them out in the Terminal tab when you need them">Off</Segmented.Item>
     </Segmented.Root>
+  </SettingRow>
+
+  <SettingRow
+    setting="disk-space"
+    label="Disk space"
+    description="See what each thread's worktree takes, and delete the packages and caches of closed threads."
+  >
+    <Button size="sm" variant="subtle" class="self-start" onclick={() => { settingsStore.panelOpen = false; diskSpaceStore.show(); }}>Show disk space</Button>
   </SettingRow>
 </SettingsGroup>

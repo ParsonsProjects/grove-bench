@@ -43,7 +43,7 @@ import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } fro
 import { threadReference } from './thread-reference.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { ProjectCopyFiles, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
+import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
@@ -74,6 +74,7 @@ import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
 import { mayUseProjectSettings, trustOwnChange } from './project-trust.js';
 import { matchCopyFiles, unignoredFiles } from './copy-files.js';
+import { measureTree, refilledFolders } from './disk-usage.js';
 import { branchNamingRule } from '../shared/project-settings.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
@@ -1167,6 +1168,53 @@ export function registerHandlers() {
       // The list still shows, so it can be changed.
       return { patterns: list, files: [], tracked: 0, more: false, unignored: [], error: errorMessage(e) };
     }
+  });
+
+  ipcMain.handle(IPC.THREAD_DISK_USAGE, async (_event, id: string): Promise<ThreadDiskUsage | null> => {
+    const worktrees = await worktreeManager.ownWorktrees(id);
+    if (worktrees.length === 0) return null;
+    const sharers = (await worktreeManager.threadsIn(id)).filter((t) => t !== id);
+    const usage: ThreadDiskUsage = { bytes: 0, refilled: [], partial: false, sharers };
+    for (const { path: root, repoPath } of worktrees) {
+      // Git fails in a linked worktree whose project is gone: its size still
+      // counts, and so do the folders of the others.
+      const folders = await refilledFolders(root).catch((e) => {
+        logger.warn(`Could not list what git ignores in ${root}:`, e);
+        usage.partial = true;
+        return [];
+      });
+      const measured = await measureTree({ root, folders });
+      usage.bytes += measured.bytes;
+      usage.refilled.push(...folders.map((folder, i) => ({ path: folder, ...(repoPath ? { repoPath } : {}), bytes: measured.folders[i] })));
+    }
+    return usage;
+  });
+
+  ipcMain.handle(IPC.THREAD_FREE_SPACE, async (_event, id: string): Promise<FreeSpaceResult> => {
+    const threads = await worktreeManager.threadsIn(id);
+    // Asked again before each folder: it can be opened meanwhile. A terminal
+    // can run without an agent, with a dev server in it.
+    const refuseOpen = () => {
+      const open = threads.filter((t) => sessionManager.isLive(t) || sessionManager.hasPendingSetup(t) || terminalManager.isAlive(t));
+      if (open.includes(id)) throw new Error('The thread is open. Close it first.');
+      if (open.length > 0) throw new Error("Another thread is open in this thread's worktree. Close that one first.");
+    };
+    refuseOpen();
+    const result: FreeSpaceResult = { inUse: [], pending: [] };
+    for (const { path: root, repoPath } of await worktreeManager.ownWorktrees(id)) {
+      // Looked for again, never taken from the window.
+      const folders = await refilledFolders(root).catch((e) => {
+        logger.warn(`Could not list what git ignores in ${root}:`, e);
+        return [];
+      });
+      for (const folder of folders) {
+        refuseOpen();
+        const went = await worktreeManager.deleteFolder(root, folder);
+        if (went !== 'deleted') result[went].push({ path: folder, ...(repoPath ? { repoPath } : {}) });
+      }
+    }
+    logger.info(`Deleted the packages and caches of thread ${id} (${result.inUse.length} in use, ${result.pending.length} to try again)`);
+    return result;
   });
 
   ipcMain.handle(IPC.BRANCH_RENAME, async (_event, sessionId: string, newBranchName: string) => {

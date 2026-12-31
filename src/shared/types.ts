@@ -72,6 +72,35 @@ export interface LinkedCheckout {
   branch: string;
 }
 
+/** A folder in one of a thread's worktrees. */
+export interface WorktreeFolder {
+  /** Path from its worktree, with `/`. */
+  path: string;
+  /** The linked project it is in; absent for the thread's own. */
+  repoPath?: string;
+}
+
+/** What a thread's worktrees take on disk (disk-usage.ts). */
+export interface ThreadDiskUsage {
+  bytes: number;
+  /** Folders that can be deleted while the thread stays: packages and caches
+   *  that git ignores and a tool fills again. */
+  refilled: Array<WorktreeFolder & { bytes: number }>;
+  /** Git couldn't say what it ignores in one of them, so `refilled` has none
+   *  of that one's. */
+  partial: boolean;
+  /** Other threads working in its worktree. */
+  sharers: string[];
+}
+
+/** How deleting a thread's refilled folders went, for those not gone. */
+export interface FreeSpaceResult {
+  /** Left where they are: something is using them. */
+  inUse: WorktreeFolder[];
+  /** Out of the worktree, but still on disk until a later sweep. */
+  pending: WorktreeFolder[];
+}
+
 /** Which of a project's files go into its new worktrees (copy-files.ts). */
 export interface CopyFilesMatch {
   /** Paths from the project's folder, with `/`. */
@@ -2097,6 +2126,13 @@ export interface GroveBenchAPI {
    *  Null: the list used when the user has set none, which `patterns` in the
    *  answer gives. */
   projectCopyFiles(repoPath: string, patterns: string[] | null): Promise<ProjectCopyFiles>;
+  /** What a thread's worktrees take on disk. Null when it has none of its own:
+   *  it runs in the project folder or in another thread's worktree, or its
+   *  folder isn't there. */
+  threadDiskUsage(sessionId: string): Promise<ThreadDiskUsage | null>;
+  /** Delete the refilled folders of a closed thread. Rejects when it, or
+   *  another thread in its worktree, is open. */
+  freeThreadSpace(sessionId: string): Promise<FreeSpaceResult>;
   renameBranch(sessionId: string, newBranchName: string): Promise<{ branch: string }>;
   /** Check out another branch in the conversation's checkout, or with
    *  `create` a new one at HEAD. `busySessionIds` are conversations mid-turn;
@@ -3404,6 +3440,8 @@ export const IPC = {
   BRANCH_CHECKED_OUT: 'branch:checkedOut',
   BRANCH_DEFAULT: 'branch:default',
   PROJECT_COPY_FILES: 'project:copy-files',
+  THREAD_DISK_USAGE: 'thread:disk-usage',
+  THREAD_FREE_SPACE: 'thread:free-space',
   BRANCH_RENAME: 'branch:rename',
   BRANCH_SWITCH: 'branch:switch',
   BRANCH_SYNC: 'branch:sync',
