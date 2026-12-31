@@ -495,6 +495,7 @@ describe('PromptEditor: picking a file whose path has a space', () => {
 
 describe('PromptEditor: @ in pasted code', () => {
   it('shows and sends the message as typed', async () => {
+    messageStore.destroyAllSessions(); // files another test attached
     messageStore.messagesBySession = {};
     messageStore.queuedBySession = {};
     messageStore.isReady = { [SID]: true };
