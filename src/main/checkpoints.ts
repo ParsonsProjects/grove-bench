@@ -225,9 +225,16 @@ interface CheckpointRef {
   at: number;
 }
 
-/** How long a tree made for a comparison is used again. It has no ref, so
- *  git's clean-up may drop it once it is two weeks old. */
-const OWN_TREE_KEPT_MS = 24 * 60 * 60_000;
+/** What `make` gives for `key`, made once. One that failed is made again. */
+function remembered<T>(cache: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> {
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const made = make();
+  if (cache.size >= NUMSTAT_CACHE_MAX) cache.clear();
+  cache.set(key, made);
+  made.catch(() => { if (cache.get(key) === made) cache.delete(key); });
+  return made;
+}
 
 /** Bound on cached numstat results per session — one entry per (from, to)
  *  pair, so this is only reached after hundreds of turns. */
@@ -249,7 +256,7 @@ interface SessionCheckpoints {
    *  where HEAD had got to. */
   cameIn: Map<string, Promise<ReadonlyMap<string, string>>>;
   /** The trees that leave those out, by both snapshots' ids as well. */
-  ownTrees: Map<string, { at: number; found: Promise<BroughtIn | null> }>;
+  ownTrees: Map<string, Promise<BroughtIn | null>>;
   /** The files its snapshots use, once found. */
   snapshotPaths?: SnapshotPaths;
   /** The worktree's index and exclude rules (fileStamp) when the snapshot
@@ -834,25 +841,22 @@ export class CheckpointManager {
 
     const { cameIn, ownTrees } = this.getOrCreate(sessionId);
     const sinceKey = `${from.oid ?? from.ref} ${meanwhile.length} ${meanwhile.at(-1)?.to}`;
-    // Not known is as if nothing came in: every change shows.
-    const unknown = <T>(fallback: T) => (err: unknown): T => {
-      logger.debug(`[checkpoints] couldn't tell what git brought in session=${sessionId}:`, err);
-      return fallback;
-    };
-    let came = cameIn.get(sinceKey);
-    if (!came) {
-      came = filesBrought(cwd, from.ref, meanwhile, since).catch(unknown(new Map<string, string>()));
-      if (cameIn.size >= NUMSTAT_CACHE_MAX) cameIn.clear();
-      cameIn.set(sinceKey, came);
-    }
     const key = `${sinceKey} ${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
-    let hit = ownTrees.get(key);
-    if (!hit || Date.now() - hit.at > OWN_TREE_KEPT_MS) {
-      hit = { at: Date.now(), found: came.then((files) => withBrought(cwd, from.ref, toRef, files)).catch(unknown(null)) };
-      if (ownTrees.size >= NUMSTAT_CACHE_MAX) ownTrees.clear();
-      ownTrees.set(key, hit);
+    let found: BroughtIn | null = null;
+    try {
+      const own = () => remembered(ownTrees, key, async () =>
+        withBrought(cwd, from.ref, toRef, await remembered(cameIn, sinceKey, () => filesBrought(cwd, from.ref, meanwhile, since))));
+      const known = ownTrees.has(key);
+      found = await own();
+      // No ref holds the tree, so git may have cleaned it up since.
+      if (known && found && (await gitExit(['cat-file', '-e', found.tree], cwd)).exitCode !== 0) {
+        ownTrees.delete(key);
+        found = await own();
+      }
+    } catch (err) {
+      // Not known is as if nothing came in: every change shows.
+      logger.debug(`[checkpoints] couldn't tell what git brought in session=${sessionId}:`, err);
     }
-    const found = await hit.found;
     return { from: found?.tree ?? from.ref, to: toRef, ...(found?.files ? { broughtIn: found.files } : {}) };
   }
 

@@ -396,13 +396,17 @@ export async function squashSince(cwd: string, base: string, message: string): P
   }
 }
 
+/** `git log` for reading: with log.showSignature set, git would print what gpg
+ *  says before each signed commit. */
+const LOG = ['log', '--no-show-signature'];
+
 /** Commits reachable from `ref` but not from `base`, newest first, with ids
  *  (for cherry-pick pickers). Falls back to origin/<base> like branchCommits. */
 export async function logCommits(cwd: string, ref: string, base: string): Promise<CommitEntry[]> {
   const [from, to] = await Promise.all([branchRef(cwd, base), branchRef(cwd, ref)]);
   for (const baseRef of [from, `origin/${base}`]) {
     try {
-      const raw = await git(['log', '--format=%H%x1f%h%x1f%s%x1e', `${baseRef}..${to}`], cwd);
+      const raw = await git([...LOG, '--format=%H%x1f%h%x1f%s%x1e', `${baseRef}..${to}`], cwd);
       return parseLogCommits(raw);
     } catch { /* base ref missing — try the remote-tracking name */ }
   }
@@ -413,7 +417,7 @@ export async function logCommits(cwd: string, ref: string, base: string): Promis
  *  Not merges: what one shows depends on which side it's compared with. */
 export async function commitsSince(cwd: string, ref: string, opts?: Pick<GitOptions, 'timeout'>): Promise<CommitEntry[]> {
   return parseLogCommits(await git(
-    ['log', '--min-parents=1', '--max-parents=1', `--max-count=${MAX_LISTED_COMMITS}`, '--format=%H%x1f%h%x1f%s%x1e', `${ref}..HEAD`], cwd, opts,
+    [...LOG, '--min-parents=1', '--max-parents=1', `--max-count=${MAX_LISTED_COMMITS}`, '--format=%H%x1f%h%x1f%s%x1e', `${ref}..HEAD`], cwd, opts,
   ));
 }
 
@@ -556,6 +560,19 @@ export async function fileDiffBetween(cwd: string, from: string, to: string, rel
   return gitPatch(fileDiffArgs([from, to], relPath, renamedFrom), cwd);
 }
 
+/** The tree git makes of merging two commits by itself, and the files in it
+ *  that conflict. Null when it can't say: git before 2.38 can't merge
+ *  without a checkout, and unrelated commits don't merge. */
+export async function mergedByGit(cwd: string, ours: string, theirs: string): Promise<{ tree: string; conflicts: string[] } | null> {
+  const { exitCode, stdout } = await runProcess('git', ['merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', ours, theirs], { cwd, reject: false });
+  // Killed or never started, which says nothing of the merge.
+  if (exitCode === undefined) throw new Error('git merge-tree did not finish');
+  // 1 is a merge with conflicts.
+  if (exitCode !== 0 && exitCode !== 1) return null;
+  const [tree, ...conflicts] = stdout.split('\0').filter(Boolean);
+  return COMMIT_ID.test(tree ?? '') ? { tree, conflicts } : null;
+}
+
 /**
  * Resolve the merge base between `tip` (HEAD) and `base`, from whichever of the local
  * branch and `origin/<base>` gives the newer one. A local base that is behind
@@ -603,7 +620,7 @@ async function mergeBaseOf(cwd: string, ref: string, tip: string, opts?: Pick<Gi
   }
 }
 
-async function isAncestor(cwd: string, ancestor: string, descendant: string, opts?: Pick<GitOptions, 'timeout'>): Promise<boolean> {
+export async function isAncestor(cwd: string, ancestor: string, descendant: string, opts?: Pick<GitOptions, 'timeout'>): Promise<boolean> {
   try {
     await git(['merge-base', '--is-ancestor', ancestor, descendant], cwd, opts);
     return true;
@@ -1322,7 +1339,7 @@ export async function branchCommits(cwd: string, base: string, { merged = [], br
   // would fail the log. Without it more is listed, never less.
   const held = await Promise.all(merged.filter((sha) => COMMIT_ID.test(sha)).map(async (sha) =>
     (await gitExit(['cat-file', '-e', `${sha}^{commit}`], cwd, opts)).exitCode === 0 ? [`^${sha}`] : []));
-  return parseBranchCommits(await git(['log', '--format=%s%x1f%b%x1e', `${resolved.ref}..${tip}`, ...held.flat()], cwd, opts));
+  return parseBranchCommits(await git([...LOG, '--format=%s%x1f%b%x1e', `${resolved.ref}..${tip}`, ...held.flat()], cwd, opts));
 }
 
 /** How many commits HEAD has that no branch or tag does, pushed ones

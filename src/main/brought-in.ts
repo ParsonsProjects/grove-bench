@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { git, gitEnv, worktreeGitDir } from './git.js';
+import { git, gitEnv, isAncestor, mergedByGit, worktreeGitDir } from './git.js';
 import { parseRawRecords } from './git-status-parser.js';
 
 /** One time HEAD moved, as git logged it. */
@@ -38,42 +38,40 @@ export function parseHeadLog(log: string): HeadMove[] {
   });
 }
 
-/** A commit made here, or changes that came in from another one. `clean`:
- *  git did all of it itself, so what it made of a file both sides changed is
- *  its work too. */
+/** A commit made here, or changes that came in from another one. */
 export type Step =
   | { kind: 'commit'; commit: string }
-  | { kind: 'merge'; from: string; to: string; clean: boolean }
-  /** HEAD was put on another commit: `onto`. `end`: where a rebase that
-   *  needed no help left the branch. */
-  | { kind: 'onto'; from: string; onto: string; end?: string };
+  /** A merge, or a rebase that finished: `from` became `to`, with what
+   *  `theirs` had. Null: what the merge commit `to` says. */
+  | { kind: 'merge'; from: string; theirs: string | null; to: string }
+  /** HEAD was put on another commit: a reset, a checkout, or a rebase not
+   *  finished yet. */
+  | { kind: 'onto'; from: string; onto: string };
 
 /** A rebase's step, `start` in `pull --rebase origin main (start): checkout …`. */
 const REBASE_STEP = /^(?:rebase|pull)\b.* \((\w+)\): /;
 
 export function stepsOf(moves: readonly HeadMove[]): Step[] {
   const steps: Step[] = [];
-  for (let i = 0; i < moves.length; i++) {
-    const { from, to, action } = moves[i];
-    const rebase = REBASE_STEP.exec(action)?.[1];
-    if (rebase === 'start') {
-      let end = i + 1;
-      while (end < moves.length && REBASE_STEP.exec(moves[end].action)?.[1] === 'pick') end++;
-      const last = end < moves.length ? REBASE_STEP.exec(moves[end].action)?.[1] : undefined;
-      steps.push({ kind: 'onto', from, onto: to, ...(last === 'finish' ? { end: moves[end].to } : {}) });
-    } else if (rebase) {
-      continue;
+  const rebaseSteps = moves.map((m) => REBASE_STEP.exec(m.action)?.[1]);
+  moves.forEach(({ from, to, action }, i) => {
+    if (rebaseSteps[i] === 'start') {
+      const end = rebaseSteps.findIndex((s, j) => j > i && (s === 'finish' || s === 'start' || s === 'abort'));
+      if (rebaseSteps[end] === 'finish') steps.push({ kind: 'merge', from, theirs: to, to: moves[end].to });
+      else steps.push({ kind: 'onto', from, onto: to });
+    } else if (rebaseSteps[i]) {
+      return;
     } else if (/^commit \(merge\)/.test(action)) {
-      steps.push({ kind: 'merge', from, to, clean: false });
+      steps.push({ kind: 'merge', from, theirs: null, to });
     } else if (/^(commit|cherry-pick|revert|am)\b/.test(action)) {
       steps.push({ kind: 'commit', commit: to });
     } else if (/^(merge|pull)\b/.test(action)) {
-      steps.push({ kind: 'merge', from, to, clean: true });
+      steps.push({ kind: 'merge', from, theirs: /: Fast-forward\b/.test(action) ? to : null, to });
     } else if (/^(reset|checkout|branch)\b/.test(action) && from !== to) {
       // `checkout -B` logs the branch it moves as `branch: Reset to main`.
       steps.push({ kind: 'onto', from, onto: to });
     }
-  }
+  });
   return steps;
 }
 
@@ -103,24 +101,32 @@ async function madeMeanwhile(cwd: string, since: number, from: string, tip: stri
   return (await git(['rev-list', `--max-age=${since}`, tip, `^${from}`, '--not', '--remotes'], cwd)).split('\n').filter(Boolean);
 }
 
-/** The changes one step brought in, and the commit they were made to. */
-async function broughtBy(cwd: string, step: Exclude<Step, { kind: 'commit' }>): Promise<{ to: string; files: Map<string, Sides> }> {
-  if (step.kind === 'merge') {
-    const files = await changed(cwd, step.from, step.to);
-    if (!step.clean) {
-      // Files that are like neither side: conflicts, and how they were resolved.
-      const both = await git(['diff-tree', '--cc', '-r', '-z', '--name-only', '--no-commit-id', step.to], cwd);
-      for (const file of both.split('\0')) files.delete(file);
-    }
-    return { to: step.from, files };
+/** What `commit` merged into `from`, or null for more than one. */
+async function mergedInto(cwd: string, from: string, commit: string): Promise<string | null> {
+  const theirs = (await git(['rev-list', '--parents', '-n', '1', commit], cwd)).trim().split(' ').slice(1).filter((p) => p !== from);
+  return theirs.length === 1 ? theirs[0] : null;
+}
+
+/** The changes one step brought in: from which commit, and the commit they
+ *  were made to. Null when it brought in nothing `head` still has (undone,
+ *  or a rebase given up), or that can't be told. */
+async function broughtBy(cwd: string, step: Exclude<Step, { kind: 'commit' }>, head: string): Promise<{ theirs: string; to: string; files: Map<string, Sides> } | null> {
+  const theirs = step.kind === 'onto' ? step.onto : step.theirs ?? await mergedInto(cwd, step.from, step.to);
+  if (!theirs || !(await isAncestor(cwd, theirs, head))) return null;
+  if (step.kind === 'onto') {
+    const base = (await git(['merge-base', step.from, theirs], cwd)).trim();
+    return base === theirs ? null : { theirs, to: base, files: await changed(cwd, base, theirs) };
   }
-  const base = (await git(['merge-base', step.from, step.onto], cwd)).trim();
-  if (base === step.onto) return { to: base, files: new Map() };
-  const incoming = await changed(cwd, base, step.onto);
-  if (!step.end) return { to: base, files: incoming };
-  const files = await changed(cwd, step.from, step.end);
-  for (const file of files.keys()) if (!incoming.has(file)) files.delete(file);
-  return { to: step.from, files };
+  // Only what git makes of it by itself is git's work. A conflict resolved by
+  // hand isn't, nor one settled for one side (`-X theirs`, `rebase --skip`),
+  // which can drop the thread's own changes.
+  const merged = await mergedByGit(cwd, step.from, theirs);
+  if (!merged) return null;
+  const files = await changed(cwd, step.from, step.to);
+  const byGit = await changed(cwd, step.from, merged.tree);
+  for (const [file, sides] of files) if (byGit.get(file)?.to !== sides.to) files.delete(file);
+  for (const file of merged.conflicts) files.delete(file);
+  return { theirs, to: step.from, files };
 }
 
 export interface BroughtIn {
@@ -140,7 +146,8 @@ export interface BroughtIn {
 export async function filesBrought(cwd: string, from: string, moves: readonly HeadMove[], since: number): Promise<ReadonlyMap<string, string>> {
   const came = new Map<string, string>();
   const steps = stepsOf(moves);
-  if (steps.every((s) => s.kind === 'commit')) return came;
+  const head = moves.at(-1)?.to;
+  if (!head || steps.every((s) => s.kind === 'commit')) return came;
 
   const own = new Set<string>();
   let commits: string[] = [];
@@ -149,9 +156,10 @@ export async function filesBrought(cwd: string, from: string, moves: readonly He
       commits.push(step.commit);
       continue;
     }
-    const { to: base, files } = await broughtBy(cwd, step);
-    if (files.size === 0) continue;
-    commits.push(...await madeMeanwhile(cwd, since, step.from, step.kind === 'merge' ? step.to : step.onto));
+    const brought = await broughtBy(cwd, step, head);
+    if (!brought || brought.files.size === 0) continue;
+    const { theirs, to: base, files } = brought;
+    commits.push(...await madeMeanwhile(cwd, since, step.from, theirs));
     for (const file of await filesOf(cwd, commits)) own.add(file);
     commits = [];
     const edited = await changed(cwd, from, base);
@@ -160,6 +168,11 @@ export async function filesBrought(cwd: string, from: string, moves: readonly He
       const before = came.get(file);
       if (before === undefined ? !edited.has(file) : before === sides.from) came.set(file, sides.to);
     }
+  }
+  if (came.size > 0) {
+    // Taken out again since (reverted), it is as it was.
+    const still = await changed(cwd, from, head);
+    for (const file of came.keys()) if (!still.has(file)) came.delete(file);
   }
   return came;
 }

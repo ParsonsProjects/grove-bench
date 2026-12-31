@@ -182,6 +182,80 @@ describe('a turn that brings in main', () => {
     expect(await turn('u2')).toEqual({ files: ['a.ts'], broughtIn: 2 });
   });
 
+  describe('undone in the same turn', () => {
+    const undo: Record<string, () => void> = {
+      'a merge, reset': () => { run(wt, 'merge', '-q', 'main', '-m', 'merge main'); run(wt, 'reset', '-q', '--hard', 'HEAD~1'); },
+      'a merge, reverted': () => { run(wt, 'merge', '-q', 'main', '-m', 'merge main'); run(wt, 'revert', '--no-edit', '-m', '1', 'HEAD'); },
+      'a fast-forward after main went on, reset to the first': () => {
+        run(wt, 'merge', '-q', 'main', '-m', 'merge main');
+        commit(repo, { 'gone.ts': 'back\n' });
+        run(wt, 'merge', '-q', 'main', '-m', 'merge main again');
+        run(wt, 'reset', '-q', '--hard', 'HEAD~2');
+      },
+      'a look at main': () => { run(wt, 'checkout', '-q', '--detach', 'main'); run(wt, 'checkout', '-q', 'feat'); },
+      'a rebase, given up': () => {
+        attempt(wt, 'rebase', 'main');
+        run(wt, 'rebase', '--abort');
+      },
+    };
+    it.each(Object.keys(undo))('%s: only what the thread did shows', async (what) => {
+      // So that a rebase stops.
+      commit(wt, { 'both.ts': edited(1, 'mine') });
+      mainMoves();
+      commit(repo, { 'both.ts': edited(1, 'theirs') });
+      if (!what.includes('rebase')) run(wt, 'reset', '-q', '--hard', 'HEAD~1');
+      commit(wt, { 'x.ts': 'x\n' });
+      await capture(wt, 'u1');
+      undo[what]();
+      write(wt, 'a.ts', 'one\nmine\n');
+
+      expect(await turn()).toEqual({ files: ['a.ts'], broughtIn: undefined });
+      expect(await patch('a.ts')).toEqual(['+mine']);
+    });
+  });
+
+  it.each<[string, () => void]>([
+    ['a skipped commit', () => { attempt(wt, 'rebase', 'main'); run(wt, 'rebase', '--skip'); }],
+    ['a rebase that takes one side', () => run(wt, 'rebase', '-q', '-X', 'ours', 'main')],
+    ['a merge that takes one side', () => run(wt, 'merge', '-q', '-X', 'theirs', '-m', 'merge main', 'main')],
+    ['a conflict given to main', () => {
+      attempt(wt, 'merge', 'main');
+      run(wt, 'checkout', '--theirs', 'a.ts');
+      run(wt, 'add', 'a.ts');
+      run(wt, 'commit', '-qm', 'merge main');
+    }],
+  ])("shows the thread's earlier change lost to main: %s", async (_name, lose) => {
+    commit(wt, { 'a.ts': 'mine\n' });
+    mainMoves();
+    await capture(wt, 'u1');
+    lose();
+    expect(await turn()).toEqual({ files: ['a.ts'], broughtIn: 2 });
+    expect(await patch('a.ts')).toEqual(['-mine', '+main']);
+  });
+
+  it('works it out again once git has cleaned up what it compared with', async () => {
+    mainMoves();
+    await capture(wt, 'u1');
+    run(wt, 'merge', '-q', 'main', '-m', 'merge main');
+    write(wt, 'mine.ts', 'mine\n');
+    expect(await turn()).toEqual({ files: ['mine.ts'], broughtIn: 3 });
+    run(repo, 'prune', '--expire=now');
+    expect(await turn()).toEqual({ files: ['mine.ts'], broughtIn: 3 });
+    expect((await mgr.history('s1', wt)).entries[0]).toMatchObject({ filesChanged: 1 });
+  });
+
+  it('tries again after git failed', async () => {
+    mainMoves();
+    await capture(wt, 'u1');
+    run(wt, 'merge', '-q', 'main');
+    // Nowhere to write the index the tree is made with.
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, path.join(tmp, 'gone'));
+    expect((await turn()).files).toEqual(['a.ts', 'gone.ts', 'lib/new.ts']);
+    vi.unstubAllEnvs();
+    vi.mocked(logger.debug).mockClear();
+    expect(await turn()).toEqual({ files: [], broughtIn: 3 });
+  });
+
   it("shows the thread's own work when it comes back through main", async () => {
     await capture(wt, 'u1');
     commit(wt, { 'mine.ts': 'mine\n' });

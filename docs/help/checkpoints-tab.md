@@ -33,9 +33,10 @@ When a turn merges `main`, pulls or rebases, the changes that come in aren't its
 
 Some of what came in can still show:
 
-- A file the thread had also changed shows whole, with what came in, as the two can't be told apart. So does a file you or the agent resolved a conflict in.
+- A file the thread had already changed in what you're looking at (that turn, or any turn in **All turns**) shows whole, with what came in, as the two can't be told apart.
+- A file with a conflict shows, however it was resolved: by hand, by taking one side, or by skipping the commit in a rebase.
 - Commits made while the turn ran, that no remote has, count as the thread's: a subagent's branch merged back, for example.
-- A merge that isn't committed yet shows in full.
+- A merge that isn't committed yet shows in full. So does any merge or rebase with a Git older than 2.38, except where your branch had nothing of its own (a fast-forward).
 
 ## Rewind Options
 
