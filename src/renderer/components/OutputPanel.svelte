@@ -601,18 +601,25 @@
 
   /** Jump to a search result: page in only as deep as the match, reveal it, scroll. */
   async function handleJump(hit: EventSearchHit) {
-    await jumpToEventIndex(hit.eventIndex);
+    jumpNotice = null;
+    try {
+      if (!await jumpToEventIndex(hit.eventIndex) && threadOpen) jumpNotice = { title: NOT_FOUND };
+    } catch (e) {
+      jumpFailed(e);
+    }
   }
 
   /** Page in to the given event index, reveal the message it produced and scroll
    *  to it. Returns true if the message was located, false otherwise (so callers
-   *  can re-resolve a stale index or fall back). */
-  async function jumpToEventIndex(eventIndex: number): Promise<boolean> {
+   *  can re-resolve a stale index or fall back), as when it isn't the one with
+   *  `uuid`. Throws when the history can't be read. */
+  async function jumpToEventIndex(eventIndex: number, uuid?: string | null): Promise<boolean> {
     await messageStore.loadOlderUntil(sessionId, eventIndex);
     const found = await messageStore.findMessageForEvent(sessionId, eventIndex);
     // Switched away meanwhile: this chat stands still, so the target may not
     // be in it yet. A bookmark's jump waits until it's open again.
     if (!found || !threadOpen) return false;
+    if (uuid && !allMessages.some((m) => m.id === found && 'uuid' in m && m.uuid === uuid)) return false;
     const id = await revealMessage(found);
     currentMatchId = id;
     // Stop following new output, or the next streamed chunk snaps back to the
@@ -664,8 +671,10 @@
   }
 
   // ─── Bookmark jump (cross-session, driven by messageStore.pendingJumpBySession) ───
-  /** The bookmark whose text (and links) the notice shows. */
-  let fallbackBookmark = $state<Bookmark | null>(null);
+  /** Why a jump went nowhere, with its bookmark, whose text (and links) the
+   *  notice shows. */
+  let jumpNotice = $state<{ title: string; bookmark?: Bookmark } | null>(null);
+  const NOT_FOUND = "Couldn't find this message in the thread";
   let jumpInFlight = false;
 
   // Bookmark jumps ring the target, then clear on the next user scroll/click
@@ -681,16 +690,23 @@
 
   $effect(() => {
     const req = messageStore.pendingJumpBySession[sessionId];
-    // Track message count so a jump requested before history replay retries once
-    // the pane's history finishes loading.
+    // Track message count so a jump left pending retries.
     const _loaded = allMessages.length;
-    if (!req || !threadOpen || jumpInFlight) return;
+    // Not before the history is in: there is nothing to look in yet, and no
+    // telling how far back it reaches.
+    if (!req || !threadOpen || jumpInFlight || !messageStore.isHistoryLoaded(sessionId)) return;
     jumpInFlight = true;
     void (async () => {
       try {
         let next: JumpRequest | undefined = req;
         while (next) {
-          await resolveBookmarkJump(next);
+          jumpNotice = null;
+          try {
+            await resolveBookmarkJump(next);
+          } catch (e) {
+            jumpFailed(e, next.bookmarkId);
+            finishJump(next);
+          }
           // A jump asked for while this one ran was skipped above: take it now.
           const pending: JumpRequest | undefined = messageStore.pendingJumpBySession[sessionId];
           next = pending && !sameJump(pending, next) && threadOpen ? pending : undefined;
@@ -720,23 +736,25 @@
       if (eventIndex != null) void bookmarkStore.patchEventIndex(req.bookmarkId, eventIndex);
     }
     if (eventIndex == null) {
-      showBookmarkFallback(req.bookmarkId);
+      sayNotFound(req.bookmarkId, true);
       finishJump(req);
       return;
     }
 
-    if (await jumpToEventIndex(eventIndex)) {
+    if (await jumpToEventIndex(eventIndex, req.uuid)) {
       clearHighlightOnInteraction = true;
       finishJump(req);
       return;
     }
 
     // Cached index was stale (history shifted) — re-resolve via uuid once.
-    if (req.uuid) {
+    let gone = false;
+    if (req.uuid && threadOpen) {
       const ei = await window.groveBench.findEventIndexByUuid(sessionId, req.uuid);
+      gone = ei == null;
       if (ei != null && ei !== eventIndex) {
         void bookmarkStore.patchEventIndex(req.bookmarkId, ei);
-        if (await jumpToEventIndex(ei)) {
+        if (await jumpToEventIndex(ei, req.uuid)) {
           clearHighlightOnInteraction = true;
           finishJump(req);
           return;
@@ -744,17 +762,27 @@
       }
     }
 
-    // Still not found. If the pane simply hasn't replayed history yet, or the
-    // user switched away meanwhile, keep the request pending so the effect
-    // retries when messages arrive or the thread is open again; otherwise the
-    // source is genuinely gone (e.g. cleared history) → show the stored text.
-    if (!threadOpen || allMessages.length === 0) return;
-    showBookmarkFallback(req.bookmarkId);
+    // Still not found. If the user switched away meanwhile, keep the request
+    // pending so the effect retries when the thread is open again; otherwise
+    // say so, with the stored text.
+    if (!threadOpen) return;
+    sayNotFound(req.bookmarkId, gone);
     finishJump(req);
   }
 
-  function showBookmarkFallback(bookmarkId: string) {
-    fallbackBookmark = bookmarkStore.list.find((b) => b.id === bookmarkId) ?? null;
+  function bookmarkOf(bookmarkId: string): { bookmark?: Bookmark } {
+    const bookmark = bookmarkStore.list.find((b) => b.id === bookmarkId);
+    return bookmark ? { bookmark } : {};
+  }
+
+  /** `gone`: the history no longer has the message, not only this chat. */
+  function sayNotFound(bookmarkId: string, gone: boolean) {
+    jumpNotice = { title: gone ? 'This message is no longer in the thread' : NOT_FOUND, ...bookmarkOf(bookmarkId) };
+  }
+
+  function jumpFailed(e: unknown, bookmarkId = '') {
+    console.error(`[OutputPanel] jump failed for ${sessionId}:`, e);
+    jumpNotice = { title: "Couldn't load the thread's history to find this message", ...bookmarkOf(bookmarkId) };
   }
 
   // Text-selection actions (Bookmark / To prompt) are handled by the reusable
@@ -1006,7 +1034,7 @@
       else openSearch();
     }
     if (e.key === 'Escape') {
-      fallbackBookmark = null;
+      jumpNotice = null;
       missingCommentId = null;
       clearHighlightOnInteraction = false;
       currentMatchId = null;
@@ -1476,7 +1504,6 @@
   </Button>
 {/if}
 
-<!-- Bookmark text fallback: shown when a jump can't locate the source message -->
 {#if missingComment}
   <div class="absolute top-2 left-3 right-16 z-30 bg-popover border border-border shadow-xl" data-testid="missing-comment">
     <Notice tone="warning" title="Commented text not found in the thread">
@@ -1494,20 +1521,24 @@
     </Notice>
   </div>
 {/if}
-{#if fallbackBookmark}
+<!-- A jump that went nowhere: why, and the bookmark's text -->
+{#if jumpNotice}
   <div class="absolute top-2 left-3 right-16 z-30 bg-popover border border-border shadow-xl">
-    <Notice tone="warning" title="Bookmarked text — source no longer in history">
+    <Notice tone="warning" title={jumpNotice.title}>
       {#snippet actions()}
         <Button
           variant="quiet"
           size="icon-2xs"
-          onclick={() => { fallbackBookmark = null; void keepFocus(() => scrollContainer); }}
+          onclick={() => { jumpNotice = null; void keepFocus(() => scrollContainer); }}
           title="Dismiss"
           aria-label="Dismiss"
         ><XIcon /></Button>
       {/snippet}
-      <pre class="whitespace-pre-wrap break-words max-h-40 overflow-y-auto">{fallbackBookmark.selectedText}</pre>
-      <BookmarkLinks bookmark={fallbackBookmark} />
+      {#if jumpNotice.bookmark}
+        <p class="mb-1">You bookmarked:</p>
+        <pre class="whitespace-pre-wrap break-words max-h-40 overflow-y-auto">{jumpNotice.bookmark.selectedText}</pre>
+        <BookmarkLinks bookmark={jumpNotice.bookmark} />
+      {/if}
     </Notice>
   </div>
 {/if}

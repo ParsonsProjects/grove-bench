@@ -16,6 +16,7 @@ vi.mock('diff', async (importOriginal) => {
   return { ...actual, createPatch: vi.fn(actual.createPatch) };
 });
 import { createPatch } from 'diff';
+import { mockGroveBench } from '../__mocks__/setup.js';
 import OutputPanel from './OutputPanel.svelte';
 import { messageStore, type ChatMessage } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
@@ -24,12 +25,15 @@ import { arrivalScene } from '../stores/arrivalScene.svelte.js';
 import { bookmarkStore } from '../stores/bookmarks.svelte.js';
 import { usageStore } from '../stores/usage.svelte.js';
 import { threadCommentStore } from '../stores/threadComments.svelte.js';
+import type { Bookmark } from '../../shared/types.js';
 
 const SID = 'panel-session';
 
 beforeEach(() => {
   messageStore.messagesBySession = { [SID]: [] };
   messageStore.paginationBySession = {};
+  // The pane these run without says when the history is in.
+  messageStore.historyLoaded = { [SID]: true };
   // A view mode a test set (Focus hides status lines) would carry into the next.
   messageStore.viewModeBySession = {};
   // Nor a running turn: events a test ingests (a user_message, say) leave its
@@ -410,8 +414,108 @@ describe('OutputPanel — bookmark jumps', () => {
   });
 });
 
-describe('OutputPanel: a bookmark whose text is gone', () => {
-  afterEach(() => { bookmarkStore.list = []; });
+describe('OutputPanel: a jump that goes nowhere', () => {
+  const GONE = 'This message is no longer in the thread';
+  const NOT_FOUND = "Couldn't find this message in the thread";
+  const bookmark = (over: Partial<Bookmark>): Bookmark => ({
+    id: 'b', sessionId: SID, repoPath: '/r', sessionLabel: 'x', messageUuid: null, eventIndex: null,
+    selectedText: 'the saved words', createdAt: 0, ...over,
+  });
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+    store.activeSessionId = SID;
+    messageStore.messagesBySession = { [SID]: [{ kind: 'text', id: 'm1', text: 'another message', uuid: 'a1' }] };
+    vi.spyOn(messageStore, 'loadOlderUntil').mockResolvedValue();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    mockGroveBench.findEventIndexByUuid.mockReset().mockResolvedValue(null);
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    messageStore.pendingJumpBySession = {};
+    bookmarkStore.list = [];
+  });
+
+  const noJumpLeft = () => vi.waitFor(() => expect(messageStore.pendingJumpBySession[SID]).toBeUndefined());
+
+  it('says so for a search hit, which has no saved text to show', async () => {
+    vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue(null);
+    render(OutputPanel, { sessionId: SID });
+
+    messageStore.requestJump(SID, { eventIndex: 4, uuid: null, bookmarkId: '' });
+
+    expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument();
+    await noJumpLeft();
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByText(NOT_FOUND)).toBeNull();
+  });
+
+  it('says so for a result of the search in the thread', async () => {
+    vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue(null);
+    mockGroveBench.searchEventHistory.mockResolvedValue([{ eventIndex: 4, kind: 'user', snippet: 'turned away' }]);
+    render(OutputPanel, { sessionId: SID });
+    await fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    await fireEvent.input(await screen.findByPlaceholderText('Search full history...'), { target: { value: 'turned' } });
+
+    await fireEvent.click(await screen.findByRole('option'));
+
+    expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument();
+    mockGroveBench.searchEventHistory.mockReset().mockResolvedValue([]);
+  });
+
+  it('goes to no other message that now has the place of a bookmark cut from the thread', async () => {
+    vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('m1');
+    bookmarkStore.list = [bookmark({ messageUuid: 'cut', eventIndex: 4 })];
+    render(OutputPanel, { sessionId: SID });
+
+    messageStore.requestJump(SID, { eventIndex: 4, uuid: 'cut', bookmarkId: 'b' });
+
+    expect(await screen.findByText(GONE)).toBeInTheDocument();
+    expect(screen.getByText('the saved words')).toBeInTheDocument();
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it("doesn't say a message is gone that the history still has", async () => {
+    vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue(null);
+    mockGroveBench.findEventIndexByUuid.mockResolvedValue(4);
+    bookmarkStore.list = [bookmark({ messageUuid: 'kept', eventIndex: 4 })];
+    render(OutputPanel, { sessionId: SID });
+
+    messageStore.requestJump(SID, { eventIndex: 4, uuid: 'kept', bookmarkId: 'b' });
+
+    expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument();
+    expect(screen.getByText('the saved words')).toBeInTheDocument();
+    expect(screen.queryByText(GONE)).toBeNull();
+  });
+
+  it("says the history couldn't be read, and waits for nothing", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(messageStore.loadOlderUntil).mockRejectedValue(new Error('disk error'));
+    render(OutputPanel, { sessionId: SID });
+
+    messageStore.requestJump(SID, { eventIndex: 4, uuid: null, bookmarkId: '' });
+
+    expect(await screen.findByText("Couldn't load the thread's history to find this message")).toBeInTheDocument();
+    await noJumpLeft();
+  });
+
+  it('waits for the history before it looks, and says nothing meanwhile', async () => {
+    const find = vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('m1');
+    // As a pane opens: not said yet, then loading.
+    messageStore.historyLoaded = {};
+    render(OutputPanel, { sessionId: SID });
+    messageStore.requestJump(SID, { eventIndex: 4, uuid: null, bookmarkId: '' });
+    await tick();
+    messageStore.setHistoryLoaded(SID, false);
+    await tick();
+    expect(find).not.toHaveBeenCalled();
+    expect(messageStore.pendingJumpBySession[SID]).toBeDefined();
+
+    messageStore.setHistoryLoaded(SID, true);
+
+    await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+    await noJumpLeft();
+  });
 
   it('shows its text and its links', async () => {
     store.activeSessionId = SID;
@@ -425,6 +529,7 @@ describe('OutputPanel: a bookmark whose text is gone', () => {
     messageStore.requestJump(SID, { eventIndex: null, uuid: 'u-gone', bookmarkId: 'gone' });
 
     expect(await screen.findByText('Read the setup guide')).toBeInTheDocument();
+    expect(screen.getByText(GONE)).toBeInTheDocument();
     expect(screen.getByRole('list', { name: 'Links in this bookmark' })).toHaveTextContent('setup guide');
   });
 });
