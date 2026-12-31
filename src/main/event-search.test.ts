@@ -352,6 +352,17 @@ describe('extractSessionPreview', () => {
     expect(extractSessionPreview(events).lastText).toBe('The cause is the cron job');
   });
 
+  it("says when the last turn failed, and not when a later one ran", () => {
+    const failed: AgentEvent[] = [
+      { type: 'user_message', text: 'Run the tests' },
+      { type: 'assistant_text', text: 'Running them', uuid: '' },
+      { type: 'result', subtype: 'error_during_execution', isError: true, errors: ['529 Overloaded'] },
+      { type: 'process_exit' },
+    ];
+    expect(extractSessionPreview(failed).failed).toBe(true);
+    expect(extractSessionPreview([...failed, { type: 'user_message', text: 'Again' }]).failed).toBeUndefined();
+  });
+
   it('falls back to the latest user message when the assistant has not replied', () => {
     const events: AgentEvent[] = [
       { type: 'user_message', text: 'first prompt' },

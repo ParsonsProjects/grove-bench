@@ -1,6 +1,7 @@
 import { threadCutOff } from './cut-off.js';
 import type { SessionStatus } from '../../shared/types.js';
 import { store } from '../stores/sessions.svelte.js';
+import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { backgroundAgentRunning } from './thread-working.js';
 import { agentSpriteState, type AgentSpriteState } from './agent-sprite.js';
@@ -15,10 +16,14 @@ export function threadWaitsForYou(sessionId: string): boolean {
 }
 
 /** Whether an open thread's last turn ended with an error. It stays so until
- *  another runs: looking at it doesn't put it right. Read from its messages,
- *  so a thread not opened since Grove Bench started doesn't say. */
+ *  another runs: looking at it doesn't put it right. Read from its messages
+ *  once loaded, else from main's preview of its history. */
 export function threadFailed(session: { id: string; status: SessionStatus }): boolean {
-  return store.isOpenTab(session) && !messageStore.getIsRunning(session.id) && lastTurnFailed(messageStore.getMessages(session.id));
+  if (!store.isOpenTab(session) || messageStore.getIsRunning(session.id)) return false;
+  const messages = messageStore.getMessages(session.id);
+  return messages.length > 0
+    ? lastTurnFailed(messages, messageStore.hasOlderEvents(session.id))
+    : !!sessionPreviewStore.get(session.id)?.failed;
 }
 
 /**

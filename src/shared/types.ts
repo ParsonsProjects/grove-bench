@@ -661,6 +661,8 @@ export interface SessionPreview {
   firstPrompt: string;
   /** Most recent user/assistant text, whitespace-collapsed. */
   lastText: string;
+  /** Its last turn ended with an error (last-turn.ts). Present only when true. */
+  failed?: true;
   /** Its last turn was cut off and nothing has answered that yet (cut-off.ts). */
   cutOff?: CutOff;
 }

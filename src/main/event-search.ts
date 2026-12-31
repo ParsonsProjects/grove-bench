@@ -1,4 +1,5 @@
 import { subagentParent, type AgentEvent, type EventSearchHit, type SessionPreview } from '../shared/types.js';
+import { lastTurnFailedIn } from '../shared/last-turn.js';
 import { stripFileContext, userEventText } from '../shared/prompt-text.js';
 import { oneLine, plainSnippet } from '../shared/plain-text.js';
 import { isSlashCommand } from '../shared/slash-command.js';
@@ -122,7 +123,8 @@ export function firstUserPrompt(events: AgentEvent[]): string | null {
  * Derive a lightweight conversation preview from a session's event history:
  * the first real user prompt (slash commands skipped) and the most recent
  * user/assistant text. User messages read as the chat shows them, not with
- * attached file content. Both empty when the history has no such events.
+ * attached file content. Both empty when the history has no such events. And
+ * whether its last turn failed.
  */
 export function extractSessionPreview(events: AgentEvent[]): SessionPreview {
   let firstPrompt = '';
@@ -152,7 +154,7 @@ export function extractSessionPreview(events: AgentEvent[]): SessionPreview {
     }
   }
 
-  return { firstPrompt, lastText };
+  return { firstPrompt, lastText, ...(lastTurnFailedIn(events) ? { failed: true } : {}) };
 }
 
 /** Escape a string for literal use in a RegExp. */

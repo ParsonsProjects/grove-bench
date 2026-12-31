@@ -86,7 +86,7 @@
   let files = $derived(items?.files ?? []);
   let progress = $derived(taskProgress(tasks));
 
-  let failed = $derived(lastTurnFailed(messageStore.getMessages(sessionId)));
+  let failed = $derived(lastTurnFailed(messageStore.getMessages(sessionId), messageStore.hasOlderEvents(sessionId)));
 
   type Now = {
     word: string;
