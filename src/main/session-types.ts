@@ -24,6 +24,8 @@ export interface PendingPermission {
   toolInput: Record<string, unknown>;
   toolCategory?: ToolCategory;
   resolve: (result: PermissionResponse) => void;
+  /** The user has answered: don't time out while the answer's files save. */
+  stopTimeout: () => void;
 }
 
 /** An MCP elicitation waiting on the user. `resolve` answers the server,

@@ -173,10 +173,31 @@ describe('threadItems files', () => {
     ]);
   });
 
+  it('keeps an image as yours when the agent opens it', () => {
+    const read = use('Read', { file_path: '/att/aa.png' });
+    const events: AgentEvent[] = [
+      { type: 'user_message', text: 'hi', images: [{ file: 'aa.png', name: 'shot.png' }] },
+      read, result(idOf(read), '', { images: [{ file: 'aa.png' }] }),
+    ];
+    expect(threadItems(events).files).toEqual([{ kind: 'image', from: 'user', image: { file: 'aa.png', name: 'shot.png' }, eventIndex: 0 }]);
+  });
+
   it("leaves out a subagent's tool images", () => {
     const shot = use('screenshot', {}, { parentToolUseId: 'agent-1' });
     const events: AgentEvent[] = [shot, result(idOf(shot), '', { images: [{ file: 'ee.png' }], parentToolUseId: 'agent-1' })];
     expect(threadItems(events).files).toEqual([]);
+  });
+});
+
+describe('threadItems of an answer', () => {
+  it('lists what was attached to it as yours', () => {
+    const answer: AgentEvent = {
+      type: 'permission_resolved', requestId: 'r', toolUseId: 't', decision: 'deny', message: 'this',
+      images: [{ file: 'aa.png', name: 'shot.png' }], files: [{ file: 'bb.pdf', name: 'spec.pdf', mediaType: 'application/pdf', size: 10 }],
+    };
+    expect(threadItems([answer]).files).toMatchObject([{ kind: 'file', eventIndex: 0 }, { kind: 'image', from: 'user', eventIndex: 0 }]);
+    expect(touchesThreadItems(answer)).toBe(true);
+    expect(touchesThreadItems({ type: 'permission_resolved', requestId: 'r', toolUseId: 't', decision: 'allow' })).toBe(false);
   });
 });
 

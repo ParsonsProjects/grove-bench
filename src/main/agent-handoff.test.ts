@@ -86,6 +86,14 @@ const handoffTranscript = (events: AgentEvent[], event: ReturnType<typeof switch
   handoffNote([...events, event], events.length, { attachmentsDir })!;
 
 describe('handoffNote', () => {
+  it('gives the path of what was attached to an answer', () => {
+    const note = handoffTranscript([
+      { type: 'user_message', text: 'hi', uuid: 'u1' },
+      { type: 'permission_resolved', requestId: 'r', toolUseId: 't', decision: 'deny', images: [{ file: 'aa.png', name: 'shot.png' }] },
+    ], switched(true), '/att');
+    expect(note).toMatch(/shot\.png: .att.aa\.png/);
+  });
+
   it('has the messages and replies, who gave them, and the files changed, without tool output', () => {
     const events: AgentEvent[] = [
       { type: 'user_message', text: 'Add a README', uuid: 'u1' },

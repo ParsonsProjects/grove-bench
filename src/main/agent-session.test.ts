@@ -2377,7 +2377,7 @@ describe('AgentSessionManager.respondToPermission()', () => {
     const session = sessionManager.getSession('test-always');
     const requestId = [...session!.pendingPermissions.keys()][0];
 
-    sessionManager.respondToPermission('test-always', {
+    await sessionManager.respondToPermission('test-always', {
       requestId,
       behavior: 'allowAlways',
     });
@@ -2412,7 +2412,7 @@ describe('AgentSessionManager.respondToPermission()', () => {
     const session = sessionManager.getSession('test-always-edit');
     const requestId = [...session!.pendingPermissions.keys()][0];
 
-    sessionManager.respondToPermission('test-always-edit', {
+    await sessionManager.respondToPermission('test-always-edit', {
       requestId,
       behavior: 'allowAlways',
     });
@@ -3909,7 +3909,7 @@ describe('AgentSessionManager turn state for a loading history', () => {
     // Read with the page, so the renderer gets both as of the same moment.
     expect(sessionManager.getEventHistoryPage('test-turn-state', 200).turn).toEqual({ midTurn: true, pendingPromptIds: [requestId], agentLive: true });
 
-    sessionManager.respondToPermission('test-turn-state', { requestId, behavior: 'allow' });
+    await sessionManager.respondToPermission('test-turn-state', { requestId, behavior: 'allow' });
     mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
     await vi.waitFor(() => expect(sessionManager.turnState('test-turn-state')).toEqual(idle));
 

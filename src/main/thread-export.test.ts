@@ -171,6 +171,13 @@ describe('threadMarkdown', () => {
     expect(md).toContain('- b\n\n→ Read `x.ts`');
   });
 
+  it('names what was attached to an answer', () => {
+    const md = threadMarkdown([
+      { type: 'permission_resolved', requestId: 'r1', toolUseId: 't1', decision: 'deny', message: 'Like this', images: [{ file: 'a.png', name: 'shot.png' }], files: [{ file: 'b.log', name: 'app.log', mediaType: '', size: 1 }] },
+    ], info, when);
+    expect(md).toContain('## You\n\nLike this\n\nAttached: `shot.png`, `app.log`');
+  });
+
   it('doesn\'t give the app\'s default replies as the user\'s words', () => {
     const md = threadMarkdown([
       { type: 'user_message', text: 'go' },

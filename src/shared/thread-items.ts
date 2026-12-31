@@ -140,6 +140,11 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
     files.delete(key);
     files.set(key, file);
   };
+  /** What the user attached to a message or an answer. */
+  const addAttached = (sent: { images?: StoredImage[]; files?: StoredFile[] }, eventIndex: number) => {
+    for (const image of sent.images ?? []) addFile({ kind: 'image', from: 'user', image, eventIndex });
+    for (const file of sent.files ?? []) addFile({ kind: 'file', file, eventIndex });
+  };
   const setTasks = (next: ThreadTask[], at: number) => {
     tasks = next;
     tasksEventIndex = at;
@@ -184,6 +189,9 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         }
         if (subagent) break;
         for (const image of event.images ?? []) {
+          // The agent opened one the user attached: it stays theirs.
+          const listed = files.get(`image:${image.file}`);
+          if (listed?.kind === 'image' && listed.from === 'user') continue;
           const toolName = toolNames.get(event.toolUseId);
           addFile({ kind: 'image', from: 'tool', image, ...(toolName ? { toolName } : {}), eventIndex: i });
         }
@@ -193,12 +201,12 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         for (const sent of attachedFilesFromSent(event.text).files) {
           addFile({ kind: 'text', name: sent.path, size: byteLength(sent.content), eventIndex: i });
         }
-        for (const image of event.images ?? []) {
-          addFile({ kind: 'image', from: 'user', image, eventIndex: i });
-        }
-        for (const file of event.files ?? []) {
-          addFile({ kind: 'file', file, eventIndex: i });
-        }
+        addAttached(event, i);
+        break;
+      }
+      // An answer to the agent's question.
+      case 'permission_resolved': {
+        addAttached(event, i);
         break;
       }
       case 'files_made': {
@@ -259,6 +267,8 @@ export function touchesThreadItems(event: AgentEvent): boolean {
       return hasTaskList(event.toolInput);
     case 'tool_result':
       return !!event.images?.length || TASK_CREATED_RE.test(event.content) || TASK_UPDATED_RE.test(event.content);
+    case 'permission_resolved':
+      return !!event.images?.length || !!event.files?.length;
     case 'user_message':
     case 'files_made':
     case 'rewind':

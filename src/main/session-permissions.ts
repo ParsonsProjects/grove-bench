@@ -5,8 +5,10 @@
  */
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_DENY_MESSAGE, PERMISSION_TIMEOUT_MINUTES } from '../shared/types.js';
-import type { McpElicitationRequest, McpElicitationResponse, PermissionDecision } from '../shared/types.js';
+import type { McpElicitationRequest, McpElicitationResponse, PermissionDecision, StoredFile, StoredImage } from '../shared/types.js';
+import { attachedFilesNote } from './adapters/file-attachments.js';
 import type { PermissionRequest, PermissionResponse } from './adapters/types.js';
+import { imagePath, saveFiles, saveImages } from './attachments.js';
 import { isReadOnlyToolCall } from './read-only-tools.js';
 import type { Emit, ManagedSession } from './session-types.js';
 
@@ -75,6 +77,7 @@ export function requestPermission(session: ManagedSession, request: PermissionRe
         signal?.removeEventListener('abort', onAbort);
         resolve(result);
       },
+      stopTimeout: () => clearTimeout(timer),
     });
     emit({
       type: 'permission_request',
@@ -97,9 +100,14 @@ export function requestPermission(session: ManagedSession, request: PermissionRe
 /**
  * Resolve a pending permission request with the user's answer.
  * Returns true if the permission was found and resolved, false if it was
- * already resolved or no longer exists (e.g. timed out).
+ * already resolved or no longer exists (e.g. timed out). `attached`: what was
+ * saved with a question's answer, and the answer as the agent gets it.
  */
-export function respondToPermission(session: ManagedSession, decision: PermissionDecision): boolean {
+export function respondToPermission(
+  session: ManagedSession,
+  decision: PermissionDecision,
+  attached?: { answer: string; images: StoredImage[]; files: StoredFile[] },
+): boolean {
   const pending = session.pendingPermissions.get(decision.requestId);
   if (!pending) return false;
 
@@ -123,7 +131,7 @@ export function respondToPermission(session: ManagedSession, decision: Permissio
   } else {
     pending.resolve({
       behavior: 'deny',
-      message: decision.message || DEFAULT_DENY_MESSAGE,
+      message: attached?.answer ?? (decision.message || DEFAULT_DENY_MESSAGE),
     });
   }
 
@@ -135,9 +143,49 @@ export function respondToPermission(session: ManagedSession, decision: Permissio
     toolUseId: pending.toolUseId,
     decision: resolvedDecision,
     ...(resolvedDecision === 'deny' && decision.message ? { message: decision.message } : {}),
+    ...(attached?.images.length ? { images: attached.images } : {}),
+    ...(attached?.files.length ? { files: attached.files } : {}),
   });
 
   return true;
+}
+
+/**
+ * Answer a question with files attached. An answer is only text, so the agent
+ * gets the path of each saved copy, images too: its own tools open them, and
+ * reading there doesn't ask (readsAttachedFiles). One that couldn't be saved
+ * is said to both sides, as the answer may not make sense without it.
+ */
+export async function answerWithFiles(session: ManagedSession, decision: PermissionDecision): Promise<boolean> {
+  const pending = session.pendingPermissions.get(decision.requestId);
+  if (decision.behavior !== 'deny' || !pending) return false;
+  pending.stopTimeout();
+  const { images = [], files = [] } = decision;
+  const [savedImages, savedFiles] = await Promise.all([
+    // One by one, to know which of them was saved.
+    Promise.all(images.map(async (img) => {
+      const stored = (await saveImages(session.id, [img])).at(0);
+      const saved = stored && imagePath(session.id, stored.file);
+      return saved ? [{ stored, name: img.name, mediaType: img.mediaType, size: Buffer.byteLength(img.data, 'base64'), path: saved.path }] : [];
+    })).then((all) => all.flat()),
+    saveFiles(session.id, files),
+  ]);
+  const sent = [...savedImages, ...savedFiles.map(({ stored, path }) => ({ name: stored.name, mediaType: stored.mediaType, size: stored.size, path }))];
+  const lost = images.length + files.length - sent.length;
+  const left = lost === 1 ? 'An attached file' : `${lost} attached files`;
+  const answered = respondToPermission(session, decision, {
+    answer: [
+      decision.message,
+      sent.length > 0 && attachedFilesNote(sent, 'answer'),
+      lost > 0 && `${left} could not be saved, so you don't have ${lost === 1 ? 'it' : 'them'}.`,
+    ].filter(Boolean).join('\n\n'),
+    images: savedImages.map((s) => s.stored),
+    files: savedFiles.map((s) => s.stored),
+  });
+  if (answered && lost > 0) {
+    session.emit?.({ type: 'status', level: 'warning', message: `${left} could not be saved, so ${lost === 1 ? 'it was' : 'they were'} left out of your answer. See the log for details.` });
+  }
+  return answered;
 }
 
 /** Deny every permission request still waiting on the user, e.g. when the
