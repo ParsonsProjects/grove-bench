@@ -50,10 +50,26 @@ function plain(text: string): string {
     .replace(/_(?![A-Za-z0-9])|(?<![A-Za-z0-9])_/g, '\\_');
 }
 
-/** A message's text without the blank lines around it. Its first line keeps
+/** The fence that would close the code block `text` leaves open (a reply cut
+ *  off, say), or '' when none is. */
+function openFence(text: string): string {
+  let fence = '';
+  for (const line of text.split('\n')) {
+    const [, marks, rest] = /^ {0,3}(`{3,}|~{3,})(.*)/.exec(line) ?? [];
+    if (!marks) continue;
+    if (!fence) fence = marks[0] === '`' && rest.includes('`') ? '' : marks;
+    else if (marks[0] === fence[0] && marks.length >= fence.length && !rest.trim()) fence = '';
+  }
+  return fence;
+}
+
+/** A message's text without the blank lines around it, and with its last code
+ *  block closed: open, all that follows would be code. Its first line keeps
  *  its indent, which can make it code. */
 function block(text: string): string {
-  return text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+  const trimmed = text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+  const fence = openFence(trimmed);
+  return fence ? `${trimmed}\n${fence}` : trimmed;
 }
 
 /** Replies the app sends for the user when they typed none: not theirs. */
@@ -101,7 +117,7 @@ export function threadMarkdown(events: readonly AgentEvent[], info: ThreadExport
     else blocks.push(line);
     toolLines = true;
   };
-  /** The last error said, so a turn's result doesn't say it again. */
+  /** The turn's last error said, so its result doesn't say it again. */
   let lastError = '';
   const error = (message: string) => {
     const text = plain(message);
@@ -123,6 +139,7 @@ export function threadMarkdown(events: readonly AgentEvent[], info: ThreadExport
         // @-mentioned files, which are sent with it.
         const { typed, names } = userEventParts(e);
         section = null;
+        lastError = '';
         speak('You');
         say('You', block(typed));
         sayAttached(names);
@@ -136,7 +153,16 @@ export function threadMarkdown(events: readonly AgentEvent[], info: ThreadExport
         break;
       case 'assistant_tool_use': {
         const call = calls.get(e)!;
-        const summary = toolViewSummary(toolViewOf(call));
+        const view = toolViewOf(call);
+        if (view.questions?.length) {
+          // In full: the answer, given below as yours, means little without it.
+          for (const q of view.questions) {
+            say(agent, `Asked: ${plain(q.full ?? q.question)}`);
+            say(agent, q.options.map((o) => `- ${plain(o.label)}${o.description ? `: ${plain(o.description)}` : ''}`).join('\n'));
+          }
+          break;
+        }
+        const summary = toolViewSummary(view);
         toolLine(`→ ${plain(call.toolName)}${summary ? ` ${inlineCode(summary)}` : ''}`);
         break;
       }
