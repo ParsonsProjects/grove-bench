@@ -6,6 +6,7 @@
  * text does. Whitespace is left out on both sides: Selection.toString puts
  * line breaks between blocks that the rendered text nodes don't have.
  */
+import { stripMarkdown } from '../../shared/plain-text.js';
 import type { TextQuote } from '../../shared/types.js';
 
 /** Characters of context kept either side of a passage. */
@@ -137,8 +138,16 @@ function rangeAt(index: TextIndex, at: number, length: number): Range {
 
 /** Where `root` has `phrase`, in any case, as a search matches it. The first
  *  place spaced as the phrase is, or else the first ("the rapist" is in
- *  "therapist", but so may it be further on). */
+ *  "therapist", but so may it be further on). A search finds Markdown as it
+ *  is written too, which the row shows without its marks. */
 export function findPhrase(root: Element, phrase: string): Range | null {
+  const found = findShown(root, phrase);
+  if (found) return found;
+  const plain = stripMarkdown(phrase);
+  return plain === phrase ? null : findShown(root, plain);
+}
+
+function findShown(root: Element, phrase: string): Range | null {
   const spaced = phrase.replace(/\s+/g, ' ').trim().toLowerCase();
   const needle = stripSpace(spaced);
   if (!needle) return null;

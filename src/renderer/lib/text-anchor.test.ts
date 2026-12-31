@@ -132,6 +132,12 @@ describe('findPhrase', () => {
     expect(findPhrase(el, 'met the')?.toString()).toBe('met the');
   });
 
+  it('finds a phrase typed as its Markdown, where that only shows without it', () => {
+    const el = mount('<p>Run <code>npm test</code> <strong>first</strong>, not `this`</p>');
+    expect(findPhrase(el, 'run `npm test` **first**')?.toString()).toBe('Run npm test first');
+    expect(findPhrase(el, '`this`')?.toString()).toBe('`this`');
+  });
+
   it('is null when the row has none, or nothing was searched', () => {
     const el = mount('<p>Something</p><button>hidden words</button>');
     expect(findPhrase(el, 'hidden')).toBeNull();

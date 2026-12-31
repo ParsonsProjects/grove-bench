@@ -2874,7 +2874,13 @@ describe('OutputPanel: comments and bookmarks on passages', () => {
       messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '', searched: 'which PORT' });
       await vi.waitFor(() => expect(scrolledTo()?.top).toBe(1800));
 
-      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '', searched: '**Which**' });
+      // Typed as its Markdown, which the row shows without the marks.
+      vi.mocked(Element.prototype.scrollTo).mockClear();
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '', searched: '**which** port' });
+      await vi.waitFor(() => expect(scrolledTo()?.top).toBe(1800));
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '', searched: 'not in the row' });
       await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
     });
   });
