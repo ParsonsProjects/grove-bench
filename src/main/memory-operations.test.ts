@@ -95,6 +95,16 @@ describe('an agent writing and deleting memory', () => {
     expect(memory.readMemoryFile(REPO, 'repo/a.md')).toBe('mine again');
   });
 
+  it("dates what an agent writes itself, whatever date the agent gave", () => {
+    const agent = thread();
+    agent.write('conventions/a.md', '---\ntitle: A\nupdatedAt: "2020-01-01"\n---\n\nrule');
+    const [entry] = memory.listMemoryFiles(REPO);
+    expect(Math.abs(Date.now() - Date.parse(entry.updatedAt))).toBeLessThan(60_000);
+    // Its own write still counts as read
+    agent.write('conventions/a.md', '---\ntitle: A\n---\n\nrule 2');
+    expect(memory.readMemoryFile(REPO, 'conventions/a.md')).toMatch(/^---\ntitle: A\nupdatedAt: "20.*"\n---\n\nrule 2$/);
+  });
+
   it("still refuses paths that aren't an agent's to change", () => {
     fs.mkdirSync(path.join(memory.getMemoryDir(REPO), '_pruned-sessions'), { recursive: true });
     fs.writeFileSync(path.join(memory.getMemoryDir(REPO), '_pruned-sessions', '1-sessions__a.md'), 'old');

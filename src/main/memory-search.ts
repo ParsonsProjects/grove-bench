@@ -3,6 +3,7 @@ import path from 'node:path';
 import * as memory from './memory.js';
 import { perfLine } from './perf-log.js';
 import { oneLine, stripMarkdown } from '../shared/plain-text.js';
+import { FRONTMATTER } from '../shared/memory-file.js';
 import type { ArchivedMemoryNote } from '../shared/types.js';
 
 /**
@@ -275,7 +276,7 @@ const STANDARD_FOLDER = /^(?:repo|conventions|architecture|sessions)\//;
 
 /** What a file's frontmatter holds besides its keys and dates. */
 function frontmatterText(content: string): string {
-  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)?.[1] ?? '';
+  const block = FRONTMATTER.exec(content)?.[3] ?? '';
   return block.replace(/^(?:updatedAt|createdAt):.*$/gm, '').replace(/^[\w-]+:/gm, '');
 }
 

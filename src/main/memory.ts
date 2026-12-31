@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 import type { MemoryEntry } from '../shared/types.js';
-import { memoryPathProblem } from '../shared/memory-file.js';
+import { FRONTMATTER, memoryPathProblem } from '../shared/memory-file.js';
 import { writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
 
@@ -152,10 +152,6 @@ function validateAndResolvePath(repoPath: string, relativePath: string, access: 
 
 // ─── Frontmatter parsing ───
 
-/** Its opening line, the lines between and its closing line. Windows tools
- *  may put a byte order mark first. */
-const FRONTMATTER = /^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---)/;
-
 /** One frontmatter field: its value on one line, and the lines it takes up
  *  (`end` is the line after). Null when there is none. */
 function readField(lines: string[], name: string): { value: string; start: number; end: number } | null {
@@ -277,9 +273,15 @@ export function listMemoryFiles(repoPath: string, folder?: string): MemoryEntry[
   return entries;
 }
 
-/** A file's index entry, from its frontmatter and modification time. */
+/** Clocks and time zones differ a little; past this, a date is a mistake. */
+const MAX_DATE_AHEAD_MS = 24 * 60 * 60 * 1000;
+
+/** A file's index entry, from its frontmatter and modification time. A date
+ *  still to come counts as none: the file would never expire, and would stay
+ *  first in its folder. */
 function memoryEntry(relativePath: string, folder: string, content: string, mtimeMs: number): MemoryEntry {
-  const { title, description, updatedAt } = parseFrontmatter(content);
+  const { title, description, updatedAt: date } = parseFrontmatter(content);
+  const updatedAt = timestamp(date) > Date.now() + MAX_DATE_AHEAD_MS ? '' : date;
   const touched = Math.max(timestamp(updatedAt), mtimeMs);
   return {
     relativePath,
@@ -626,7 +628,7 @@ WHERE THINGS GO:
 - conventions/: rules to always follow (naming, patterns, user corrections). Up to ${FULL_CONVENTIONS_BYTES / 1024} KB of them load in full into every thread, so keep them short.
 - architecture/: data flow, modules and decisions that last and span features.
 - sessions/: notes about one feature, task, bug or investigation, and plans. They are archived after ${SESSION_NOTE_MAX_AGE_DAYS} days (at most ${MAX_SESSION_NOTES} are kept), so anything specific to one piece of work goes here, not in architecture/.
-- Memory files use markdown with YAML frontmatter: title, description (one line, under 100 characters, shown in the index so future threads know when to read the file) and updatedAt.
+- Memory files use markdown with YAML frontmatter: title and description (one line, under 100 characters, shown in the index so future threads know when to read the file). Grove sets updatedAt itself.
 
 PLANS & TODO LISTS — When working on multi-step tasks or plans:
 - ALWAYS save your current plan and todo list to memory, in "sessions/plan-${threadId}.md", before starting work. That name is this thread's own: other threads in the project share this memory, so don't write to their plan files. This is critical because context compaction will erase your working memory.

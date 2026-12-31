@@ -1,5 +1,6 @@
 import * as memory from './memory.js';
 import { searchMemory } from './memory-search.js';
+import { stampUpdatedAt } from '../shared/memory-file.js';
 import type { MemoryOperations } from './adapters/types.js';
 
 /**
@@ -41,8 +42,11 @@ export function memoryOperationsFor(repoPath: string, seen: Map<string, string>)
     write: (relativePath, content) => {
       memory.checkMemoryPath(repoPath, relativePath);
       checkSeen(relativePath, 'write', content);
-      memory.writeMemoryFile(repoPath, relativePath, content);
-      seen.set(memory.memoryPathKey(relativePath), content);
+      // Dated here: agents give the date wrong, or leave the old one, which
+      // decides the order of the index and when a thread note expires.
+      const dated = stampUpdatedAt(content);
+      memory.writeMemoryFile(repoPath, relativePath, dated);
+      seen.set(memory.memoryPathKey(relativePath), dated);
     },
     delete: (relativePath) => {
       memory.checkMemoryPath(repoPath, relativePath);

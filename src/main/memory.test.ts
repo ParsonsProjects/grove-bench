@@ -5,6 +5,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import * as memory from './memory.js';
 import { logger } from './logger.js';
+import { stampUpdatedAt } from '../shared/memory-file.js';
 import { appendedSystemPromptParts } from './session-config.js';
 
 let tmpDir: string;
@@ -224,6 +225,20 @@ describe('frontmatter', () => {
     expect(memory.withDescription(file(' |\n\n  Old'), 'New', 'T')).toBe(file(' |\n\n  Old'));
   });
 
+  it.each(['\n', '\r\n'])("leaves a file that starts with a line across alone (line ends %j)", (eol) => {
+    const content = ['---', '# Rules', '', 'Never force push.', '', '---', 'More: ask first.'].join(eol);
+    expect(memory.stripFrontmatter(content)).toBe(content);
+    expect(memory.parseFrontmatter(content)).toEqual({ title: '', description: '', updatedAt: '' });
+    expect(stampUpdatedAt(content)).toBe(content);
+    putFile('conventions/rules.md', content);
+    expect(memory.getMemoryForSystemPrompt(REPO)).toContain('Never force push.');
+  });
+
+  it('ends frontmatter only at a line of its own', () => {
+    const content = '---\ntitle: T\ndescription: a\n--- b\n---\nBody';
+    expect(memory.stripFrontmatter(content)).toBe('Body');
+  });
+
   it('writes a description it reads back the same', () => {
     const content = memory.withDescription('Body', 'In C:\\\\x and src\\main', 'T');
     expect(memory.parseFrontmatter(content).description).toBe('In C:\\\\x and src\\main');
@@ -266,6 +281,15 @@ describe('reading, writing and deleting', () => {
       expect(memory.readMemoryFile(REPO, gone), gone).toBeNull();
       expect(memory.deleteMemoryFile(REPO, gone), gone).toBe(false);
     }
+  });
+
+  it('takes a date still to come as none, so such a note ages like any other', () => {
+    const file = putFile('sessions/a.md', '---\ntitle: A\nupdatedAt: "2199-01-01"\n---\nx');
+    const then = new Date('2026-01-01T00:00:00Z');
+    fs.utimesSync(file, then, then);
+    const [entry] = memory.listMemoryFiles(REPO);
+    expect(entry.touchedAt).toBe(then.toISOString());
+    expect(entry.updatedAt).toBe('');
   });
 
   it('gives when each file was last touched: the later of its date and its mtime', async () => {

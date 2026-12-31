@@ -15,7 +15,7 @@ When a thread starts, the agent gets:
 
 A project with no notes yet starts with its first thread: the agent is told how to save notes, and to write down the project's basics (tech stack, how to build and test it) once its work has shown it them. It isn't told to explore the project only for that.
 
-The index is taken when the thread starts. Notes saved during the thread don't appear in it, but the agent can see them with `memory_list`. Each file's one-line `description` (in its frontmatter) is what the agent sees before it decides to read the file, so keep it accurate.
+The index is taken when the thread starts. Notes saved during the thread don't appear in it, but the agent can see them with `memory_list`. Each file's one-line `description` (in its frontmatter) is what the agent sees before it decides to read the file, so keep it accurate. The date beside it (`updatedAt`) is set by Grove whenever an agent writes the file, and a date still to come counts as none.
 
 ## Search
 

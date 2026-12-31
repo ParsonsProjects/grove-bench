@@ -192,7 +192,7 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
         shape: {
           path: z.string().describe('Relative path (must end in .md), e.g. "architecture/ipc.md". '
             + 'Name a plan or thread note after this thread (its branch, say): other threads in the project write to the same folders.'),
-          content: z.string().describe('Full file content including YAML frontmatter: title, description (one line, shown in the memory index) and updatedAt'),
+          content: z.string().describe('Full file content including YAML frontmatter: title and description (one line, shown in the memory index). updatedAt is set for you'),
         },
         run: ({ path, content }: { path: string; content: string }) => guarded(async () => {
           ops.write(path, content);
