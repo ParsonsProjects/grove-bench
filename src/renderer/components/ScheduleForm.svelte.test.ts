@@ -42,7 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   store.repos = [];
-  settingsStore.current = { ...settingsStore.current, disabledSkills: [] };
+  settingsStore.current = { ...settingsStore.current, disabledSkills: [], defaultModels: {}, adapterDefaults: {}, projectSettings: {} };
 });
 
 describe('ScheduleForm', () => {
@@ -97,7 +97,7 @@ describe('ScheduleForm', () => {
   it("starts a new schedule for the skill it was given, with that agent's skills and modes", async () => {
     render(ScheduleForm, { repoPath: '/repo', initial: { agentId: 'gemini-cli', skill: 'triage' }, onclose: () => {} });
     await waitFor(() => expect(mockGroveBench.listAgentSkills).toHaveBeenCalledWith('gemini-cli', '/repo'));
-    expect(mockGroveBench.getAdapterControls).toHaveBeenCalledWith('gemini-cli');
+    expect(mockGroveBench.getAdapterControls).toHaveBeenCalledWith('gemini-cli', null);
     await fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mockGroveBench.saveSkillSchedule).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'gemini-cli', skill: 'triage', note: '', timing: { kind: 'daily', time: '09:00', weekdaysOnly: true },
@@ -115,6 +115,24 @@ describe('ScheduleForm', () => {
     await fireEvent.click(screen.getByRole('radio', { name: 'Daily' }));
     expect(await screen.findByLabelText('Time of day')).toHaveValue('18:30');
     expect(screen.getByRole('checkbox', { name: 'Weekdays only' })).not.toBeChecked();
+  });
+
+  it('names the mode a run gets by default: the project\'s, else the agent\'s, else the one the agent falls back to', async () => {
+    const agent = (mode: string) => ({ adapterDefaults: { 'gemini-cli': { permissionMode: mode } } });
+    const project = (mode: string) => ({ projectSettings: { '/repo': { permissionModes: { 'gemini-cli': mode } } } });
+    for (const [saved, label] of [
+      [{}, "Agent's default (Ask)"],
+      [agent('acceptEdits'), "Agent's default (Edit)"],
+      [{ ...agent('acceptEdits'), ...project('readSafe') }, "Project's default (Read-safe)"],
+      // Not on this model: the run starts in the agent's own default.
+      [project('auto'), "Project's default (Ask)"],
+    ] as const) {
+      settingsStore.current = { ...settingsStore.current, adapterDefaults: {}, projectSettings: {}, defaultModels: { 'gemini-cli': 'small' }, ...saved };
+      render(ScheduleForm, { repoPath: '/repo', initial: existing, onclose: () => {} });
+      await waitFor(() => expect(screen.getByLabelText('Mode')).toHaveTextContent(label));
+      expect(mockGroveBench.getAdapterControls).toHaveBeenLastCalledWith('gemini-cli', 'small');
+      cleanup();
+    }
   });
 
   it("drops a mode the agent doesn't have, which would quietly start in Ask", async () => {

@@ -23,6 +23,7 @@
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
   import { moveFocus } from '../lib/return-focus.js';
   import { MAX_NOTE_LENGTH, MAX_OPEN_LIMIT, parseTime, type ScheduleTiming, type SkillScheduleInput } from '../../shared/skill-schedules.js';
+  import { projectSettings, savedPermissionMode } from '../../shared/project-settings.js';
   import { CONTROL_IDS, type ControlOption, type PermissionMode, type SkillInfo } from '../../shared/types.js';
 
   let { repoPath, initial = null, onclose }: {
@@ -51,8 +52,10 @@
 
   /** The picked agent's skills in this project: loading, loaded or failed. */
   let skills = $state<{ agentId: string; list: SkillInfo[] | null; failed: boolean }>({ agentId: '', list: null, failed: false });
-  /** The picked agent's own modes (its Mode control). */
+  /** The picked agent's own modes on the model a run gets (its Mode
+   *  control), and the one it falls back to. */
   let modeOptions = $state<ControlOption[]>([]);
+  let fallbackMode = $state('');
 
   const agents = $derived(agentsStore.offered(settingsStore.current.enabledAlphaAgents));
   /** Claude Code's turned-off skills can't run, so they aren't offered. */
@@ -90,7 +93,17 @@
 
   /** The Select's value for "the default": an empty value reads as nothing picked. */
   const DEFAULT = '_default';
-  const modes = $derived([{ value: DEFAULT, label: "Agent's default" }, ...modeOptions.map((o) => ({ value: o.value, label: o.label }))]);
+  const modeLabel = (mode: string) => modeOptions.find((o) => o.value === mode)?.label;
+  /** The default by name, the project's own included: a run asks about
+   *  nothing in some modes, so which one it gets mustn't be a guess. As main
+   *  picks it (startingPermissionMode). */
+  const defaultLabel = $derived.by(() => {
+    const { agentId } = editing;
+    const mode = modeLabel(savedPermissionMode(settingsStore.current, repoPath, agentId) || 'default') ?? modeLabel(fallbackMode);
+    const whose = projectSettings(settingsStore.current, repoPath).permissionModes?.[agentId] ? "Project's default" : "Agent's default";
+    return mode ? `${whose} (${mode})` : whose;
+  });
+  const modes = $derived([{ value: DEFAULT, label: defaultLabel }, ...modeOptions.map((o) => ({ value: o.value, label: o.label }))]);
 
   /** The fields as the form opened with them, once the agent is filled in:
    *  leaving with others asks first (skillsPanelStore.unlessUnsaved). */
@@ -130,10 +143,13 @@
     const agentId = editing.agentId;
     if (!agentId || skills.agentId === agentId) return;
     loadSkills(agentId);
-    window.groveBench.getAdapterControls(agentId)
+    // A run gets the agent's default model, which may have fewer modes.
+    window.groveBench.getAdapterControls(agentId, untrack(() => settingsStore.current.defaultModels?.[agentId]) || null)
       .then((controls) => {
         if (editing.agentId !== agentId) return;
-        modeOptions = controls.find((c) => c.id === CONTROL_IDS.permissionMode)?.options ?? [];
+        const control = controls.find((c) => c.id === CONTROL_IDS.permissionMode);
+        modeOptions = control?.options ?? [];
+        fallbackMode = control?.default ?? '';
         // A mode this agent doesn't have would quietly start in Ask instead.
         if (editing.permissionMode && !modeOptions.some((o) => o.value === editing.permissionMode)) editing.permissionMode = '';
       })
@@ -245,7 +261,7 @@
     <div class="flex flex-col gap-1">
       <Label for="schedule-mode">Mode</Label>
       <Select.Root type="single" value={editing.permissionMode || DEFAULT} onValueChange={(v) => { editing.permissionMode = !v || v === DEFAULT ? '' : v as PermissionMode; }}>
-        <Select.Trigger id="schedule-mode" class="w-44">{modes.find((m) => m.value === (editing.permissionMode || DEFAULT))?.label}</Select.Trigger>
+        <Select.Trigger id="schedule-mode" class="w-60"><span class="truncate">{modes.find((m) => m.value === (editing.permissionMode || DEFAULT))?.label ?? editing.permissionMode}</span></Select.Trigger>
         <Select.Content>
           {#each modes as mode (mode.value)}
             <Select.Item value={mode.value} label={mode.label} />

@@ -266,7 +266,7 @@ The **Skills** row says how many skills the thread's agent can use and how many 
 
 ### Scheduled skills
 
-**Scheduled** starts a thread that uses a skill every few hours, or each day at a time you set. Schedules run while Grove Bench is open, in the tray included, and each run starts a thread, which uses your plan or tokens like any other. A run doesn't start, and its schedule's card says why:
+**Scheduled** starts a thread that uses a skill every few hours, or each day at a time you set. Schedules run while Grove Bench is open, in the tray included, and each run starts a thread, which uses your plan or tokens like any other. **Mode** names the one its threads start in by default, the project's own (**Project Settings**) if it has one. A run doesn't start, and its schedule's card says why:
 
 - when its time passed more than 15 minutes ago, as Grove Bench was closed or the computer was asleep. Only the latest time counts: runs missed before it aren't caught up
 - while as many of its threads as you set are still open, or three of its threads that failed are. Close or delete them and it goes on
