@@ -384,7 +384,8 @@
     const timer = setInterval(check, 60_000);
     return () => clearInterval(timer);
   });
-  let dividers = $derived(dayDividers(messages, today));
+  // Summary's go above a turn, so a message sent into one doesn't take it.
+  let dividers = $derived(dayDividers(turnView ? messages.filter(isPrompt) : messages, today));
 
   // Whether there are older events on disk that haven't been loaded into the store yet
   let hasUnloadedEvents = $derived(messageStore.hasOlderEvents(sessionId));

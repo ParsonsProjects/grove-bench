@@ -219,6 +219,32 @@ describe('OutputPanel: day dividers', () => {
     }
   });
 
+  it.each([
+    ['summary', 'u2'],
+    ['detailed', 's1'],
+  ] as const)('marks a day whose first message was sent into a turn under way, in %s', (mode, below) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: at(22, 12) });
+    try {
+      store.activeSessionId = SID;
+      messageStore.setViewMode(SID, mode);
+      messageStore.messagesBySession = {
+        [SID]: [
+          { kind: 'user', id: 'u1', text: 'overnight', sentAt: at(21, 23) },
+          { kind: 'user', id: 's1', text: 'and this', sentAt: at(22, 0, 10), steer: true },
+          { kind: 'text', id: 't1', text: 'reply', uuid: 'a1' },
+          { kind: 'user', id: 'u2', text: 'next', sentAt: at(22, 8) },
+        ],
+      };
+      const { getAllByRole } = render(OutputPanel, { sessionId: SID });
+
+      const dividers = getAllByRole('separator');
+      expect(dividers.map((d) => d.textContent?.trim())).toEqual(['Yesterday', 'Today']);
+      expect(promptBelow(dividers[1])).toBe(below);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('marks the first prompt drawn when its day began above the messages drawn', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: at(22, 12) });
     try {
