@@ -56,6 +56,15 @@ describe('BookmarksDrawer', () => {
     expect(screen.getByText('feat-x')).toBeInTheDocument();
   });
 
+  it('names a thread as it is called now, and one that is gone as it was', () => {
+    store.sessions = [{ id: 's1', branch: 'feat-x', displayName: 'Fix the login', repoPath: '/repo-a', status: 'running' }] as unknown as typeof store.sessions;
+    bookmarkStore.list = [bm(), bm({ sessionId: 'gone', sessionLabel: 'Old thread' })];
+    render(BookmarksDrawer);
+    expect(screen.getByText('Fix the login')).toBeInTheDocument();
+    expect(screen.queryByText('feat-x')).toBeNull();
+    expect(screen.getByText('Old thread')).toBeInTheDocument();
+  });
+
   it('delete calls the store and removes the row', async () => {
     bookmarkStore.list = [bm({ id: 'b', selectedText: 'kept' }), bm({ id: 'a', selectedText: 'doomed' })];
     render(BookmarksDrawer);
