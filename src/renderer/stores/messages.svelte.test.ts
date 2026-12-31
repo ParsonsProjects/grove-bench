@@ -14,6 +14,7 @@ import { rateLimitStore } from './rateLimit.svelte.js';
 import { usageStore } from './usage.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { promptStash } from './promptStash.svelte.js';
+import { unsentStore } from './unsent.svelte.js';
 import type { AgentEvent } from '../../shared/types.js';
 import { CONTROL_IDS } from '../../shared/types.js';
 import { CONTINUE_PROMPT } from '../../shared/cut-off.js';
@@ -4535,8 +4536,8 @@ describe('a merged message with attached files and @ references', () => {
     messageStore.ingestEvent(SID, ended);
     messageStore.ingestEvent(SID, { type: 'user_message', text: vi.mocked(mockGroveBench.sendMessage).mock.calls.at(-1)![1], uuid: 'u-merged' });
     messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'u-merged' });
-    await vi.waitFor(() => expect(messageStore.getDraft(SID)).toBe(typed));
-    expect(messageStore.getAttachments(SID)).toEqual(attached);
+    expect(messageStore.getDraft(SID)).toBe(typed);
+    await vi.waitFor(() => expect(messageStore.getAttachments(SID)).toEqual(attached));
   });
 });
 
@@ -4558,16 +4559,72 @@ describe('a rewind with something in the message box', () => {
     expect(aside()).toEqual([{ text: 'half-typed', attachments: [file] }]);
   });
 
-  it('puts aside what is typed while the attachments are read', async () => {
-    let read!: (data: string) => void;
-    mockGroveBench.readAttachedFile.mockReturnValueOnce(new Promise<string>((r) => { read = r; }));
-    rewindTo({ images: [{ file: 'shot.png', name: 'shot.png' }] });
-    messageStore.setDraft(SID, 'typed meanwhile');
-    read('AAAA');
+  describe('while its attachments are read', () => {
+    const shot = { images: [{ file: 'shot.png', name: 'shot.png' }] };
+    const attached = { name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' };
+    let read: ((data: string | null) => void)[];
+    beforeEach(() => {
+      read = [];
+      mockGroveBench.readAttachedFile.mockImplementation(() => new Promise((r) => { read.push(r); }));
+    });
+    afterEach(() => { mockGroveBench.readAttachedFile.mockReset(); });
+    const box = () => [messageStore.getDraft(SID), messageStore.getAttachments(SID)];
+    const done = () => vi.waitFor(() => expect(messageStore.isReattaching(SID)).toBe(false));
 
-    await vi.waitFor(() => expect(messageStore.getDraft(SID)).toBe('the old message'));
-    expect(messageStore.getAttachments(SID)).toHaveLength(1);
-    expect(aside()).toEqual([{ text: 'typed meanwhile', attachments: [] }]);
+    it('has its text in the box, and saved, and adds them to what is typed on', async () => {
+      rewindTo(shot);
+      expect(box()).toEqual(['the old message', []]);
+      expect(unsentStore.load(SID)?.text).toBe('the old message');
+      expect(messageStore.isReattaching(SID)).toBe(true);
+      messageStore.setDraft(SID, 'the old message, better');
+      read[0]('AAAA');
+      await done();
+      expect(box()).toEqual(['the old message, better', [attached]]);
+      expect(aside()).toEqual([]);
+    });
+
+    it("waits no longer when they can't be read", async () => {
+      rewindTo(shot);
+      read[0](null);
+      await done();
+      expect(box()).toEqual(['the old message', []]);
+    });
+
+    it('puts them aside when another rewind took the box meanwhile', async () => {
+      rewindTo(shot);
+      rewindTo({ text: 'an older one', uuid: 'cp-1', images: [{ file: 'two.png', name: 'two.png' }] });
+      read[1]('BBBB');
+      await done();
+      expect(box()).toMatchObject(['an older one', [{ name: 'two.png' }]]);
+      read[0]('AAAA');
+      await vi.waitFor(() => expect(aside()).toHaveLength(2));
+      expect(aside()).toEqual([{ text: '', attachments: [attached] }, { text: 'the old message', attachments: [] }]);
+      expect(messageStore.getAttachments(SID)).toHaveLength(1);
+    });
+
+    it('keeps them out of a queued message opened meanwhile', async () => {
+      messageStore.setIsRunning(SID, true);
+      messageStore.submitMessage(SID, { displayText: 'queued', outgoing: 'queued' });
+      rewindTo(shot);
+      messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+      read[0]('AAAA');
+      await done();
+      expect(box()).toEqual(['queued', []]);
+      messageStore.cancelQueuedEdit(SID);
+      expect(box()).toEqual(['the old message', [attached]]);
+    });
+
+    it('leaves nothing behind when the thread is deleted meanwhile', async () => {
+      rewindTo(shot);
+      messageStore.destroySession(SID);
+      expect(messageStore.isReattaching(SID)).toBe(false);
+      read[0]('AAAA');
+      await new Promise((r) => { setTimeout(r); });
+      unsentStore.flush();
+      expect(box()).toEqual(['', []]);
+      expect(unsentStore.loadThreads()).toEqual({});
+      expect(aside()).toEqual([]);
+    });
   });
 
   it('puts aside the draft behind a queued message being edited, and leaves the edit', () => {

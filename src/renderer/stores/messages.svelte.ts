@@ -1,3 +1,4 @@
+import { tick } from 'svelte';
 import type { AgentEvent, AgentSystemInfo, ControlDescriptor, CutOffReason, FileAttachment, ImageAttachment, MadeFile, McpElicitationRequest, McpElicitationResponse, McpServerInfo, PermissionDecision, PermissionMode, SessionControls, StoredFile, StoredImage, ThreadTurnState } from '../../shared/types.js';
 import { CONTROL_IDS, DEFAULT_DENY_MESSAGE, subagentParent } from '../../shared/types.js';
 import { attachedFilesFromSent, mergeSent, type SentBlock } from '../../shared/prompt-text.js';
@@ -2450,7 +2451,8 @@ class MessageStore {
     const draft = this.getDraft(sessionId);
     // No text (a queued image-only prompt) adds no new line.
     this.setDraft(sessionId, draft && text ? `${draft}\n${text}` : draft || text);
-    // Attachments live only in a mounted editor; the draft can't carry them.
+    // A mounted editor has its own list of attachments, and writes it here.
+    if (attachments?.length) this.setAttachments(sessionId, [...this.getAttachments(sessionId), ...attachments]);
     this.requestPromptInsert(sessionId, text, attachments?.length ? { attachments } : {});
   }
 
@@ -2464,6 +2466,7 @@ class MessageStore {
     const putAside = held.text.trim() || held.attachments.length > 0
       ? promptStash.add(sessionId, held.text, $state.snapshot<AttachedFile[]>(held.attachments))
       : undefined;
+    for (const read of this.reattaching[sessionId] ?? []) read.replaced = true;
     if (edit) {
       this.queuedEditBySession = { ...this.queuedEditBySession, [sessionId]: { ...edit, stash: { text, attachments } } };
       this.saveUnsent(sessionId);
@@ -3729,17 +3732,39 @@ class MessageStore {
     if (this.sideEffects) void gitStatusStore.refresh(sessionId);
   }
 
-  /** Put a message the thread was rewound to back in the prompt, with its
-   *  attachments once the saved ones are read back. */
+  /** Put a message the thread was rewound to back in the prompt, and its
+   *  attachments with it once the saved ones are read back. */
   private returnToPrompt(sessionId: string, msg: ChatUserMessage) {
-    if (msg.files?.length || msg.images?.length || msg.attachments?.length) {
-      void reattach(msg, (file) => window.groveBench.readAttachedFile(sessionId, file))
-        .then((attachments) => this.replacePrompt(sessionId, msg.text, attachments));
-    } else {
-      this.replacePrompt(sessionId, msg.text);
-      // The box has the only copy now.
-      unsentStore.flush();
-    }
+    this.replacePrompt(sessionId, msg.text);
+    // The box has the only copy now.
+    unsentStore.flush();
+    if (msg.files?.length || msg.images?.length || msg.attachments?.length) void this.reattachToPrompt(sessionId, msg);
+  }
+
+  /** Rewound messages whose attachments are being read, by thread. `replaced`:
+   *  another message has taken their place in the prompt since. */
+  private reattaching: Record<string, { replaced?: true }[]> = {};
+
+  /** Whether the message in the prompt still waits for its attachments. */
+  isReattaching(sessionId: string): boolean {
+    return this.reattaching[sessionId]?.some((r) => !r.replaced) ?? false;
+  }
+
+  private async reattachToPrompt(sessionId: string, msg: ChatUserMessage) {
+    const read: { replaced?: true } = {};
+    this.reattaching[sessionId] = [...(this.reattaching[sessionId] ?? []), read];
+    const files = await reattach(msg, (file) => window.groveBench.readAttachedFile(sessionId, file))
+      .catch((): AttachedFile[] => []);
+    // A showing prompt takes the text first.
+    await tick();
+    const rest = this.reattaching[sessionId];
+    // The thread was deleted.
+    if (!rest?.includes(read)) return;
+    if (rest.length > 1) this.reattaching[sessionId] = rest.filter((r) => r !== read);
+    else delete this.reattaching[sessionId];
+    if (files.length === 0) return;
+    if (read.replaced) promptStash.add(sessionId, '', files);
+    else this.appendToPrompt(sessionId, '', files);
   }
 
   /** Send a slash command (e.g. /compact, /clear, /rewind) */
@@ -4111,7 +4136,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.unanswered, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.unanswered, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 

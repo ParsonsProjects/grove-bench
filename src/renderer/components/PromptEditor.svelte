@@ -311,7 +311,7 @@
   /** Send, queue or run what is in the box. False if it stays there. */
   function handleSubmit(opts: { steer?: boolean } = {}): boolean {
     // Sent now, they would be left for the next message.
-    if (reading > 0) {
+    if (reading > 0 || (!queuedEdit && messageStore.isReattaching(sessionId))) {
       showDropMessage('Still reading the attached files. Send again in a moment.', false);
       return false;
     }
@@ -539,7 +539,7 @@
   function boxIsFree(): boolean {
     if (queuedEdit) showDropMessage('Finish editing the queued message first.', false);
     // Read after the swap, they would join the wrong message.
-    else if (reading > 0) showDropMessage('Still reading the attached files. Try again in a moment.', false);
+    else if (reading > 0 || messageStore.isReattaching(sessionId)) showDropMessage('Still reading the attached files. Try again in a moment.', false);
     else return true;
     return false;
   }

@@ -124,6 +124,30 @@ describe('PromptEditor: rewind', () => {
     expect(container.querySelector('textarea')!.value).toBe('');
     expect(messageStore.getAttachments(SID)).toEqual([{ name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' }]);
   });
+
+  it("sends it, or puts it aside, only once its attachments are read", async () => {
+    let read!: (data: string) => void;
+    mockGroveBench.readAttachedFile.mockReturnValueOnce(new Promise((r) => { read = r; }));
+    mockGroveBench.sendMessage.mockClear();
+    render(PromptEditor, { sessionId: SID });
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'look', uuid: 'cp-1', images: [{ file: 'shot.png', name: 'shot.png' }] });
+    messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'cp-1' });
+    await tick();
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+    expect(box.value).toBe('look');
+
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(screen.getByText('Still reading the attached files. Send again in a moment.')).toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 's', code: 'KeyS', altKey: true });
+    expect(screen.getByText('Still reading the attached files. Try again in a moment.')).toBeInTheDocument();
+    expect(box.value).toBe('look');
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+
+    read('AAAA');
+    expect(await screen.findByRole('button', { name: /Remove shot\.png/ })).toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'look', [expect.objectContaining({ data: 'AAAA' })], undefined);
+  });
 });
 
 describe("PromptEditor: a message that can't all be saved for a restart", () => {
