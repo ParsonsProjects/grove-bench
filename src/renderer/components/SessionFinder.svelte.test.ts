@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/svelte';
 
@@ -139,6 +139,18 @@ describe('SessionFinder', () => {
     }
   });
 
+  it('finds a long thread by its first prompt with only its newest messages loaded', async () => {
+    onTestFinished(() => messageStore.destroyAllSessions());
+    messageStore.messagesBySession = { s2: [{ kind: 'user', id: 'u9', text: 'now write the changelog' }] } as any;
+    messageStore.setPagination('s2', 900, 700);
+    mockGroveBench.searchAllEventHistory.mockResolvedValue([]);
+    render(SessionFinder, { onclose: vi.fn() });
+
+    await typeQuery('parser bug');
+
+    expect(screen.getByRole('option')).toHaveTextContent('fix the parser bug');
+  });
+
   it('searches conversations across sessions and shows snippets', async () => {
     render(SessionFinder, { onclose: vi.fn() });
     await typeQuery('parser');
@@ -248,6 +260,40 @@ describe('SessionFinder', () => {
     await fireEvent.keyDown(input, { key: 'Enter' });
     expect(messageStore.pendingJumpBySession['s2']).toBeUndefined();
     messageStore.clearJump('s2');
+  });
+
+  it("opens nothing from the last query's hits, by Enter or a click, while they stay in view", async () => {
+    let finish!: (hits: CrossSessionSearchHit[]) => void;
+    const onclose = vi.fn();
+    render(SessionFinder, { onclose });
+    await typeQuery('edge case'); // only a message has it
+    mockGroveBench.searchAllEventHistory.mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    const input = screen.getByPlaceholderText('Search threads, messages and pages...');
+    await fireEvent.input(input, { target: { value: 'giraffe' } });
+
+    const last = screen.getByRole('option');
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    await fireEvent.mouseDown(last);
+    expect(onclose).not.toHaveBeenCalled();
+
+    await vi.waitFor(() => expect(mockGroveBench.searchAllEventHistory).toHaveBeenCalledTimes(2));
+    finish([{ sessionId: 's1', eventIndex: 3, kind: 'user', snippet: 'a giraffe' }]);
+    await screen.findByText('giraffe', { selector: 'mark' });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onclose).toHaveBeenCalledWith('s1');
+    messageStore.clearJump('s1');
+  });
+
+  it('leaves out a thread being deleted, and its hits already listed', async () => {
+    onTestFinished(() => { store.deleting = new Set(); });
+    render(SessionFinder, { onclose: vi.fn() });
+    await typeQuery('parser');
+    expect(screen.getAllByRole('option')).toHaveLength(2); // the thread and a message in it
+
+    store.deleting = new Set(['s2']);
+
+    await vi.waitFor(() => expect(screen.queryByRole('option')).toBeNull());
+    await vi.waitFor(() => expect(mockGroveBench.searchAllEventHistory).toHaveBeenLastCalledWith(['s1'], 'parser', 3, 30));
   });
 
   it('does not select past an empty list, so Enter after late hits opens the first one', async () => {

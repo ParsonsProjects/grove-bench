@@ -639,9 +639,10 @@ export function registerHandlers() {
     // renderer subscribes after they were sent.
     prelaunchEvents.set(id, []);
     const emitPrelaunch = (evt: import('../shared/types.js').AgentEvent) => {
-      prelaunchEvents.get(id)?.push(evt);
+      const events = prelaunchEvents.get(id);
+      events?.push(evt);
       if (!win.isDestroyed()) {
-        win.webContents.send(`${IPC.AGENT_EVENT}:${id}`, evt);
+        win.webContents.send(`${IPC.AGENT_EVENT}:${id}`, evt, ...(events ? [events.length - 1] : []));
       }
     };
 
@@ -831,7 +832,15 @@ export function registerHandlers() {
     return { id, branch, agentType: opts.adapterType ?? adapterRegistry.getDefault().id };
   }
 
+  /** Threads being deleted: none may start again meanwhile, its agent in a
+   *  worktree that is going. */
+  const deletingThreads = new Set<string>();
+  const refuseIfDeleting = (id: string) => {
+    if (deletingThreads.has(id)) throw new Error('This thread is being deleted.');
+  };
+
   ipcMain.handle(IPC.SESSION_RESUME, async (event, id: string, repoPath: string) => {
+    refuseIfDeleting(id);
     const startedAt = performance.now();
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) throw new Error('No window found');
@@ -848,6 +857,9 @@ export function registerHandlers() {
     // looking live with nothing behind it. Close it and resume below, as
     // after an app restart.
     if (existing) await sessionManager.closeSession(id);
+    // Nor one whose delete began during that. From here on a delete waits
+    // for the resume, as a pending setup.
+    refuseIfDeleting(id);
 
     // The renderer already shows the tab and its input while this runs, so
     // register the resume as a pending setup: prompts sent meanwhile are held
@@ -1031,10 +1043,15 @@ export function registerHandlers() {
     logger.info(`Destroying session: id=${id}, deleteBranch=${deleteBranch}`);
     // Refuse before stopping anything if other conversations share its worktree.
     await worktreeManager.assertRemovable(id);
-    previewManager.close(id);
-    await terminalManager.killAllForSession(id);
-    await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
-    await worktreeManager.remove(id, deleteBranch);
+    deletingThreads.add(id);
+    try {
+      previewManager.close(id);
+      await terminalManager.killAllForSession(id);
+      await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
+      await worktreeManager.remove(id, deleteBranch);
+    } finally {
+      deletingThreads.delete(id);
+    }
     // Cascade: no orphan bookmarks. The conversation is already gone, so a
     // bookmarks file that can't be read right now doesn't fail the delete.
     try { bookmarks.removeBookmarksForSession(id); } catch (err) { logger.warn(`Could not remove bookmarks for ${id}:`, err); }

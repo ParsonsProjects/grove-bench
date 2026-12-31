@@ -2095,7 +2095,9 @@ export interface GroveBenchAPI {
   /** Save the turns since `since` (epoch ms; null for all time) to a CSV
    *  file the user picks; the path, or null if cancelled. */
   exportUsage(since: number | null): Promise<string | null>;
-  onAgentEvent(sessionId: string, callback: (event: AgentEvent) => void): () => void;
+  /** `index`: the event's place in the thread's history (as in
+   *  EventHistoryPage.startIndex), for one the history keeps. */
+  onAgentEvent(sessionId: string, callback: (event: AgentEvent, index?: number) => void): () => void;
   offAgentEvent(sessionId: string): void;
   getEventHistory(sessionId: string): Promise<AgentEvent[]>;
   /** Load the last `limit` events, optionally ending before `beforeIndex`,

@@ -547,6 +547,10 @@ function openCutOffIn(msgs: readonly ChatMessage[]): ChatCutOffMessage | null {
   return null;
 }
 
+/** An event as it arrives, with its index in the thread's history, or null
+ *  when the history doesn't keep it. */
+interface LiveEvent { event: AgentEvent; index: number | null }
+
 class MessageStore {
   /** False for the scratch store an older history page is built in (see
    *  loadOlderEvents): it only makes messages, so it must not touch other
@@ -723,7 +727,7 @@ class MessageStore {
   /** MCP and limit questions that came during a stop background subagents
    *  outlive. They don't say who asks, so they wait for its end: the ones
    *  still open then are shown (see onModeSync). */
-  private askedWhileStopping: Record<string, AgentEvent[]> = {};
+  private askedWhileStopping: Record<string, LiveEvent[]> = {};
 
   /** Threads whose agent ended in the middle of a turn, or with a background
    *  agent at work. App reads it once main says the agent has gone. */
@@ -754,15 +758,16 @@ class MessageStore {
   private orphanReplayEvents = new Map<string, AgentEvent[]>();
   private _replaySessionId: string | null = null;
 
-  /** Absolute (prelaunch-prefixed) index of the event currently being replayed,
-   *  or null for live events. Used to stamp messages so full-history search hits
-   *  can be mapped back to the message they produced. */
+  /** Absolute (prelaunch-prefixed) index of the event being ingested, or null
+   *  for one the history doesn't keep. Used to stamp messages so full-history
+   *  search hits can be mapped back to the message they produced. */
   private _currentEventIndex: number | null = null;
 
-  /** Per-session map of messageId → source event index, populated during replay.
-   *  Lets click-to-jump locate the message for a search hit's eventIndex. Stale
-   *  entries (after rewind/clear) are harmless since ids are unique and we only
-   *  ever look up ids of currently-present messages. */
+  /** Per-session map of messageId → source event index. Lets click-to-jump
+   *  locate the message for a search hit's eventIndex. Stale entries (after
+   *  rewind/clear) are harmless since ids are unique and we only ever look up
+   *  ids of currently-present messages: a rewind keeps the events before its
+   *  point where they were, and /clear leaves no message from before it. */
   private sourceIndexBySession = new Map<string, Map<string, number>>();
 
   /** Pagination state per session — tracks how far back we've loaded from the event log. */
@@ -2521,13 +2526,18 @@ class MessageStore {
     if (next && next !== current) void this.setMode(sessionId, next);
   }
 
-  private pushMessage(sessionId: string, msg: ChatMessage) {
-    // Stamp the source event index (replay only) so search hits map to messages.
-    if (this._currentEventIndex != null) {
-      let idx = this.sourceIndexBySession.get(sessionId);
-      if (!idx) { idx = new Map(); this.sourceIndexBySession.set(sessionId, idx); }
-      idx.set(msg.id, this._currentEventIndex);
-    }
+  /** Note that the event being ingested made this message, so search hits
+   *  map to it. */
+  private stampSource(sessionId: string, messageId: string) {
+    if (this._currentEventIndex == null) return;
+    let idx = this.sourceIndexBySession.get(sessionId);
+    if (!idx) { idx = new Map(); this.sourceIndexBySession.set(sessionId, idx); }
+    if (!idx.has(messageId)) idx.set(messageId, this._currentEventIndex);
+  }
+
+  /** `ofEvent`: whether the event being ingested made it. */
+  private pushMessage(sessionId: string, msg: ChatMessage, ofEvent = true) {
+    if (ofEvent) this.stampSource(sessionId, msg.id);
     // During batch replay, append to the buffer without triggering reactivity
     if (this._replayBuffer && this._replaySessionId === sessionId) {
       this._replayBuffer.push(msg);
@@ -2559,43 +2569,49 @@ class MessageStore {
   }
 
   /**
-   * The message a search hit points at. Messages built from history carry
-   * their event index; one that arrived live doesn't, so for a hit past the
-   * last stamped index the event is fetched and matched by its uuid or tool
-   * use id (and stamped, so the next jump needs no fetch). Falls back to
-   * findMessageIdForEventIndex when nothing matches.
+   * The message a search hit, bookmark or task points at, or null when the
+   * thread has none for it. Most events made a message, which carries their
+   * index. For one that didn't (a tool's result, say) the event is read and
+   * matched by its tool use id or uuid, paging back to a call in an older
+   * page. One with neither is where the message before it is. Throws when
+   * the history can't be read.
    */
   async findMessageForEvent(sessionId: string, eventIndex: number): Promise<string | null> {
     const idx = this.sourceIndexBySession.get(sessionId);
-    let lastStamped = -1;
-    for (const ei of idx?.values() ?? []) if (ei > lastStamped) lastStamped = ei;
-    if (eventIndex > lastStamped) {
-      try {
-        const page = await window.groveBench.getEventHistoryPage(sessionId, 1, eventIndex + 1);
-        const event = page.startIndex === eventIndex ? page.events[0] : undefined;
-        const uuid = event && 'uuid' in event ? event.uuid : undefined;
-        const toolUseId = event && 'toolUseId' in event ? event.toolUseId : undefined;
-        // A turn's files carry neither: match the list by its first file.
-        const madePath = event?.type === 'files_made' ? event.files[0]?.path : undefined;
-        const match = (uuid || toolUseId || madePath)
-          ? (this.messagesBySession[sessionId] ?? []).findLast((m) =>
-            (!!uuid && 'uuid' in m && m.uuid === uuid) || (!!toolUseId && 'toolUseId' in m && m.toolUseId === toolUseId)
-            || (!!madePath && m.kind === 'files_made' && m.files[0]?.path === madePath))
-          : undefined;
-        if (match) {
-          let map = this.sourceIndexBySession.get(sessionId);
-          if (!map) { map = new Map(); this.sourceIndexBySession.set(sessionId, map); }
-          map.set(match.id, eventIndex);
-          return match.id;
-        }
-      } catch { /* fall back below */ }
+    const made = this.getMessages(sessionId).find((m) => !subagentOf(m) && idx?.get(m.id) === eventIndex);
+    if (made) return made.id;
+    const page = await window.groveBench.getEventHistoryPage(sessionId, 1, eventIndex + 1);
+    const event = page.startIndex === eventIndex ? page.events[0] : undefined;
+    if (!event) return null;
+    const uuid = 'uuid' in event ? event.uuid : undefined;
+    const toolUseId = 'toolUseId' in event ? event.toolUseId : undefined;
+    if (!toolUseId) {
+      if (!uuid) return this.findMessageIdForEventIndex(sessionId, eventIndex);
+      return this.getMessages(sessionId).findLast((m) => 'uuid' in m && m.uuid === uuid && !subagentOf(m))?.id ?? null;
     }
-    return this.findMessageIdForEventIndex(sessionId, eventIndex);
+    // The rows of the call, newest first: what is drawn for it, a question
+    // or its prompt while it waits. Not of a later call: an agent that
+    // restarts can use an id again.
+    const rows = () => {
+      const made = this.sourceIndexBySession.get(sessionId);
+      return this.getMessages(sessionId)
+        .filter((m) => 'toolUseId' in m && m.toolUseId === toolUseId && !subagentOf(m) && (made?.get(m.id) ?? Infinity) < eventIndex)
+        .reverse();
+    };
+    while (rows().length === 0 && this.hasOlderEvents(sessionId)) {
+      const before = this.olderEventCount(sessionId);
+      await this.loadOlderEvents(sessionId);
+      if (this.olderEventCount(sessionId) >= before) break; // no progress: stop
+    }
+    const row = rows().find((m) => m.kind === 'question')
+      ?? rows().find((m) => m.kind === 'tool_call' && !m.awaitingPermission)
+      ?? rows()[0];
+    return row?.id ?? null;
   }
 
   /** Inverse of findMessageIdForEventIndex: the stable source event index a
-   *  message was stamped with during replay/pagination, or null for live or
-   *  otherwise unstamped messages. Lets bookmark capture anchor a selection to
+   *  message was stamped with, or null for one no event made yet (a prompt
+   *  main hasn't logged). Lets bookmark capture anchor a selection to
    *  a durable eventIndex. */
   getEventIndexForMessageId(sessionId: string, messageId: string): number | null {
     const idx = this.sourceIndexBySession.get(sessionId);
@@ -2690,7 +2706,7 @@ class MessageStore {
         id: nextId(),
         text,
         uuid: '',
-      });
+      }, false);
       this.streamingText[sessionId] = '';
     }
   }
@@ -2839,14 +2855,14 @@ class MessageStore {
   private holdWhileStopping(sessionId: string, event: AgentEvent): boolean {
     const outliving = this.stoppingSession[sessionId];
     if (!outliving) return false;
-    if (outliving.size > 0) (this.askedWhileStopping[sessionId] ??= []).push(event);
+    if (outliving.size > 0) (this.askedWhileStopping[sessionId] ??= []).push({ event, index: this._currentEventIndex });
     return true;
   }
 
   /** A question held during a stop was settled before the stop's end. */
   private dropHeldQuestion(sessionId: string, requestId: string) {
     const held = this.askedWhileStopping[sessionId];
-    if (held) this.askedWhileStopping[sessionId] = held.filter((e) => !('requestId' in e) || e.requestId !== requestId);
+    if (held) this.askedWhileStopping[sessionId] = held.filter(({ event: e }) => !('requestId' in e) || e.requestId !== requestId);
   }
 
   /** Add a prompt to the display as it goes to main, with its images and
@@ -2891,12 +2907,23 @@ class MessageStore {
   /** Add a user message to the display. `sent` is the text as sent to the
    *  agent: attached files' content blocks come off it and show as chips. */
   addUserMessage(sessionId: string, sent: string, images?: ThreadImage[], attachments?: ThreadFile[], flags?: { continued?: boolean }) {
-    this.pushMessage(sessionId, { ...userMessage(sent, images, attachments, Date.now()), ...(flags?.continued ? { continued: true } : {}) });
+    this.pushMessage(sessionId, { ...userMessage(sent, images, attachments, Date.now()), ...(flags?.continued ? { continued: true } : {}) }, false);
     this.setIsRunning(sessionId, true);
     this.awaitingResponse[sessionId] = true;
     this.activityBySession[sessionId] = { activity: 'generating' };
     // The suggestion was for the turn before this one.
     this.clearPromptSuggestion(sessionId);
+  }
+
+  /** Ingest an event as it arrives, with its place in the history. */
+  private ingestLive(sessionId: string, { event, index }: LiveEvent) {
+    const outer = this._currentEventIndex;
+    this._currentEventIndex = index;
+    try {
+      this.ingestEvent(sessionId, event);
+    } finally {
+      this._currentEventIndex = outer;
+    }
   }
 
   /** Ingest a raw AgentEvent from the main process */
@@ -3861,6 +3888,7 @@ class MessageStore {
         const sentAt = event.at !== undefined ? { sentAt: event.at } : {};
         updated[existingIdx] = { ...msg, uuid: event.uuid, ...saved, ...savedFiles, ...sentAt };
         this.setMessagesForMutation(sessionId, updated);
+        this.stampSource(sessionId, msg.id);
         // Schedule checkpoint refresh so the Checkpoints tab picks up the new checkpoint
         if (this.sideEffects) checkpointStore.scheduleRefresh(sessionId);
         return;
@@ -3915,7 +3943,7 @@ class MessageStore {
     }
     const held = this.askedWhileStopping[sessionId];
     delete this.askedWhileStopping[sessionId];
-    for (const question of held ?? []) this.ingestEvent(sessionId, question);
+    for (const question of held ?? []) this.ingestLive(sessionId, question);
   }
 
   private onRewind(sessionId: string, event: Extract<AgentEvent, { type: 'rewind' }>) {
@@ -4406,7 +4434,7 @@ class MessageStore {
 
   /** Live events that arrived while a pane was loading the history page,
    *  by session (see holdLiveEvents). */
-  private heldLive = new Map<string, AgentEvent[]>();
+  private heldLive = new Map<string, LiveEvent[]>();
 
   /** Subscribe to events from the main process for a session */
   subscribe(sessionId: string) {
@@ -4418,10 +4446,11 @@ class MessageStore {
     if (!this.getIsReady(sessionId)) {
       this.setIsReady(sessionId, false);
     }
-    const cleanup = window.groveBench.onAgentEvent(sessionId, (event) => {
+    const cleanup = window.groveBench.onAgentEvent(sessionId, (event, index) => {
+      const live = { event, index: index ?? null };
       const held = this.heldLive.get(sessionId);
-      if (held) held.push(event);
-      else this.ingestEvent(sessionId, event);
+      if (held) held.push(live);
+      else this.ingestLive(sessionId, live);
     });
     this.cleanups.set(sessionId, cleanup);
   }
@@ -4436,16 +4465,18 @@ class MessageStore {
   /** Stop holding and show the held events the replayed page doesn't have.
    *  Without a page (it failed to load), show them all. */
   releaseLiveEvents(sessionId: string, page: readonly AgentEvent[] | null) {
-    const held = this.heldLive.get(sessionId);
+    const live = this.heldLive.get(sessionId);
     this.heldLive.delete(sessionId);
-    if (!held?.length) return;
+    if (!live?.length) return;
+    const held = live.map(({ event }) => event);
+    const indexOf = new Map(live.map(({ event, index }) => [event, index]));
     // A turn that finished while the page loaded is in the page, so its
     // result was replayed (not counted as activity) and its live copy is
     // dropped here. It did finish just now: count it, or the idle loop goes
     // by the lastActiveAt from before the turn and sleeps the thread at once.
     if (this.sideEffects && held.some((e) => e.type === 'result')) sessionStore.updateLastActive(sessionId);
     for (const event of page ? liveEventsMissingFrom(page, held) : held) {
-      this.ingestEvent(sessionId, event);
+      this.ingestLive(sessionId, { event, index: indexOf.get(event) ?? null });
     }
     // Dropped above as stale like other live-only events, but a suggestion
     // stands until the next turn (ingesting it checks that) and the page

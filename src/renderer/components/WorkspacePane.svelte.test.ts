@@ -494,6 +494,47 @@ describe('WorkspacePane loading a new conversation', () => {
   });
 });
 
+describe('WorkspacePane opening a thread at a message', () => {
+  let scrolledTo: string[] = [];
+  beforeEach(() => {
+    store.sessions = [{ id: SID, branch: 'grove/x', repoPath: '/repo', status: 'running' }] as never;
+    store.activeSessionId = SID;
+    gitStatusStore.statusBySession = { [SID]: { entries: [] } };
+    scrolledTo = [];
+    Element.prototype.scrollIntoView = function (this: HTMLElement) { scrolledTo.push(this.dataset.msgId ?? ''); };
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    mockGroveBench.getEventHistoryPage.mockReset().mockResolvedValue({ events: [], totalCount: 0, startIndex: 0, turn: IDLE_TURN });
+  });
+
+  it('goes to one further back than the newest page', async () => {
+    const log = Array.from({ length: 700 }, (_, i) => ({ type: 'user_message', text: `message ${i}`, uuid: `u${i}` }));
+    mockGroveBench.getEventHistoryPage.mockImplementation((async (_id: string, limit: number, before = log.length) => {
+      const startIndex = Math.max(0, before - limit);
+      return { events: log.slice(startIndex, before), totalCount: log.length, startIndex, turn: IDLE_TURN };
+    }) as never);
+    // Asked for before the thread's pane is there, as the finder does.
+    messageStore.requestJump(SID, { eventIndex: 150, uuid: null, bookmarkId: '' });
+    render(WorkspacePane, { sessionId: SID });
+
+    await waitFor(() => expect(scrolledTo).toHaveLength(1));
+    expect(messageStore.getMessages(SID).find((m) => m.id === scrolledTo[0])).toMatchObject({ text: 'message 150' });
+    expect(messageStore.pendingJumpBySession[SID]).toBeUndefined();
+  });
+
+  it("says it couldn't when the history doesn't load, rather than wait", async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockGroveBench.getEventHistoryPage.mockRejectedValue(new Error('disk error'));
+    messageStore.requestJump(SID, { eventIndex: 150, uuid: null, bookmarkId: '' });
+    render(WorkspacePane, { sessionId: SID });
+
+    expect(await screen.findByText("Couldn't load the thread's history to find this message")).toBeInTheDocument();
+    await waitFor(() => expect(messageStore.pendingJumpBySession[SID]).toBeUndefined());
+    logged.mockRestore();
+  });
+});
+
 describe('WorkspacePane loading a running thread', () => {
   // After a window reload a thread mid-turn has the lastActiveAt it had before
   // the turn. One that finished while its pane loaded is in the page, so its

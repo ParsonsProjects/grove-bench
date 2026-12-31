@@ -30,6 +30,7 @@ export function eventKind(event: AgentEvent): string {
     case 'thinking':
       return 'thinking';
     case 'assistant_tool_use':
+    case 'tool_update':
     case 'tool_result':
       return 'tool';
     case 'permission_request':
@@ -60,6 +61,8 @@ export function searchableEventText(event: AgentEvent): string {
       return event.thinking;
     case 'assistant_tool_use':
       return `${event.toolName} ${flattenInput(event.toolInput)}`;
+    case 'tool_update':
+      return `${event.toolName ?? ''} ${flattenInput(event.toolInput)}`.trim();
     case 'tool_result':
       return event.content;
     case 'permission_request':
@@ -76,6 +79,39 @@ export function searchableEventText(event: AgentEvent): string {
     default:
       return '';
   }
+}
+
+/** Whether the turn that ended well at `i` gives as its result the reply just
+ *  before it, as Claude Code's do. */
+function repeatsReply(events: readonly AgentEvent[], i: number): boolean {
+  const end = events[i];
+  if (end.type !== 'result' || end.isError || end.errors?.length || !end.result) return false;
+  for (let k = i - 1; k >= 0; k--) {
+    const e = events[k];
+    if (e.type === 'result') return false;
+    if (e.type === 'assistant_text' && !subagentParent(e)) return e.text.trim() === end.result.trim();
+  }
+  return false;
+}
+
+/** Whether an update to a call says nothing new of its name and input: agents
+ *  send one for its output too. */
+function repeatsCall(events: readonly AgentEvent[], i: number): boolean {
+  const update = events[i];
+  if (update.type !== 'tool_update') return false;
+  for (let k = i - 1; k >= 0; k--) {
+    const e = events[k];
+    if ((e.type === 'assistant_tool_use' || e.type === 'tool_update') && e.toolUseId === update.toolUseId) {
+      return searchableEventText(e).includes(searchableEventText(update));
+    }
+  }
+  return false;
+}
+
+/** What a search looks in for `events[i]`: its text, unless an event before
+ *  it already has it, so one message isn't found twice. */
+function searchTextAt(events: readonly AgentEvent[], i: number): string {
+  return repeatsReply(events, i) || repeatsCall(events, i) ? '' : searchableEventText(events[i]);
 }
 
 /**
@@ -268,7 +304,7 @@ export function searchEvents(events: readonly AgentEvent[], query: string, limit
   const compiled = compileQuery(query, opts);
   if (!compiled) return [];
   return collectHits(compiled, limit, events.length, (i) => ({
-    text: searchableEventText(events[i]),
+    text: searchTextAt(events, i),
     eventIndex: i,
     kind: eventKind(events[i]),
   }));
@@ -302,7 +338,7 @@ export class EventSearchIndex {
   /** Index events[indexedCount..]. */
   append(events: readonly AgentEvent[]): void {
     for (let i = this.indexedCount; i < events.length; i++) {
-      const text = searchableEventText(events[i]);
+      const text = searchTextAt(events, i);
       if (!text) continue;
       this.texts.push(text);
       this.eventIndices.push(i);
