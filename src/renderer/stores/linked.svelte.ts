@@ -22,6 +22,12 @@ class LinkedStore {
     return this.bySession[sessionId] ?? [];
   }
 
+  /** Files not committed in the thread's linked projects, which the counts
+   *  on Changes add to its own. */
+  uncommitted(sessionId: string): number {
+    return this.get(sessionId).reduce((sum, l) => sum + (l.uncommitted ?? 0), 0);
+  }
+
   /** Bumped when a thread's links change (link, unlink): a read that
    *  started before says nothing about them now. */
   private epochs = new Map<string, number>();
@@ -128,25 +134,50 @@ class LinkedStore {
     return store.repos.filter((r) => r !== thread.repoPath && !linked.has(r) && !store.isFolderProject(r));
   }
 
-  /** Whether Add a project is offered for a thread: one with a
-   *  live agent to tell (main refuses the rest too), in its own worktree,
-   *  with a git project left to link. */
+  /** Whether a thread can have a project added now. */
   canLink(sessionId: string): boolean {
+    return this.linkableFor(sessionId).length > 0 && this.whyNotLink(sessionId) === null;
+  }
+
+  /** Why a thread can't have a project added, or null: it needs a live agent
+   *  to tell and a worktree of its own (main refuses the rest too). */
+  whyNotLink(sessionId: string): string | null {
     const thread = store.sessions.find((s) => s.id === sessionId);
-    if (!thread || thread.status === 'stopped' || thread.status === 'error') return false;
-    return !thread.direct && !thread.noGit && this.linkableFor(sessionId).length > 0;
+    if (!thread) return null;
+    if (thread.noGit) return "This thread's folder isn't a git repository, so it can't work in other projects";
+    if (thread.direct) return "This thread works in its project's own folder. Only one with its own worktree can work in other projects";
+    if (thread.status === 'stopped' || thread.status === 'error') return 'Open the thread first';
+    return null;
+  }
+
+  /** The project being added to each thread, by hand. Setting it up can take
+   *  minutes, so the dialog can be closed meanwhile. */
+  private linking = $state<Record<string, string>>({});
+
+  linkingIn(sessionId: string): string | null {
+    return this.linking[sessionId] ?? null;
+  }
+
+  /** Main linked a project to a thread itself: its agent asked. */
+  linksChanged(sessionId: string, repos: string[]): void {
+    this.changed(sessionId);
+    store.setLinkedRepos(sessionId, repos);
+    void this.refresh(sessionId);
   }
 
   /** Have the thread also work in `repoPath` (main makes the worktree and
    *  restarts the agent). Returns main's warning, if any; throws its
    *  refusal. */
   async link(sessionId: string, repoPath: string): Promise<string | undefined> {
-    const { warning } = await window.groveBench.linkProject(sessionId, repoPath);
-    this.changed(sessionId);
-    const thread = store.sessions.find((s) => s.id === sessionId);
-    store.setLinkedRepos(sessionId, [...(thread?.linkedRepos ?? []).filter((r) => r !== repoPath), repoPath]);
-    void this.refresh(sessionId);
-    return warning;
+    this.linking[sessionId] = repoPath;
+    try {
+      const { warning } = await window.groveBench.linkProject(sessionId, repoPath);
+      const thread = store.sessions.find((s) => s.id === sessionId);
+      this.linksChanged(sessionId, [...(thread?.linkedRepos ?? []).filter((r) => r !== repoPath), repoPath]);
+      return warning;
+    } finally {
+      delete this.linking[sessionId];
+    }
   }
 
   /** Stop the thread working in `repoPath`: its worktree goes. Throws

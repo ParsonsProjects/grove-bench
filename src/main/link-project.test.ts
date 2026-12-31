@@ -1,0 +1,100 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const manager = vi.hoisted(() => ({
+  getWorktreeOrManifest: vi.fn(), listRepos: vi.fn(), createLink: vi.fn(), copyConfigFiles: vi.fn(async () => {}), getWorktree: vi.fn(),
+}));
+const install = vi.hoisted(() => vi.fn());
+vi.mock('./deps-install.js', () => ({ detectPackageManager: async () => 'npm', installDependencies: install }));
+vi.mock('./project-path.js', () => ({ projectKind: async () => 'git' }));
+vi.mock('./git.js', () => ({ branchExistsAnywhere: async () => false, getDefaultBranch: async () => 'main', worktreeBranches: async () => new Map() }));
+vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
+vi.mock('./worktree-manager.js', () => ({ worktreeManager: manager, ThreadBranchMovedError: class extends Error {} }));
+vi.mock('./app-state.js', () => ({ listProjects: (repos: string[]) => repos }));
+vi.mock('./settings.js', () => ({ getSettings: () => ({ autoInstallDeps: true }) }));
+
+const { isLinking, linkProject, otherGitProjects, stopLinking } = await import('./link-project.js');
+
+let root: string;
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'link-project-'));
+  for (const dir of ['app/.git', 'api/.git', 'notes']) await fs.mkdir(path.join(root, dir), { recursive: true });
+  // A project can itself be a worktree or a submodule, whose .git is a file.
+  await fs.mkdir(path.join(root, 'sub'));
+  await fs.writeFile(path.join(root, 'sub', '.git'), 'gitdir: ../x');
+  manager.listRepos.mockResolvedValue(['app', 'api', 'notes', 'sub', 'gone'].map((name) => path.join(root, name)));
+});
+afterEach(() => fs.rm(root, { recursive: true, force: true }));
+
+const thread = (extra = {}) => manager.getWorktreeOrManifest.mockResolvedValue({ id: 't', repoPath: path.join(root, 'app'), ...extra });
+
+it("lists the user's other git projects a thread could work in", async () => {
+  thread();
+  expect(await otherGitProjects('t')).toEqual([path.join(root, 'api'), path.join(root, 'sub')]);
+});
+
+it('has none for a thread that can link no project', async () => {
+  thread({ direct: true });
+  expect(await otherGitProjects('t')).toBeNull();
+  thread({ direct: true, noGit: true });
+  expect(await otherGitProjects('t')).toBeNull();
+  manager.getWorktreeOrManifest.mockResolvedValue(undefined);
+  expect(await otherGitProjects('t')).toBeNull();
+});
+
+it("doesn't wait long for a project whose drive is away", async () => {
+  thread();
+  const access = vi.spyOn(fs, 'access').mockImplementation((p) => (String(p).includes('sub') ? new Promise(() => {}) : Promise.resolve()));
+  try {
+    const names = (list: string[] | null) => list?.map((p) => path.basename(p));
+    expect(names(await otherGitProjects('t'))).not.toContain('sub');
+    // Asked about an edit there: it counts.
+    expect(names(await otherGitProjects('t', { unsure: true }))).toContain('sub');
+    // One look for both, as each that hangs keeps a thread of the pool.
+    expect(access.mock.calls.filter(([p]) => String(p).includes('sub'))).toHaveLength(1);
+  } finally {
+    access.mockRestore();
+  }
+});
+
+describe('linkProject', () => {
+  const open = () => ({ id: 't', path: '/wt/t', branch: 'feat', repoPath: path.join(root, 'app'), createdAt: 0 });
+  let api: string;
+  beforeEach(async () => {
+    api = path.join(root, 'api');
+    await fs.writeFile(path.join(api, 'package.json'), '{}');
+    // Its worktree: any folder will do.
+    manager.createLink.mockReset().mockResolvedValue({ repoPath: api, path: api, branch: 'feat' });
+    manager.getWorktree.mockReturnValue({ linked: [{ repoPath: api, path: api, branch: 'feat' }] });
+    install.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('makes one link for two that ask at once', async () => {
+    const [one, two] = [linkProject(open(), api), linkProject(open(), api)];
+    expect(isLinking('t', api)).toBe(true);
+    expect(await one).toBe(await two);
+    expect(manager.createLink).toHaveBeenCalledTimes(1);
+    expect(isLinking('t', api)).toBe(false);
+  });
+
+  it("takes a repository that isn't one of the projects only when told to", async () => {
+    manager.listRepos.mockResolvedValue([path.join(root, 'app')]);
+    await expect(linkProject(open(), api)).rejects.toThrow("isn't one of your projects");
+    expect((await linkProject(open(), api, { anyRepo: true })).link.repoPath).toBe(api);
+  });
+
+  it('stops the setup when the thread is deleted, and waits for it', async () => {
+    let ended = false;
+    install.mockImplementation((_dir: string, _manager: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => setTimeout(() => { ended = true; reject(signal.reason as Error); }, 5));
+    }));
+    const made = expect(linkProject(open(), api)).rejects.toThrow('The thread was deleted');
+    await vi.waitFor(() => expect(install).toHaveBeenCalled());
+    await stopLinking('t');
+    expect(ended).toBe(true);
+    await made;
+    await stopLinking('t');
+  });
+});

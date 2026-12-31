@@ -32,7 +32,7 @@ vi.mock('./preview-mcp-server.js', () => ({ createPreviewMcpServer: servers.crea
 const toSdkMcpServer = vi.hoisted(() => vi.fn((server: { name: string }) => Promise.resolve({ server: server.name })));
 vi.mock('./sdk-mcp.js', () => ({ toSdkMcpServer }));
 
-import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, TURN_STOPPED_REASON, THINKING_LEVEL_TOKENS, editDenyRule, setSdkForTests, type LearnedModel } from './claude-code.js';
+import { ClaudeCodeAdapter, CONTEXT_1M_BETA, DEFAULT_EFFORT, TURN_STOPPED_REASON, THINKING_LEVEL_TOKENS, editDenyRule, projectEditHook, setSdkForTests, type LearnedModel } from './claude-code.js';
 import { STEER_HOLD_MS } from './claude-steers.js';
 import { logger } from '../logger.js';
 import { ResumeNotFoundError, type AdapterConfig, type AdapterEvent, type AgentQueryHandle, type PermissionRequest, type PermissionResponse } from './types.js';
@@ -308,6 +308,42 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
     const plain = (await start({ additionalDirectories: [], protectedEditRoots: [] })).options;
     expect(plain).not.toHaveProperty('additionalDirectories');
     expect(plain).not.toHaveProperty('settings');
+  });
+
+  it('takes folders as it runs, with the rest of its permission rules', async () => {
+    const cfg = { additionalDirectories: [] as string[], protectedEditRoots: ['/work/a'] };
+    const { fake, handle, config: held } = await start(cfg);
+    Object.assign(held, { additionalDirectories: ['/work/b-wt'], protectedEditRoots: ['/work/a', '/work/b'] });
+    expect(await handle.takeFolders!()).toBe(true);
+    expect(fake.q.applyFlagSettings).toHaveBeenLastCalledWith({ permissions: { deny: ['Edit(//work/a/**)', 'Edit(//work/b/**)'], additionalDirectories: ['/work/b-wt'] } });
+  });
+
+  it("holds an edit in another project, whatever the mode, until that's settled", async () => {
+    const beforeProjectEdit = vi.fn(async (): Promise<string | null> => 'Edit it in its worktree');
+    const { options } = await start({ beforeProjectEdit, permissionMode: 'auto', toolDenyRules: [{ pattern: 'edit(*.lock)' }] });
+    const matcher = (options.hooks as { PreToolUse: { hooks: ((input: unknown, id: string, options: { signal: AbortSignal }) => Promise<{ hookSpecificOutput?: unknown }>)[]; timeout: number }[] }).PreToolUse.at(-1)!;
+    // Longer than it may wait itself: Claude Code goes ahead with a call whose hook ran out of time.
+    expect(matcher.timeout).toBeGreaterThan((PERMISSION_TIMEOUT_MINUTES + 15) * 60);
+    const { signal } = new AbortController();
+    const check = (tool_name: string, tool_input: unknown) => matcher.hooks[0]({ hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: 'tu1' }, 'tu1', { signal });
+    const file = path.resolve('/work/b/a.ts');
+    expect(await check('Write', { file_path: file, content: '' })).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'Edit it in its worktree' } });
+    expect(beforeProjectEdit).toHaveBeenCalledWith([file], { toolUseId: 'tu1', tellsAgent: true }, signal);
+    beforeProjectEdit.mockClear();
+    expect(await check('Read', { file_path: file })).toEqual({});
+    expect(await check('Write', { file_path: path.resolve('/repo/wt/a.ts'), content: '' })).toEqual({});
+    // Refused by a rule already.
+    expect(await check('Write', { file_path: path.resolve('/work/b/x.lock'), content: '' })).toEqual({});
+    expect(beforeProjectEdit).not.toHaveBeenCalled();
+    beforeProjectEdit.mockResolvedValueOnce(null);
+    expect(await check('Write', { file_path: file, content: '' })).toEqual({});
+    beforeProjectEdit.mockRejectedValueOnce(new Error('x'));
+    expect(await check('Write', { file_path: file, content: '' })).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny' } });
+  });
+
+  it('refuses an edit whose project takes too long, before Claude Code goes ahead with it', async () => {
+    const out = await projectEditHook(() => new Promise(() => {}), 5)({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: {}, tool_use_id: 't' } as never, 't', { signal: new AbortController().signal });
+    expect(out).toMatchObject({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('project_link') } });
   });
 
   it("loads the extra folders' CLAUDE.md only when asked", async () => {

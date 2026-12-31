@@ -1,11 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { GROVE_TOOL_NAMES, titledAsGroveTool } from './grove-tools.js';
-import { followUpsServer, memoryServer, previewServer, threadServer } from '../main/adapters/grove-tools.js';
+import { followUpsServer, memoryServer, previewServer, projectsServer, threadServer } from '../main/adapters/grove-tools.js';
 
 describe('GROVE_TOOL_NAMES', () => {
   it("lists the tools Grove's servers define", () => {
     const ops = {} as never;
-    for (const server of [memoryServer(ops), previewServer(ops), followUpsServer(ops), threadServer(ops)]) {
+    for (const server of [memoryServer(ops), previewServer(ops), followUpsServer(ops), threadServer(ops), projectsServer(ops)]) {
       expect([...GROVE_TOOL_NAMES[server.name]].sort(), server.name).toEqual(server.tools.map((t) => t.name).sort());
     }
   });

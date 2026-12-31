@@ -72,6 +72,14 @@ afterEach(() => {
 });
 
 describe('WorktreeManager.createLink, with real git', () => {
+  it("tells threads' worktrees from the user's own folders", async () => {
+    const manager = new WorktreeManager();
+    const { thread, linked } = await linkedThread(manager);
+    expect(await manager.isInWorktreeFolder(thread.path)).toBe(true);
+    expect(await manager.isInWorktreeFolder(linked.path)).toBe(true);
+    expect(await manager.isInWorktreeFolder(repoB)).toBe(false);
+  });
+
   it("makes a worktree of the other project on the thread's branch, named after the thread", async () => {
     const manager = new WorktreeManager();
     const { thread, linked } = await linkedThread(manager);

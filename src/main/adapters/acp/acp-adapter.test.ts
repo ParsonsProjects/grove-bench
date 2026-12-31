@@ -386,6 +386,24 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it('settles an edit in another project before it asks about the edit', async () => {
+    const adapter = new AcpAdapter(def());
+    const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'allow', updatedInput: {} }));
+    const beforeProjectEdit = vi.fn(async (): Promise<string | null> => 'Not there');
+    // The agent edits cwd/a.txt: outside this thread's own folder.
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-thread-'));
+    const cfg = config({ onPermissionRequest, beforeProjectEdit });
+    const handle = await adapter.start(cfg);
+    await until(handle, 'system_init');
+    cfg.cwd = elsewhere;
+    handle.sendMessage({ text: 'write a file' });
+    const turn = await until(handle, 'result');
+    expect(beforeProjectEdit).toHaveBeenCalledWith(expect.arrayContaining([path.join(cwd, 'a.txt')]), { toolUseId: 't1', tellsAgent: false });
+    expect(onPermissionRequest).not.toHaveBeenCalled();
+    expect(turn.find((e) => e.type === 'tool_result' && e.toolUseId === 't1')).toMatchObject({ isError: true });
+    handle.close();
+  });
+
   it('holds a call it asks about while a limit is put to the user, and turns it down on stop', async () => {
     const adapter = new AcpAdapter(def());
     const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'allow', updatedInput: {} }));

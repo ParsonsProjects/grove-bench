@@ -5,6 +5,7 @@
 import path from 'node:path';
 import type { AgentEvent, PermissionMode } from '../shared/types.js';
 import { CONTROL_IDS } from '../shared/types.js';
+import { drawnLine } from '../shared/drawn-text.js';
 import type { AgentAdapter } from './adapters/types.js';
 import * as memory from './memory.js';
 import * as followUps from './follow-ups.js';
@@ -141,6 +142,9 @@ export interface AppendedPromptOptions {
   cavemanMode: Parameters<typeof getCavemanPrompt>[0];
   /** The thread's linked projects (docs/linked-projects-plan.md). */
   linked?: readonly LinkedProjectNote[];
+  /** The user's other git projects, by path: those the thread doesn't work
+   *  in. None given for a thread that can't link any repository. */
+  otherProjects?: readonly string[] | null;
 }
 
 /** One named part of Grove's addition to the system prompt. */
@@ -157,7 +161,7 @@ export function joinAppendedPrompt(parts: readonly AppendedPromptPart[]): string
 
 /**
  * The parts of the text Grove appends to the agent's system prompt: path
- * rules, linked projects, project memory, follow-ups, caveman mode and the
+ * rules, linked projects, the user's other projects, project memory, follow-ups, caveman mode and the
  * user's own addition, in that order, leaving out empty ones. Each is named
  * for the token log (token-usage-log.ts).
  */
@@ -181,6 +185,7 @@ export function appendedSystemPromptParts(opts: AppendedPromptOptions): Appended
   const parts: Array<{ name: string; text: string | null }> = [
     { name: 'path rules', text: builtInPrompt },
     { name: 'linked projects', text: linkedPrompt },
+    { name: 'other projects', text: opts.otherProjects ? otherProjectsPrompt(opts.otherProjects) : null },
     { name: 'project memory', text: memoryPrompt },
     { name: 'follow-ups', text: followUpsPrompt },
     { name: 'caveman mode', text: cavemanPrompt },
@@ -217,9 +222,36 @@ export function linkChangeNote(change: { linked: LinkedProjectNote } | { unlinke
   const l = change.linked;
   return [
     `Note from Grove Bench: this thread now also works in ${l.name}, through a git worktree made for it at ${l.path}, on the same branch name as this project.`,
+    ...linkedWorktreeRules(l),
+    '',
+  ].join('\n');
+}
+
+/** How the agent works in a linked project, when told of it part way. */
+export function linkedWorktreeRules(l: LinkedProjectNote): string[] {
+  return [
     `Make every change to ${l.name} in that worktree, never in the project's own folder (${l.repoPath}). Use absolute paths inside it, and run git for it with \`git -C "${l.path}"\`.`,
     ...l.instructions.map((file) => `Before working in ${l.name}, read ${path.join(l.path, file)}: it says how to work in that project.`),
-    '',
+  ];
+}
+
+/** The most of the user's other projects the prompt lists. */
+const OTHER_PROJECTS_MAX = 20;
+
+/** The part of the prompt about work outside the thread's own project: the
+ *  user's other projects, so the agent finds one by its name, and to link
+ *  any git repository (project_link) before changing it. */
+function otherProjectsPrompt(projects: readonly string[]): string {
+  const shown = projects.slice(0, OTHER_PROJECTS_MAX);
+  return [
+    ...(shown.length > 0
+      ? ["THE USER'S OTHER PROJECTS: the user also has these projects in Grove Bench, which this thread doesn't work in:"]
+      : ['OTHER GIT REPOSITORIES:']),
+    ...shown.map((p) => `- ${drawnLine(path.basename(p))}: ${drawnLine(p)}`),
+    ...(projects.length > shown.length ? [`(${projects.length - shown.length} more not listed.)`] : []),
+    `- When what the user asked for needs a change in ${shown.length > 0 ? 'one of them, or in any other git repository outside this project' : 'a git repository outside this project'}, call project_link (grove-projects) with its ${shown.length > 0 ? 'name (the full path of one not listed)' : 'full path'} and your reason before you change anything there. `
+      + "The user is asked, once for each, and you get a worktree of it to work in. Never change files in its own folder, with a shell command either.",
+    "- Reading files there needs no link. For work there that the user didn't ask for, add a follow-up instead of linking the project.",
   ].join('\n');
 }
 

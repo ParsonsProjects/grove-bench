@@ -30,7 +30,7 @@ import { loadModelCatalog, saveModelCatalog } from '../app-state.js';
 import { catalogs } from '../catalogs.js';
 import { z } from 'zod';
 import { asarUnpackedPath, cleanEnv, isPathInside, toolCallSpecifier, readableStreamToAsyncIterable } from '../agent-utils.js';
-import { decideToolCall, groveServersOf, hidesFromDenyRules, refusedToolCall, type PolicyCall, type PolicyDecision } from '../tool-policy.js';
+import { decideToolCall, editsInsideWorktree, filesToEdit, groveServersOf, hidesFromDenyRules, refusedToolCall, type PolicyCall, type PolicyDecision } from '../tool-policy.js';
 import { mayUseProjectSettings } from '../project-trust.js';
 import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
@@ -42,7 +42,7 @@ import { ScheduleTracker } from './claude-schedules.js';
 import { checkKeyWithGet, type KeyCheckFetch } from './key-check.js';
 import { createMemoryMcpServer } from './memory-mcp-server.js';
 import { createPreviewMcpServer } from './preview-mcp-server.js';
-import { followUpsServer, threadServer } from './grove-tools.js';
+import { followUpsServer, projectsServer, threadServer } from './grove-tools.js';
 import { toSdkMcpServer } from './sdk-mcp.js';
 import * as skillsModule from '../skills.js';
 import { leadsOutOf } from '../real-folders.js';
@@ -431,6 +431,41 @@ export function refusalHook(check: (toolName: string, input: Record<string, unkn
     });
   };
 }
+
+/** How long an edit waits for a project the user agreed to, after the time
+ *  they have to answer: its worktree is made and its dependencies installed. */
+const LINK_SETUP_MINUTES = 15;
+
+/**
+ * A PreToolUse hook for edits in the folder of another of the user's projects
+ * (AdapterConfig.beforeProjectEdit). A hook, so that it holds for edits Claude
+ * Code would run without asking, such as in Auto mode. Claude Code goes ahead
+ * when a hook fails or runs out of time, so this refuses the edit first.
+ */
+export function projectEditHook(check: (toolName: string, input: Record<string, unknown>, toolUseId: string, signal: AbortSignal) => Promise<string | null>, waitMs = (PERMISSION_TIMEOUT_MINUTES + LINK_SETUP_MINUTES) * 60_000): HookCallback {
+  return async (input, toolUseID, { signal }) => {
+    if (input.hook_event_name !== 'PreToolUse') return {};
+    let timer: NodeJS.Timeout | undefined;
+    let refusal: string | null;
+    try {
+      refusal = await Promise.race([
+        check(input.tool_name, (input.tool_input ?? {}) as Record<string, unknown>, input.tool_use_id || toolUseID || '', signal),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve('This edit is in the folder of another of the user\'s projects, whose worktree for this thread is still being made. Call project_link for it in a while, to hear where that is.'), waitMs);
+        }),
+      ]);
+    } catch (e) {
+      logger.warn(`[ClaudeCodeAdapter] could not check whether ${input.tool_name} edits another project:`, e);
+      refusal = 'Grove Bench could not check whether this edit is in another of the user\'s projects, so it did not run.';
+    } finally {
+      clearTimeout(timer);
+    }
+    return refusal === null ? {} : {
+      hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: refusal },
+    };
+  };
+}
+
 type HookVerdict = { behavior: 'deny' | 'ask'; reason: string };
 
 /** Whether Grove applies the mode itself: Edit and Read-safe approve edits
@@ -2523,6 +2558,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       mcpServers = { ...(mcpServers ?? {}), 'grove-thread': thread };
     }
 
+    // Linking the user's other projects. Grove asks the user itself.
+    if (config.projectOperations) {
+      const projects = await toSdkMcpServer(projectsServer(config.projectOperations));
+      mcpServers = { ...(mcpServers ?? {}), 'grove-projects': projects };
+    }
+
     // Create input stream for multi-turn conversations
     let inputController: ReadableStreamDefaultController<SDKUserMessage> | null = null;
     const inputStream = new ReadableStream<SDKUserMessage>({
@@ -2559,6 +2600,15 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         ? { behavior: 'ask', reason: "You have a deny rule for shell commands, and Grove Bench can't tell whether it applies to a part of this one." }
         : null;
     };
+    const claudeFolder = path.resolve(this.account?.configDir ?? (process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude')));
+    const beforeProjectEdit = async (toolName: string, input: Record<string, unknown>, toolUseId: string, signal: AbortSignal) => {
+      const call = policyCall(toolName, input);
+      // Not Claude's own files (its plans, its memory), if its folder is a project.
+      const files = filesToEdit(call, config).filter((file) => !isPathInside(claudeFolder, file));
+      // One that is refused anyway needs no answer.
+      if (files.length === 0 || (config.allowedTools && !config.allowedTools.has(toolName)) || refusedToolCall(call, config)) return null;
+      return config.beforeProjectEdit!(files, { toolUseId, tellsAgent: true }, signal);
+    };
     const canUseTool = async (
       toolName: string,
       input: Record<string, unknown>,
@@ -2585,8 +2635,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // Edit and Read-safe. An edit with a reason to ask isn't one of the
         // plain ones: a file Claude Code guards (.claude, .bashrc, ...), an
         // `ask` rule, Plan mode, a path outside its folders ('workingDir').
-        // So one without is inside them.
-        approveEditsInWorktree: approvesEdits(ctx.groveMode) && !options.decisionReasonType && !options.matchedAskRule,
+        // So one without is inside them. One in a project linked since Claude
+        // started, whose folder it may not have taken, counts as inside too.
+        approveEditsInWorktree: approvesEdits(ctx.groveMode) && !options.matchedAskRule && (!options.decisionReasonType
+          || (options.decisionReasonType === 'workingDir' && editsInsideWorktree(call.view, config.cwd, config.linkedWorktrees ?? []))),
         agentCheckedFolders: true,
         editMustAsk: mustAsk || options.decisionReasonType === 'mode' || ctx.planning,
         linkedWorktrees: config.additionalDirectories,
@@ -2659,14 +2711,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const skillOverrides = config.disabledSkills?.length
       ? Object.fromEntries(config.disabledSkills.map((name) => [name, 'off' as const]))
       : null;
-    const deny = [
-      ...(config.protectedEditRoots ?? []).flatMap((root) => editDenyRule(root) ?? []),
-      ...(projectLimits?.deny ?? []),
-    ];
-    const permissions = {
-      ...(deny.length > 0 ? { deny } : {}),
-      ...(projectLimits?.ask.length ? { ask: projectLimits.ask } : {}),
+    // From the folders as they are now (takeFolders).
+    const permissionSettings = () => {
+      const deny = [
+        ...(config.protectedEditRoots ?? []).flatMap((root) => editDenyRule(root) ?? []),
+        ...(projectLimits?.deny ?? []),
+      ];
+      return {
+        ...(deny.length > 0 ? { deny } : {}),
+        ...(projectLimits?.ask.length ? { ask: projectLimits.ask } : {}),
+      };
     };
+    const permissions = permissionSettings();
     const flagSettings = {
       ...(fastMode ? { fastMode: true } : {}),
       ...(skillOverrides ? { skillOverrides } : {}),
@@ -2724,7 +2780,10 @@ export class ClaudeCodeAdapter implements AgentAdapter {
             // (PERMISSION_TIMEOUT_MINUTES), so Grove settles it first. Claude
             // Code goes ahead with a call whose hook ran out of time.
             timeout: PERMISSION_TIMEOUT_MINUTES * 60 + 60,
-          }],
+          }, ...(config.beforeProjectEdit ? [{
+            hooks: [projectEditHook(beforeProjectEdit)],
+            timeout: (PERMISSION_TIMEOUT_MINUTES + LINK_SETUP_MINUTES) * 60 + 60,
+          }] : [])],
           Stop: [{ hooks: [schedulesHook((crons) => schedules.turnEnding(crons))] }],
           ...(config.onProjectSettingsChange ? { ConfigChange: [{ hooks: [projectSettingsHook(config.onProjectSettingsChange)] }] } : {}),
         },
@@ -2914,13 +2973,21 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // The CLI reads the project's settings again with these, changed ones
     // Grove holds back included. Then the run is about to restart, which
     // takes the new value too.
-    const applySettings = async (flags: Parameters<Query['applyFlagSettings']>[0]) => {
+    const applySettings = async (flags: Parameters<Query['applyFlagSettings']>[0]): Promise<boolean> => {
       const mayApply = await (config.onProjectSettingsChange?.() ?? Promise.resolve(true)).catch(() => false);
       if (mayApply) await q.applyFlagSettings(flags);
+      return mayApply;
     };
 
     const handle: AgentQueryHandle = {
       events: eventGenerator(),
+
+      async takeFolders() {
+        // The whole of `permissions`: a flag setting replaces the one before.
+        const took = await applySettings({ permissions: { ...permissionSettings(), additionalDirectories: [...(config.additionalDirectories ?? [])] } });
+        // A sandbox's folders are set as it starts.
+        return took && !config.sandbox;
+      },
 
       sendMessage(message: UserMessage) {
         if (!inputController) {

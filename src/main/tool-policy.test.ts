@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { decideToolCall, editsInsideWorktree, isGitInternal, groveServersOf, readsAttachedFiles, type PolicyCall, type PolicyContext } from './tool-policy.js';
+import { decideToolCall, editsInsideWorktree, filesToEdit, isGitInternal, groveServersOf, readsAttachedFiles, type PolicyCall, type PolicyContext } from './tool-policy.js';
 import { categoryForView, claudeToolView, type ToolView } from '../shared/tool-view.js';
 import { toolCallSpecifier } from './agent-utils.js';
 import { groveToolOf } from './adapters/grove-tools.js';
@@ -346,5 +346,38 @@ describe('groveToolOf', () => {
     expect(groveToolOf('grove-memoryx_memory_read')).toBeNull();
     expect(groveToolOf('mcp__grove-followups__followup_add')).toEqual({ server: 'grove-followups', tool: 'followup_add' });
     expect(groveToolOf('followup_done (grove-followups MCP Server)')).toEqual({ server: 'grove-followups', tool: 'followup_done' });
+  });
+});
+
+describe('filesToEdit', () => {
+  const b = path.resolve('/code/b/a.ts');
+  const edit = (file: string) => call('write', { kind: 'edit', path: file });
+
+  it('names the files of an edit outside the thread\'s folders', () => {
+    expect(filesToEdit(edit(b), ctx({}))).toEqual([b]);
+    expect(filesToEdit(edit('src/a.ts'), ctx({}))).toEqual([]);
+    expect(filesToEdit(edit(path.resolve('/wt/b1/a.ts')), ctx({ linkedWorktrees: [path.resolve('/wt/b1')] }))).toEqual([]);
+    expect(filesToEdit(call('read_file', { kind: 'read', path: b }), ctx({}))).toEqual([]);
+  });
+
+  it('goes by an allow rule only when that names a folder outside', () => {
+    const withRule = (pattern: string) => filesToEdit(edit(b), ctx({ toolAllowRules: [{ pattern }] }));
+    for (const pattern of ['edit', 'edit(*)', 'edit(**)', 'edit(*.ts)', 'edit(**/*.ts)']) expect(withRule(pattern), pattern).toEqual([b]);
+    const folder = path.dirname(b).split(path.sep).join('/');
+    expect(withRule(`edit(${folder}/**)`)).toEqual([]);
+  });
+
+  it('follows a link in the worktree to where the edit lands', () => {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'grove-links-')));
+    try {
+      for (const dir of ['wt/vendor', 'wt/src', 'shared']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+      fs.symlinkSync(path.join(root, 'shared'), path.join(root, 'wt', 'vendor', 'shared'), 'junction');
+      fs.symlinkSync(path.join(root, 'wt', 'src'), path.join(root, 'wt', 'own'), 'junction');
+      const files = (file: string) => filesToEdit(edit(file), ctx({ cwd: path.join(root, 'wt') }));
+      expect(files('vendor/shared/index.ts')).toEqual([path.join(root, 'shared', 'index.ts')]);
+      expect(files('own/a.ts')).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

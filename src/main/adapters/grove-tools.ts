@@ -4,14 +4,15 @@
  * (memory-mcp-server.ts, preview-mcp-server.ts), and agents that can only
  * connect to MCP servers by address get them from grove-mcp-http.ts.
  *
- * Four servers: `grove-memory` (project memory, MemoryOperations),
+ * Five servers: `grove-memory` (project memory, MemoryOperations),
  * `grove-preview` (the conversation's Preview browser, PreviewOperations),
- * `grove-followups` (work for later threads, FollowUpOperations) and
+ * `grove-followups` (work for later threads, FollowUpOperations),
  * `grove-thread` (what was said before the thread's agent had it,
- * ThreadOperations).
+ * ThreadOperations) and `grove-projects` (having the thread work in another
+ * of the user's projects too, ProjectOperations).
  */
 import { z } from 'zod';
-import type { FollowUpOperations, MemoryOperations, PreviewOperations, ThreadOperations } from './types.js';
+import type { FollowUpOperations, MemoryOperations, PreviewOperations, ProjectOperations, ThreadOperations } from './types.js';
 import { DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, type ArchivedScope as MemorySearchScope, type MemorySearchResult } from '../memory-search.js';
 import { groveToolOf, type GroveServerName } from '../../shared/grove-tools.js';
 import { ALL_PROJECTS, FOLLOW_UP_LIMITS, followUpEndedBranch, followUpOriginDetail, followUpPriority, isFollowUpOpen, projectName, toFollowUpPriority, type FollowUp, type FollowUpPriority } from '../../shared/follow-ups.js';
@@ -32,12 +33,13 @@ export interface GroveToolAnnotations {
 }
 
 /** One tool: what the agent sees (name, description, input shape) and what
- *  runs. `args` has been validated against `shape` by the MCP layer. */
+ *  runs. `args` has been validated against `shape` by the MCP layer; `signal`
+ *  aborts when the agent stops waiting for the answer. */
 export interface GroveTool {
   name: string;
   description: string;
   shape: z.ZodRawShape;
-  run: (args: any) => Promise<GroveToolResult>;
+  run: (args: any, signal?: AbortSignal) => Promise<GroveToolResult>;
   annotations: GroveToolAnnotations;
   /** Words for Claude Code's tool search. */
   searchHint?: string;
@@ -55,6 +57,7 @@ export interface GroveServer {
 /** Grove's tools that run without a prompt in every mode: all of
  *  grove-memory and grove-followups (they only change Grove's own lists),
  *  grove-thread (it only reads what the user agreed to send the agent),
+ *  grove-projects (Grove asks the user itself, once per project),
  *  and grove-preview's looking tools: hovering and the device settings only
  *  change what the agent's own page shows. Clicking, typing, pressing keys
  *  and running scripts in the page ask like other actions, since they can
@@ -64,6 +67,7 @@ const AUTO_ALLOWED: Readonly<Record<GroveServerName, readonly string[]>> = {
   'grove-preview': ['preview_open', 'preview_screenshot', 'preview_read', 'preview_logs', 'preview_network', 'preview_hover', 'preview_emulate'],
   'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
   'grove-thread': ['thread_read'],
+  'grove-projects': ['project_link'],
 };
 
 /** Whether a call is one of Grove's own tools that need no prompt
@@ -497,6 +501,34 @@ export function threadServer(ops: ThreadOperations): GroveServer {
         run: (args: { from?: number; to?: number; offset?: number }) => guarded(async () => text(ops.read(args))),
         searchHint: 'earlier messages conversation history transcript before switch',
         annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+    ],
+  };
+}
+
+// ─── grove-projects ───
+
+export function projectsServer(ops: ProjectOperations): GroveServer {
+  return {
+    name: 'grove-projects',
+    // The prompt names the tool, so have it there rather than behind tool
+    // search. It is one small one.
+    alwaysLoad: true,
+    tools: [
+      {
+        name: 'project_link',
+        description: 'Have this conversation also work in another project: any git repository on this computer. Call it before you change files in one, '
+          + 'when what the user asked for needs that. Reading files there doesn\'t need it. The user is asked, once for each project. If they agree, '
+          + 'you get a git worktree of the project made for this conversation, on the same branch name as this one: '
+          + 'make every change to the project there, never in its own folder. It can take a few minutes, as dependencies may be installed. '
+          + 'For a project you already work in, it says where its worktree is.',
+        shape: {
+          project: z.string().min(1).describe('The project\'s name, if Grove Bench lists it, or else the full path of its folder.'),
+          reason: z.string().max(500).optional().describe('What you need to change there and why, in one short sentence. The user sees it.'),
+        },
+        run: (args: { project: string; reason?: string }, signal?: AbortSignal) => guarded(async () => text(await ops.link(args.project, args.reason, signal))),
+        searchHint: 'work in edit another project repository repo worktree link',
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
     ],
   };

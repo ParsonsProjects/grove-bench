@@ -37,6 +37,7 @@
   let linked = $derived(session?.linkedRepos ?? []);
   let statuses = $derived(linkedStore.get(sessionId));
   let canAdd = $derived(linkedStore.canLink(sessionId));
+  let whyNotAdd = $derived(linkedStore.linkableFor(sessionId).length > 0 ? linkedStore.whyNotLink(sessionId) : null);
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
 
   $effect(() => {
@@ -112,7 +113,7 @@
 </script>
 
 {#if linked.length === 0 && !canAdd}
-  <span dir="auto" class="text-xs text-muted-foreground truncate shrink-[3] min-w-0" title={session?.repoPath}>{project}</span>
+  <span dir="auto" class="text-xs text-muted-foreground truncate shrink-[3] min-w-0" title={whyNotAdd ? `${session?.repoPath ?? ''}. ${whyNotAdd}` : session?.repoPath}>{project}</span>
 {:else}
   <div class="contents" bind:this={rootEl} {onfocusout}>
   <StatusBarPopover bind:open side="below" align="left" surface="list" panelClass="w-md max-h-[70vh] overflow-y-auto" class="-ml-1.5 min-w-20 shrink-[2]" label="Projects in this thread" testid="thread-projects">
@@ -128,7 +129,7 @@
         data-popover-trigger
         data-testid="thread-project-button"
       >
-        <span dir="auto" class="truncate">{project}</span>{#if linked.length > 0}<span class="shrink-0">+{linked.length}</span>{/if}<ChevronDownIcon class="shrink-0" />
+        <span dir="auto" class="truncate">{project}</span>{#if linked.length > 0}<span class="shrink-0">+</span><span dir="auto" class="truncate">{store.repoDisplayName(linked[0])}</span>{/if}{#if linked.length > 1}<span class="shrink-0">+{linked.length - 1}</span>{/if}<ChevronDownIcon class="shrink-0" />
       </Button>
     {/snippet}
     <div class="px-2 pt-1.5 pb-1"><SectionLabel as="h2">Projects in this thread</SectionLabel></div>
@@ -139,7 +140,7 @@
           <div class="flex min-w-0 flex-1 flex-col gap-0.5">
             <div class="flex min-w-0 items-center gap-2">
               <span dir="auto" class="truncate font-medium text-foreground" title={row.repo}>{name}</span>
-              {#if !row.linked}<Badge tone="muted" class="shrink-0" title="The project this thread was started in">this thread</Badge>{/if}
+              {#if !row.linked}<Badge tone="muted" class="shrink-0" title="The project this thread was started in">started here</Badge>{/if}
             </div>
             {#if row.missing}
               <p class="text-status-attention">This thread's worktree of {name} is gone. The next start-up tidy drops it.</p>
@@ -159,9 +160,9 @@
         </li>
       {/each}
     </ul>
-    {#if canAdd}
+    {#if canAdd || whyNotAdd}
       <div class={menuSeparator}></div>
-      <button type="button" class={menuItem()} onclick={() => leaveFor(() => linkedStore.openLinkDialog(sessionId))} title="The agent works in it too, on this branch name, in a folder of the thread's own">
+      <button type="button" class={menuItem()} disabled={!canAdd} onclick={() => leaveFor(() => linkedStore.openLinkDialog(sessionId))} title={whyNotAdd ?? "The agent works in it too, on this branch name, in a folder of the thread's own"}>
         <PlusIcon class="size-3.5" />Add a project…
       </button>
     {/if}

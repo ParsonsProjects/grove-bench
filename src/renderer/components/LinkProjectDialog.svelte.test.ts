@@ -98,6 +98,29 @@ describe('LinkProjectDialog', () => {
     store.activeSessionId = null;
   });
 
+  it('has the only project picked, and carries on when closed, saying how it ended', async () => {
+    let finish!: (made: Awaited<ReturnType<GroveBenchAPI['linkProject']>>) => void;
+    groveBench().linkProject.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { unmount } = render(LinkProjectDialog, { sessionId: SID });
+    expect(screen.getByRole('option', { name: 'billing' })).toHaveAttribute('aria-selected', 'true');
+    await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(await screen.findByTestId('link-carries-on')).toBeInTheDocument();
+    const [close] = screen.getAllByRole('button', { name: 'Close' });
+    await fireEvent.click(close);
+    expect(linkedStore.linkDialogFor).toBeNull();
+    unmount();
+
+    // Opened again meanwhile: still at it.
+    linkedStore.openLinkDialog(SID);
+    render(LinkProjectDialog, { sessionId: SID });
+    expect(screen.getByRole('button', { name: 'Adding…' })).toBeInTheDocument();
+    linkedInMain.push('/code/billing');
+    finish({ link: { repoPath: '/code/billing', path: '/wt/b', branch: 'fix-login' }, warning: 'npm install failed in billing' });
+    await waitFor(() => expect(store.error).toBe('The thread now works in billing, but: npm install failed in billing'));
+    expect(store.sessions[0].linkedRepos).toEqual(['/code/shared', '/code/billing']);
+    store.clearError();
+  });
+
   it('waits for the turn to end, and says why main refused', async () => {
     messageStore.setIsRunning(SID, true);
     render(LinkProjectDialog, { sessionId: SID });

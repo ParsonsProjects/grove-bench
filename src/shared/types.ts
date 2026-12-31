@@ -2090,6 +2090,9 @@ export interface GroveBenchAPI {
   /** Stop the thread working in a linked project: its worktree is removed,
    *  and its branch too when asked and the thread made it. Refused mid-turn. */
   unlinkProject(sessionId: string, repoPath: string, deleteBranch: boolean): Promise<void>;
+  /** The agent asked to work in another project too, and the thread now
+   *  does: `repos` are all its linked projects. */
+  onLinksChanged(callback: (sessionId: string, repos: string[]) => void): () => void;
   renameSession(sessionId: string, displayName: string): Promise<void>;
   /** Save the thread to a file the user picks (Markdown or JSON); the path, or null if cancelled. */
   exportThread(sessionId: string): Promise<string | null>;
@@ -3456,6 +3459,8 @@ export const IPC = {
   SESSION_DESTROY: 'session:destroy',
   SESSION_LINK_PROJECT: 'session:linkProject',
   SESSION_UNLINK_PROJECT: 'session:unlinkProject',
+  /** Main → renderer: the agent asked to work in another project and the user agreed. */
+  SESSION_LINKS_CHANGED: 'session:linksChanged',
   SESSION_RENAME: 'session:rename',
   SESSION_EXPORT: 'session:export',
   SESSION_REFERENCE: 'session:reference',

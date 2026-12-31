@@ -187,16 +187,35 @@ Click the branch at the top of the Branch tab. Type to filter local and remote b
 
 ### Linked projects
 
-One thread can work in more than one of your projects: pick them with **Also works in** on a new thread, or add one part way through. Each gets its own copy (a worktree) for the thread.
+One thread can work in more than one of your projects: pick them with **Also works in** on a new thread, add one part way through, or let the agent ask for one. Each gets its own copy (a worktree) for the thread.
 
-The project's name beside the thread's title is where they live. With more than one, it reads **api +1**. Click it to see each project with what is left to do there: files not committed, what there is to push and pull, and its pull request. The branch shows too when it isn't the thread's own branch name.
+The project's name beside the thread's title is where they live. With a second one, it reads **api + web**, then **api + web +1** and so on. Click it to see each project with what is left to do there: files not committed, what there is to push and pull, and its pull request. The branch shows too when it isn't the thread's own branch name.
 
 - **Changes** and **Branch** open that project in the tab. Both tabs have a **Project** switch at the top as well, and they stay on the same project.
 - In the Branch tab a linked project works as the thread's own does: push, open a pull request, read its checks and comments, and merge. **Fix with agent** and the others go to this thread's agent, which is told which project it is about. Two things stay with the thread's own project: switching branch, and marking the thread as done after a merge.
-- **Add a project…** has the thread work in another project from now on. It's also in the thread's menu in the sidebar. The thread's branch name is used there too: an existing branch of that name is continued if nothing has it checked out, otherwise it's made from that project's default branch.
+- **Add a project…** has the thread work in another project from now on. It's also in the thread's menu in the sidebar. The thread's branch name is used there too: an existing branch of that name is continued if nothing has it checked out, otherwise it's made from the base branch set for that project in **Settings**, else its default branch. Setting it up can take a few minutes: you can close the dialog meanwhile, and are told if something goes wrong. Where a thread can't have one added, the row is grey and hovering it says why.
 - **⋯** has **Open folder**, and **Remove from this thread…** for a linked project. Removing deletes the thread's copy of that project, and its branch too if you tick that and the thread made it. It warns first about uncommitted changes, commits on no branch and unpushed submodule commits there and, with the branch, about commits not on the default branch yet.
 
 Adding and removing restart the agent on the same thread so it takes the change, so both wait until the agent finishes, its background subagents included, and background commands it left running may stop. The agent is told about the change with your next message. The thread has to be open: a closed thread can't be told.
+
+#### When the agent needs another project
+
+An agent whose work reaches into another project doesn't need you to add it first. It can be any git repository on your PC, one of your projects in Grove Bench or not. Before the agent changes a file there, Grove Bench asks whether the thread may work in it, with the agent's reason or the file it is about to edit. For one that isn't in Grove Bench the question gives its folder too, and says that setting up the copy can run the repository's own code:
+
+- **Add it to this thread**: the project is linked as above, without ending the turn, and the agent makes its changes in the thread's copy. An edit it was about to make in the project's own folder doesn't run there: the agent is given the same file in the copy
+- **Not in this thread**: its edits to files there are refused for the rest of the thread. You can still add the project yourself (one that isn't in Grove Bench has to be added there first)
+
+You're asked once for each project in a thread, in every mode, and only about changing files: reading another project never asks. If nobody answers within 30 minutes, the edit doesn't run and a later turn can ask again. An edit in a folder that one of your own allow rules names, such as `edit(D:/notes/**)`, isn't asked about, and nor are folders in **Additional working directories**. A rule for a kind of file, such as `edit(*.md)`, doesn't count. These aren't asked about for edits either, and go by the thread's permission mode as before:
+
+- A project that holds your home folder or the thread's own copy, as other programs keep their files there
+- Another thread's copy of a project
+- A repository in Windows' temporary folder, unless it's one of your projects
+- A repository with no commits yet, such as one the agent has just started: it can't have a copy
+- A repository on a network path (`\\server\share`), unless it's one of your projects
+
+A submodule counts as part of the project it's in, unless you added it to Grove Bench itself.
+
+It works with every agent, with two limits. An agent other than Claude Agent restarts once its turn ends to take the new folder, and an edit it makes without asking Grove Bench for permission isn't seen, so it can still land in the project's own folder. And for every agent, shell commands aren't checked, though the agent is told not to change other projects with them.
 
 What is left to do is read when the thread is shown, then every minute, after each turn and when the window comes back into focus. If a copy's folder is gone, the list says so, and Grove Bench drops it the next time it starts.
 

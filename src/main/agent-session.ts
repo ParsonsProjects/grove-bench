@@ -29,7 +29,7 @@ import { adapterRegistry } from './adapters/index.js';
 import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-accounts.js';
 import { removedAgentMessage } from './adapters/acp/agent-ids.js';
 import { goneAgentName } from '../shared/acp-agents.js';
-import type { AgentAdapter, AgentQueryHandle, LinkedFolder, MemoryOperations, ProjectRuns, UserMessage } from './adapters/types.js';
+import type { AdapterConfig, AgentAdapter, AgentQueryHandle, LinkedFolder, MemoryOperations, ProjectRuns, UserMessage } from './adapters/types.js';
 import { savedPermissionMode } from '../shared/project-settings.js';
 import { checkProjectSettings, forgetProjectAnswers, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
@@ -65,9 +65,12 @@ import { nextContextUsage, sameContextUsage } from './session-context-usage.js';
 import { contextBreakdownLines, promptPartSizes } from './token-usage-log.js';
 import {
   readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode, restoredPermissionMode,
-  initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt,
+  initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote,
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
+import { gitRepoOf, hasCommits, inTempFolder } from './git-repo-of.js';
+import { folderKey, isLinking, linkProject, otherGitProjects, stopLinking, type MadeLink } from './link-project.js';
+import { SessionProjectLinks, type ProjectLinksHost } from './session-project-links.js';
 
 // SDK teardown rejections (a query closed with control responses in flight)
 // are filtered in crash-handling.ts, which owns the process-wide handler.
@@ -224,6 +227,23 @@ const NO_SYSTEM_INFO: AgentSystemInfo = { tools: [], agents: [], skills: [], sla
 /** The thread's linked worktrees, by project name. */
 function linkedFolders(session: ManagedSession): LinkedFolder[] {
   return session.linked.map((l) => ({ path: l.path, name: path.basename(l.repoPath) }));
+}
+
+/** The user's other projects the thread's prompt lists: those it doesn't
+ *  work in. Null when it can link none. */
+function unlinkedProjects(others: readonly string[] | null, linked: readonly LinkedCheckout[]): string[] | null {
+  if (!others) return null;
+  const has = new Set(linked.map((l) => folderKey(l.repoPath)));
+  return others.filter((repo) => !has.has(folderKey(repo)));
+}
+
+/** What an agent is given of the folders outside the thread's own. */
+function folderConfig(session: ManagedSession): Pick<AdapterConfig, 'additionalDirectories' | 'linkedWorktrees' | 'folderNames' | 'protectedEditRoots'> {
+  return {
+    ...agentFolders(session.worktreePath, settings.getSettings().workingDirectories, session.linked),
+    linkedWorktrees: session.linked.map((l) => l.path),
+    folderNames: Object.fromEntries(session.linked.map((l) => [path.resolve(l.path), path.basename(l.repoPath)])),
+  };
 }
 
 /** The start in flight has ended: let sends waiting for its query handle go
@@ -545,6 +565,10 @@ class AgentSessionManager {
     memoryCompact.expireSessionNotes(repoPath);
     // Path rules, linked projects, project memory, caveman mode and the
     // user's own addition.
+    const otherProjects = await otherGitProjects(id).catch((e: unknown) => {
+      logger.warn(`Couldn't list the projects ${id} could also work in:`, e);
+      return null;
+    });
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
       threadId: id,
@@ -553,6 +577,7 @@ class AgentSessionManager {
       userAppend: userAppendPrompt,
       cavemanMode: appSettings.cavemanMode,
       linked: linkedProjectNotes(opts.linked ?? [], adapter.capabilities.additionalDirectoryInstructions === true),
+      otherProjects: unlinkedProjects(otherProjects, opts.linked ?? []),
     });
     const effectiveAppendPrompt = joinAppendedPrompt(appendParts);
     const promptConventions = memory.conventionsDigest(repoPath) ?? UNSURE_CONVENTIONS;
@@ -572,6 +597,10 @@ class AgentSessionManager {
       branch,
       worktreePath: cwd,
       linked: opts.linked ?? [],
+      otherProjects,
+      projectLinks: new SessionProjectLinks(eventHistory),
+      runConfig: null,
+      takenLinks: new Set(),
       repoPath,
       status: 'starting',
       agentType: adapterType,
@@ -600,6 +629,7 @@ class AgentSessionManager {
       appendSystemPrompt: effectiveAppendPrompt,
       appendPromptSizes: promptPartSizes(appendParts),
       promptConventions,
+      runConventions: promptConventions,
       toldConventions: opts.resumeSessionId ? null : '',
       userAppendPrompt,
       customSystemPrompt: opts.customSystemPrompt ?? null,
@@ -829,6 +859,7 @@ class AgentSessionManager {
     // One that starts over, or from an earlier message, forgot files it read.
     if (freshConversation || resumeAtUuid) session.memorySeen.clear();
     const repeatInstructions = !!session.providerSessionId && instructionsDue(session.eventHistory);
+    session.runConventions = session.promptConventions;
     if (freshConversation || (repeatInstructions && caps.instructionsByMessage)) {
       this.freshInstructions(session);
     } else {
@@ -861,15 +892,11 @@ class AgentSessionManager {
     let handle: AgentQueryHandle;
     const given = { model: session.model, permissionMode: session.permissionMode, controls: session.controls };
     try {
-    const folders = agentFolders(session.worktreePath, currentSettings.workingDirectories, session.linked);
-    handle = await session.adapter.start({
+    const config: AdapterConfig = {
       cwd: session.worktreePath,
-      additionalDirectories: folders.additionalDirectories,
-      linkedWorktrees: session.linked.map((l) => l.path),
-      folderNames: Object.fromEntries(session.linked.map((l) => [path.resolve(l.path), path.basename(l.repoPath)])),
+      ...folderConfig(session),
       // B's CLAUDE.md, as a linked project's instructions.
       additionalDirectoryInstructions: session.linked.length > 0,
-      protectedEditRoots: folders.protectedEditRoots,
       attachmentsDir: attachmentsFolder(id),
       // session.model is the source of truth — it survives stop/restart and
       // resume cycles, so the user's selected model isn't lost when the query
@@ -922,7 +949,16 @@ class AgentSessionManager {
       beforeToolUse: ({ toolUseId }, signal) => (this.stoppedRuns.has(handle) || session.destroying
         ? Promise.resolve('stop')
         : beforeToolUse(this.limitGate(session), toolUseId, signal)),
-    });
+    };
+    session.runConfig = config;
+    session.runConventions = session.promptConventions;
+    session.takenLinks.clear();
+    if (session.otherProjects) {
+      const host = this.projectLinksHost(session, emit, (made, told) => this.takeLink(session, handle, made, told));
+      config.projectOperations = { link: (project, reason, signal) => session.projectLinks.link(host, project, reason, signal) };
+      config.beforeProjectEdit = (files, call, signal) => session.projectLinks.beforeEdit(host, files, { ...call, signal });
+    }
+    handle = await session.adapter.start(config);
 
     } catch (startErr) {
       // Closed or deleted meanwhile: no relaunch, and no error for a thread
@@ -1184,6 +1220,7 @@ class AgentSessionManager {
 
         // Save what's new to memory: a long turn may compact before it ends
         if (event.type === 'compact_boundary') {
+          this.sayTakenLinks(session);
           session.compacted = { postTokens: event.postTokens };
           // Its summary holds no file's full text, and may leave out a note
           // on conventions.
@@ -2754,9 +2791,10 @@ class AgentSessionManager {
    * The thread's linked projects changed part way through
    * (docs/linked-projects-plan.md): the prompt is built again with them, the
    * agent is told ahead of its next message (`note`), and a running agent
-   * is restarted on the same conversation, as no agent takes new folders
-   * mid-session (runQuery reads the folders at each start). One asleep, or
-   * not running, gets them when it next starts. The caller refuses a link
+   * is restarted on the same conversation, as most agents take new folders
+   * only as they start (runQuery reads them each time). One asleep, or
+   * not running, gets them when it next starts. A project the agent asked
+   * for itself doesn't end its turn (takeLink). The caller refuses a link
    * while it works, but its setup takes a while: a turn that started meanwhile
    * (a PR fix, a goal carrying on) runs to its end first, its background
    * agents too.
@@ -2771,6 +2809,67 @@ class AgentSessionManager {
       return;
     }
     await this.stopQuery(id);
+  }
+
+  /** How the thread's agent asks to work in another project. `take` gives a
+   *  link that was made to the run that asked. */
+  private projectLinksHost(session: ManagedSession, emitter: Emit, take: (made: MadeLink, told: boolean) => Promise<void>): ProjectLinksHost {
+    // The setup can outlast the thread, whose log is then closed or gone.
+    const emit: Emit = (event) => { if (!session.destroying) emitter(event); };
+    return {
+      session,
+      projects: async () => await otherGitProjects(session.id, { unsure: true }) ?? [],
+      repoOf: gitRepoOf,
+      leaveAlone: async ({ folder }, added) => await worktreeManager.isInWorktreeFolder(folder) || (!added && await inTempFolder(folder)),
+      hasCommits,
+      beingAdded: (repoPath) => isLinking(session.id, repoPath),
+      workingDirectories: () => settings.getSettings().workingDirectories,
+      ask: (request, signal) => whileWaiting(session.limits, requestPermission(session, request, emit, signal)),
+      // Nor does the setup count toward the turn's minutes: it isn't the agent's work.
+      link: (repoPath, told) => whileWaiting(session.limits, (async () => {
+        const thread = await worktreeManager.getWorktreeOrManifest(session.id);
+        if (!thread || session.destroying) throw new Error('The thread was closed.');
+        const name = path.basename(repoPath);
+        emit({ type: 'status', message: `Making a worktree of ${name}…` });
+        try {
+          const made = await linkProject(thread, repoPath, { anyRepo: true });
+          await take(made, told());
+          if (!session.window.isDestroyed()) session.window.webContents.send(IPC.SESSION_LINKS_CHANGED, session.id, made.links.map((l) => l.repoPath));
+          emit({ type: 'status', message: `This thread now also works in ${name}, on the branch ${made.link.branch}.` });
+          if (made.warning) emit({ type: 'status', level: 'warning', message: made.warning });
+          return made;
+        } catch (e) {
+          emit({ type: 'status', level: 'warning', message: `Couldn't add ${name} to this thread: ${errorMessage(e)}` });
+          throw e;
+        }
+      })()),
+    };
+  }
+
+  /** Give the run that asked for a link its folders, without ending its turn.
+   *  An agent that can't take them all as it runs restarts once it ends. One
+   *  that hasn't been `told` hears of the project with the next message. */
+  private async takeLink(session: ManagedSession, handle: AgentQueryHandle, { link, links }: MadeLink, told: boolean): Promise<void> {
+    const running = session.queryHandle === handle && !this.stoppedRuns.has(handle);
+    // One taken as it runs doesn't have the project's CLAUDE.md loaded.
+    const [note] = linkedProjectNotes([link], !running && session.adapter.capabilities.additionalDirectoryInstructions === true);
+    this.applyLinks(session, links, told && running ? '' : linkChangeNote({ linked: note }));
+    if (!running) {
+      // The run that has taken its place started without it.
+      if (session.queryHandle || session.isStartingQuery) session.restartAfterTurn = true;
+      this.runHeldRestart(session);
+      return;
+    }
+    const took = await handle.takeFolders?.().catch((e: unknown) => {
+      logger.warn(`${session.id}: the agent didn't take ${link.path} as it runs:`, e);
+      return false;
+    });
+    if (took) {
+      session.takenLinks.add(folderKey(link.repoPath));
+      return;
+    }
+    session.restartAfterTurn = true;
+    this.runHeldRestart(session);
   }
 
   /**
@@ -2810,10 +2909,21 @@ class AgentSessionManager {
     session.turnLinkNote = null;
   }
 
-  /** Take the thread's linked projects as they are now: the prompt is built
-   *  again and `note` waits for the next message. */
+  /** The agent's conversation was cleared or cut to a summary, and only that
+   *  held the projects it was given as it ran: the next message has them. */
+  private sayTakenLinks(session: ManagedSession): void {
+    const taken = session.linked.filter((l) => session.takenLinks.has(folderKey(l.repoPath)));
+    for (const linked of linkedProjectNotes(taken, false)) {
+      const note = linkChangeNote({ linked });
+      if (!session.linkNote?.includes(note)) session.linkNote = `${note}${session.linkNote ?? ''}`;
+    }
+  }
+
+  /** Take the thread's linked projects as they are now: the running agent's
+   *  folders with them, the prompt is built again and `note` waits for the next message. */
   private applyLinks(session: ManagedSession, linked: LinkedCheckout[], note: string): void {
     session.linked = linked;
+    if (session.runConfig) Object.assign(session.runConfig, folderConfig(session));
     this.rebuildAppendPrompt(session);
     session.linkNote = `${session.linkNote ?? ''}${note}`;
   }
@@ -2845,9 +2955,9 @@ class AgentSessionManager {
   }
 
   /** The conventions the agent goes by: the last it was told in its
-   *  conversation, else its system prompt's. */
+   *  conversation, else those of the system prompt it runs with. */
   private knownConventions(session: ManagedSession): string {
-    return session.toldConventions || session.promptConventions;
+    return session.toldConventions || session.runConventions;
   }
 
   /** The agent forgot what its conversation said, but not its system prompt:
@@ -2900,6 +3010,7 @@ class AgentSessionManager {
       userAppend: session.userAppendPrompt,
       cavemanMode: settings.getSettings().cavemanMode,
       linked: linkedProjectNotes(session.linked, session.adapter.capabilities.additionalDirectoryInstructions === true),
+      otherProjects: unlinkedProjects(session.otherProjects, session.linked),
     });
     session.appendSystemPrompt = joinAppendedPrompt(parts);
     session.appendPromptSizes = promptPartSizes(parts);
@@ -3267,6 +3378,8 @@ class AgentSessionManager {
     // and wait for it, so it can't start an agent afterwards.
     this.pendingSetupAborts.get(id)?.abort();
     await this.pendingSetups.get(id);
+    // Nor does a project being added to it: its worktree goes too.
+    await stopLinking(id);
     // A close still shutting the agent down finishes first.
     await this.closesWaiting.get(id);
     await this.closing.get(id);
@@ -4054,6 +4167,7 @@ class AgentSessionManager {
     // The window empties the thread first: what is kept is sent to it again.
     emit({ type: 'conversation_cleared' });
     this.clearEventHistory(session.id);
+    this.sayTakenLinks(session);
   }
 
   /** Clear event history (in-memory and on disk) for a session.
