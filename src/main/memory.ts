@@ -344,6 +344,11 @@ export function readMemoryFile(repoPath: string, relativePath: string): string |
   }
 }
 
+/** Throws when a path isn't one the memory functions may write or delete. */
+export function checkMemoryPath(repoPath: string, relativePath: string): void {
+  validateAndResolvePath(repoPath, relativePath, 'change');
+}
+
 export function writeMemoryFile(repoPath: string, relativePath: string, content: string): void {
   if (!relativePath.endsWith('.md')) {
     throw new Error('Memory files must have a .md extension');

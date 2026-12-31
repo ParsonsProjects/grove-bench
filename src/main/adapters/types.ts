@@ -162,7 +162,9 @@ export interface MessageFile {
 export interface MemoryOperations {
   list(): MemoryEntry[];
   read(path: string): string | null;
+  /** Throws, with the file's text, when it isn't as the agent last saw it. */
   write(path: string, content: string): void;
+  /** Throws as write does. False when there is no such file. */
   delete(path: string): boolean;
   /** Keyword search over the memory files and archived thread notes (memory-search.ts). */
   search(query: string, options: MemorySearchOptions): Promise<MemorySearchResult>;

@@ -187,7 +187,8 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
       {
         name: 'memory_write',
         description: 'Write or update a memory file. Notes about one feature, task or bug go in sessions/, which expire; '
-          + 'repo/, conventions/ and architecture/ are for knowledge that lasts.',
+          + 'repo/, conventions/ and architecture/ are for knowledge that lasts. '
+          + 'The content replaces the whole file. A file you haven\'t read, or that changed since you did, is left alone and you get its text to bring together with yours.',
         shape: {
           path: z.string().describe('Relative path (must end in .md), e.g. "architecture/ipc.md". '
             + 'Name a plan or thread note after this thread (its branch, say): other threads in the project write to the same folders.'),
@@ -201,7 +202,7 @@ export function memoryServer(ops: MemoryOperations): GroveServer {
       },
       {
         name: 'memory_delete',
-        description: 'Delete a memory file',
+        description: 'Delete a memory file. One you haven\'t read, or that changed since you did, is left alone and you get its text to check first.',
         shape: {
           path: z.string().describe('Relative path of the file to delete'),
         },

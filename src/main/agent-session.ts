@@ -21,7 +21,7 @@ import { perfLine } from './perf-log.js';
 import { worktreeManager } from './worktree-manager.js';
 import * as settings from './settings.js';
 import * as memory from './memory.js';
-import * as memorySearch from './memory-search.js';
+import { memoryOperationsFor } from './memory-operations.js';
 import * as memoryAutosave from './memory-autosave.js';
 import * as memoryCompact from './memory-compact.js';
 import * as followUps from './follow-ups.js';
@@ -578,6 +578,7 @@ class AgentSessionManager {
       pendingPermissions: new Map(),
       pendingElicitations: new Map(),
       alwaysAllowedTools: new Set(),
+      memorySeen: new Map(),
       providerSessionId: opts.resumeSessionId || null,
       pendingResumeAt: null,
       model: initialModel,
@@ -816,6 +817,8 @@ class AgentSessionManager {
 
     // An agent that can't resume starts a new conversation each time.
     const freshConversation = !(caps.resume && session.providerSessionId);
+    // One that starts over, or from an earlier message, forgot files it read.
+    if (freshConversation || resumeAtUuid) session.memorySeen.clear();
     // Those the last agent had scheduled for itself that this one brings back.
     const scheduledPrompts = freshConversation ? [] : await resumedPrompts(lastScheduledPrompts(session.eventHistory), session.worktreePath, projectSettings.use);
 
@@ -863,13 +866,7 @@ class AgentSessionManager {
         : session.sandbox ?? (session.permissionMode === 'readSafe' ? readSafeSandbox([session.worktreePath, ...session.linked.map((l) => l.path)]) : null),
       skipProjectSettings: !projectSettings.use,
       onProjectSettingsChange: this.projectSettingsWatch(session, projectSettings.runs, emit),
-      memoryOperations: {
-        list: () => memory.listMemoryFiles(session.repoPath),
-        read: (p) => memory.readMemoryFile(session.repoPath, p),
-        write: (p, c) => memory.writeMemoryFile(session.repoPath, p, c),
-        delete: (p) => memory.deleteMemoryFile(session.repoPath, p),
-        search: (query, options) => memorySearch.searchMemory(session.repoPath, query, options),
-      },
+      memoryOperations: memoryOperationsFor(session.repoPath, session.memorySeen),
       followUpOperations: followUps.followUpOperationsFor(session, async () => listProjects(await worktreeManager.listRepos())),
       repeatInstructions: !!session.providerSessionId && instructionsDue(session.eventHistory),
       threadOperations: canReadThread(session.eventHistory) ? { read: (range) => readThread(session.eventHistory, range) } : null,
@@ -1164,6 +1161,8 @@ class AgentSessionManager {
         // Save what's new to memory: a long turn may compact before it ends
         if (event.type === 'compact_boundary') {
           session.compacted = { postTokens: event.postTokens };
+          // Its summary holds no file's full text.
+          session.memorySeen.clear();
           memoryAutosave.triggerAutoSave(this.autoSaveOptions(session));
           // After compaction, remind the agent to re-read its plan/todo from memory:
           // only files this thread read or wrote, not other threads' plans in the project.
@@ -3580,6 +3579,7 @@ class AgentSessionManager {
       // Tool names are the old agent's: an "always allow" for its Bash says
       // nothing about the new one's commands.
       session.alwaysAllowedTools.clear();
+      session.memorySeen.clear();
       // The session it had belongs to the old agent.
       session.providerSessionId = back?.sessionId ?? null;
       session.pendingResumeAt = null;
@@ -3930,6 +3930,7 @@ class AgentSessionManager {
     const now = handle.getSessionId();
     session.providerSessionId = now && now !== session.providerSessionId ? now : null;
     session.pendingResumeAt = null;
+    session.memorySeen.clear();
     worktreeManager.saveProviderSessionId(session.id, session.providerSessionId ?? '').catch((e) => {
       logger.warn(`Failed to persist provider session ID for ${session.id}:`, e);
     });

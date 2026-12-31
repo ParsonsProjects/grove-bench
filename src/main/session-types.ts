@@ -64,6 +64,10 @@ export interface ManagedSession {
   /** Tools the user has chosen to always allow for this session. Never one
    *  that edits files: "Allow all edits" is Edit mode (respondToPermission). */
   alwaysAllowedTools: Set<string>;
+  /** Memory files as the agent last read or wrote them, by memoryPathKey, so
+   *  it can't write over what changed since (memory-operations.ts). Emptied
+   *  when the agent forgets the conversation. */
+  memorySeen: Map<string, string>;
   /** The query that was sent the transcript after an agent switch, until the
    *  turn that has it ends, so a second message in that turn doesn't carry it
    *  again (agent-handoff.ts). `behindTurn`: the agent was still in a turn

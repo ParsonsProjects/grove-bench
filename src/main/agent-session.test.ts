@@ -96,6 +96,9 @@ vi.mock('./memory.js', () => ({
   ensureRepoMemory: vi.fn(),
   listMemoryFiles: vi.fn(() => []),
   memoryPathKey: vi.fn((p: string) => p.replace(/\\/g, '/').toLowerCase()),
+  checkMemoryPath: vi.fn(),
+  readMemoryFile: vi.fn(() => null),
+  writeMemoryFile: vi.fn(),
 }));
 vi.mock('./memory-compact.js', () => ({
   expireSessionNotes: vi.fn(() => []),
@@ -1424,6 +1427,57 @@ describe('AgentSessionManager event processing', () => {
     mockAdapter.control!.emitEvent({ type: 'conversation_cleared' });
     await vi.waitFor(() => expect(session.providerSessionId).toBe('after-clear'));
     expect(worktreeManager.saveProviderSessionId).toHaveBeenLastCalledWith(id, 'after-clear');
+    await sessionManager.destroySession(id);
+  });
+});
+
+describe("AgentSessionManager: the agent's memory tools", () => {
+  /** A resumable thread whose agent has read repo/a.md. */
+  async function readBy(id: string) {
+    const memory = await import('./memory.js');
+    vi.mocked(memory.readMemoryFile).mockReturnValue('as it is now');
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 's', model: 'mock-model', tools: [] });
+    await vi.waitFor(() => expect(session.providerSessionId).toBe('mock-session-id'));
+    const write = () => mockAdapter.lastConfig!.memoryOperations!.write('repo/a.md', 'new text');
+    expect(write).toThrow(/as it is now/);
+    expect(write).not.toThrow();
+    mockAdapter.lastConfig!.memoryOperations!.read('repo/a.md');
+    return { session, write };
+  }
+
+  afterEach(async () => {
+    vi.mocked((await import('./memory.js')).readMemoryFile).mockReturnValue(null);
+  });
+
+  it('remember what the agent read when it is started again', async () => {
+    const { session, write } = await readBy('test-mem-restart');
+    const before = session.queryHandle;
+    await sessionManager.stopQuery('test-mem-restart');
+    await vi.waitFor(() => expect(session.queryHandle && session.queryHandle !== before).toBeTruthy());
+    expect(write).not.toThrow();
+    await sessionManager.destroySession('test-mem-restart');
+  });
+
+  it.each(['conversation_cleared', 'compact_boundary'] as const)('forget what the agent read at a %s, as the agent does', async (type) => {
+    const id = `test-mem-${type}`;
+    const { session, write } = await readBy(id);
+    mockAdapter.control!.emitEvent(type === 'compact_boundary' ? { type, trigger: 'auto', preTokens: 9, postTokens: 1 } : { type });
+    await vi.waitFor(() => expect(session.memorySeen.size).toBe(0));
+    expect(write).toThrow(/as it is now/);
+    await sessionManager.destroySession(id);
+  });
+
+  it('forget what the agent read when it starts a conversation afresh', async () => {
+    const id = 'test-mem-fresh';
+    const { session, write } = await readBy(id);
+    const before = session.queryHandle;
+    session.providerSessionId = null;
+    await sessionManager.stopQuery(id);
+    await vi.waitFor(() => expect(session.queryHandle && session.queryHandle !== before).toBeTruthy());
+    expect(write).toThrow(/as it is now/);
     await sessionManager.destroySession(id);
   });
 });

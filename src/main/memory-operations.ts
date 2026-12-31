@@ -1,0 +1,55 @@
+import * as memory from './memory.js';
+import { searchMemory } from './memory-search.js';
+import type { MemoryOperations } from './adapters/types.js';
+
+/**
+ * Project memory as a thread's agent works on it through its memory tools.
+ * Other threads, the Memory panel, auto-save and compaction change the same
+ * files, so an agent may only write over or delete a file as it last saw it:
+ * `seen` keeps the text of each file it read or wrote, by memoryPathKey. The
+ * thread keeps it while its agent remembers the conversation (see
+ * ManagedSession.memorySeen). A file that is different, or that the agent
+ * never read, is left alone, and the refusal carries its text: the agent has
+ * then seen it, and can bring both together in one more call.
+ */
+export function memoryOperationsFor(repoPath: string, seen: Map<string, string>): MemoryOperations {
+  /** Throws, for the agent to read, unless the file is as it last saw it. */
+  function checkSeen(relativePath: string, action: 'write' | 'delete', content?: string): void {
+    const key = memory.memoryPathKey(relativePath);
+    const now = memory.readMemoryFile(repoPath, relativePath);
+    const had = seen.get(key);
+    if (now === null) {
+      seen.delete(key);
+      if (action === 'delete' || had === undefined) return;
+      throw new Error(`Not written: ${relativePath} was deleted since you last saw it, by the user or another thread. Leave it, unless it is still needed: then write it again.`);
+    }
+    if (now === had || now === content) return;
+    seen.set(key, now);
+    const why = had === undefined ? 'exists already and you haven\'t read it' : 'was changed since you last saw it, by the user or another thread';
+    throw new Error(action === 'write'
+      ? `Not written: ${relativePath} ${why}. Keep what still holds in it, add yours, and write the whole file again. It now holds:\n\n${now}`
+      : `Not deleted: ${relativePath} ${why}. Delete it again if it should still go. It now holds:\n\n${now}`);
+  }
+
+  return {
+    list: () => memory.listMemoryFiles(repoPath),
+    read: (relativePath) => {
+      const content = memory.readMemoryFile(repoPath, relativePath);
+      if (content !== null) seen.set(memory.memoryPathKey(relativePath), content);
+      return content;
+    },
+    write: (relativePath, content) => {
+      memory.checkMemoryPath(repoPath, relativePath);
+      checkSeen(relativePath, 'write', content);
+      memory.writeMemoryFile(repoPath, relativePath, content);
+      seen.set(memory.memoryPathKey(relativePath), content);
+    },
+    delete: (relativePath) => {
+      memory.checkMemoryPath(repoPath, relativePath);
+      checkSeen(relativePath, 'delete');
+      seen.delete(memory.memoryPathKey(relativePath));
+      return memory.deleteMemoryFile(repoPath, relativePath);
+    },
+    search: (query, options) => searchMemory(repoPath, query, options),
+  };
+}

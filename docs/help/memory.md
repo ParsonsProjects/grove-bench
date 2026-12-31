@@ -2,6 +2,8 @@
 
 Open the Memory panel from **Memory** in the sidebar (the brain icon when it's folded). Project memory stores persistent notes about your project that the agent can read and write across threads.
 
+All of a project's threads share these files, and so do you. An agent can only write over or delete a file as it last saw it. If you or another thread changed it since, or the agent never read it, nothing is written: the agent gets the text as it is now, to bring together with its own.
+
 ## How It Works
 
 Memory files are markdown documents organized into folders. They are stored per project, so each project has its own set of notes.
