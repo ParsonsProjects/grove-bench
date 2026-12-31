@@ -119,7 +119,19 @@
    *  prompt sent would drop them and the fill draw them all again. */
   let filledCount = 0;
 
-  let hasOlderMessages = $derived(filteredMessages.length > visibleCount);
+  /** Where the newest `count` messages start. In Summary, at the prompt of
+   *  the turn that falls in: a turn is drawn whole. Its steps are folded, so
+   *  a part of it would look like all of it, with the wrong counts, and one
+   *  under way would be drawn anew as each message came. */
+  function windowStart(count: number): number {
+    const start = Math.max(0, filteredMessages.length - count);
+    if (!turnView || start === 0) return start;
+    for (let i = start; i >= 0; i--) if (isPrompt(filteredMessages[i])) return i;
+    return start;
+  }
+  /** How many messages of the loaded ones are above the ones drawn. */
+  let olderCount = $derived(windowStart(visibleCount));
+  let hasOlderMessages = $derived(olderCount > 0);
 
   // ─── A loaded page draws newest first, a batch per frame ───
   // History arrives in one go (a conversation waking, the app starting).
@@ -253,7 +265,7 @@
    *  none are). */
   let drawn = $derived.by(() => {
     const all = filteredMessages;
-    const start = Math.max(0, all.length - renderedCount);
+    const start = windowStart(renderedCount);
     if (held && held.to > start && held.to <= all.length) {
       const before = all.slice(start, Math.max(start, held.from));
       return { msgs: [...before, ...all.slice(held.to)], gapAt: before.length };
@@ -374,10 +386,6 @@
   });
   let dividers = $derived(dayDividers(messages, today));
 
-  let olderCount = $derived(
-    hasOlderMessages ? filteredMessages.length - visibleCount : 0
-  );
-
   // Whether there are older events on disk that haven't been loaded into the store yet
   let hasUnloadedEvents = $derived(messageStore.hasOlderEvents(sessionId));
   let unloadedEventCount = $derived(messageStore.olderEventCount(sessionId));
@@ -433,7 +441,7 @@
   }
 
   function loadOlderMessages() {
-    expandVisibleCount(visibleCount + PAGE_SIZE);
+    expandVisibleCount(filteredMessages.length - olderCount + PAGE_SIZE);
   }
 
   function showAllMessages() {
@@ -485,7 +493,7 @@
   /** Draw the next page of the loaded messages above the ones drawn: a
    *  batch now, the rest a batch per frame (drawOlderBatch). */
   function drawNextOlder() {
-    const drawn = Math.min(visibleCount, filteredMessages.length);
+    const drawn = filteredMessages.length - olderCount;
     visibleCount = Math.min(drawn + PAGE_SIZE, filteredMessages.length);
     renderCap = drawn + RENDER_BATCH;
   }
@@ -1159,7 +1167,9 @@
       return;
     }
     untrack(() => {
-      if (shouldAutoScroll || !hasOlderMessages) return;
+      // Following, the window slides. Not off the turns the fill drew above a
+      // short one in Summary, or it would draw them again, over and over.
+      if (!hasOlderMessages || (shouldAutoScroll && !(turnView && filledCount > 0))) return;
       // Scrolled up to read: the window runs from the oldest message drawn
       // (maybe the one being read) to the end, so new output grows it
       // instead of sliding it, and an older page joining above stays out.

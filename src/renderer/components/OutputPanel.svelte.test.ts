@@ -223,7 +223,9 @@ describe('OutputPanel: day dividers', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: at(22, 12) });
     try {
       store.activeSessionId = SID;
-      // 60 messages: the day's first prompt is the oldest, and only the newest 50 draw.
+      // 60 messages: the day's first prompt is the oldest, and only the newest 50 draw
+      // (Summary would draw the turn they start in whole).
+      messageStore.setViewMode(SID, 'detailed');
       const replies = Array.from({ length: 58 }, (_, i) => ({ kind: 'text' as const, id: `t${i}`, text: `reply ${i}`, uuid: `a${i}` }));
       messageStore.messagesBySession = {
         [SID]: [
@@ -1294,6 +1296,26 @@ describe('OutputPanel: a thread too short to scroll reads on', () => {
     expect(drawn(container)).toContain('u2');
   });
 
+  it('keeps the turn it drew above a long one under way in Summary as that goes on', async () => {
+    messageStore.setViewMode(SID, 'summary');
+    const thread = (n: number): ChatMessage[] => [
+      { kind: 'user', id: 'u0', text: 'first' }, ...texts('a', 1),
+      { kind: 'user', id: 'u1', text: 'the big job' }, ...tools('t', n),
+    ];
+    messageStore.messagesBySession = { [SID]: thread(55) };
+    messageStore.setIsRunning(SID, true);
+    const { container } = render(OutputPanel, { sessionId: SID });
+    layOut(container);
+    // Its steps are folded: one row, too short to scroll.
+    await vi.waitFor(() => expect(drawn(container)).toContain('u0'), DRAWN);
+
+    for (let n = 56; n < 64; n++) {
+      messageStore.messagesBySession = { [SID]: thread(n) };
+      await tick();
+      expect(drawn(container)).toContain('u0');
+    }
+  });
+
   it('stops reading by itself after 2000 events, until Load older is clicked', async () => {
     messageStore.setViewMode(SID, 'focus');
     messageStore.messagesBySession = { [SID]: tools('t', 5) };
@@ -2239,30 +2261,67 @@ describe('OutputPanel: turns in Summary', () => {
     expect(turn.querySelector('[data-msg-id="b1"]')).not.toBeNull();
   });
 
-  it('keeps the steps the reader opened in a turn drawn without its prompt once older messages join it', async () => {
+  it('keeps the steps the reader opened in the rest of a turn once the messages held back join it', async () => {
     // Older batches wait until the test lets them draw.
     const frames: FrameRequestCallback[] = [];
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => frames.push(cb));
     vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
-    const steps = Array.from({ length: 15 }, (_, i) => bash(`b${i}`, `step ${i}`));
-    messageStore.messagesBySession = { [SID]: [prompt('u1'), ...steps, reply('a1'), done('r1')] };
+    const steps = Array.from({ length: 30 }, (_, i) => bash(`b${i}`, `step ${i}`));
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), steps[0]] };
     const { container } = render(OutputPanel, { sessionId: SID });
+    store.activeSessionId = 'another';
+    await tick();
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), ...steps, reply('a1'), done('r1')] };
+    store.activeSessionId = SID;
     await tick();
 
-    // The newest ten draw first: the turn, without its prompt.
-    expect(container.querySelector('[data-msg-id="u1"]')).toBeNull();
+    // Back at the thread, the newest ten draw first: the rest of the turn.
     const part = container.querySelector('[data-turn^="continued:"]') as HTMLElement;
     await fireEvent.click(within(part).getByRole('button', { name: /Worked/ }));
-    expect(container.querySelector('[data-msg-id="b14"]')).not.toBeNull();
+    expect(container.querySelector('[data-msg-id="b29"]')).not.toBeNull();
 
     await vi.waitFor(async () => {
       for (const frame of frames.splice(0)) frame(performance.now());
       await tick();
-      expect(container.querySelector('[data-msg-id="u1"]')).not.toBeNull();
+      expect(container.querySelector('[data-turn^="continued:"]')).toBeNull();
     });
     const whole = container.querySelector('[data-turn="u1"]') as HTMLElement;
     expect(within(whole).getByRole('button', { name: /Worked/ })).toHaveAttribute('aria-expanded', 'true');
     expect(whole.querySelector('[data-msg-id="b0"]')).not.toBeNull();
+  });
+
+  it('keeps a long turn under way in one piece as it goes on', async () => {
+    const steps = (n: number) => Array.from({ length: n }, (_, i) => bash(`b${i}`, `step ${i}`));
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), ...steps(48)] };
+    messageStore.setIsRunning(SID, true);
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    const turn = container.querySelector('[data-turn="u1"]');
+    expect(turn).not.toBeNull();
+
+    // Past the fifty messages the view draws.
+    for (const n of [49, 50, 51, 60]) {
+      messageStore.messagesBySession = { [SID]: [prompt('u1'), ...steps(n)] };
+      await tick();
+      expect(container.querySelector('[data-turn]')).toBe(turn);
+      expect(container.querySelector('[data-msg-id="u1"]')).not.toBeNull();
+    }
+    expect(within(turn as HTMLElement).getByTitle(/60 commands/)).toBeInTheDocument();
+  });
+
+  it('draws a turn whole, however long, with what all its steps came to', async () => {
+    const steps = Array.from({ length: 120 }, (_, i) => bash(`b${i}`, `step ${i}`, i === 0));
+    messageStore.messagesBySession = { [SID]: [prompt('u0'), reply('a0'), done('r0'), prompt('u1'), ...steps, reply('a1'), done('r1')] };
+    const { container, getByRole } = render(OutputPanel, { sessionId: SID });
+    await tick();
+
+    const turn = container.querySelector('[data-turn]') as HTMLElement;
+    expect(turn.dataset.turn).toBe('u1');
+    expect(within(turn).getByTitle('120 commands, 1 failed')).toBeInTheDocument();
+    // Only what is above it is left to load.
+    await fireEvent.click(getByRole('button', { name: /Load 3 older messages/ }));
+    await tick();
+    expect(container.querySelector('[data-turn]')).toHaveAttribute('data-turn', 'u0');
   });
 
   it('says what a running turn is doing under its summary line', async () => {
