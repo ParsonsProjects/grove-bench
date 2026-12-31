@@ -173,7 +173,7 @@ describe('SessionControlsPopover', () => {
     expect(mockGroveBench.switchAgent).toHaveBeenCalledWith(SID, 'codex', true);
   });
 
-  it('says that background agents stop too, with a turn running or not', async () => {
+  it('says that background agents and commands stop too, with a turn running or not', async () => {
     const live = (tasks: { taskId: string; taskType: string; description: string }[]) =>
       backgroundTaskStore.reconcile(SID, { type: 'background_tasks_changed', tasks });
     try {
@@ -183,7 +183,14 @@ describe('SessionControlsPopover', () => {
       const ask = screen.getByRole('group', { name: 'Switch agent' });
       expect(ask).toHaveTextContent('The background agents still running stop.');
       messageStore.setIsRunning(SID, true);
-      await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops, and so do its background agents.'));
+      await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops, and so do the background agents still running.'));
+      live([{ taskId: 't2', taskType: 'local_bash', description: 'npm run dev' }]);
+      await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops, and so do the background commands still running.'));
+      messageStore.setIsRunning(SID, false);
+      await waitFor(() => expect(ask).toHaveTextContent('The background commands still running stop.'));
+      live([{ taskId: 't1', taskType: 'local_agent', description: 'Look for callers' }, { taskId: 't2', taskType: 'local_bash', description: 'npm run dev' }]);
+      await waitFor(() => expect(ask).toHaveTextContent('The background agents and commands still running stop.'));
+      messageStore.setIsRunning(SID, true);
       live([]);
       await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops.'));
     } finally {
