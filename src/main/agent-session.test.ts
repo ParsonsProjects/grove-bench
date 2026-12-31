@@ -1360,9 +1360,9 @@ describe('AgentSessionManager event processing', () => {
       await turn();
       const { worktreeManager } = await import('./worktree-manager.js');
       vi.mocked(worktreeManager.updateLastActive).mockClear();
-      const saved = { type: 'memory_autosave', status: 'completed', filesWritten: ['repo/a.md'] };
+      const saved = { type: 'memory_autosave', status: 'completed', filesWritten: ['repo/a.md'], savedTo: 2 };
       const { onSaved } = save.mock.calls[0][0];
-      onSaved!(['repo/a.md']);
+      onSaved!(['repo/a.md'], 2);
       expect(sessionManager.getEventHistory('test-turn-save-line').at(-1)).toEqual(saved);
       expect(win._send).toHaveBeenCalledWith('agent:event:test-turn-save-line', saved, sessionManager.getEventHistory('test-turn-save-line').length - 1);
       expect(worktreeManager.updateLastActive).not.toHaveBeenCalled();
@@ -1371,9 +1371,27 @@ describe('AgentSessionManager event processing', () => {
       await sessionManager.closeSession('test-turn-save-line');
       await start('test-turn-save-line');
       const before = sessionManager.getEventHistory('test-turn-save-line').length;
-      onSaved!(['repo/a.md']);
+      onSaved!(['repo/a.md'], 2);
       expect(sessionManager.getEventHistory('test-turn-save-line').slice(before)).toEqual([saved]);
       await sessionManager.destroySession('test-turn-save-line');
+    });
+
+    it('notes how far a save read, but not for a history that was cleared meanwhile', async () => {
+      const { save, turn } = await start('test-turn-save-mark');
+      await turn();
+      const { onSaved, onNothingNew } = save.mock.calls[0][0];
+      const history = () => sessionManager.getEventHistory('test-turn-save-mark');
+      onNothingNew!(2);
+      expect(history().at(-1)).toEqual({ type: 'memory_autosave', status: 'skipped', savedTo: 2 });
+
+      sessionManager.clearEventHistory('test-turn-save-mark');
+      await sessionManager.sendMessage('test-turn-save-mark', 'another subject');
+      const before = history().length;
+      onNothingNew!(1);
+      expect(history()).toHaveLength(before);
+      onSaved!(['repo/a.md'], 1);
+      expect(history().at(-1)).toEqual({ type: 'memory_autosave', status: 'completed', filesWritten: ['repo/a.md'], savedTo: 0 });
+      await sessionManager.destroySession('test-turn-save-mark');
     });
   });
 

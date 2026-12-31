@@ -596,8 +596,11 @@ export interface AutoSaveOptions {
   branchName?: string;
   /** Which adapter to use for text generation (defaults to registry default). */
   adapterType?: string;
-  /** Called when a save changed memory, with the files it wrote. */
-  onSaved?: (filesWritten: string[]) => void;
+  /** Called when a save changed memory, with the files it wrote and how much
+   *  of `events` has been read, for the thread's history to keep (savedIn). */
+  onSaved?: (filesWritten: string[], savedTo: number) => void;
+  /** Called when a save read the thread and found nothing to write. */
+  onNothingNew?: (savedTo: number) => void;
 }
 
 /**
@@ -619,10 +622,31 @@ export function triggerTurnAutoSave(opts: AutoSaveOptions): Promise<void> {
   return requestSave(opts, false);
 }
 
-/** The thread's last save, if it was of this history. */
+/** The thread's last save, if it was of this history: this run's, or the one
+ *  its history tells of when the thread was opened again since. */
 function lastSaveOf(sessionId: string, events: AgentEvent[]): LastSave | null {
   const last = threads.get(sessionId)?.last;
-  return last && last.first === events[0] && events.length >= last.seen ? last : null;
+  return last && last.first === events[0] && events.length >= last.seen ? last : savedIn(events);
+}
+
+/**
+ * How far a history says its thread was saved: its last memory_autosave line.
+ * Kept there, not beside the thread, so a rewind or a /clear takes it out
+ * with the turns it was about.
+ *
+ * Lines from before they carried savedTo say only that a save ended there.
+ * That save read what came before the last message above the line; the turn
+ * that message started may have gone on after it, so it is read again. A
+ * thread with no line at all is read from its start, once.
+ */
+function savedIn(events: AgentEvent[]): LastSave | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.type !== 'memory_autosave') continue;
+    const savedTo = e.savedTo ?? events.slice(0, i).findLastIndex((before) => before.type === 'user_message');
+    if (Number.isInteger(savedTo) && savedTo >= 0 && savedTo <= i) return { at: 0, first: events[0], seen: savedTo, savedTo };
+  }
+  return null;
 }
 
 /**
@@ -727,7 +751,8 @@ async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions): Promise<v
     const { written, conflict } = applyExtraction(repoPath, extraction, notePath);
     if (!conflict) last.savedTo = last.seen;
     logger.info(`[memory-autosave] Session ${sessionId}: ${written.length > 0 ? `wrote ${written.join(', ')}` : 'nothing to save'}`);
-    if (written.length > 0) opts.onSaved?.(written);
+    if (written.length > 0) opts.onSaved?.(written, last.savedTo);
+    else if (!conflict) opts.onNothingNew?.(last.savedTo);
 
     // Auto-saves add thread notes; archive the expired ones.
     memoryCompact.expireSessionNotes(repoPath);

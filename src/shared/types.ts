@@ -575,8 +575,9 @@ export type AgentEvent =
   // How it ended. `allowance`: the new point to stop at after Continue, kept
   // in the log so a thread's spend allowance survives a restart.
   | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' | 'withdrawn' }
-  // Memory auto-save status
-  | { type: 'memory_autosave'; status: 'started' | 'completed' | 'skipped'; filesWritten?: string[] }
+  // Memory auto-save status. `savedTo`: how many of the history's events have
+  // been read for memory by then, so a thread opened again isn't read afresh.
+  | { type: 'memory_autosave'; status: 'started' | 'completed' | 'skipped'; filesWritten?: string[]; savedTo?: number }
   /** Rewind checkpoint. `message`: the message it went back to, for the
    *  message box, as the window may not have loaded that far. Sent to the
    *  window only: the log just lost that message. */

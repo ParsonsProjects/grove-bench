@@ -1282,20 +1282,27 @@ class AgentSessionManager {
     }
   }
 
-  /** What a memory auto-save reads, and the line it leaves in the thread when
-   *  it saved something. A save can outlive the session it started in, so the
-   *  line goes to the thread as it is by then (closed and reopened, say). */
+  /** What a memory auto-save reads, and the line it leaves in the thread: the
+   *  files it saved, if any, and how far it read. A save can outlive the
+   *  session it started in, so the line goes to the thread as it is by then
+   *  (closed and reopened, say). */
   private autoSaveOptions(session: ManagedSession): memoryAutosave.AutoSaveOptions {
-    const { id } = session;
+    const { id, eventHistory: events } = session;
+    const line = (savedTo: number, filesWritten?: string[]) => {
+      const now = this.sessions.get(id) ?? session;
+      // Not how far it read of a history that a /clear took away since.
+      const same = JSON.stringify(now.eventHistory[savedTo - 1]) === JSON.stringify(events[savedTo - 1]);
+      if (filesWritten) now.emit?.({ type: 'memory_autosave', status: 'completed', filesWritten, savedTo: same ? savedTo : 0 });
+      else if (same) now.emit?.({ type: 'memory_autosave', status: 'skipped', savedTo });
+    };
     return {
       sessionId: id,
       repoPath: session.repoPath,
-      events: session.eventHistory,
+      events,
       branchName: session.branch,
       adapterType: session.adapter.id,
-      onSaved: (filesWritten) => {
-        (this.sessions.get(id) ?? session).emit?.({ type: 'memory_autosave', status: 'completed', filesWritten });
-      },
+      onSaved: (filesWritten, savedTo) => line(savedTo, filesWritten),
+      onNothingNew: (savedTo) => line(savedTo),
     };
   }
 

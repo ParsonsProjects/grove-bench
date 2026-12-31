@@ -212,6 +212,79 @@ describe('triggerTurnAutoSave throttling', () => {
   });
 });
 
+describe('a thread opened again', () => {
+  /** A save as the app asks for it: how far it read stays in the history. */
+  const kept = (events: AgentEvent[]) => ({
+    ...opts(events).o,
+    onSaved: (filesWritten: string[], savedTo: number) => { events.push({ type: 'memory_autosave', status: 'completed', filesWritten, savedTo }); },
+    onNothingNew: (savedTo: number) => { events.push({ type: 'memory_autosave', status: 'skipped', savedTo }); },
+  });
+  /** The history as a restart reads it back. */
+  const reopened = (events: AgentEvent[]) => {
+    _resetForTests();
+    return JSON.parse(JSON.stringify(events)) as AgentEvent[];
+  };
+
+  it.each([
+    ['saved something', '{"files":[{"action":"create","path":"repo/a.md","content":"A"}]}'],
+    ['found nothing', EMPTY_RESULT],
+  ])('is not read again from the start when its last save %s', async (_, reply) => {
+    adapter.generateText.mockResolvedValue(reply);
+    const before = makeEvents(3);
+    await triggerTurnAutoSave(kept(before));
+    const events = reopened(before);
+    events.push(...makeEvents(1));
+    await triggerTurnAutoSave(kept(events));
+    expect(adapter.generateText).toHaveBeenCalledTimes(1);
+
+    events.push(...makeEvents(0, MIN_NEW_EVENTS));
+    await triggerTurnAutoSave(kept(events));
+    expect(adapter.generateText).toHaveBeenCalledTimes(2);
+    expect(transcript(1)).not.toContain('msg 2');
+    expect(transcript(1)).toContain('more 7');
+  });
+
+  it('is read again from the last save that worked when a later one failed', async () => {
+    vi.useFakeTimers();
+    const before = makeEvents(3);
+    await triggerTurnAutoSave(kept(before));
+    before.push(...makeEvents(0, MIN_NEW_EVENTS));
+    vi.setSystemTime(Date.now() + MIN_SAVE_INTERVAL_MS + 1);
+    adapter.generateText.mockRejectedValueOnce(new Error('offline'));
+    await triggerTurnAutoSave(kept(before));
+    const events = reopened(before);
+    await triggerTurnAutoSave(kept(events));
+    expect(adapter.generateText).toHaveBeenCalledTimes(3);
+    expect(transcript(2)).toContain('more 0');
+    expect(transcript(2)).not.toContain('msg 2');
+  });
+
+  it('is read again from before the turns a rewind took out', async () => {
+    const before = makeEvents(3);
+    await triggerTurnAutoSave(kept(before));
+    const events = reopened(before.slice(0, 4));
+    events.push(...makeEvents(1, MIN_NEW_EVENTS));
+    await triggerTurnAutoSave(kept(events));
+    expect(transcript(1)).toContain('msg 1');
+  });
+
+  it("is read from the turn of its last save when that is from before saves noted how far they read", async () => {
+    const events = [
+      ...makeEvents(3), { type: 'user_message', text: 'sent while it saved' }, { type: 'memory_autosave', status: 'completed', filesWritten: ['repo/a.md'] },
+      ...makeEvents(0, MIN_NEW_EVENTS),
+    ] as AgentEvent[];
+    await triggerTurnAutoSave(kept(events));
+    expect(transcript(0)).toContain('sent while it saved');
+    expect(transcript(0)).not.toContain('msg 2');
+  });
+
+  it('is read whole once when nothing says how far it was saved', async () => {
+    const events = makeEvents(4);
+    await triggerTurnAutoSave(kept(events));
+    expect(transcript(0)).toContain('msg 0');
+  });
+});
+
 describe('extraction response handling', () => {
   it('accepts JSON followed by prose without writing a fallback note', async () => {
     adapter.generateText.mockResolvedValue(`${EMPTY_RESULT}\n\nThat's everything.`);
