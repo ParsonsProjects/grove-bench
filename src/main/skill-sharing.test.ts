@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { linkSkills, setSkillReach, shareSkills, skillSharing, unshareSkill } from './skill-sharing.js';
-import { CLAUDE_SKILL_DIRS, SHARED_SKILL_DIRS, isSkillLink, listSkills, skillLinkContent, writeSkill } from './skills.js';
+import { CLAUDE_SKILL_DIRS, SHARED_SKILL_DIRS, isSkillLink, listSkills, copySkillToUser, saveSkillFile, skillLinkContent, writeSkill } from './skills.js';
 
 let worktree: string;
 let home: string;
@@ -304,5 +304,71 @@ describe('who can use a skill', () => {
     put(claudeFile(worktree, 'own'), skill('own'));
     await setSkillReach(worktree, dirs(), claudeFile(worktree, 'own'), { agents: 'claude', projects: 'project' });
     expect(fs.existsSync(path.join(worktree, '.agents'))).toBe(false);
+  });
+});
+
+/** Make `<root>/<from>` a link to the folder `to`, as Git or a person would
+ *  (a junction on Windows). */
+function linkFolder(root: string, from: string, to: string) {
+  fs.mkdirSync(to, { recursive: true });
+  fs.mkdirSync(path.dirname(path.join(root, from)), { recursive: true });
+  fs.symlinkSync(to, path.join(root, from), 'junction');
+}
+const claudeSkills = path.join('.claude', 'skills');
+const agentsSkills = path.join('.agents', 'skills');
+
+describe('a skills folder that is a link to the shared one', () => {
+  it('adds a skill once, with no Grove link over it, at both levels', async () => {
+    linkFolder(worktree, claudeSkills, path.join(worktree, agentsSkills));
+    linkFolder(home, claudeSkills, path.join(home, agentsSkills));
+    for (const [root, scope] of [[worktree, 'project'], [home, 'user']] as const) {
+      writeSkill(worktree, { name: `new-${scope}`, description: 'd', instructions: 'Do the steps', scope }, { ...CLAUDE_SKILL_DIRS, userLinks: [claudeSkills] });
+      expect(fs.readFileSync(sharedFile(root, `new-${scope}`), 'utf-8')).toContain('Do the steps');
+    }
+    expect(names(await listSkills(worktree))).toEqual(['new-project', 'new-user']);
+  });
+
+  it('has nothing to share or link, and saves a skill once', async () => {
+    linkFolder(worktree, claudeSkills, path.join(worktree, agentsSkills));
+    put(sharedFile(worktree, 'team'), skill('team'));
+    expect(await skillSharing(worktree, CLAUDE_SKILL_DIRS)).toEqual({ toShare: [] });
+    expect(await linkSkills(worktree, CLAUDE_SKILL_DIRS)).toEqual({ done: [], skipped: [] });
+    await saveSkillFile(worktree, CLAUDE_SKILL_DIRS, claudeFile(worktree, 'team'), skill('team'), skill('team', 'New'));
+    expect(fs.readFileSync(sharedFile(worktree, 'team'), 'utf-8')).toBe(skill('team', 'New'));
+  });
+
+  it("links only the Claude accounts' folders that are their own", async () => {
+    linkFolder(home, claudeSkills, path.join(home, agentsSkills));
+    const work = path.join(home, '.claude-work', 'skills');
+    const dirs = { ...CLAUDE_SKILL_DIRS, userLinks: [claudeSkills, work] };
+    put(sharedFile(home, 'mine'), skill('mine'));
+    expect((await linkSkills(worktree, dirs)).done).toEqual(['mine']);
+    expect(fs.readFileSync(sharedFile(home, 'mine'), 'utf-8')).toBe(skill('mine'));
+    expect(isSkillLink(fs.readFileSync(path.join(work, 'mine', 'SKILL.md'), 'utf-8'))).toBe(true);
+  });
+
+  it('copies a project skill to all projects whole, when either folder is a link', async () => {
+    linkFolder(home, claudeSkills, path.join(home, agentsSkills));
+    linkFolder(worktree, path.join(claudeSkills, 'team'), path.join(worktree, agentsSkills, 'team'));
+    put(sharedFile(worktree, 'team'), skill('team'));
+    await copySkillToUser(worktree, CLAUDE_SKILL_DIRS, claudeFile(worktree, 'team'));
+    expect(fs.readFileSync(sharedFile(home, 'team'), 'utf-8')).toBe(skill('team'));
+    // A folder of its own, which outlives the thread's worktree.
+    expect(fs.lstatSync(path.join(home, agentsSkills, 'team')).isSymbolicLink()).toBe(false);
+  });
+
+  it("says why a skill can't be kept for Claude alone, and moves nothing", async () => {
+    linkFolder(home, claudeSkills, path.join(home, agentsSkills));
+    linkFolder(worktree, path.join(claudeSkills, 'team'), path.join(worktree, agentsSkills, 'team'));
+    put(sharedFile(worktree, 'team'), skill('team'));
+    put(sharedFile(home, 'mine'), skill('mine'));
+    const claudeOnly = (file: string, projects: 'project' | 'all') => setSkillReach(worktree, CLAUDE_SKILL_DIRS, file, { agents: 'claude', projects });
+    await expect(claudeOnly(claudeFile(worktree, 'team'), 'project')).rejects.toThrow('is a link to .agents/skills');
+    await expect(claudeOnly(claudeFile(home, 'mine'), 'all')).rejects.toThrow('is a link to .agents/skills');
+    await expect(claudeOnly(claudeFile(worktree, 'team'), 'all')).rejects.toThrow('is a link to your .agents/skills');
+    expect(fs.readFileSync(sharedFile(worktree, 'team'), 'utf-8')).toBe(skill('team'));
+    expect(fs.readFileSync(sharedFile(home, 'mine'), 'utf-8')).toBe(skill('mine'));
+    // It is for every agent as it is.
+    await setSkillReach(worktree, CLAUDE_SKILL_DIRS, claudeFile(worktree, 'team'), { agents: 'all', projects: 'project' });
   });
 });

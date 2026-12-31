@@ -1,0 +1,44 @@
+/**
+ * Where a skills folder really is. A folder can be a link (a symlink, or a
+ * junction on Windows), and Git makes the ones a repository has: so the
+ * folders skills are written in are followed first. Two that are one folder
+ * need no Grove link between them.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+/** Links followed for one path: more than this is a circle. */
+const MAX_LINKS = 40;
+
+/** Where a path leads, following every link on the way, also when nothing is
+ *  there yet: writing to a link to a missing file makes that file. */
+export function realPath(file: string): string {
+  let at = path.resolve(file);
+  let rest = '';
+  for (let links = 0; links <= MAX_LINKS;) {
+    try {
+      return path.join(fs.realpathSync.native(at), rest);
+    } catch { /* it, or what it leads to, isn't there */ }
+    let target: string | null = null;
+    try {
+      target = fs.readlinkSync(at);
+    } catch { /* not a link */ }
+    const parent = path.dirname(at);
+    if (target !== null) {
+      links++;
+      // From the folder the link is really in, which its `..` start from.
+      at = path.resolve(realPath(parent), target);
+    } else if (parent === at) {
+      break; // a drive that isn't there
+    } else {
+      rest = path.join(path.basename(at), rest);
+      at = parent;
+    }
+  }
+  return path.join(at, rest);
+}
+
+/** Whether two paths are one folder, whatever links lead there. */
+export function sameFolder(a: string, b: string): boolean {
+  return path.relative(realPath(a), realPath(b)) === '';
+}

@@ -15,9 +15,11 @@ import type { SkillChanges, SkillReach, SkillSharing } from '../shared/types.js'
 import {
   copySkillToUser,
   editTarget,
+  inShared,
   isSkillLink,
   listedSkill,
   linkRoots,
+  ownLinkRoot,
   parseSkillFrontmatter,
   readSkillFolders,
   readsSharedSkills,
@@ -66,7 +68,7 @@ async function plan(worktreePath: string, dirs: SkillDirs): Promise<LevelPlan[]>
   return Promise.all(levels.map(async ({ scope, roots }): Promise<LevelPlan> => {
     const sharedRoot = skillsRoot(worktreePath, scope, SHARED_SKILLS_DIR);
     // The agent's own folder, when it needs links, is the first.
-    const ownRoot = readsSharedSkills(dirs, scope) ? null : roots[0];
+    const ownRoot = ownLinkRoot(worktreePath, dirs, scope);
     const [shared, ...linked] = await Promise.all([readManifests(sharedRoot), ...roots.map(readManifests)]);
     const level: LevelPlan = { scope, sharedRoot, linkRoots: roots, toShare: [], toLink: [], broken: [] };
     roots.forEach((root, i) => {
@@ -214,7 +216,11 @@ export async function unshareSkill(worktreePath: string, dirs: SkillDirs, skillP
   const skill = await listedSkill(worktreePath, dirs, skillPath);
   if (readsSharedSkills(dirs, skill.source)) throw new Error("Only Claude Agent's skills can be kept for it alone");
   const target = await editTarget(worktreePath, skill);
-  if (!target.link) return; // its own already
+  if (!target.link) {
+    if (!inShared(worktreePath, skill.source, target.path)) return; // its own already
+    // Its folder, or the one all are in, is a link to the shared one.
+    throw new Error(`${path.dirname(target.path)} is a link to .agents/skills, so Claude Agent and the others see one skill. Put a folder of its own in its place first.`);
+  }
   const shared = path.dirname(target.path);
   const link = target.link;
   const own = path.dirname(link.path);
@@ -261,8 +267,7 @@ export async function setSkillReach(worktreePath: string, dirs: SkillDirs, skill
     await copySkillToUser(worktreePath, dirs, skillPath, reach.agents);
     return;
   }
-  const shared = path.dirname(path.dirname((await editTarget(worktreePath, skill)).path));
-  const agents = path.resolve(shared) === path.resolve(skillsRoot(worktreePath, skill.source, SHARED_SKILLS_DIR)) ? 'all' : 'claude';
+  const agents = inShared(worktreePath, skill.source, (await editTarget(worktreePath, skill)).path) ? 'all' : 'claude';
   if (agents === reach.agents) return;
   if (reach.agents === 'claude') {
     await unshareSkill(worktreePath, dirs, skillPath);
