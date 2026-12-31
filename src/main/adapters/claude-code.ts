@@ -703,11 +703,13 @@ export function transformMessage(
       // Tagged with it, they go to that subagent's own thread instead of
       // reading as the main agent's reply.
       const subagent = subagentTag(message.parent_tool_use_id);
+      // The API turned the prompt away at a limit: the text is the CLI's own.
+      const limitNotice = (message as { error?: string }).error === 'rate_limit' ? { limitNotice: true as const } : {};
       const content = message.message?.content;
       if (Array.isArray(content)) {
         for (const block of content) {
           if (block.type === 'text') {
-            events.push({ type: 'assistant_text', text: block.text, uuid: message.uuid, ...subagent });
+            events.push({ type: 'assistant_text', text: block.text, uuid: message.uuid, ...subagent, ...limitNotice });
           } else if (block.type === 'tool_use') {
             ctx.toolUseMap.set(block.id, block.name);
             events.push({

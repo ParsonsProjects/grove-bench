@@ -1476,6 +1476,8 @@ export function registerHandlers() {
     opts?: unknown,
   ) => {
     const continued = typeof opts === 'object' && opts !== null && (opts as { continued?: unknown }).continued === true;
+    const tries = typeof opts === 'object' && opts !== null ? (opts as { replaces?: unknown }).replaces : undefined;
+    const replaces = Array.isArray(tries) ? tries.filter((uuid): uuid is string => typeof uuid === 'string') : [];
     // Tell the user the prompt was not delivered, then unlock the renderer
     // so it doesn't stay stuck in "Writing message".
     const notDelivered = (message: string) => {
@@ -1484,7 +1486,7 @@ export function registerHandlers() {
       event.sender.send(channel, { type: 'error', message, undelivered: true });
       event.sender.send(channel, { type: 'process_exit' });
     };
-    sessionManager.sendMessage(sessionId, content, images, files, { continued }).then(
+    sessionManager.sendMessage(sessionId, content, images, files, { continued, ...(replaces.length > 0 ? { replaces } : {}) }).then(
       (ok) => {
         if (ok === 'nothing-to-send') notDelivered('Message not sent: its attachments were left out and nothing was typed.');
         // Session is dead or never connected

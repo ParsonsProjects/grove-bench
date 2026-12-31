@@ -106,6 +106,7 @@
     if (req.replace) boxFill++;
     if (req.replaceAttachments) attachedFiles = [...(req.attachments ?? [])];
     else if (req.attachments?.length) attachedFiles = [...attachedFiles, ...req.attachments];
+    if (req.putAside) sayPutAside(req.putAside, 'What you had typed is put aside');
     void tick().then(() => { textarea?.focus(); autoResize(); });
   });
   // Asked for the keyboard, by something that closed. A thread still waking
@@ -534,17 +535,17 @@
     return false;
   }
 
-  function warnUnsaved(saved: Saved) {
-    if (saved === 'text') showDropMessage("Put aside. The files put aside in this thread are too big to save, so they won't be there after a restart.", false, 6000);
-    else if (saved === 'part') showDropMessage("Put aside, but there isn't room to save every message put aside in this thread, so a restart would lose some.", true, 6000);
-    else showDropMessage('Put aside. Alt+S in the empty box brings it back.', false);
+  function sayPutAside(saved: Saved, what = 'Put aside') {
+    if (saved === 'text') showDropMessage(`${what}. The files put aside in this thread are too big to save, so they won't be there after a restart.`, false, 6000);
+    else if (saved === 'part') showDropMessage(`${what}, but there isn't room to save every message put aside in this thread, so a restart would lose some.`, true, 6000);
+    else showDropMessage(`${what}. Alt+S in the empty box brings it back.`, false);
   }
 
   function putAside() {
     if (!canPutAside || !boxIsFree()) return;
     const saved = promptStash.add(sessionId, value, $state.snapshot(attachedFiles));
     emptyBox();
-    warnUnsaved(saved);
+    sayPutAside(saved);
     refocus();
   }
 
@@ -556,7 +557,7 @@
     emptyBox();
     value = back.item.text;
     attachedFiles = [...back.item.attachments];
-    if (swapping) warnUnsaved(back.saved);
+    if (swapping) sayPutAside(back.saved);
     void tick().then(() => {
       autoResize();
       refocus();

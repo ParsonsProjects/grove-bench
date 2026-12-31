@@ -1744,13 +1744,15 @@ class AgentSessionManager {
    *  left out and nothing was typed; 'stopped' when a Stop came before the
    *  agent had it (it joins the history, as a turn that ended).
    *  `opts.continued`: Continue on a cut-off turn sent it (cut-off.ts); the
-   *  thread marks it so. */
+   *  thread marks it so. `opts.replaces`: the messages (their uuids) a usage
+   *  limit turned away that this one sends again. It takes their place, so
+   *  the thread doesn't have it twice. */
   async sendMessage(
     id: string,
     content: string,
     images?: import('../shared/types.js').ImageAttachment[],
     files?: import('../shared/types.js').FileAttachment[],
-    opts: { continued?: boolean } = {},
+    opts: { continued?: boolean; replaces?: string[] } = {},
   ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
     const send = { stopped: false };
     const sending = this.sending.get(id) ?? new Set();
@@ -1768,7 +1770,7 @@ class AgentSessionManager {
     content: string,
     images: import('../shared/types.js').ImageAttachment[] | undefined,
     files: import('../shared/types.js').FileAttachment[] | undefined,
-    opts: { continued?: boolean },
+    opts: { continued?: boolean; replaces?: string[] },
     send: { stopped: boolean },
   ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
     // When it was sent, for the thread to show. Taken before the waits below
@@ -1849,6 +1851,9 @@ class AgentSessionManager {
     let delivered = false;
     try {
       session.emit?.(userEvent);
+      // After it joined, so the log never has neither.
+      const kept = session.eventHistory.filter((e) => !(e.type === 'user_message' && e.uuid && opts.replaces?.includes(e.uuid)));
+      if (kept.length < session.eventHistory.length) void this.events.replace(session, kept);
 
       // Snapshot the working tree before the agent gets the prompt. The capture
       // is awaited on purpose: fired concurrently, the agent could start editing
@@ -3480,6 +3485,9 @@ class AgentSessionManager {
 
     const previous = session.adapter;
     const swap = async () => {
+      // A stopped turn may report no result, and this agent can't any more:
+      // the window would show the new one working.
+      await this.endStoppedTurn(session);
       const back = this.sessionToReturnTo(session.eventHistory, adapter);
       // Not the session of a rewind still to be made: it has the turns the
       // rewind took out.
@@ -3648,7 +3656,14 @@ class AgentSessionManager {
       void this.events.replace(session, keptEvents);
     }
 
-    session.emit?.({ type: 'rewind', toMessageId: userMessageId, conversationOnly: options?.conversationOnly });
+    const rewound: Extract<AgentEvent, { type: 'rewind' }> = { type: 'rewind', toMessageId: userMessageId, ...(options?.conversationOnly && { conversationOnly: true }) };
+    const target = cutEvents[0]?.type === 'user_message' ? cutEvents[0] : null;
+    this.flushStream(session);
+    this.events.append(session, rewound);
+    this.deliver(session, !target ? rewound : {
+      ...rewound,
+      message: { text: target.text, ...(target.images && { images: target.images }), ...(target.files && { files: target.files }) },
+    });
     // Rewinding to before a switch takes its marker out of the log, which is
     // what keeps the earlier agent's turns away from this agent's background
     // tasks (agent-handoff.ts): put it back, after the rewind point. Not when
@@ -3699,8 +3714,10 @@ class AgentSessionManager {
     await this.stopQuery(id);
 
     // After the stop, so a tool result from the old query can't save an image
-    // after the check. The rewound turns' images and files are no longer shown.
-    void pruneAttachments(id, session.eventHistory);
+    // after the check. The rewound turns' images and files are no longer
+    // shown, but for the message that went back in the box, which may still
+    // be reading its own: those stay until the next prune.
+    void pruneAttachments(id, target ? [...session.eventHistory, target] : session.eventHistory);
   }
 
   /** Put back a kept copy of the files (CheckpointManager.restoreKept). The

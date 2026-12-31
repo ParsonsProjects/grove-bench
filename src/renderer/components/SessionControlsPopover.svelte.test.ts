@@ -199,6 +199,22 @@ describe('SessionControlsPopover', () => {
     }
   });
 
+  it('says that queued messages wait when a turn is stopped for the switch', async () => {
+    messageStore.setIsRunning(SID, true);
+    try {
+      await openPopover();
+      await pickCodex();
+      const ask = screen.getByRole('group', { name: 'Switch agent' });
+      expect(ask).not.toHaveTextContent('queued');
+      messageStore.submitMessage(SID, { displayText: 'next', outgoing: 'next' });
+      await waitFor(() => expect(ask).toHaveTextContent('The turn that is running now stops. What is queued then waits for Resume.'));
+    } finally {
+      messageStore.clearQueue(SID);
+      messageStore.dismissQueueUndo(SID);
+      messageStore.setIsRunning(SID, false);
+    }
+  });
+
   it('says that an agent that had the thread before still remembers its part', async () => {
     mockGroveBench.canReturnToAgent.mockResolvedValueOnce(true);
     await openPopover();

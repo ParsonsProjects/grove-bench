@@ -382,7 +382,9 @@ export type AgentEvent =
   | { type: 'system_init'; sessionId: string; model: string; tools: string[]; agents?: string[]; skills?: string[]; slashCommands?: string[]; mcpServers?: { name: string; status: string }[] }
   // parentToolUseId: set when a subagent produced the event, to the id of the
   // Agent call that started it. See subagentParent().
-  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string }
+  /** `limitNotice`: the agent's program saying that a limit was reached, in
+   *  place of an answer. */
+  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string; limitNotice?: true }
   | { type: 'assistant_tool_use'; toolName: string; toolInput: unknown; toolUseId: string; uuid: string; toolCategory?: ToolCategory; toolView?: ToolView; parentToolUseId?: string }
   /** More about a tool call the agent already reported: a title, its input
    *  or its edits once known (ACP agents fill a call in as it runs). Only
@@ -534,8 +536,10 @@ export type AgentEvent =
   | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' | 'withdrawn' }
   // Memory auto-save status
   | { type: 'memory_autosave'; status: 'started' | 'completed' | 'skipped'; filesWritten?: string[] }
-  // Rewind checkpoint
-  | { type: 'rewind'; toMessageId: string; conversationOnly?: boolean; filesOnly?: boolean }
+  /** Rewind checkpoint. `message`: the message it went back to, for the
+   *  message box, as the window may not have loaded that far. Sent to the
+   *  window only: the log just lost that message. */
+  | { type: 'rewind'; toMessageId: string; conversationOnly?: boolean; filesOnly?: boolean; message?: { text: string; images?: StoredImage[]; files?: StoredFile[] } }
   // Git has no user.name/user.email for this conversation's checkout, so the
   // agent's commits will likely fail. Emitted at most once per conversation.
   | { type: 'git_identity_missing' };
@@ -2024,7 +2028,7 @@ export interface GroveBenchAPI {
 
   // Agent I/O (replaces terminal I/O)
   /** `opts.continued`: Continue on a cut-off turn sends it (cut-off.ts). */
-  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean }): void;
+  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean; replaces?: string[] }): void;
   /** Dismiss the turn a thread had cut off (cut-off.ts). False when there was
    *  nothing to dismiss, or no thread. */
   dismissCutOff(sessionId: string): Promise<boolean>;

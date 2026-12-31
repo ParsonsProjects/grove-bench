@@ -4356,6 +4356,20 @@ describe('AgentSessionManager turn state for a loading history', () => {
     });
   });
 
+  it('puts a message sent again in place of the try a usage limit turned away', async () => {
+    const { session } = await startSession('test-sent-again');
+    const texts = () => session.eventHistory.flatMap((e) => (e.type === 'user_message' ? [e.text] : []));
+    await sessionManager.sendMessage('test-sent-again', 'hello');
+    await sessionManager.sendMessage('test-sent-again', 'fix it');
+    const first = session.eventHistory.findLast((e) => e.type === 'user_message')!.uuid!;
+
+    await sessionManager.sendMessage('test-sent-again', 'fix it', undefined, undefined, { replaces: [first] });
+
+    expect(texts()).toEqual(['hello', 'fix it']);
+    expect(session.eventHistory.some((e) => 'uuid' in e && e.uuid === first)).toBe(false);
+    await sessionManager.destroySession('test-sent-again');
+  });
+
   it('ends the turn a prompt began when the agent refuses it', async () => {
     const { session } = await startSession('test-turn-refused');
     vi.mocked(session.queryHandle!.sendMessage).mockImplementationOnce(() => { throw new Error('transport closed'); });
@@ -6084,10 +6098,11 @@ describe('AgentSessionManager.rewindFiles()', () => {
     expect(remainingUserMsgs).toHaveLength(1);
     expect((remainingUserMsgs[0] as any).text).toBe('First message');
 
-    // Images only the rewound turns showed are deleted: pruned against what's left.
+    // Images only the rewound turns showed are deleted: pruned against what's
+    // left, and the message itself, which goes back in the message box.
     const [prunedId, keptEvents] = attachments.pruneAttachments.mock.calls.at(-1) as unknown as [string, AgentEvent[]];
     expect(prunedId).toBe('test-rewind-history');
-    expect(keptEvents.filter((e) => e.type === 'user_message').map((e: any) => e.text)).toEqual(['First message']);
+    expect(keptEvents.filter((e) => e.type === 'user_message').map((e: any) => e.text)).toEqual(['First message', 'Second message']);
 
     await sessionManager.destroySession('test-rewind-history');
   });
@@ -6126,6 +6141,11 @@ describe('AgentSessionManager.rewindFiles()', () => {
     );
     expect(rewindEvent).toBeDefined();
     expect(rewindEvent![1]).toMatchObject({ type: 'rewind', toMessageId: uuid });
+    // The window gets the whole message, for a rewind to one it hasn't loaded.
+    // The log doesn't: the rewind took that message out of it.
+    expect(rewindEvent![1].message).toEqual({ text: 'Hello' });
+    expect(session!.eventHistory.filter((e) => e.type === 'rewind')).toEqual([{ type: 'rewind', toMessageId: uuid }]);
+    expect(JSON.stringify(session!.eventHistory)).not.toContain('Hello');
 
     await sessionManager.destroySession('test-rewind-emit');
   });
@@ -7628,6 +7648,23 @@ describe('AgentSessionManager.switchAgent', () => {
       exists.mockImplementation(() => false);
       Object.defineProperty(mockAdapter, 'capabilities', { value: { ...mockAdapter.capabilities, additionalDirectoryInstructions: undefined }, configurable: true });
     }
+  });
+
+  it("ends the stopped turn when the old agent never reports its result, so the new one isn't shown working", async () => {
+    otherAgent();
+    const window = makeMockWindow();
+    await sessionManager.createSession({ id: 'sw-no-result', branch: 'main', cwd: '/repo', repoPath: '/repo', window, adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession('sw-no-result')?.queryHandle).toBeTruthy());
+    await sessionManager.sendMessage('sw-no-result', 'run the tests');
+
+    // The mock's interrupt stops it without a result.
+    await sessionManager.switchAgent('sw-no-result', 'other', { transcript: false });
+
+    const ends = (events: (AgentEvent | undefined)[]) => events.flatMap((e) => (e && ['result', 'process_exit', 'agent_changed'].includes(e.type) ? [e.type] : []));
+    const got = (window._send.mock.calls as unknown[][]).map((c) => c[1] as AgentEvent | undefined);
+    expect(ends(got)).toEqual(['process_exit', 'agent_changed']);
+    expect(ends(sessionManager.getSession('sw-no-result')!.eventHistory)).toEqual(['process_exit', 'agent_changed']);
+    await sessionManager.destroySession('sw-no-result');
   });
 
   it('keeps the mode with the new agent, but for an Auto its new threads would not start in', async () => {

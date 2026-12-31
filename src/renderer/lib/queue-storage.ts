@@ -9,6 +9,8 @@
  * saved. A queue too big for localStorage stays in memory only: its saved
  * copy is removed, so a restart can't bring back messages sent since.
  *
+ * A steer in its hold is saved ahead of the queue, and comes back in it.
+ *
  * A new thread's first message is kept too, apart, until main has it in the
  * thread's history: setting the thread up can take minutes, and Grove Bench
  * may close meanwhile. It then comes back first in the thread's queue.

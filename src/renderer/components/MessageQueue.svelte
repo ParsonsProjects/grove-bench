@@ -214,6 +214,8 @@
             {/if}
             {#if item.notRead}
               <Badge tone="muted" title="The agent stopped before it read this message">not read</Badge>
+            {:else if item.turnedAway}
+              <Badge tone="muted" title="Your plan's usage limit was reached before the agent began on this message. It goes again when the queue resumes.">usage limit</Badge>
             {:else if item.continued}
               <Badge tone="muted" title="Continue on the cut-off turn: it goes once the agent is ready">continue</Badge>
             {/if}
@@ -236,7 +238,7 @@
                 disabled={!steerable}
                 title={steerable
                   ? 'Steer it into this turn: the agent reads it after its current tool call'
-                  : item.isCommand ? "A command can't be steered: it waits for the turn to end" : "Messages with images or files can't be steered: it waits for the turn to end"}
+                  : item.isCommand ? "A command can't be steered: it waits for the turn to end" : item.turnedAway ? 'It waits for the turn to end' : "Messages with images or files can't be steered: it waits for the turn to end"}
               >Send now</Button>
             {/if}
             <Button

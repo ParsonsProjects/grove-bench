@@ -828,6 +828,8 @@ class DraftStore {
     const sent = hasMessage(d)
       ? {
           outgoing: buildOutgoingMessage(tags, text),
+          displayText: withAttachmentLabel(d.attachments.map((a) => a.name), text),
+          typed: { text, attachments: d.attachments },
           ...(images.length > 0 ? { images } : {}),
           ...(files.length > 0 ? { files } : {}),
         }
@@ -863,9 +865,7 @@ class DraftStore {
       arrivalScene.begin(id);
       messageStore.addSentMessage(id, sent);
       // Main has it in the history only once the thread is set up.
-      saveFirstMessage(id, {
-        ...sent, displayText: withAttachmentLabel(d.attachments.map((a) => a.name), text), typed: { text, attachments: d.attachments },
-      });
+      saveFirstMessage(id, sent);
       sessionStore.updateLastActive(id);
     }
     try {

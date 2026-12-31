@@ -97,7 +97,7 @@ Another file with the same name is attached under a new one, such as `index-2.ts
 
 One message's attachments can add up to 50 MB. Hover a file's chip to see its size. Click × to remove it before sending.
 
-You don't have to type anything: attachments on their own, such as a pasted screenshot, send as a message. Slash commands and `!` shell commands can't take attachments, so remove them first or send them in the next message. Rewinding to a message puts its attachments back in the box along with its text.
+You don't have to type anything: attachments on their own, such as a pasted screenshot, send as a message. Slash commands and `!` shell commands can't take attachments, so remove them first or send them in the next message. Rewinding to a message puts its attachments back in the box along with its text. What the box held is put aside, as `Alt+S` does.
 
 ## While the Agent is Working
 
@@ -105,7 +105,9 @@ While the agent is processing, the prompt editor shows a stop button (the red sq
 
 You can keep typing while it works. **Enter**, or the send button (a list with a plus while the agent works), adds your message to the queue, and it is sent once the agent is free.
 
-The queue pauses when you stop the agent, rewind, the agent hits its plan's usage limit, a turn ends with an error (your sign-in expired, say), a message can't be delivered, or the agent stops by itself or can't start. That way queued messages don't go out into a turn you interrupted or one that can't run. A new message you send goes ahead of a paused queue. **Resume** in the queue sends the next one when you're ready.
+The queue pauses when you stop the agent, rewind, switch agents while a turn runs, the agent hits its plan's usage limit, a turn ends with an error (your sign-in expired, say), a message can't be delivered, or the agent stops by itself or can't start. That way queued messages don't go out into a turn you interrupted or one that can't run. A new message you send goes ahead of a paused queue. **Resume** in the queue sends the next one when you're ready.
+
+A message that the usage limit turned away before the agent began to answer it isn't lost: it goes back to the front of the paused queue, marked **usage limit**, and leaves the thread until it goes again. That holds for one you typed as well as a queued one, but not for commands and steers. If you send the same message again yourself, the one in the queue goes. If the agent had begun to answer, the message stays in the thread as usual.
 
 When a usage limit paused it, the queue shows when the limit resets and offers **Resume at reset**. The messages then go by themselves, one turn each, about a minute after the reset. **Keep paused** takes that back, and so does stopping the agent, rewinding or closing the thread. Grove Bench has to be running at the time (hidden in the tray is fine). If the PC is asleep, they go soon after it wakes, or once you open the thread if its agent didn't survive the sleep. After a restart of Grove Bench the queue is paused again, so turn it on again.
 
@@ -124,7 +126,7 @@ Each queued message shows its first line. Click it to see the whole message, and
 
 With two or more messages queued, **Merge** joins them into one message, in order with a blank line between them, so they go in a single turn. Commands can't be merged. **Clear queue** removes them all.
 
-Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue.
+Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue. It brings back only what they took out: messages you edited, moved or added since stay as they are. If you stopped the agent in the meantime, the queue comes back paused.
 
 The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it.
 
@@ -134,7 +136,7 @@ Steering gives a message to the agent in the turn it is running now, instead of 
 
 A steered message waits 5 seconds at the top of the queue before it goes, with a pulsing square and **Take back**, which puts it back in the message box. After that it shows **Sent · not read yet** until the agent reads it, and then it appears in the thread where the agent read it, marked **steer**. A steer has no checkpoint of its own, so there is no rewinding to it.
 
-- If the turn ends before a steer goes, it is sent as the next message instead.
+- If the turn ends before a steer goes, it is sent as the next message instead. If the turn failed, the steer waits in the paused queue.
 - If you stop the agent before it reads a steer, the steer goes back to the top of the paused queue, marked **not read**. Stopping then restarts the agent, which takes a moment longer than a normal stop.
 - Only text can be steered: a message with images or other files, and commands, wait in the queue. So does any message while Claude, new to the thread, still has to get its [transcript](status-bar.md), which goes with your next message.
 - Only Claude can be steered so far. For other agents, Enter and Alt+Enter both queue.

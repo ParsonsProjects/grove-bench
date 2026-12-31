@@ -95,7 +95,7 @@ describe('PromptEditor: rewind', () => {
   afterEach(() => cleanup());
 
   it('puts the rewound message in a prompt box that is already showing', async () => {
-    const { container } = render(PromptEditor, { sessionId: SID });
+    const { container, getByText } = render(PromptEditor, { sessionId: SID });
     const el = container.querySelector('textarea')!;
     await fireEvent.input(el, { target: { value: 'half-typed' } });
 
@@ -105,6 +105,10 @@ describe('PromptEditor: rewind', () => {
 
     expect(el.value).toBe('try again');
     expect(messageStore.getDraft(SID)).toBe('try again');
+    // What was typed isn't lost, and the box says where it went.
+    expect(promptStash.list(SID).map((p) => p.text)).toEqual(['half-typed']);
+    expect(getByText('What you had typed is put aside. Alt+S in the empty box brings it back.')).toBeInTheDocument();
+    promptStash.clear(SID);
   });
 
   it('puts the rewound message\'s attachments back too, read from their saved copies', async () => {

@@ -517,6 +517,21 @@ describe('draftStore.start', () => {
     expect(arrivalScene.for('new1')).toBeNull();
   });
 
+  it('gives a first message the usage limit turned away back as it was typed', async () => {
+    const attachments = [{ name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' as const }];
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('Fix the crash');
+    draftStore.addAttachments(attachments);
+    expect(await draftStore.start()).toBe(true);
+
+    messageStore.ingestEvent('new1', { type: 'rate_limit', status: 'rejected', resetsAt: Date.now() / 1000 + 3600 });
+    messageStore.ingestEvent('new1', { type: 'result', subtype: 'success', isError: true });
+
+    expect(messageStore.getQueue('new1')).toMatchObject([{ displayText: '[shot.png] Fix the crash', typed: { text: 'Fix the crash', attachments } }]);
+    messageStore.destroySession('new1');
+  });
+
   it('sends dropped files with the first message', async () => {
     const addUserMessage = vi.spyOn(messageStore, 'addUserMessage');
     draftStore.open('/repo/one');
