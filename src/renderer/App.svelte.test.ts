@@ -390,6 +390,47 @@ describe('App startup', () => {
     expect(mockGroveBench.closeSession).not.toHaveBeenCalledWith('new1');
     expect(store.sessions.find((s) => s.id === 'new1')?.status).toBe('running');
   });
+
+  it.each([
+    ['stopped', 'on screen'], ['stopped', 'left again'],
+    ['running', 'on screen'], ['running', 'left again'],
+  ] as const)('keeps a closed thread, %s at first, opened while another project loads (%s)', async (was, then) => {
+    const id = `opened-${was}-${then.replace(' ', '-')}`;
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.listRepos.mockResolvedValue(['/repo', '/slow']);
+    mockGroveBench.listSessions.mockResolvedValueOnce(was === 'stopped' ? []
+      : [{ id, branch: 'feat-x', repoPath: '/repo', worktreePath: `/wt/${id}`, status: 'running', agentType: 'claude-code', createdAt: 1 }]);
+    let slow!: (threads: never[]) => void;
+    mockGroveBench.listWorktrees.mockImplementation((repo: string) => (repo === '/slow'
+      ? new Promise((r) => { slow = r; })
+      : Promise.resolve([{ id, branch: 'feat-x', repoPath: '/repo', path: `/wt/${id}`, createdAt: 1, lastActiveAt: 1 }])));
+    getOpenTabs.mockResolvedValue([]);
+    mockGroveBench.resumeSession.mockResolvedValue({ id });
+    mockGroveBench.closeSession.mockClear();
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      render(App);
+      await vi.waitFor(() => { expect(store.sessions.map((s) => s.id)).toEqual([id]); expect(slow).toBeDefined(); }, { timeout: 5000 });
+      // Some time after the restore began.
+      const later = Date.now() + 1000;
+      now.mockReturnValue(later);
+      store.activeSessionId = id;
+      await vi.waitFor(() => expect(store.sessions[0].status).toBe('running'));
+      if (then === 'left again') store.activeSessionId = null;
+      flushSync();
+      slow([]);
+      await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+
+      expect(mockGroveBench.closeSession).not.toHaveBeenCalled();
+      expect(store.sessions[0].status).toBe('running');
+    } finally {
+      now.mockRestore();
+      store.lastLeftAt.delete(id);
+      mockGroveBench.listWorktrees.mockReset().mockResolvedValue([]);
+      mockGroveBench.resumeSession.mockReset().mockResolvedValue({ id: '' });
+    }
+  });
 });
 
 describe('App shortcuts', () => {

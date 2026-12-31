@@ -15,11 +15,12 @@ import { errorMessage } from '../../shared/error-message.js';
  * `open` has the threads that were open tabs. They are marked as they are
  * added, so one never looks closed while other projects still load.
  *
- * Returns the ids of the sessions it added. The UI is usable while this runs,
- * so the store can also hold threads the user started meanwhile.
+ * Returns the ids of the sessions it added that main held as it began. The UI
+ * is usable while this runs, so others can be live by the end too: threads the
+ * user started or opened meanwhile.
  */
 export async function restoreWorktrees(open: ReadonlySet<string> = new Set()): Promise<Set<string>> {
-  const restored = new Set<string>();
+  const live = new Set<string>();
   /** Projects whose threads git couldn't be asked about, and those whose
    *  threads couldn't be read at all. */
   const unchecked: string[] = [];
@@ -69,9 +70,9 @@ export async function restoreWorktrees(open: ReadonlySet<string> = new Set()): P
           lastActiveAt: wt.lastActiveAt,
           ...(wt.linked?.length ? { linkedRepos: wt.linked.map((l) => l.repoPath) } : {}),
         }, false);
-        restored.add(wt.id);
 
         if (isRunning) {
+          live.add(wt.id);
           window.groveBench.resumeSession(wt.id, repo).catch((e: unknown) => {
             store.setError(errorMessage(e));
           });
@@ -87,5 +88,5 @@ export async function restoreWorktrees(open: ReadonlySet<string> = new Set()): P
     ...(unread.length > 0 ? [`The threads in ${unread.join(', ')} couldn't be loaded. They are kept.`] : []),
   ];
   if (problems.length > 0) store.setError(`${problems.join(' ')} Restart Grove Bench to try again.`);
-  return restored;
+  return live;
 }

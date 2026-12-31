@@ -167,6 +167,9 @@
   let openTabs = $derived(store.sessions.filter((s) => store.isOpenTab(s)));
 
   async function restoreApp() {
+    const startedAt = Date.now();
+    /** The user opened the thread while this ran. */
+    const openedSince = (id: string) => id === store.activeSessionId || (store.lastLeftAt.get(id) ?? 0) > startedAt;
     // Previously-open tabs come back in the Conversations list. Startup opens
     // no conversation: it lands on the picker, which lists the open tabs.
     // None of them starts its agent until the user opens it, so startup
@@ -180,14 +183,14 @@
     });
     store.openUnknown = !saved;
     const openSet = new Set(saved?.open);
-    const restoredIds = await restoreWorktrees(openSet);
+    const liveIds = await restoreWorktrees(openSet);
 
     // Close sessions that the main process still considers live (running or
-    // asleep) but that were closed before reload. Only restored ones: a
-    // thread started while the restore ran isn't in the saved tabs yet, and
-    // closing it here dropped it from the Threads list.
+    // asleep) but that were closed before reload. Only ones that were live
+    // when the restore began: a thread started or opened while it ran isn't
+    // in the saved tabs yet, and closing it here would stop its agent.
     for (const session of saved ? store.sessions : []) {
-      if (!restoredIds.has(session.id)) continue;
+      if (!liveIds.has(session.id) || openedSince(session.id)) continue;
       if ((session.status === 'running' || session.status === 'sleeping') && !openSet.has(session.id)) {
         store.markClosed(session.id);
         window.groveBench.closeSession(session.id).catch(() => {});
@@ -198,13 +201,13 @@
     const away = (id: string) => !store.sessions.some((s) => s.id === id);
     store.awayOpen = [...openSet].filter(away);
 
-    // Bring back the unread flags from the previous run. Not the open
-    // thread's: it was opened while the projects loaded, so it has been read.
+    // Bring back the unread flags from the previous run. Not of a thread
+    // opened while the projects loaded: it has been read.
     // Nor a closed thread's, which counts as dealt with.
     const unread = saved?.unread ?? [];
     for (const id of unread) {
       const session = store.sessions.find((s) => s.id === id);
-      if (id !== store.activeSessionId && session && store.isOpenTab(session)) store.markNeedsAttention(id);
+      if (!openedSince(id) && session && store.isOpenTab(session)) store.markNeedsAttention(id);
     }
     store.awayUnread = unread.filter(away);
 
