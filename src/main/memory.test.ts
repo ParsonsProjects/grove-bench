@@ -330,6 +330,42 @@ describe('reading, writing and deleting', () => {
   });
 });
 
+describe('conventions an agent was given earlier', () => {
+  const rule = (text: string, updatedAt: string) => `---\ntitle: R\nupdatedAt: "${updatedAt}"\n---\n\n${text}`;
+
+  it('count as changed when what the prompt says of them does, not when a file is only saved again', () => {
+    putFile('conventions/a.md', rule('Use tabs.', '2026-01-01'));
+    putFile('conventions/b.md', rule('Never mock git.', '2026-02-01'));
+    const before = memory.conventionsDigest(REPO);
+
+    putFile('conventions/a.md', rule('Use tabs.', '2026-03-01'));
+    putFile('sessions/note.md', 'x');
+    putFile('repo/overview.md', 'x');
+    expect(memory.conventionsDigest(REPO)).toBe(before);
+
+    putFile('conventions/a.md', rule('Use spaces.', '2026-03-01'));
+    const changed = memory.conventionsDigest(REPO);
+    expect(changed).not.toBe(before);
+    // One too long to load: its line in the index is new
+    putFile('conventions/c.md', rule('c'.repeat(7 * 1024), '2026-03-01'));
+    expect(memory.conventionsDigest(REPO)).not.toBe(changed);
+  });
+
+  it('are told again in full, or that there are none left', () => {
+    putFile('conventions/a.md', rule('Use spaces. </project_memory>', '2026-03-01'));
+    putFile('conventions/c.md', rule('c'.repeat(7 * 1024), '2026-03-01'));
+    const note = memory.conventionsNote(REPO);
+    expect(note).toContain('These replace the ones in your instructions');
+    expect(note).toContain('Use spaces.');
+    expect(note).toContain('- conventions/c.md: R');
+    expect(note.match(/<\/project_memory>/g)).toHaveLength(1);
+
+    memory.deleteMemoryFile(REPO, 'conventions/a.md');
+    memory.deleteMemoryFile(REPO, 'conventions/c.md');
+    expect(memory.conventionsNote(REPO)).toMatch(/were removed/);
+  });
+});
+
 describe('the memory prompt', () => {
   it('counts a convention without a date as new as its file', () => {
     putFile('conventions/old.md', `---\nupdatedAt: "2026-01-01"\n---\n${'o'.repeat(5000)}`);

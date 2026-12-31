@@ -598,6 +598,40 @@ export function getMemoryStats(repoPath: string): MemoryStats {
 
 // ─── System prompt builder ───
 
+const UNLOADED_CONVENTIONS = 'Conventions NOT loaded above, as they didn\'t fit. They are rules to follow too, so read the ones that touch your task before you start on it:';
+
+const fullConventions = (plan: MemoryPromptPlan) =>
+  plan.full.map(({ entry, body }) => `### ${entry.title}\n${body}\n(File: ${entry.relativePath})`);
+
+/** What notes hold, marked as such. A note that holds the closing tag would
+ *  end the block early, and the rest of it would read as Grove's own
+ *  instructions. */
+function memoryBlock(notes: string): string {
+  return `<project_memory>\n${notes.replace(/<(?=\s*\/?\s*project_memory)/gi, '&lt;')}\n</project_memory>\n\n`;
+}
+
+const planConventions = (repoPath: string) => planMemoryPrompt(repoPath, listMemoryFiles(repoPath, 'conventions'));
+
+/** Stands for what the prompt says of a project's conventions, to tell
+ *  whether that changed since an agent was given it. In the order of their
+ *  text, so a file only saved again, which moves it up, is no change. */
+export function conventionsDigest(repoPath: string): string {
+  const plan = planConventions(repoPath);
+  const parts = [...fullConventions(plan), ...plan.indexed.map(i => i.line)].sort();
+  return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 12);
+}
+
+/** What an agent whose instructions hold older conventions is told, ahead of
+ *  its next message: all of them as they are now. */
+export function conventionsNote(repoPath: string): string {
+  const plan = planConventions(repoPath);
+  const parts = fullConventions(plan);
+  if (plan.indexed.length > 0) parts.push(`${UNLOADED_CONVENTIONS}\n${plan.indexed.map(i => i.line).join('\n')}`);
+  if (parts.length === 0) return 'Note from Grove Bench: this project\'s conventions/ notes were removed since you were given them. Those in your instructions no longer hold.\n';
+  return 'Note from Grove Bench: this project\'s conventions/ notes changed since you were given them. These replace the ones in your instructions:\n'
+    + memoryBlock(parts.join('\n\n'));
+}
+
 /** `threadId` names the file the thread keeps its plan in. All of a project's
  *  threads share its memory, so one name for all would have them write over
  *  each other's plans. A project with no notes gets the instructions too, or
@@ -608,10 +642,7 @@ export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thre
   const plan = planMemoryPrompt(repoPath, entries);
   const sections: string[] = [];
 
-  if (plan.full.length > 0) {
-    sections.push('## Conventions (loaded in full)\n\n'
-      + plan.full.map(({ entry, body }) => `### ${entry.title}\n${body}\n(File: ${entry.relativePath})`).join('\n\n'));
-  }
+  if (plan.full.length > 0) sections.push('## Conventions (loaded in full)\n\n' + fullConventions(plan).join('\n\n'));
 
   const unloaded = plan.indexed.filter(i => plan.unloaded.includes(i.entry.relativePath));
   const lasting = plan.indexed.filter(i => !isSessionNote(i.entry) && !unloaded.includes(i));
@@ -620,10 +651,7 @@ export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thre
     let index = '## Index\n\n'
       + 'Read a file with memory_read when its topic touches your task, before you start on it. '
       + 'This list was taken when the thread started; memory_list shows the current files.';
-    if (unloaded.length > 0) {
-      index += '\n\nConventions NOT loaded above, as they didn\'t fit. They are rules to follow too, so read the ones that touch your task before you start on it:\n'
-        + unloaded.map(i => i.line).join('\n');
-    }
+    if (unloaded.length > 0) index += `\n\n${UNLOADED_CONVENTIONS}\n${unloaded.map(i => i.line).join('\n')}`;
     if (lasting.length > 0) index += (unloaded.length > 0 ? '\n\nOther files:\n' : '\n\n') + lasting.map(i => i.line).join('\n');
     if (notes.length > 0) {
       index += `\n\nThread notes (sessions/, archived after ${SESSION_NOTE_MAX_AGE_DAYS} days once their thread is gone):\n`
@@ -636,13 +664,7 @@ export function getMemoryForSystemPrompt(repoPath: string, threadId = 'this-thre
     sections.push(index);
   }
 
-  let prompt = '';
-  if (sections.length > 0) {
-    // A note that holds the closing tag would end the block early, and the
-    // rest of it would read as Grove's own instructions.
-    const notesText = sections.join('\n\n').replace(/<(?=\s*\/?\s*project_memory)/gi, '&lt;');
-    prompt += '<project_memory>\n' + notesText + '\n</project_memory>\n\n';
-  }
+  let prompt = sections.length > 0 ? memoryBlock(sections.join('\n\n')) : '';
 
   prompt += `You have access to Grove memory tools (memory_list, memory_read, memory_search, memory_write, memory_delete)
 via the grove-memory MCP server to manage persistent notes about this project.

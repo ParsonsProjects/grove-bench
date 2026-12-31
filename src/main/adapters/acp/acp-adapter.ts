@@ -523,6 +523,7 @@ export class AcpAdapter implements AgentAdapter {
     imageAttachments: true,
     structuredOutput: false,
     sandbox: false,
+    instructionsByMessage: true,
   };
 
   /** Grove's own servers only: the agent has no list of its others. */
@@ -1275,7 +1276,8 @@ class AcpQuery {
   }
 
   private instructions(): string | null {
-    const text = this.config.customSystemPrompt || this.config.appendSystemPrompt;
+    const { customSystemPrompt, freshInstructions, appendSystemPrompt } = this.config;
+    const text = customSystemPrompt || (freshInstructions ? freshInstructions() : appendSystemPrompt);
     // They name Grove's tools, which an agent in a folder it doesn't trust
     // doesn't get: without this it looks for them.
     const off = this.mcp && this.mcpOff

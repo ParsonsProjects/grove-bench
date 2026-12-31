@@ -193,6 +193,23 @@ describe('AcpAdapter', () => {
       expect(state(next)).toEqual({ model: 'm2', effort: 'high', mode: 'yolo' });
     });
 
+    it("gives Grove's instructions as they are by then", async () => {
+      let rules = 'Use tabs.';
+      const handle = await new AcpAdapter(def()).start(config({ appendSystemPrompt: rules, freshInstructions: () => rules }));
+      await until(handle, 'system_init');
+      const echoed = async () => {
+        handle.sendMessage({ text: 'echo' });
+        return (await until(handle, 'result')).find((e) => e.type === 'assistant_text');
+      };
+      expect(await echoed()).toMatchObject({ text: expect.stringContaining('Use tabs.') });
+      rules = 'Use spaces.';
+      expect(await echoed()).toMatchObject({ text: 'echo' });
+      handle.sendMessage({ text: '/clear' });
+      await until(handle, 'result');
+      expect(await echoed()).toMatchObject({ text: expect.stringContaining('Use spaces.') });
+      handle.close();
+    });
+
     it('keeps what the agent switched to by itself, and what is picked while it clears', async () => {
       const handle = await new AcpAdapter(def()).start(config());
       await until(handle, 'system_init');

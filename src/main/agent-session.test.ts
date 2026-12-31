@@ -72,6 +72,8 @@ vi.mock('./worktree-manager.js', () => ({
     getThreadLimits: vi.fn().mockResolvedValue(undefined),
     saveContextUsage: vi.fn().mockResolvedValue(undefined),
     getContextUsage: vi.fn().mockResolvedValue(undefined),
+    saveToldConventions: vi.fn().mockResolvedValue(undefined),
+    getToldConventions: vi.fn().mockResolvedValue(undefined),
     writeAgentSettings: vi.fn().mockResolvedValue(undefined),
     list: vi.fn().mockResolvedValue([]),
     getWorktreeOrManifest: vi.fn().mockResolvedValue(undefined),
@@ -99,6 +101,8 @@ vi.mock('./memory.js', () => ({
   checkMemoryPath: vi.fn(),
   readMemoryFile: vi.fn(() => null),
   writeMemoryFile: vi.fn(),
+  conventionsDigest: vi.fn(() => ''),
+  conventionsNote: vi.fn(() => ''),
 }));
 vi.mock('./memory-compact.js', () => ({
   expireSessionNotes: vi.fn(() => []),
@@ -1479,6 +1483,187 @@ describe("AgentSessionManager: the agent's memory tools", () => {
     await vi.waitFor(() => expect(session.queryHandle && session.queryHandle !== before).toBeTruthy());
     expect(write).toThrow(/as it is now/);
     await sessionManager.destroySession(id);
+  });
+});
+
+describe('AgentSessionManager: conventions changed while a thread is open', () => {
+  /** The project's conventions as they are now. */
+  let rules = 'v1';
+
+  beforeEach(async () => {
+    rules = 'v1';
+    const memory = await import('./memory.js');
+    vi.mocked(memory.getMemoryForSystemPrompt).mockImplementation(() => `MEMORY ${rules}`);
+    vi.mocked(memory.conventionsDigest).mockImplementation(() => rules);
+    vi.mocked(memory.conventionsNote).mockImplementation(() => `Note: rules ${rules}.\n`);
+  });
+
+  afterEach(async () => {
+    const memory = await import('./memory.js');
+    vi.mocked(memory.getMemoryForSystemPrompt).mockImplementation(() => '');
+    vi.mocked(memory.conventionsDigest).mockImplementation(() => '');
+    vi.mocked(memory.conventionsNote).mockImplementation(() => '');
+  });
+
+  async function open(id: string, resumeSessionId?: string) {
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', resumeSessionId });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 'mock-session-id', model: 'mock-model', tools: [] });
+    await vi.waitFor(() => expect(session.providerSessionId).toBe('mock-session-id'));
+    return session;
+  }
+  async function restart(session: ManagedSession) {
+    const before = session.queryHandle;
+    await sessionManager.stopQuery(session.id);
+    await vi.waitFor(() => expect(session.queryHandle && session.queryHandle !== before).toBeTruthy());
+  }
+  async function clear(session: ManagedSession) {
+    const before = vi.mocked(session.window.webContents.send).mock.calls.length;
+    mockAdapter.control!.emitEvent({ type: 'conversation_cleared' });
+    await vi.waitFor(() => expect(vi.mocked(session.window.webContents.send).mock.calls.slice(before)
+      .some(([, e]) => (e as AgentEvent | undefined)?.type === 'conversation_cleared')).toBe(true));
+  }
+  /** What the agent gets for `text`. */
+  async function sent(session: ManagedSession, text: string) {
+    await sessionManager.sendMessage(session.id, text);
+    return vi.mocked(session.queryHandle!.sendMessage).mock.lastCall![0].text;
+  }
+
+  it('leaves the prompt as it was, with nothing to tell, when they are the same', async () => {
+    const session = await open('test-rules-same');
+    const prompt = mockAdapter.lastConfig!.appendSystemPrompt;
+    const built = vi.mocked((await import('./memory.js')).getMemoryForSystemPrompt).mock.calls.length;
+    await restart(session);
+    await clear(session);
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).toBe(prompt);
+    expect((await import('./memory.js')).getMemoryForSystemPrompt).toHaveBeenCalledTimes(built);
+    expect(await sent(session, 'hi')).toBe('hi');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('tells an agent started again in its conversation once, ahead of a message, and keeps the prompt it has cached', async () => {
+    const session = await open('test-rules-restart');
+    rules = 'v2';
+    expect(await sent(session, 'not started again yet')).toBe('not started again yet');
+    await restart(session);
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).toContain('MEMORY v1');
+    expect(await sent(session, '/compact')).toBe('/compact');
+    expect(await sent(session, 'hi')).toBe('Note: rules v2.\nhi');
+    expect(await sent(session, 'and')).toBe('and');
+    await restart(session);
+    expect(await sent(session, 'more')).toBe('more');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('tells an agent after each /clear, as the prompt it runs with is still the old one', async () => {
+    const session = await open('test-rules-clear');
+    rules = 'v2';
+    await clear(session);
+    expect(await sent(session, 'hi')).toBe('Note: rules v2.\nhi');
+    rules = 'v3';
+    await clear(session);
+    expect(await sent(session, 'hi')).toBe('Note: rules v3.\nhi');
+    // As its instructions have it again
+    rules = 'v1';
+    await clear(session);
+    expect(await sent(session, 'hi')).toBe('hi');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('tells it again after a compaction, which may drop the note', async () => {
+    const session = await open('test-rules-compact');
+    rules = 'v2';
+    await restart(session);
+    expect(await sent(session, 'hi')).toBe('Note: rules v2.\nhi');
+    mockAdapter.control!.emitEvent({ type: 'compact_boundary', trigger: 'auto', preTokens: 9, postTokens: 1 });
+    await vi.waitFor(() => expect(session.compacted).toBeTruthy());
+    expect(await sent(session, 'hi')).toBe('Note: rules v2.\nhi');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('gives a conversation started afresh the new prompt, and no note', async () => {
+    const session = await open('test-rules-fresh');
+    rules = 'v2';
+    session.providerSessionId = null;
+    await restart(session);
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).toContain('MEMORY v2');
+    expect(await sent(session, 'hi')).toBe('hi');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('tells it again after a rewind that cut the message with the note', async () => {
+    const session = await open('test-rules-rewind');
+    await sent(session, 'first');
+    mockAdapter.control!.emitEvent({ type: 'assistant_text', text: 'done', uuid: 'a1' });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    rules = 'v2';
+    await vi.waitFor(() => expect(session.eventHistory.some((e) => e.type === 'result')).toBe(true));
+    await restart(session);
+    expect(await sent(session, 'second')).toBe('Note: rules v2.\nsecond');
+    const target = session.eventHistory.find((e) => e.type === 'user_message' && e.text === 'second') as { uuid: string };
+    const before = session.queryHandle;
+    await sessionManager.rewindFiles(session.id, target.uuid, { conversationOnly: true });
+    await vi.waitFor(() => expect(session.queryHandle && session.queryHandle !== before).toBeTruthy());
+    expect(mockAdapter.lastConfig!.resumeAtUuid).toBe('a1');
+    expect(await sent(session, 'second')).toBe('Note: rules v2.\nsecond');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it("doesn't tell an agent what it changed itself", async () => {
+    const session = await open('test-rules-own');
+    vi.mocked((await import('./memory.js')).writeMemoryFile).mockImplementationOnce(() => { rules = 'v2'; });
+    mockAdapter.lastConfig!.memoryOperations!.write('conventions/a.md', 'v2');
+    await restart(session);
+    expect(await sent(session, 'hi')).toBe('hi');
+    await sessionManager.destroySession(session.id);
+  });
+
+  describe('for an agent that gets its instructions with a message', () => {
+    beforeEach(() => {
+      Object.assign(mockAdapter.capabilities, { instructionsByMessage: true });
+    });
+
+    it('has the new ones ready for a /clear', async () => {
+      const session = await open('test-rules-acp-clear');
+      rules = 'v2';
+      expect(mockAdapter.lastConfig!.freshInstructions!()).toContain('MEMORY v2');
+      await clear(session);
+      expect(await sent(session, 'hi')).toBe('hi');
+      await sessionManager.destroySession(session.id);
+    });
+
+    /** A thread that had a turn, opened again as after a restart of the app. */
+    async function reopened(id: string) {
+      const log = [{ type: 'user_message', text: 'first' }, { type: 'result', subtype: 'success', isError: false }]
+        .map((e) => `${JSON.stringify(e)}\n`).join('');
+      const missing = () => { throw new Error('ENOENT'); };
+      vi.mocked(fs.statSync).mockImplementation((() => ({ mtimeMs: 1, size: log.length })) as unknown as typeof fs.statSync);
+      vi.mocked(fs.readFileSync).mockImplementation(() => log);
+      try {
+        return await open(id, 'mock-session-id');
+      } finally {
+        vi.mocked(fs.statSync).mockImplementation(missing);
+        vi.mocked(fs.readFileSync).mockImplementation(missing);
+      }
+    }
+
+    it('tells it what changed while Grove Bench was closed, by what it was last told', async () => {
+      const { worktreeManager } = await import('./worktree-manager.js');
+      vi.mocked(worktreeManager.getToldConventions).mockResolvedValueOnce('v0');
+      const session = await reopened('test-rules-acp-resume');
+      expect(await sent(session, 'hi')).toBe('Note: rules v1.\nhi');
+      expect(worktreeManager.saveToldConventions).toHaveBeenLastCalledWith(session.id, 'v1');
+      await sessionManager.destroySession(session.id);
+    });
+
+    it('tells a thread from before this was kept nothing, and starts keeping it', async () => {
+      const { worktreeManager } = await import('./worktree-manager.js');
+      const session = await reopened('test-rules-acp-old');
+      expect(await sent(session, 'hi')).toBe('hi');
+      expect(worktreeManager.saveToldConventions).toHaveBeenLastCalledWith(session.id, 'v1');
+      await sessionManager.destroySession(session.id);
+    });
   });
 });
 

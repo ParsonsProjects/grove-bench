@@ -15,6 +15,8 @@ When a thread starts, the agent gets:
 
 A project with no notes yet starts with its first thread: the agent is told how to save notes, and to write down the project's basics (tech stack, how to build and test it) once its work has shown it them. It isn't told to explore the project only for that.
 
+Conventions changed while a thread is open, in the panel or by another thread, reach it after its next `/clear`, or when its agent is started again (it wakes from sleep, or you open the thread again). Its next message then tells the agent what they are now. That adds their length to the message, once, and nothing when they are the same. An agent already at work isn't told, so use `/clear`, or say it yourself, when a new rule can't wait.
+
 The index is taken when the thread starts. Notes saved during the thread don't appear in it, but the agent can see them with `memory_list`. Each file's one-line `description` (in its frontmatter) is what the agent sees before it decides to read the file, so keep it accurate. The date beside it (`updatedAt`) is set by Grove whenever an agent writes the file, and a date still to come counts as none.
 
 ## Search
