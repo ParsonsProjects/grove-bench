@@ -80,6 +80,17 @@ describe('geminiTitleShows', () => {
     expect(shows('preview_click(text: Save)', {})).toBe(false);
   });
 
+  it("leaves out the field Gemini CLI adds to every tool, unless it is one of the tool's own", () => {
+    expect(shows('preview_click(text: Save, wait_for_previous: true)', { text: 'Save' })).toBe(true);
+    expect(shows('preview_click(wait_for_previous: false, text: Save, dialogs: accept)', { text: 'Save', dialogs: 'accept' })).toBe(true);
+    expect(shows('preview_click(wait_for_previous: true)', {})).toBe(true);
+    expect(shows('preview_click(text: Save, wait_for_previous: true)', { text: 'Delete' })).toBe(false);
+    expect(shows('preview_click(text: Save, wait_for_previous: true, dialogs: accept)', { text: 'Save' })).toBe(false);
+    expect(shows('preview_click(text: Save, wait_for_previous: soon)', { text: 'Save' })).toBe(false);
+    expect(shows('preview_click(text: Save, wait_for_previous: true)', { text: 'Save, wait_for_previous: true' })).toBe(false);
+    expect(geminiTitleShows('t(wait_for_previous: true)', 't', {}, ['wait_for_previous'])).toBe(false);
+  });
+
   it('doubts a value that reads like another argument', () => {
     expect(shows('preview_click(text: Save, selector: a)', { text: 'Save, selector: a' })).toBe(false);
     expect(shows('preview_click(text: Save, selector: a)', { text: 'Save', selector: 'a' })).toBe(true);

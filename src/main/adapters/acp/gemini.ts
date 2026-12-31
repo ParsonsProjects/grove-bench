@@ -97,16 +97,22 @@ function titleValue(value: unknown): string {
  * (formatToolDescription in mcp-tool.ts, 0.74.1), or the tool's display name
  * without any. A value that itself reads like another argument could be two
  * different calls, so it doesn't count. Nor does any other way of writing it.
+ * It adds a field to every tool, `wait_for_previous`, which only sets the
+ * order it runs calls in (tools.ts). The title shows it, but Grove's server
+ * leaves out what isn't one of the tool's `fields`, so it isn't in `args`.
  */
 export function geminiTitleShows(title: string, tool: string, args: Record<string, unknown>, fields: readonly string[]): boolean {
   const given = Object.entries(args).filter(([, v]) => v !== undefined);
-  if (given.length === 0) return groveToolOf(title)?.tool === tool;
+  if (given.length === 0 && groveToolOf(title)?.tool === tool) return true;
   if (!title.startsWith(`${tool}(`) || !title.endsWith(')')) return false;
   const parts = given.map(([key, value]) => ({ text: `${key}: ${titleValue(value)}`, value: titleValue(value) }));
-  if (parts.some((p) => fields.some((f) => p.value.includes(`, ${f}: `)))) return false;
+  if (parts.some((p) => [...fields, 'wait_for_previous'].some((f) => p.value.includes(`, ${f}: `)))) return false;
   const inOrder = (rest: string, left: typeof parts): boolean => left.some((p) => {
     const others = left.filter((o) => o !== p);
     return others.length === 0 ? rest === p.text : rest.startsWith(`${p.text}, `) && inOrder(rest.slice(p.text.length + 2), others);
   });
-  return inOrder(title.slice(tool.length + 1, -1), parts);
+  const shown = title.slice(tool.length + 1, -1);
+  if (inOrder(shown, parts)) return true;
+  return !fields.includes('wait_for_previous')
+    && ['true', 'false'].some((value) => inOrder(shown, [...parts, { text: `wait_for_previous: ${value}`, value }]));
 }
