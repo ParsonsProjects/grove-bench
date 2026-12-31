@@ -539,6 +539,6 @@ describe('Go to and App', () => {
     expect(store.error).toBe("Couldn't save the theme: disk full");
 
     settingsStore.loaded = false;
-    expect(labels('App')).toEqual(['New thread', 'Settings']);
+    expect(labels('App')).toEqual(['New thread', 'Add a project…', 'Clone a repository…', 'New project…', 'Settings']);
   });
 });

@@ -21,6 +21,7 @@ import { openPanel } from './open-panel.js';
 import { focusMessageBox } from './return-focus.js';
 import { SETTINGS_INDEX } from './settings-search.js';
 import { threadWorking } from './thread-working.js';
+import { addProjectStore } from '../stores/addProject.svelte.js';
 import { agentModelsStore } from '../stores/agentModels.svelte.js';
 import { agentMonitorStore } from '../stores/agentMonitor.svelte.js';
 import { boardStore } from '../stores/board.svelte.js';
@@ -288,6 +289,9 @@ function appCommands(): Command[] {
       { id: 'app:new-thread', shortcut: 'Ctrl+N', ...newThread(here), run: () => draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? '') },
       ...store.repos.filter((r) => r !== here).map((r) => ({ id: `app:new-thread:${r}`, ...newThread(r) })),
     ] : []),
+    { id: 'app:add-project', label: 'Add a project…', group, keywords: 'open folder repository', run: () => addProjectStore.show() },
+    { id: 'app:clone-project', label: 'Clone a repository…', group, keywords: 'git github add project download', run: () => addProjectStore.show('clone') },
+    { id: 'app:new-project', label: 'New project…', group, keywords: 'create add empty folder git init', run: () => addProjectStore.show('new') },
     { id: 'app:settings', label: 'Settings', group, keywords: 'preferences options', shortcut: 'Ctrl+,', run: () => { settingsStore.panelOpen = true; } },
     // Saving before they have loaded would put the defaults in their place.
     ...(settingsStore.loaded ? THEMES.map((t): Command => ({

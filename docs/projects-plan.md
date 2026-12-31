@@ -29,7 +29,8 @@ Everything below is what the code does now, so the plan can be checked against i
 - **Adding a project no longer requires git.** The folder picker in
   `src/main/ipc.ts` calls `inspectProjectFolder()` (`src/main/project-path.ts`),
   which returns a git repository's top level or a plain `folder`. The renderer
-  adds a `folder` as it is.
+  adds a `folder` as it is. A clone or an empty project is made in a new folder
+  first (`src/main/new-project.ts`).
 - **A conversation has exactly one checkout.** `SessionInfo` and
   `CreateSessionOpts` in `src/shared/types.ts` carry a single `repoPath`,
   `branch` and `worktreePath`. The adapter gets one `cwd`.

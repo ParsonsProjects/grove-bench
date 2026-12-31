@@ -1,3 +1,4 @@
+import type { CloneProgress } from './new-project.js';
 import type { ToolView } from './tool-view.js';
 import type { GitConflictCode } from './git-conflicts.js';
 import type { LimitKind } from './limits.js';
@@ -29,6 +30,21 @@ export interface WorktreeConfig {
 export type PickedProject =
   | { kind: 'git'; path: string }
   | { kind: 'folder'; path: string };
+
+/** Where a new project's folder is made. */
+export interface NewProjectOpts {
+  /** The folder it goes in, which must exist. */
+  parent: string;
+  /** The project's own folder, which must not. */
+  name: string;
+}
+
+export interface CloneProjectOpts extends NewProjectOpts {
+  address: string;
+}
+
+/** `warning`: cloned, but not every file could be written. */
+export type ClonedProject = PickedProject & { warning?: string };
 
 /** What a project just added can bring over: the memory files and follow-ups
  *  of one with the same folder name, whose folder (`from`) is gone. */
@@ -2050,6 +2066,18 @@ export interface GroveBenchAPI {
   // Repo operations
   /** Pick a folder to add as a project. Null when cancelled. */
   addRepo(): Promise<PickedProject | null>;
+  /** Clone a repository into a new folder, and add it as a project. Null
+   *  when it was stopped. One at a time. */
+  cloneProject(opts: CloneProjectOpts): Promise<ClonedProject | null>;
+  /** Stop the clone and delete what it had downloaded. */
+  stopClone(): Promise<void>;
+  onCloneProgress(callback: (progress: CloneProgress) => void): () => void;
+  /** Make an empty project, with git set up and a first commit, and add it. */
+  createProject(opts: NewProjectOpts): Promise<PickedProject>;
+  /** The folder new projects go in unless the user picks another. */
+  newProjectParent(): Promise<string>;
+  /** Pick that folder, starting at `from`. Null when cancelled. */
+  pickProjectParent(from: string): Promise<string | null>;
   /** Whether a project path is a git repository, a plain folder, or gone. */
   repoKind(path: string): Promise<ProjectKind>;
   /** What a project just added can bring over from where it was, or null. */
@@ -3463,6 +3491,12 @@ export const TRASH_RETENTION_MS = 7 * 24 * 60 * 60_000;
 export const IPC = {
   FILE_OPEN_IN_EDITOR: 'file:openInEditor',
   REPO_SELECT: 'repo:select',
+  REPO_CLONE: 'repo:clone',
+  REPO_CLONE_STOP: 'repo:cloneStop',
+  REPO_CLONE_PROGRESS: 'repo:cloneProgress',
+  REPO_CREATE: 'repo:create',
+  REPO_NEW_PARENT: 'repo:newParent',
+  REPO_PICK_PARENT: 'repo:pickParent',
   REPO_REMOVE: 'repo:remove',
   REPO_VALIDATE: 'repo:validate',
   REPO_KIND: 'repo:kind',

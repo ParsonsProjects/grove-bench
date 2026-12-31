@@ -13,6 +13,8 @@ import { localDay } from '../shared/limits.js';
 
 // Capture uncaught errors (a template error can kill Svelte's effect loop).
 const errs: string[] = [];
+let demoCloneProgress: ((progress: import('../shared/new-project.js').CloneProgress) => void) | null = null;
+let demoCloneStopped = false;
 (window as never as Record<string, unknown>).__demoErrs = errs;
 window.addEventListener('error', (e) => {
   errs.push(String((e.error && (e.error as Error).stack) || e.message).slice(0, 800));
@@ -634,9 +636,23 @@ const api: Record<string, unknown> = {
   listThreadIds: async () => ['s-sidebar', 's-oauth', 's-oauth-ui', 's-e2e', 's-readme', 's-perf'],
   // Adding a project picks a folder without git.
   addRepo: async () => ({ kind: 'folder', path: 'C:\\Users\\sam\\notes' }),
+  // A clone counts up, then is added.
+  cloneProject: async ({ parent, name }: import('../shared/types.js').CloneProjectOpts) => {
+    demoCloneStopped = false;
+    for (let percent = 0; percent <= 100 && !demoCloneStopped; percent += 2) {
+      demoCloneProgress?.({ text: `Receiving objects: ${percent}%, ${(percent * 0.84).toFixed(2)} MiB, 9.40 MiB/s`, percent });
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    return demoCloneStopped ? null : { kind: 'git', path: `${parent}\\${name}` };
+  },
+  stopClone: async () => { demoCloneStopped = true; },
+  onCloneProgress: (callback: typeof demoCloneProgress) => { demoCloneProgress = callback; return () => {}; },
+  createProject: async ({ parent, name }: import('../shared/types.js').NewProjectOpts) => ({ kind: 'git', path: `${parent}\\${name}` }),
+  newProjectParent: async () => 'C:\\Users\\sam\\code',
+  pickProjectParent: async () => 'D:\\work',
   repoKind: async (p: string) => (p.endsWith('notes') ? 'folder' : 'git'),
   // The added one was elsewhere before, so the question shows.
-  leftBehind: async () => ({ from: 'C:\\Users\\sam\\Documents\\old laptop\\notes', notes: 12, followUps: 3 }),
+  leftBehind: async (p: string) => (!p.endsWith('notes') ? null : { from: 'C:\\Users\\sam\\Documents\\old laptop\\notes', notes: 12, followUps: 3 }),
   bringOver: async () => {},
   hasGitIdentity: async () => true,
   listSessions: async () => [],

@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 import MovedProjectDialog from './MovedProjectDialog.svelte';
-import { addProject } from '../lib/add-project.js';
+import { addProjectStore } from '../stores/addProject.svelte.js';
 import { movedProjectStore } from '../stores/movedProject.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 
@@ -27,7 +27,7 @@ afterEach(() => {
 describe('MovedProjectDialog', () => {
   it('asks after a project is added, with the old path and what it has, and brings it over', async () => {
     render(MovedProjectDialog);
-    await addProject();
+    await addProjectStore.addFolder();
     const dialog = await screen.findByRole('dialog');
     expect(api.leftBehind).toHaveBeenCalledWith('C:\\new\\api');
     expect(dialog).toHaveTextContent('C:\\old\\api');
@@ -40,7 +40,7 @@ describe('MovedProjectDialog', () => {
   it('names only what there is, and moves nothing on Not now', async () => {
     vi.mocked(api.leftBehind).mockResolvedValue({ from: 'C:\\old\\api', notes: 1, followUps: 0 });
     render(MovedProjectDialog);
-    await addProject();
+    await addProjectStore.addFolder();
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('its 1 memory file is still here');
     expect(dialog).not.toHaveTextContent('follow-up');
@@ -52,7 +52,7 @@ describe('MovedProjectDialog', () => {
   it('stays open with the reason when it fails, to try again', async () => {
     vi.mocked(api.bringOver).mockRejectedValueOnce(new Error("Error invoking remote method 'repo:bringOver': Error: Couldn't move it."));
     render(MovedProjectDialog);
-    await addProject();
+    await addProjectStore.addFolder();
     await fireEvent.click(await screen.findByRole('button', { name: 'Bring over' }));
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't move it.");
     await fireEvent.click(screen.getByRole('button', { name: 'Bring over' }));
@@ -62,9 +62,9 @@ describe('MovedProjectDialog', () => {
   it('adds the project without a word when there is nothing, or looking failed', async () => {
     render(MovedProjectDialog);
     vi.mocked(api.leftBehind).mockResolvedValueOnce(null);
-    await addProject();
+    await addProjectStore.addFolder();
     vi.mocked(api.leftBehind).mockRejectedValueOnce(new Error('locked'));
-    await addProject();
+    await addProjectStore.addFolder();
     expect(store.repos).toEqual(['C:\\new\\api']);
     expect(store.error).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();

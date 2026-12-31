@@ -19,6 +19,7 @@ import { appMenuTemplate } from './app-menu.js';
 import { installSpellcheckMenu } from './spellcheck.js';
 import { loadOnlyAppFiles, lockToAppPage } from './window-guard.js';
 import { runQuitCleanup } from './quit-cleanup.js';
+import { cloneRunning, stopClone } from './new-project.js';
 import { handleAttachmentProtocol, registerAttachmentScheme, removeDeletedFolders } from './attachments.js';
 import { freezeLog, startStallWatch } from './freeze-log.js';
 import { closePerfLog } from './perf-log.js';
@@ -311,9 +312,9 @@ app.on('will-quit', () => {
 });
 
 /** Nothing running: no live conversation, none being set up, none still
- *  closing (one closed just before quitting), no terminal. */
+ *  closing (one closed just before quitting), no terminal, no clone. */
 function nothingRunning(): boolean {
-  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && terminalManager.count === 0;
+  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && terminalManager.count === 0 && !cloneRunning();
 }
 
 let shutdownDone: Promise<void> | null = null;
@@ -323,7 +324,7 @@ let shutdownDone: Promise<void> | null = null;
 let quitReason: CutOffReason = 'quit';
 
 /**
- * Graceful shutdown: stop every agent and shell. Worktrees, branches and
+ * Graceful shutdown: stop every agent and shell, and a clone still running. Worktrees, branches and
  * checkpoints are left alone; conversations reopen on the next launch.
  * Runs once: quitting and "Restart to update" both wait on it.
  */
@@ -338,7 +339,7 @@ function shutdown(reason: CutOffReason = quitReason): Promise<void> {
     }
     logger.info(`Closing ${sessionManager.count} sessions...`);
     // closeAll() also waits for conversations already closing or being set up.
-    await runQuitCleanup(() => Promise.all([terminalManager.killAll(), sessionManager.closeAll(reason)]));
+    await runQuitCleanup(() => Promise.all([terminalManager.killAll(), sessionManager.closeAll(reason), stopClone()]));
   })();
   return shutdownDone;
 }

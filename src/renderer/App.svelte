@@ -29,6 +29,7 @@
   import DraftUndoToast from './components/DraftUndoToast.svelte';
   import MemoryToast from './components/MemoryToast.svelte';
   import CleanupToast from './components/CleanupToast.svelte';
+  import AddProjectToast from './components/AddProjectToast.svelte';
   import TrashedThreadsToast from './components/TrashedThreadsToast.svelte';
   import BackgroundStartToast from './components/BackgroundStartToast.svelte';
   import SettingsLeftOutToast from './components/SettingsLeftOutToast.svelte';
@@ -67,6 +68,7 @@
   import { commandPaletteStore } from './stores/commandPalette.svelte.js';
   import { previewStore } from './stores/preview.svelte.js';
   import { backgroundAgentStore } from './stores/background-agent.svelte.js';
+  import { addProjectStore } from './stores/addProject.svelte.js';
   import { movedProjectStore } from './stores/movedProject.svelte.js';
   import { linkedStore } from './stores/linked.svelte.js';
   import { appLogStore } from './stores/appLog.svelte.js';
@@ -96,6 +98,7 @@
   // The command palette (Ctrl+K).
   const loadCommandPalette = lazyComponent(() => import('./components/CommandPalette.svelte'));
   const loadBackgroundAgentDialog = lazyComponent(() => import('./components/BackgroundAgentDialog.svelte'));
+  const loadAddProjectDialog = lazyComponent(() => import('./components/AddProjectDialog.svelte'));
   const loadMovedProjectDialog = lazyComponent(() => import('./components/MovedProjectDialog.svelte'));
   const loadLinkProjectDialog = lazyComponent(() => import('./components/LinkProjectDialog.svelte'));
   // New follow-up, from the + in the Follow-ups drawer or the board.
@@ -998,6 +1001,12 @@
   {/await}
 {/if}
 
+{#if addProjectStore.view}
+  {#await loadAddProjectDialog() then AddProjectDialog}
+    <AddProjectDialog />
+  {/await}
+{/if}
+
 {#if movedProjectStore.ask}
   {#await loadMovedProjectDialog() then MovedProjectDialog}
     <MovedProjectDialog />
@@ -1059,6 +1068,7 @@
   <PlanUsageToast />
   <MemoryToast />
   <CleanupToast />
+  <AddProjectToast />
   <TrashedThreadsToast />
   <SettingsLeftOutToast />
   <DoneToast />

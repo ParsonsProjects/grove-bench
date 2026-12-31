@@ -29,6 +29,7 @@ import { bookmarkStore } from '../stores/bookmarks.svelte.js';
 import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
 import { goInHistory } from '../lib/go-in-history.js';
 import { threadActionsStore } from '../stores/threadActions.svelte.js';
+import { addProjectStore } from '../stores/addProject.svelte.js';
 import { draftStore } from '../stores/draft.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
@@ -1509,28 +1510,12 @@ describe('Sidebar Skills button', () => {
 });
 
 describe('Sidebar Projects heading', () => {
-  afterEach(() => {
-    store.clearError();
-  });
-
   it('adds a project from the row under the projects, in a view grouped by project', async () => {
-    mockGroveBench.addRepo.mockResolvedValueOnce({ path: '/repo-b', kind: 'git' });
     useView('projects');
     await renderSidebar();
     await fireEvent.click(screen.getByRole('button', { name: 'Add a project' }));
-    await waitFor(() => expect(store.repos).toContain('/repo-b'));
-  });
-
-  it('says why a picked folder was refused', async () => {
-    mockGroveBench.addRepo.mockRejectedValueOnce(
-      new Error("Error invoking remote method 'repo:select': Error: The project folder C:\\notes wasn't found."),
-    );
-    useView('projects');
-    await renderSidebar();
-
-    await fireEvent.click(screen.getByRole('button', { name: 'Add a project' }));
-
-    await waitFor(() => expect(store.error).toBe("The project folder C:\\notes wasn't found."));
+    expect(addProjectStore.view).toBe('choose');
+    addProjectStore.close();
   });
 });
 

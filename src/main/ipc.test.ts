@@ -102,6 +102,8 @@ vi.mock('./worktree-submodules.js', async (importOriginal) => ({
   readSubmoduleConfig: vi.fn(),
   submoduleCommits: vi.fn(),
 }));
+const newProject = vi.hoisted(() => ({ cloneProject: vi.fn(), createProject: vi.fn(), stopClone: vi.fn() }));
+vi.mock('./new-project.js', () => newProject);
 vi.mock('./commit-message.js', () => ({ generateCommitMessage: vi.fn() }));
 vi.mock('./notifications.js', () => ({ showOsNotification: vi.fn(), shouldAnnounce: vi.fn() }));
 vi.mock('./auto-updater.js', () => ({ applyUpdateSettings: vi.fn(), checkForUpdate: vi.fn(), downloadUpdate: vi.fn(), getUpdateState: vi.fn(), restartToUpdate: vi.fn() }));
@@ -285,6 +287,22 @@ describe('repos', () => {
     m.projectPath.inspectProjectFolder.mockResolvedValue({ kind: 'folder', path: '/notes' });
     expect(await invoke(IPC.REPO_SELECT)).toEqual({ kind: 'folder', path: '/notes' });
     expect(m.worktreeManager.cleanupOrphans).not.toHaveBeenCalled();
+  });
+
+  it('REPO_CLONE and REPO_CREATE remember the project made, and nothing when a clone was stopped', async () => {
+    newProject.cloneProject.mockResolvedValueOnce(null);
+    expect(await invoke(IPC.REPO_CLONE, { address: 'a/b', parent: '/code', name: 'b' })).toBeNull();
+    await expect(invoke(IPC.REPO_CLONE, { address: 'a/b' })).rejects.toThrow('Needs an address and a folder');
+    await expect(invoke(IPC.REPO_CREATE, undefined)).rejects.toThrow('Needs a folder');
+    expect(m.appState.rememberProject).not.toHaveBeenCalled();
+
+    newProject.cloneProject.mockResolvedValueOnce({ kind: 'git', path: '/code/b' });
+    await invoke(IPC.REPO_CLONE, { address: 'a/b', parent: '/code', name: 'b' });
+    expect(m.appState.rememberProject).toHaveBeenLastCalledWith('/code/b');
+    newProject.createProject.mockResolvedValueOnce({ kind: 'git', path: '/code/c' });
+    await invoke(IPC.REPO_CREATE, { parent: '/code', name: 'c' });
+    expect(newProject.createProject).toHaveBeenCalledWith({ parent: '/code', name: 'c' });
+    expect(m.appState.rememberProject).toHaveBeenLastCalledWith('/code/c');
   });
 
   it('REPO_LEFT_BEHIND and REPO_BRING_OVER take full paths only', async () => {
