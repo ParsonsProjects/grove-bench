@@ -186,6 +186,17 @@ describe('MessageQueue', () => {
     expect(screen.getByText('not read')).toBeInTheDocument();
   });
 
+  it('marks a message the usage limit turned away, which waits rather than steers', () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitMessage(SID, { displayText: 'one', outgoing: 'one' });
+    expect(messageStore.canSteerQueued(messageStore.getQueue(SID)[0])).toBe(true);
+    messageStore.queuedBySession = { [SID]: [{ ...messageStore.getQueue(SID)[0], turnedAway: ['u1'] }] };
+    render(MessageQueue, { props: { sessionId: SID } });
+
+    expect(screen.getByText('usage limit')).toBeInTheDocument();
+    expect(messageStore.canSteerQueued(messageStore.getQueue(SID)[0])).toBe(false);
+  });
+
   it('shows paused state after Stop and Resume sends the next item', async () => {
     queueTwo();
     messageStore.markSessionStopped(SID);

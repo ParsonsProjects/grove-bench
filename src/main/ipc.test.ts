@@ -1556,6 +1556,12 @@ describe('agent I/O', () => {
       { continued: true }, { continued: false }, { continued: false },
     ]);
 
+    invoke(IPC.AGENT_SEND, 's1', 'again', undefined, undefined, { replaces: ['u1', 2, 'u2'] });
+    invoke(IPC.AGENT_SEND, 's1', 'again', undefined, undefined, { replaces: 'u1' });
+    expect(m.sessionManager.sendMessage.mock.calls.slice(3).map((c: unknown[]) => c[4])).toEqual([
+      { continued: false, replaces: ['u1', 'u2'] }, { continued: false },
+    ]);
+
     m.sessionManager.dismissCutOff.mockResolvedValue(true);
     expect(await invoke(IPC.SESSION_DISMISS_CUT_OFF, 's1')).toBe(true);
     expect(await invoke(IPC.SESSION_DISMISS_CUT_OFF, 42)).toBe(false);

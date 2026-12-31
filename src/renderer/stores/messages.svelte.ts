@@ -324,6 +324,10 @@ export interface QueuedMessage {
   /** The uuid it was steered with, while notRead: should the agent read it
    *  after all, the message leaves the queue (steer user_message). */
   steerUuid?: string;
+  /** The plan's usage limit turned it away before the agent began to answer:
+   *  it waits here to go again, in place of the thread's copies (their
+   *  uuids), which main's log keeps until then. */
+  turnedAway?: string[];
   /** Continue on a cut-off turn put it first in the queue (continueCutOff). */
   continued?: boolean;
   /** For a message the app wrote (submitAbout): what it is about, so the
@@ -335,6 +339,19 @@ export interface QueuedMessage {
    *  after all. */
   first?: boolean;
 }
+
+/** Whether two messages were typed and attached the same. */
+function sameMessage(a: Omit<QueuedMessage, 'id'>, b: Omit<QueuedMessage, 'id'>): boolean {
+  const whole = (m: Omit<QueuedMessage, 'id'>) => JSON.stringify([m.displayText, m.typed?.attachments ?? m.outgoing]);
+  return whole(a) === whole(b);
+}
+
+/** Live events after which the message sent last isn't one the usage limit
+ *  turned away unanswered: the agent's reply, its end, or a thread that has
+ *  lost the message. */
+const ANSWERED = new Set<AgentEvent['type']>([
+  'assistant_text', 'partial_text', 'thinking', 'partial_thinking', 'assistant_tool_use', 'process_exit', 'conversation_cleared', 'rewind',
+]);
 
 /** How long a steer waits before it goes to the agent, so Take back works:
  *  once Claude Code has it, the SDK offers no way to take it back. */
@@ -635,6 +652,8 @@ class MessageStore {
    *  Holds the Agent calls of the background subagents that outlive the stop
    *  (an interrupt): theirs still show. */
   private stoppingSession: Record<string, ReadonlySet<string>> = {};
+  /** The message sent last, while the agent hasn't begun to answer it. */
+  private unanswered: Record<string, Omit<QueuedMessage, 'id'>> = {};
   /** Threads whose turn the user stopped and whose result hasn't come. With
    *  another message sent since, that result says nothing about its turn. */
   private stoppedTurns: Record<string, true> = {};
@@ -1446,7 +1465,11 @@ class MessageStore {
     if (edit) {
       const queue = this.getQueue(sessionId);
       if (queue.some((m) => m.id === edit.id)) {
-        this.setQueue(sessionId, queue.map((m) => (m.id === edit.id ? { ...item, id: m.id, ...(m.about && !item.isCommand ? { about: m.about } : {}) } : m)));
+        this.setQueue(sessionId, queue.map((m) => (m.id !== edit.id ? m : {
+          ...item, id: m.id,
+          ...(m.about && !item.isCommand ? { about: m.about } : {}),
+          ...(m.turnedAway && !item.isCommand ? { turnedAway: m.turnedAway } : {}),
+        })));
         this.closeQueuedEdit(sessionId);
         this.flushQueue(sessionId);
         return 'queued';
@@ -1566,6 +1589,7 @@ class MessageStore {
     const images = queue.flatMap((m) => m.images ?? []);
     const files = queue.flatMap((m) => m.files ?? []);
     const about = [...new Set(queue.flatMap((m) => m.about ?? []))];
+    const turnedAway = queue.flatMap((m) => m.turnedAway ?? []);
     const merged: QueuedMessage = {
       id: nextId(),
       displayText: join(queue.map((m) => m.displayText)),
@@ -1578,6 +1602,7 @@ class MessageStore {
       },
       ...(queue.some((m) => m.notRead) ? { notRead: true } : {}),
       ...(about.length > 0 ? { about } : {}),
+      ...(turnedAway.length > 0 ? { turnedAway } : {}),
     };
     this.offerQueueUndo(sessionId, `${queue.length} messages merged into one.`, [merged.id]);
     this.closeQueuedEdit(sessionId);
@@ -1701,9 +1726,10 @@ class MessageStore {
   }
 
   /** Whether a queued message could be steered (Send now while the agent
-   *  works): text only, and not a command. */
+   *  works): text only, not a command, and not one that takes the place of
+   *  its first try. */
   canSteerQueued(item: QueuedMessage): boolean {
-    return !item.isCommand && !item.images?.length && !item.files?.length;
+    return !item.isCommand && !item.images?.length && !item.files?.length && !item.turnedAway;
   }
 
   /** Send now on a queued message while the agent works: steer it into
@@ -1990,6 +2016,15 @@ class MessageStore {
       this.flushQueue(sessionId);
       return;
     }
+    // Sent again by hand while its first try waits for the reset: that one
+    // would send it a second time.
+    const queue = this.getQueue(sessionId);
+    const tries = queue.filter((m) => m.turnedAway && sameMessage(m, item));
+    if (tries.length > 0) {
+      this.setQueue(sessionId, queue.filter((m) => !tries.includes(m)));
+      for (const t of tries) this.forgetInQueueUndo(sessionId, t.id);
+      item = { ...item, turnedAway: [...(item.turnedAway ?? []), ...tries.flatMap((t) => t.turnedAway ?? [])] };
+    }
     this.startedOn(sessionId, item.about ?? []);
     if (item.isCommand) {
       this.sendCommand(sessionId, item.outgoing);
@@ -2001,9 +2036,24 @@ class MessageStore {
       item.outgoing,
       item.images?.length ? item.images : undefined,
       item.files?.length ? item.files : undefined,
-      ...(item.continued ? [{ continued: true }] : []),
+      ...(item.continued || item.turnedAway?.length
+        ? [{ ...(item.continued ? { continued: true } : {}), ...(item.turnedAway?.length ? { replaces: $state.snapshot(item.turnedAway) } : {}) }]
+        : []),
     );
     sessionStore.updateLastActive(sessionId);
+  }
+
+  /** The usage limit turned `item`, the message sent last, away before the
+   *  agent began to answer: put it back at the front of the queue, out of
+   *  the thread. The queue pauses with it (onResult). */
+  private returnTurnedAway(sessionId: string, item: Omit<QueuedMessage, 'id'>) {
+    const msgs = this.getMessages(sessionId);
+    const at = msgs.findLastIndex((m) => m.kind === 'user' && !m.steer);
+    const uuid = (msgs[at] as ChatUserMessage | undefined)?.uuid;
+    if (at >= 0) this.messagesBySession[sessionId] = msgs.toSpliced(at, 1);
+    // A steer the agent never read that went as a message is an ordinary one.
+    const { notRead: _notRead, steerUuid: _steerUuid, first: _first, ...rest } = item;
+    this.setQueue(sessionId, [{ ...rest, id: nextId(), turnedAway: uuid ? [uuid] : item.turnedAway ?? [] }, ...this.getQueue(sessionId)]);
   }
 
   /** Get all currently pending tool calls with their progress info. */
@@ -2304,7 +2354,7 @@ class MessageStore {
     const edit = this.queuedEditBySession[sessionId];
     const held = edit?.stash ?? { text: this.getDraft(sessionId), attachments: this.getAttachments(sessionId) };
     const putAside = held.text.trim() || held.attachments.length > 0
-      ? promptStash.add(sessionId, held.text, $state.snapshot(held.attachments) as AttachedFile[])
+      ? promptStash.add(sessionId, held.text, $state.snapshot<AttachedFile[]>(held.attachments))
       : undefined;
     if (edit) {
       this.queuedEditBySession = { ...this.queuedEditBySession, [sessionId]: { ...edit, stash: { text, attachments } } };
@@ -2409,6 +2459,7 @@ class MessageStore {
     this.setIsRunning(sessionId, false);
     delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
+    delete this.unanswered[sessionId];
     this.activityBySession[sessionId] = { activity: 'idle' };
 
     // Stop is an intervention: hold queued follow-ups until the user resumes,
@@ -2482,7 +2533,8 @@ class MessageStore {
 
   /** Add a prompt to the display as it goes to main, with its images and
    *  other files. */
-  addSentMessage(sessionId: string, msg: Pick<QueuedMessage, 'outgoing' | 'images' | 'files' | 'continued'>) {
+  addSentMessage(sessionId: string, msg: Omit<QueuedMessage, 'id'>) {
+    this.unanswered[sessionId] = msg;
     this.addUserMessage(
       sessionId,
       msg.outgoing,
@@ -2518,6 +2570,7 @@ class MessageStore {
       this.onSubagentEvent(sessionId, parentToolUseId, event);
       return;
     }
+    if (this._replayBuffer === null && ANSWERED.has(event.type) && !(event.type === 'assistant_text' && event.limitNotice)) delete this.unanswered[sessionId];
     switch (event.type) {
       case 'system_init':
         this.onSystemInit(sessionId, event);
@@ -3403,9 +3456,14 @@ class MessageStore {
     // likely fail for each one queued, until none are left. Not one the user
     // stopped: that paused the queue, and they may have resumed it since.
     const failed = event.isError && !this.stoppingSession[sessionId];
-    if (this._replayBuffer === null) this.queueHeldSteers(sessionId, { pause: failed });
-    if (this._replayBuffer === null) this.sendMessageAfterClear(sessionId, event.isError);
-    if (failed && this._replayBuffer === null) this.pauseQueue(sessionId);
+    if (this._replayBuffer === null) {
+      const unanswered = this.unanswered[sessionId];
+      delete this.unanswered[sessionId];
+      this.queueHeldSteers(sessionId, { pause: failed });
+      if (failed && unanswered && this.isRateLimited(sessionId)) this.returnTurnedAway(sessionId, unanswered);
+      this.sendMessageAfterClear(sessionId, event.isError);
+      if (failed) this.pauseQueue(sessionId);
+    }
     this.flushQueue(sessionId);
   }
 
@@ -3429,6 +3487,8 @@ class MessageStore {
       return;
     }
     this.firstMessageSent(sessionId, event.text);
+    // The usage limit turned it away, and it waits in the queue to go again.
+    if (event.uuid && this.getQueue(sessionId).some((m) => m.turnedAway?.includes(event.uuid!))) return;
     // When replay-user-messages is enabled, the SDK replays user messages
     // with UUIDs. We stamp the UUID onto the most recent user message
     // that doesn't already have one. Text matching is unreliable because
@@ -3585,6 +3645,7 @@ class MessageStore {
     if (this.switchModeCommand(sessionId, trimmed)) return;
     // Like a prompt, a command moves the thread on from the suggestion.
     this.clearPromptSuggestion(sessionId);
+    delete this.unanswered[sessionId];
     this.pushMessage(sessionId, {
       kind: 'user',
       id: nextId(),
@@ -3607,8 +3668,7 @@ class MessageStore {
       return;
     }
     delete this.messageAfterClear[sessionId];
-    this.addUserMessage(sessionId, next.text);
-    window.groveBench.sendMessage(sessionId, next.text);
+    this.dispatch(sessionId, { displayText: next.text, outgoing: next.text });
   }
 
   /** The /clear a message waited for failed, was stopped, or never reached the
@@ -3936,7 +3996,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.unanswered, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 

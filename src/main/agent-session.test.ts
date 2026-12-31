@@ -4356,6 +4356,20 @@ describe('AgentSessionManager turn state for a loading history', () => {
     });
   });
 
+  it('puts a message sent again in place of the try a usage limit turned away', async () => {
+    const { session } = await startSession('test-sent-again');
+    const texts = () => session.eventHistory.flatMap((e) => (e.type === 'user_message' ? [e.text] : []));
+    await sessionManager.sendMessage('test-sent-again', 'hello');
+    await sessionManager.sendMessage('test-sent-again', 'fix it');
+    const first = session.eventHistory.findLast((e) => e.type === 'user_message')!.uuid!;
+
+    await sessionManager.sendMessage('test-sent-again', 'fix it', undefined, undefined, { replaces: [first] });
+
+    expect(texts()).toEqual(['hello', 'fix it']);
+    expect(session.eventHistory.some((e) => 'uuid' in e && e.uuid === first)).toBe(false);
+    await sessionManager.destroySession('test-sent-again');
+  });
+
   it('ends the turn a prompt began when the agent refuses it', async () => {
     const { session } = await startSession('test-turn-refused');
     vi.mocked(session.queryHandle!.sendMessage).mockImplementationOnce(() => { throw new Error('transport closed'); });
@@ -7647,7 +7661,8 @@ describe('AgentSessionManager.switchAgent', () => {
     await sessionManager.switchAgent('sw-no-result', 'other', { transcript: false });
 
     const ends = (events: (AgentEvent | undefined)[]) => events.flatMap((e) => (e && ['result', 'process_exit', 'agent_changed'].includes(e.type) ? [e.type] : []));
-    expect(ends(window._send.mock.calls.map((c: unknown[]) => c[1] as AgentEvent | undefined))).toEqual(['process_exit', 'agent_changed']);
+    const got = (window._send.mock.calls as unknown[][]).map((c) => c[1] as AgentEvent | undefined);
+    expect(ends(got)).toEqual(['process_exit', 'agent_changed']);
     expect(ends(sessionManager.getSession('sw-no-result')!.eventHistory)).toEqual(['process_exit', 'agent_changed']);
     await sessionManager.destroySession('sw-no-result');
   });

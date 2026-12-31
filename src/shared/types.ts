@@ -382,7 +382,9 @@ export type AgentEvent =
   | { type: 'system_init'; sessionId: string; model: string; tools: string[]; agents?: string[]; skills?: string[]; slashCommands?: string[]; mcpServers?: { name: string; status: string }[] }
   // parentToolUseId: set when a subagent produced the event, to the id of the
   // Agent call that started it. See subagentParent().
-  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string }
+  /** `limitNotice`: the agent's program saying that a limit was reached, in
+   *  place of an answer. */
+  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string; limitNotice?: true }
   | { type: 'assistant_tool_use'; toolName: string; toolInput: unknown; toolUseId: string; uuid: string; toolCategory?: ToolCategory; toolView?: ToolView; parentToolUseId?: string }
   /** More about a tool call the agent already reported: a title, its input
    *  or its edits once known (ACP agents fill a call in as it runs). Only
@@ -2023,7 +2025,7 @@ export interface GroveBenchAPI {
 
   // Agent I/O (replaces terminal I/O)
   /** `opts.continued`: Continue on a cut-off turn sends it (cut-off.ts). */
-  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean }): void;
+  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean; replaces?: string[] }): void;
   /** Dismiss the turn a thread had cut off (cut-off.ts). False when there was
    *  nothing to dismiss, or no thread. */
   dismissCutOff(sessionId: string): Promise<boolean>;

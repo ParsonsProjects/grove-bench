@@ -1744,13 +1744,15 @@ class AgentSessionManager {
    *  left out and nothing was typed; 'stopped' when a Stop came before the
    *  agent had it (it joins the history, as a turn that ended).
    *  `opts.continued`: Continue on a cut-off turn sent it (cut-off.ts); the
-   *  thread marks it so. */
+   *  thread marks it so. `opts.replaces`: the messages (their uuids) a usage
+   *  limit turned away that this one sends again. It takes their place, so
+   *  the thread doesn't have it twice. */
   async sendMessage(
     id: string,
     content: string,
     images?: import('../shared/types.js').ImageAttachment[],
     files?: import('../shared/types.js').FileAttachment[],
-    opts: { continued?: boolean } = {},
+    opts: { continued?: boolean; replaces?: string[] } = {},
   ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
     const send = { stopped: false };
     const sending = this.sending.get(id) ?? new Set();
@@ -1768,7 +1770,7 @@ class AgentSessionManager {
     content: string,
     images: import('../shared/types.js').ImageAttachment[] | undefined,
     files: import('../shared/types.js').FileAttachment[] | undefined,
-    opts: { continued?: boolean },
+    opts: { continued?: boolean; replaces?: string[] },
     send: { stopped: boolean },
   ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
     // When it was sent, for the thread to show. Taken before the waits below
@@ -1849,6 +1851,9 @@ class AgentSessionManager {
     let delivered = false;
     try {
       session.emit?.(userEvent);
+      // After it joined, so the log never has neither.
+      const kept = session.eventHistory.filter((e) => !(e.type === 'user_message' && e.uuid && opts.replaces?.includes(e.uuid)));
+      if (kept.length < session.eventHistory.length) void this.events.replace(session, kept);
 
       // Snapshot the working tree before the agent gets the prompt. The capture
       // is awaited on purpose: fired concurrently, the agent could start editing
