@@ -109,18 +109,19 @@ describe('unsentStore', () => {
     expect(localStorage.getItem(FILES_KEY)).toBeNull();
   });
 
-  it('keeps the text, and the text files, of a message whose files are too big, and says so once', async () => {
+  it('keeps the text, and the text files, of a message whose files are too big, and says so once in each box', async () => {
     const { unsentStore } = await start();
     unsentStore.save(SID, () => message('look', [image(1_100_000), notes]));
     unsentStore.flush();
     expect(unsentStore.load(SID)).toEqual(message('look', [notes]));
-    expect(unsentStore.notice).toMatchObject({ id: SID, isError: false });
+    expect(unsentStore.takeNotice(SID)).toMatchObject({ isError: false });
 
-    unsentStore.notice = null;
     unsentStore.save('s2', () => message('and', [image(1_100_000)]));
+    unsentStore.save(SID, () => message('look again', [image(1_100_000)]));
     unsentStore.flush();
     expect(unsentStore.load('s2')).toEqual(message('and'));
-    expect(unsentStore.notice).toBeNull();
+    expect(unsentStore.takeNotice('s2')).toMatchObject({ isError: false });
+    expect(unsentStore.notices).toEqual({});
   });
 
   it('gives text the room files take when storage is full, and says when there is none for it either', async () => {
@@ -135,15 +136,85 @@ describe('unsentStore', () => {
       unsentStore.flush();
       expect(unsentStore.load(SID)?.text).toHaveLength(3000);
       expect(unsentStore.load('s2')).toEqual(message('with a file'));
-      expect(unsentStore.notice).toMatchObject({ isError: false });
+      // Said where the file is, not where the text is typed.
+      expect(unsentStore.notices).toEqual({ s2: { text: expect.stringContaining("isn't room any more"), isError: false } });
 
       unsentStore.save(SID, () => message('x'.repeat(6000)));
       unsentStore.flush();
-      expect(unsentStore.notice).toMatchObject({ id: SID, isError: true });
+      expect(unsentStore.notices[SID]).toMatchObject({ isError: true });
       // Better what was saved a moment ago than nothing.
       expect(unsentStore.load(SID)?.text).toHaveLength(3000);
     } finally {
       restore();
+    }
+  });
+
+  it('saves files again that went to make room, once there is some, and takes the note back', async () => {
+    const { unsentStore } = await start();
+    const files = [image(4000)];
+    const restore = room(5000);
+    try {
+      unsentStore.save('s2', () => message('with a file', files));
+      unsentStore.flush();
+      unsentStore.save(SID, () => message('x'.repeat(3000)));
+      unsentStore.flush();
+
+      // Still none.
+      unsentStore.save('s2', () => message('with a file, still', files));
+      unsentStore.flush();
+      expect(unsentStore.load('s2')).toEqual(message('with a file, still'));
+      expect(unsentStore.notices.s2).toBeDefined();
+
+      unsentStore.forget(SID);
+      unsentStore.save('s2', () => message('with a file, again', files));
+      unsentStore.flush();
+      expect(unsentStore.load('s2')).toEqual(message('with a file, again', files));
+      expect(unsentStore.notices).toEqual({});
+    } finally {
+      restore();
+    }
+  });
+
+  it('lets go of the largest files first, and only as many as it takes', async () => {
+    const { unsentStore } = await start();
+    const restore = room(5000);
+    try {
+      unsentStore.save('s2', () => message('small', [image(500)]));
+      unsentStore.save('s3', () => message('large', [image(3500)]));
+      unsentStore.flush();
+      unsentStore.save(SID, () => message('x'.repeat(3000)));
+      unsentStore.flush();
+      expect(unsentStore.load('s2')?.attachments).toHaveLength(1);
+      expect(unsentStore.load('s3')?.attachments).toEqual([]);
+      expect(Object.keys(unsentStore.notices)).toEqual(['s3']);
+    } finally {
+      restore();
+    }
+  });
+
+  it("gives the text of queues, first messages and messages put aside the boxes' room too", async () => {
+    const { unsentStore } = await start();
+    const { saveQueue, saveFirstMessage, loadQueues } = await import('../lib/queue-storage.js');
+    const { promptStash } = await import('./promptStash.svelte.js');
+    const text = 'q'.repeat(1000);
+    const item = { displayText: text, outgoing: text };
+    const saves: Array<[string, () => void, () => unknown]> = [
+      ['queue', () => saveQueue('q', [{ ...item, id: '1' }]), () => loadQueues().q?.length],
+      ['first message', () => saveFirstMessage('f', item), () => loadQueues().f?.length],
+      ['put aside', () => promptStash.add('p', text, []), () => (JSON.parse(localStorage.getItem('grove-bench:prompt-stash:p') ?? '[]') as unknown[]).length],
+    ];
+    for (const [name, save, saved] of saves) {
+      localStorage.clear();
+      const restore = room(5000);
+      try {
+        unsentStore.save('s2', () => message('with a file', [image(4000)]));
+        unsentStore.flush();
+        save();
+        expect(saved(), name).toBe(1);
+        expect(unsentStore.load('s2'), name).toEqual(message('with a file'));
+      } finally {
+        restore();
+      }
     }
   });
 
@@ -213,6 +284,25 @@ describe("a thread's message box over a restart", () => {
     ]);
     unsentStore.flush();
     expect(unsentStore.load(SID)?.text).toBe('half typed');
+  });
+
+  it('comes back when the thread was rewound to it and the app died at once', async () => {
+    const said = { type: 'user_message', text: 'old', uuid: 'u1' } as const;
+    const rewound = { type: 'rewind', toMessageId: 'u1' } as const;
+    let app = await startApp();
+    app.messageStore.ingestEvent(SID, said);
+    app.messageStore.ingestEvent(SID, rewound);
+
+    app = await startApp();
+    app.messageStore.replayEvents(SID, [said, rewound]);
+    expect(app.messageStore.getDraft(SID)).toBe('old');
+
+    // Emptied since, it stays so.
+    app.messageStore.setDraft(SID, '');
+    close();
+    app = await startApp();
+    app.messageStore.replayEvents(SID, [said, rewound]);
+    expect(app.messageStore.getDraft(SID)).toBe('');
   });
 });
 
@@ -315,5 +405,94 @@ describe('a message whose thread could not start', () => {
     app = await startApp();
     expect(app.draftStore.draft).toMatchObject({ repoPath: '/repo/two', text: 'first', attachments: [file] });
     expect(app.draftStore.refusedDrafts).toEqual([]);
+  });
+});
+
+describe('a thread Grove Bench closed on while it was being set up', () => {
+  const shot = image();
+  beforeEach(() => { mockGroveBench.hasThread.mockResolvedValue(false); });
+  afterEach(() => { mockGroveBench.hasThread.mockReset(); });
+  /** Started with `text`, and the app gone before main had made it. */
+  async function cutOff(app: Awaited<ReturnType<typeof startApp>>, text: string) {
+    mockGroveBench.createSession.mockReturnValueOnce(new Promise(() => {}));
+    app.draftStore.open('/repo/two');
+    await settle();
+    app.draftStore.setText(text);
+    app.draftStore.addAttachments([shot]);
+    app.draftStore.setControl('effort', 'high');
+    app.draftStore.toggleLinkedRepo('/repo/one');
+    app.draftStore.setStart({ kind: 'new', branchName: 'feat/x', baseBranch: 'dev' });
+    void app.draftStore.start();
+    return app.store.sessions[0].id;
+  }
+  const stash = async () => {
+    const { NEXT_THREAD, promptStash } = await import('./promptStash.svelte.js');
+    return { promptStash, next: () => promptStash.list(NEXT_THREAD).map((p) => p.text) };
+  };
+
+  it('has its message come back as it was set up, once, and the rest for the next thread', async () => {
+    let app = await startApp();
+    const id = await cutOff(app, 'build it');
+    app.messageStore.submitMessage(id, { displayText: 'then this', outgoing: 'then this' });
+    app.messageStore.setDraft(id, 'half typed');
+    (await stash()).promptStash.add(id, 'put aside', []);
+    close();
+
+    mockGroveBench.createSession.mockClear();
+    app = await startApp();
+    await app.draftStore.recoverUnstarted();
+    expect(mockGroveBench.hasThread).toHaveBeenCalledWith(id);
+    expect(app.draftStore.refusedDrafts).toMatchObject([{
+      error: 'Grove Bench closed before this thread was set up.',
+      draft: {
+        repoPath: '/repo/two', agentId: 'claude-code', text: 'build it', attachments: [shot], controls: { effort: 'high' },
+        linkedRepos: ['/repo/one'], start: { kind: 'new', branchName: 'feat/x', baseBranch: 'dev' },
+      },
+    }]);
+    expect((await stash()).next()).toEqual(['half typed', 'then this', 'put aside']);
+    expect(app.store.error).toContain('Its message is kept in your next new thread');
+    expect(app.messageStore.queuedBySession[id]).toBeUndefined();
+    expect(app.unsentStore.loadThreads()).toEqual({});
+    expect(mockGroveBench.createSession).not.toHaveBeenCalled();
+
+    // The next time there is nothing more to bring back.
+    app = await startApp();
+    await app.draftStore.recoverUnstarted();
+    expect(app.draftStore.refusedDrafts).toHaveLength(1);
+    expect((await stash()).next()).toHaveLength(3);
+    expect(app.store.error).toBeNull();
+  });
+
+  it('is left alone when main has it, or cannot say, and when it was started in this run', async () => {
+    let app = await startApp();
+    const id = await cutOff(app, 'build it');
+    for (const answer of [() => Promise.resolve(true), () => Promise.reject(new Error('The manifest could not be read'))]) {
+      mockGroveBench.hasThread.mockImplementationOnce(answer);
+      app = await startApp();
+      await app.draftStore.recoverUnstarted();
+      expect(app.draftStore.refusedDrafts).toEqual([]);
+      expect(app.messageStore.getQueue(id).map((m) => m.typed?.text)).toEqual(['build it']);
+      expect(app.messageStore.isQueuePaused(id)).toBe(true);
+    }
+    localStorage.clear();
+    app = await startApp();
+    await cutOff(app, 'another');
+    mockGroveBench.hasThread.mockClear();
+    await app.draftStore.recoverUnstarted();
+    expect(mockGroveBench.hasThread).not.toHaveBeenCalled();
+  });
+
+  it('comes back from an older version too, which saved only the message, and says which files are gone', async () => {
+    localStorage.setItem('grove-bench:first-message:0ld', JSON.stringify({
+      v: 1, items: [{ id: 'first-0ld', displayText: 'old one', outgoing: 'old one', first: true, lost: ['big.png'] }],
+    }));
+    const app = await startApp();
+    app.store.repos = ['/repo/one'];
+    await app.draftStore.recoverUnstarted();
+    const [refused] = app.draftStore.refusedDrafts;
+    expect(refused).toMatchObject({ error: expect.stringContaining('big.png'), draft: { repoPath: '/repo/one', text: 'old one', attachments: [], start: { kind: 'new' } } });
+    app.draftStore.takeBack(refused);
+    await settle();
+    expect(app.draftStore.draft).toMatchObject({ text: 'old one', agentId: 'claude-code' });
   });
 });

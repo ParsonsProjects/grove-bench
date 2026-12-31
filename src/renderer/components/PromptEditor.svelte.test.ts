@@ -107,7 +107,8 @@ describe('PromptEditor: rewind', () => {
     expect(messageStore.getDraft(SID)).toBe('try again');
     // What was typed isn't lost, and the box says where it went.
     expect(promptStash.list(SID).map((p) => p.text)).toEqual(['half-typed']);
-    expect(getByText('What you had typed is put aside. Alt+S in the empty box brings it back.')).toBeInTheDocument();
+    expect(getByText('What you had typed is put aside. The note button, "1 message put aside", brings it back.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '1 message put aside' })).toBeInTheDocument();
     promptStash.clear(SID);
   });
 
@@ -124,24 +125,48 @@ describe('PromptEditor: rewind', () => {
     expect(container.querySelector('textarea')!.value).toBe('');
     expect(messageStore.getAttachments(SID)).toEqual([{ name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' }]);
   });
+
+  it("sends it, or puts it aside, only once its attachments are read", async () => {
+    let read!: (data: string) => void;
+    mockGroveBench.readAttachedFile.mockReturnValueOnce(new Promise((r) => { read = r; }));
+    mockGroveBench.sendMessage.mockClear();
+    render(PromptEditor, { sessionId: SID });
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'look', uuid: 'cp-1', images: [{ file: 'shot.png', name: 'shot.png' }] });
+    messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'cp-1' });
+    await tick();
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+    expect(box.value).toBe('look');
+
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(screen.getByText('Still reading the attached files. Send again in a moment.')).toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 's', code: 'KeyS', altKey: true });
+    expect(screen.getByText('Still reading the attached files. Try again in a moment.')).toBeInTheDocument();
+    expect(box.value).toBe('look');
+    expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+
+    read('AAAA');
+    expect(await screen.findByRole('button', { name: /Remove shot\.png/ })).toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'look', [expect.objectContaining({ data: 'AAAA' })], undefined);
+  });
 });
 
 describe("PromptEditor: a message that can't all be saved for a restart", () => {
   beforeEach(() => messageStore.destroyAllSessions());
   afterEach(() => {
     cleanup();
-    unsentStore.notice = null;
+    unsentStore.notices = {};
     sessionStore.activeSessionId = null;
   });
 
   it('says so in the thread it is typed in, once that is on screen', async () => {
     render(PromptEditor, { sessionId: SID });
-    unsentStore.notice = { id: SID, text: 'Too big to save.', isError: false };
+    unsentStore.notices = { [SID]: { text: 'Too big to save.', isError: false }, other: { text: 'Its own.', isError: false } };
     await tick();
     expect(screen.queryByText('Too big to save.')).toBeNull();
     sessionStore.activeSessionId = SID;
     expect(await screen.findByText('Too big to save.')).toBeInTheDocument();
-    expect(unsentStore.notice).toBeNull();
+    expect(Object.keys(unsentStore.notices)).toEqual(['other']);
   });
 });
 
@@ -1416,6 +1441,7 @@ describe('PromptEditor: messages put aside', () => {
     expect(box().value).toBe('half a\nmessage');
     expect(messageStore.getAttachments(SID)).toEqual([image]);
     expect(aside()).toEqual([]);
+    expect(screen.queryByText(/^Put aside\./)).not.toBeInTheDocument();
   });
 
   it('works on a Russian layout, once while held, and not with Ctrl (AltGr)', async () => {
@@ -1440,6 +1466,8 @@ describe('PromptEditor: messages put aside', () => {
     expect(box().value).toBe('older');
     await waitFor(() => expect(box()).toHaveFocus());
     expect(aside()).toEqual(['newer', 'typed']);
+    // The box isn't empty, so Alt+S wouldn't bring it back.
+    expect(screen.getByText('What you had typed is put aside. The note button, "2 messages put aside", brings it back.')).toBeInTheDocument();
   });
 
   it('has a button in its list too, off with nothing to put aside', async () => {

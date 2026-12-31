@@ -22,6 +22,7 @@
   let { sessionId }: { sessionId: string } = $props();
 
   let queue = $derived(messageStore.getQueue(sessionId));
+  let saved = $derived(messageStore.queueSavedBySession[sessionId]);
   let paused = $derived(messageStore.isQueuePaused(sessionId));
   // Paused by a plan's usage limit: it can resume by itself at the reset.
   let limitReset = $derived(messageStore.queueLimitReset(sessionId));
@@ -212,6 +213,9 @@
             {#if item.files?.length}
               <span class="text-muted-foreground shrink-0">{item.files.length} file{item.files.length === 1 ? '' : 's'}</span>
             {/if}
+            {#if item.lost}
+              <Badge tone="warning" title="Not attached any more: {item.lost.join(', ')}. There wasn't room to save {item.lost.length === 1 ? 'it' : 'them'} when Grove Bench closed. Edit the message to attach {item.lost.length === 1 ? 'it' : 'them'} again.">files gone</Badge>
+            {/if}
             {#if item.notRead}
               <Badge tone="muted" title="The agent stopped before it read this message">not read</Badge>
             {:else if item.turnedAway}
@@ -276,6 +280,11 @@
           </li>
         {/each}
       </ul>
+      {#if saved === 'text'}
+        <p class="mt-1.5 text-xs text-muted-foreground" role="status">Some files here are too big to save, so they won't be there if Grove Bench closes before the agent gets them. The text will be.</p>
+      {:else if saved === 'none'}
+        <p class="mt-1.5 text-xs text-destructive" role="status">There isn't room to save what waits here, so it will be lost if Grove Bench closes before the agent gets it.</p>
+      {/if}
       {#if queue.length > SHOWN && !(edit && edit.position > SHOWN)}
         <Button variant="link" size="inline" class="mt-1.5 text-xs" onclick={() => (showAll = !showAll)}>
           {showAll ? `Show the first ${SHOWN}` : `Show all ${queue.length}`}

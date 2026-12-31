@@ -1047,6 +1047,12 @@ export function registerHandlers() {
     return sessionManager.listSessions();
   });
 
+  // Its setup is asked about first: the thread is in the manifest before that
+  // ends, so one ending just now is found there. A manifest that can't be read
+  // rejects: that isn't a no.
+  ipcMain.handle(IPC.SESSION_EXISTS, async (_event, id: string): Promise<boolean> =>
+    !!sessionManager.getSession(id) || sessionManager.hasPendingSetup(id) || !!(await worktreeManager.getWorktreeOrManifest(id)));
+
   // ─── Thread export ───
 
   /** What a thread is called and where it runs, or null when it is gone. */

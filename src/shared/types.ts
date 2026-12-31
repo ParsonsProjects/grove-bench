@@ -2000,6 +2000,9 @@ export interface GroveBenchAPI {
   /** Close (or reopen) the goal bar for one conversation. */
   setConversationGoalHidden(sessionId: string, hidden: boolean): Promise<ConversationGoal | null>;
   listSessions(): Promise<SessionInfo[]>;
+  /** Whether main has a thread, or is setting it up. Rejects when it can't
+   *  tell. */
+  hasThread(sessionId: string): Promise<boolean>;
 
   // Worktree operations
   listWorktrees(repoPath: string): Promise<WorktreeInfo[]>;
@@ -3302,6 +3305,7 @@ export const IPC = {
   SESSION_GOAL_REFRESH: 'session:refreshGoal',
   SESSION_GOAL_HIDE: 'session:setGoalHidden',
   SESSION_LIST: 'session:list',
+  SESSION_EXISTS: 'session:exists',
   WORKTREE_LIST: 'worktree:list',
   WORKTREE_LIST_REPOS: 'worktree:listRepos',
   BRANCH_LIST: 'branch:list',

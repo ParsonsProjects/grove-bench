@@ -41,7 +41,7 @@
   import AttachmentChips from './AttachmentChips.svelte';
   import ThreadCommentsBar from './ThreadCommentsBar.svelte';
   import PutAside from './PutAside.svelte';
-  import { promptStash, type Saved } from '../stores/promptStash.svelte.js';
+  import { promptStash, putAsideLabel, type Saved } from '../stores/promptStash.svelte.js';
   import { matchesKey } from '../lib/keyboard-shortcuts.js';
   import { threadCommentStore } from '../stores/threadComments.svelte.js';
   import { commentReply, inThreadOrder } from '../lib/thread-comment-reply.js';
@@ -109,7 +109,7 @@
     if (req.replace) boxFill++;
     if (req.replaceAttachments) attachedFiles = [...(req.attachments ?? [])];
     else if (req.attachments?.length) attachedFiles = [...attachedFiles, ...req.attachments];
-    if (req.putAside) sayPutAside(req.putAside, 'What you had typed is put aside');
+    if (req.putAside) untrack(() => sayPutAside(req.putAside!, true));
     void tick().then(() => { textarea?.focus(); autoResize(); });
   });
   // Asked for the keyboard, by something that closed. A thread still waking
@@ -311,7 +311,7 @@
   /** Send, queue or run what is in the box. False if it stays there. */
   function handleSubmit(opts: { steer?: boolean } = {}): boolean {
     // Sent now, they would be left for the next message.
-    if (reading > 0) {
+    if (reading > 0 || (!queuedEdit && messageStore.isReattaching(sessionId))) {
       showDropMessage('Still reading the attached files. Send again in a moment.', false);
       return false;
     }
@@ -539,16 +539,24 @@
   function boxIsFree(): boolean {
     if (queuedEdit) showDropMessage('Finish editing the queued message first.', false);
     // Read after the swap, they would join the wrong message.
-    else if (reading > 0) showDropMessage('Still reading the attached files. Try again in a moment.', false);
+    else if (reading > 0 || messageStore.isReattaching(sessionId)) showDropMessage('Still reading the attached files. Try again in a moment.', false);
     else return true;
     return false;
   }
 
-  function sayPutAside(saved: Saved, what = 'Put aside') {
+  /** `replaced`: the box holds another message now, so Alt+S would put that
+   *  one aside too. The list has what was in it. */
+  function sayPutAside(saved: Saved, replaced = false) {
+    const what = replaced ? 'What you had typed is put aside' : 'Put aside';
     if (saved === 'text') showDropMessage(`${what}. The files put aside in this thread are too big to save, so they won't be there after a restart.`, false, 6000);
     else if (saved === 'part') showDropMessage(`${what}, but there isn't room to save every message put aside in this thread, so a restart would lose some.`, true, 6000);
+    else if (replaced) showDropMessage(`${what}. The note button, "${putAsideLabel(promptStash.list(sessionId).length)}", brings it back.`, false, 6000);
     else showDropMessage(`${what}. Alt+S in the empty box brings it back.`, false);
+    putAsideNote = dropMessage;
   }
+
+  /** The last note that said something was put aside. */
+  let putAsideNote: typeof dropMessage = null;
 
   function putAside() {
     if (!canPutAside || !boxIsFree()) return;
@@ -566,7 +574,8 @@
     emptyBox();
     value = back.item.text;
     attachedFiles = [...back.item.attachments];
-    if (swapping) sayPutAside(back.saved);
+    if (swapping) sayPutAside(back.saved, true);
+    else if (dropMessage === putAsideNote) dropMessage = null;
     void tick().then(() => {
       autoResize();
       refocus();
@@ -878,10 +887,11 @@
 
   // Part of the message couldn't be saved for a restart.
   $effect(() => {
-    const unsaved = unsentStore.notice;
-    if (unsaved?.id !== sessionId || !onScreen) return;
-    unsentStore.notice = null;
-    untrack(() => showDropMessage(unsaved.text, unsaved.isError, 12_000));
+    if (!onScreen || !unsentStore.notices[sessionId]) return;
+    untrack(() => {
+      const unsaved = unsentStore.takeNotice(sessionId);
+      if (unsaved) showDropMessage(unsaved.text, unsaved.isError, 12_000);
+    });
   });
 
   function handleDrop(e: DragEvent) {
@@ -917,6 +927,7 @@
       promptStash.add(sessionId, '', files);
       const names = files.map((f) => f.name).join(', ');
       showDropMessage(`Put aside: ${names}. The message changed while ${files.length === 1 ? 'it was' : 'they were'} read. Alt+S in the empty box brings ${files.length === 1 ? 'it' : 'them'} back.`, false, 6000);
+      putAsideNote = dropMessage;
       return;
     }
     if (files.length > 0) attachedFiles = [...attachedFiles, ...files];

@@ -1,3 +1,4 @@
+import { tick } from 'svelte';
 import type { AgentEvent, AgentSystemInfo, ControlDescriptor, CutOffReason, FileAttachment, ImageAttachment, MadeFile, McpElicitationRequest, McpElicitationResponse, McpServerInfo, PermissionDecision, PermissionMode, SessionControls, StoredFile, StoredImage, ThreadTurnState } from '../../shared/types.js';
 import { CONTROL_IDS, DEFAULT_DENY_MESSAGE, subagentParent } from '../../shared/types.js';
 import { attachedFilesFromSent, mergeSent, type SentBlock } from '../../shared/prompt-text.js';
@@ -17,7 +18,7 @@ import { previewStore } from './preview.svelte.js';
 import { prerequisitesStore } from './prerequisites.svelte.js';
 import { base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
 import { unsentStore, type Unsent } from './unsent.svelte.js';
-import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue } from '../lib/queue-storage.js';
+import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue, type QueueSaved } from '../lib/queue-storage.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
 import { liveEventsMissingFrom } from '../../shared/live-events.js';
@@ -343,6 +344,9 @@ export interface QueuedMessage {
    *  it (queue-storage.ts). It leaves the queue should the history have one
    *  after all. */
   first?: boolean;
+  /** Attachments there wasn't room to save, by name: they were gone after a
+   *  restart (queue-storage.ts). It doesn't go by itself without them. */
+  lost?: string[];
 }
 
 /** Whether two messages were typed and attached the same. */
@@ -614,6 +618,10 @@ class MessageStore {
    *  session is connected and idle. See submitMessage / flushQueue. Kept in
    *  localStorage too (queue-storage.ts), so a restart doesn't lose them. */
   queuedBySession = $state<Record<string, QueuedMessage[]>>(loadQueues());
+
+  /** Whether each queue will outlast a restart, as it was last saved, for the
+   *  queue to say what won't (MessageQueue). */
+  queueSavedBySession = $state<Record<string, QueueSaved>>({});
 
   /** Set when the user intervened (Stop, rewind). Queued prompts stay put until
    *  the user clicks Resume, so a stale follow-up doesn't fire right after a stop.
@@ -1348,8 +1356,7 @@ class MessageStore {
    *  is open in it, that is what the box held before: the queue has the
    *  message. */
   private saveUnsent(sessionId: string) {
-    // A replayed page is old news, and so is what a rewind in it put back.
-    if (!this.sideEffects || this._replayBuffer !== null) return;
+    if (!this.sideEffects) return;
     unsentStore.save(sessionId, () => this.queuedEditBySession[sessionId]?.stash
       ?? { text: this.getDraft(sessionId), attachments: this.attachmentsBySession[sessionId] ?? NO_FILES });
   }
@@ -1408,7 +1415,7 @@ class MessageStore {
   /** Save the queue, behind any steer still in its hold: it hasn't gone. */
   private saveWaiting(sessionId: string) {
     const held = this.getSteers(sessionId).filter((s) => s.phase === 'holding').map((s) => queuedSteer(s));
-    saveQueue(sessionId, $state.snapshot<QueuedMessage[]>([...held, ...this.getQueue(sessionId)]));
+    this.queueSavedBySession[sessionId] = saveQueue(sessionId, $state.snapshot<QueuedMessage[]>([...held, ...this.getQueue(sessionId)]));
   }
 
   isQueuePaused(sessionId: string): boolean {
@@ -1674,6 +1681,7 @@ class MessageStore {
     const files = queue.flatMap((m) => m.files ?? []);
     const about = [...new Set(queue.flatMap((m) => m.about ?? []))];
     const turnedAway = queue.flatMap((m) => m.turnedAway ?? []);
+    const lost = queue.flatMap((m) => m.lost ?? []);
     const merged: QueuedMessage = {
       id: nextId(),
       displayText: join(queue.map((m) => m.displayText)),
@@ -1687,6 +1695,7 @@ class MessageStore {
       ...(queue.some((m) => m.notRead) ? { notRead: true } : {}),
       ...(about.length > 0 ? { about } : {}),
       ...(turnedAway.length > 0 ? { turnedAway } : {}),
+      ...(lost.length > 0 ? { lost } : {}),
     };
     this.offerQueueUndo(sessionId, `${queue.length} messages merged into one.`, [merged.id]);
     this.closeQueuedEdit(sessionId);
@@ -2079,6 +2088,12 @@ class MessageStore {
     if (this.queuedEditBySession[sessionId]?.id === next.id) return;
     // So does one just saved, until the files it names are read.
     if (this.queuedReading.has(next.id)) return;
+    // Its attachments were lost in a restart: the user says whether it goes
+    // without them.
+    if (next.lost && !opts?.resumed) {
+      this.pauseQueue(sessionId);
+      return;
+    }
     this.setQueue(sessionId, rest);
     this.forgetInQueueUndo(sessionId, next.id);
     this.dispatch(sessionId, next);
@@ -2436,7 +2451,8 @@ class MessageStore {
     const draft = this.getDraft(sessionId);
     // No text (a queued image-only prompt) adds no new line.
     this.setDraft(sessionId, draft && text ? `${draft}\n${text}` : draft || text);
-    // Attachments live only in a mounted editor; the draft can't carry them.
+    // A mounted editor has its own list of attachments, and writes it here.
+    if (attachments?.length) this.setAttachments(sessionId, [...this.getAttachments(sessionId), ...attachments]);
     this.requestPromptInsert(sessionId, text, attachments?.length ? { attachments } : {});
   }
 
@@ -2450,6 +2466,7 @@ class MessageStore {
     const putAside = held.text.trim() || held.attachments.length > 0
       ? promptStash.add(sessionId, held.text, $state.snapshot<AttachedFile[]>(held.attachments))
       : undefined;
+    for (const read of this.reattaching[sessionId] ?? []) read.replaced = true;
     if (edit) {
       this.queuedEditBySession = { ...this.queuedEditBySession, [sessionId]: { ...edit, stash: { text, attachments } } };
       this.saveUnsent(sessionId);
@@ -2638,6 +2655,30 @@ class MessageStore {
       msg.files?.map((f) => ({ name: f.name, mediaType: f.mediaType, size: base64Size(f.data) })),
       ...(msg.continued ? [{ continued: true }] : []),
     );
+  }
+
+  /** The thread was closed before its first message went to main: it waits in
+   *  the paused queue, ahead of anything else there. */
+  queueFirstMessage(sessionId: string, msg: Omit<QueuedMessage, 'id' | 'first'>) {
+    this.markSessionStopped(sessionId, { agentGone: true });
+    this.messagesBySession[sessionId] = this.getMessages(sessionId).filter((m) => m.kind !== 'user');
+    this.setQueue(sessionId, [{ ...msg, id: `first-${sessionId}`, first: true }, ...this.getQueue(sessionId)]);
+    // The queue's copy is the one now.
+    forgetFirstMessage(sessionId);
+    this.pauseQueue(sessionId);
+  }
+
+  /** The threads whose first message waits in the queue. */
+  threadsWithFirstMessage(): string[] {
+    return Object.keys(this.queuedBySession).filter((id) => this.getQueue(id).some((m) => m.first));
+  }
+
+  /** Take a thread's first message out of its queue. */
+  takeFirstMessage(sessionId: string): QueuedMessage | undefined {
+    const queue = this.getQueue(sessionId);
+    const first = queue.find((m) => m.first);
+    if (first) this.setQueue(sessionId, queue.filter((m) => m !== first));
+    return first && $state.snapshot<QueuedMessage>(first);
   }
 
   /** Add a user message to the display. `sent` is the text as sent to the
@@ -3689,16 +3730,13 @@ class MessageStore {
     const rewindIdx = msgs.findLastIndex(
       (m) => m.kind === 'user' && m.uuid === event.toMessageId,
     );
-    // Live, the prompt box may be showing: it keeps its own copy of the
-    // text, so tell it too. A replayed rewind is old news: only the draft,
-    // when there is none.
+    // Only a live one puts the message back in the box: a replayed rewind is
+    // old news, and what it put back then was saved (unsentStore) or has gone.
     const live = this._replayBuffer === null && this.sideEffects;
     if (rewindIdx >= 0) {
-      // Remove the rewind target message and place its text into the input
       const rewindMsg = msgs[rewindIdx] as ChatUserMessage;
       this.setMessagesForMutation(sessionId, msgs.slice(0, rewindIdx));
       if (live) this.returnToPrompt(sessionId, rewindMsg);
-      else if (!this.getDraft(sessionId)) this.setDraft(sessionId, rewindMsg.text);
       this.showThread(sessionId);
     } else if (live) {
       // A live rewind to a message in a history page not loaded yet: every
@@ -3718,15 +3756,39 @@ class MessageStore {
     if (this.sideEffects) void gitStatusStore.refresh(sessionId);
   }
 
-  /** Put a message the thread was rewound to back in the prompt, with its
-   *  attachments once the saved ones are read back. */
+  /** Put a message the thread was rewound to back in the prompt, and its
+   *  attachments with it once the saved ones are read back. */
   private returnToPrompt(sessionId: string, msg: ChatUserMessage) {
-    if (msg.files?.length || msg.images?.length || msg.attachments?.length) {
-      void reattach(msg, (file) => window.groveBench.readAttachedFile(sessionId, file))
-        .then((attachments) => this.replacePrompt(sessionId, msg.text, attachments));
-    } else {
-      this.replacePrompt(sessionId, msg.text);
-    }
+    this.replacePrompt(sessionId, msg.text);
+    // The box has the only copy now.
+    unsentStore.flush();
+    if (msg.files?.length || msg.images?.length || msg.attachments?.length) void this.reattachToPrompt(sessionId, msg);
+  }
+
+  /** Rewound messages whose attachments are being read, by thread. `replaced`:
+   *  another message has taken their place in the prompt since. */
+  private reattaching: Record<string, { replaced?: true }[]> = {};
+
+  /** Whether the message in the prompt still waits for its attachments. */
+  isReattaching(sessionId: string): boolean {
+    return this.reattaching[sessionId]?.some((r) => !r.replaced) ?? false;
+  }
+
+  private async reattachToPrompt(sessionId: string, msg: ChatUserMessage) {
+    const read: { replaced?: true } = {};
+    this.reattaching[sessionId] = [...(this.reattaching[sessionId] ?? []), read];
+    const files = await reattach(msg, (file) => window.groveBench.readAttachedFile(sessionId, file))
+      .catch((): AttachedFile[] => []);
+    // A showing prompt takes the text first.
+    await tick();
+    const rest = this.reattaching[sessionId];
+    // The thread was deleted.
+    if (!rest?.includes(read)) return;
+    if (rest.length > 1) this.reattaching[sessionId] = rest.filter((r) => r !== read);
+    else delete this.reattaching[sessionId];
+    if (files.length === 0) return;
+    if (read.replaced) promptStash.add(sessionId, '', files);
+    else this.appendToPrompt(sessionId, '', files);
   }
 
   /** Send a slash command (e.g. /compact, /clear, /rewind) */
@@ -4096,9 +4158,9 @@ class MessageStore {
       this.activeTabBySession, this.viewModeBySession,
       this.draftBySession, this.attachmentsBySession, this.preservedEditHistory, this.paginationBySession,
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
-      this.queuedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
+      this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.unanswered, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.unanswered, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 

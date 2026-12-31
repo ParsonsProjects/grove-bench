@@ -620,6 +620,7 @@ const api: Record<string, unknown> = {
   repoKind: async (p: string) => (p.endsWith('notes') ? 'folder' : 'git'),
   hasGitIdentity: async () => true,
   listSessions: async () => [],
+  hasThread: async () => true,
   resumeSession: async (id: string) => ({ id, branch: '' }),
   // Refuses a branch that's checked out already, as main does; otherwise starts.
   createSession: async (opts: { id?: string; repoPath: string; branchName: string; useExisting?: boolean; adapterType?: string }) => {

@@ -21,9 +21,9 @@ import { arrivalScene } from './arrivalScene.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
-import { saveFirstMessage } from '../lib/queue-storage.js';
+import { loadFirstSetup, saveFirstMessage } from '../lib/queue-storage.js';
 import { findControl } from '../lib/control-shortcuts.js';
-import { attachmentPayload, type AttachedFile } from '../lib/file-attachments.js';
+import { attachmentPayload, isAttachedFile, type AttachedFile } from '../lib/file-attachments.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 import { trackEvent } from '../lib/analytics.js';
 import { followUpsStore } from './followUps.svelte.js';
@@ -144,7 +144,11 @@ const defaultStart = (repo: string, groupId?: string): DraftStart =>
  *  start(), which says so. */
 function savedDraft(id = NEW_THREAD): Draft | null {
   const saved = unsentStore.load(id);
-  if (!saved) return null;
+  return saved && asDraft(saved);
+}
+
+/** A saved draft, whatever may be missing from it or damaged. */
+function asDraft(saved: Unsent & Record<string, unknown>): Draft {
   const text = (v: unknown) => (typeof v === 'string' ? v : '');
   const texts = (v: unknown) => Object.entries(v && typeof v === 'object' ? v : {}).filter((e): e is [string, string] => typeof e[1] === 'string');
   const s = saved.start as Record<string, unknown> | null | undefined;
@@ -262,6 +266,43 @@ class DraftStore {
    *  listed over the empty message box (DraftPane) until taken back. Saved
    *  under `id`, so a restart keeps them. */
   refusedDrafts = $state<RefusedDraft[]>(savedRefused());
+
+  /** The threads that hadn't had their first message when the app closed. */
+  private unstarted = messageStore.threadsWithFirstMessage();
+
+  /** Threads that were still being set up when Grove Bench stopped, before
+   *  main had made them: keep their first messages as refused drafts, and
+   *  what else was written in them for the next thread. Main is asked about
+   *  each, as one it has, or may have, shows its message in its queue. Once,
+   *  after the threads are back. */
+  async recoverUnstarted(): Promise<void> {
+    const ids = this.unstarted;
+    this.unstarted = [];
+    let kept = 0;
+    for (const id of ids) {
+      if (await window.groveBench.hasThread(id).catch(() => true) !== false) continue;
+      const setup = loadFirstSetup(id);
+      const first = messageStore.takeFirstMessage(id);
+      const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
+      dropRow(id);
+      keepForNext('', left);
+      if (!first) continue;
+      const { repos } = sessionStore;
+      const draft = asDraft({
+        // Older versions saved only the message.
+        ...(repos.length === 1 ? { repoPath: repos[0] } : {}), ...setup,
+        text: first.typed?.text ?? first.displayText,
+        attachments: (first.typed?.attachments ?? []).filter(isAttachedFile),
+      });
+      this.keepRefused(draft, `Grove Bench closed before this thread was set up.${first.lost ? ` There wasn't room to save ${first.lost.join(', ')}.` : ''}`);
+      kept++;
+    }
+    if (kept > 0) {
+      sessionStore.setError(kept === 1
+        ? "Grove Bench closed before a new thread was set up. Its message is kept in your next new thread."
+        : `Grove Bench closed before ${kept} new threads were set up. Their messages are kept in your next new thread.`);
+    }
+  }
 
   /** Follow-ups whose thread is starting: noted as started only once it has. */
   private startingFollowUps = $state<string[]>([]);
@@ -390,6 +431,8 @@ class DraftStore {
     const id = `${REFUSED_THREAD}${Date.now()}-${this.refusedDrafts.length}`;
     this.refusedDrafts = [...this.refusedDrafts, { id, draft, error }];
     unsentStore.save(id, () => ({ ...$state.snapshot(draft), error }));
+    // The only copy now.
+    unsentStore.flush();
   }
 
   /** Discard from the Discard button, keeping a draft with a message or
@@ -415,17 +458,18 @@ class DraftStore {
     if (this.draft) this.draft.text = text;
   }
 
-  /** A draft with a message or files of its own: opening a follow-up would
-   *  only show it (openFollowUp), so the board says so instead. */
+  /** A draft with a message or files of its own, read or still being read:
+   *  opening a follow-up would only show it (openFollowUp), so the board says
+   *  so instead. */
   get hasMessage(): boolean {
-    return !!this.draft && hasMessage(this.draft);
+    return !!this.draft && (hasMessage(this.draft) || this.reading);
   }
 
   /** Open the draft in a follow-up's project with the follow-up as its first
    *  message, to look over and send. A draft with a message or files of its
    *  own is only shown, so nothing typed is lost: false. */
   openFollowUp(f: FollowUp): boolean {
-    if (this.draft && hasMessage(this.draft)) {
+    if (this.hasMessage) {
       this.show();
       return false;
     }
@@ -441,7 +485,7 @@ class DraftStore {
    *  a message or files of its own is only shown, so nothing typed is lost:
    *  false. */
   openReview(repoPath: string, pr: Pick<OpenPrSummary, 'number' | 'title' | 'author' | 'headRefName'>): boolean {
-    if (this.draft && hasMessage(this.draft)) {
+    if (this.hasMessage) {
       this.show();
       return false;
     }
@@ -795,13 +839,20 @@ class DraftStore {
     }
     if (background) this.startAnew(d);
     else this.discard();
-    const started = await this.launch(d, (refusal, onScreen, left) => {
+    const started = await this.launch(d, (refusal, onScreen, left, closed) => {
+      // The user is done with that thread for now, so nothing pops up. Its
+      // message can still be found over the next new thread's empty box.
+      if (closed) {
+        if (hasMessage(draft)) this.keepRefused(draft, refusal);
+        keepForNext(refusal, left);
+        return;
+      }
       // Back to the draft, message and all, unless one with a message or
       // files has been opened since: that one is kept, this one waits in
       // refusedDrafts and the error goes in a toast. What else was written in
       // the thread is put aside.
       let message: string;
-      if (!this.draft || !hasMessage(this.draft)) {
+      if (!this.hasMessage) {
         message = keepForNext(refusal, left, 'What else you wrote in it');
         this.draft = draft;
         this.error = message;
@@ -873,10 +924,10 @@ class DraftStore {
     // The new row takes the screen; a refusal shouldn't leave the landing
     // screen where the asking thread was.
     const shown = sessionStore.activeSessionId;
-    // Kept when the thread is closed while it starts, which launch() doesn't report.
     let error = 'it was closed while it started';
-    const id = await this.launch(d, (refusal, onScreen, left) => {
+    const id = await this.launch(d, (refusal, onScreen, left, closed) => {
       const message = keepForNext(refusal, left);
+      if (closed) return;
       if (onScreen && shown && sessionStore.sessions.some((s) => s.id === shown)) {
         sessionStore.activeSessionId = shown;
       }
@@ -888,12 +939,12 @@ class DraftStore {
 
   /** Add the thread's row, create it in main and send `d.text` (with its
    *  attachments) as its first message once main has it. `refused` runs when
-   *  main refuses a thread that is still open, with whether its row was on
-   *  screen and what else the user wrote in it, oldest first. `byUser` is
-   *  false for a scheduled one. The new thread's id, or null when it didn't
-   *  start. */
+   *  it doesn't start and wasn't deleted, with whether its row was on screen,
+   *  what else the user wrote in it, oldest first, and whether it was closed
+   *  meanwhile. `byUser` is false for a scheduled one. The new thread's id,
+   *  or null when it didn't start. */
   private async launch(
-    d: Draft, refused: (message: string, onScreen: boolean, left: Unsent[]) => void, { focus = true, byUser = true }: { focus?: boolean; byUser?: boolean } = {},
+    d: Draft, refused: (message: string, onScreen: boolean, left: Unsent[], closed: boolean) => void, { focus = true, byUser = true }: { focus?: boolean; byUser?: boolean } = {},
   ): Promise<string | null> {
     const text = d.text.trim();
     // Text files go in the message text; images and other files alongside it.
@@ -935,13 +986,34 @@ class DraftStore {
     const stopsBefore = messageStore.userStopCount(id);
     const { followUpId } = d;
     if (followUpId) this.startingFollowUps = [...this.startingFollowUps, followUpId];
+    const failed = (reason: string): null => {
+      followUpNoted();
+      const onScreen = sessionStore.activeSessionId === id;
+      const closed = !this.stillOpen(id);
+      if (this.isDeleted(id)) {
+        dropRow(id);
+        return null;
+      }
+      const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
+      promptStash.settle(id);
+      dropRow(id);
+      refused(reason, onScreen, left, closed);
+      return null;
+    };
     const followUpNoted = () => { this.startingFollowUps = this.startingFollowUps.filter((f) => f !== followUpId); };
     if (sent) {
       // The chat shows the agent walking to its bench until the first reply.
       arrivalScene.begin(id);
       messageStore.addSentMessage(id, sent);
       // Main has it in the history only once the thread is set up.
-      saveFirstMessage(id, sent);
+      const { text: _text, attachments: _attachments, ...setup } = d;
+      const saved = saveFirstMessage(id, sent, setup);
+      // Out of sight, it would be said once it no longer holds.
+      if (saved !== 'all' && focus) {
+        unsentStore.say(id, saved === 'text'
+          ? "Some files of your message are too big to save, so they will be lost if Grove Bench closes before this thread is set up. The text won't be."
+          : "There isn't room to save your message, so it will be lost if Grove Bench closes before this thread is set up.", saved === 'none');
+      }
       sessionStore.updateLastActive(id);
     }
     try {
@@ -952,11 +1024,7 @@ class DraftStore {
         : '';
       // Closed or deleted while the base branch was looked up: main never
       // heard of it, so there is nothing to reopen.
-      if (!this.stillOpen(id)) {
-        followUpNoted();
-        dropRow(id);
-        return null;
-      }
+      if (!this.stillOpen(id)) return failed('This thread was closed before it started.');
       const opts = { ...this.buildOpts(d, baseBranch), id };
       const result = await window.groveBench.createSession(opts);
       const mode = d.start.kind === 'folder' ? 'direct' : d.start.kind;
@@ -980,28 +1048,28 @@ class DraftStore {
       if (d.groupId) groupStore.add(d.groupId, id);
       else if (d.newGroupName) groupStore.create(d.newGroupName, [id]);
       if (followUpId) void followUpsStore.started(followUpId, id).then(followUpNoted);
+      if (!this.isDeleted(id)) promptStash.settle(id);
       // Main holds a prompt sent during setup until the agent is ready. Not
       // for a thread closed or deleted meanwhile: main closes that one once
-      // it's up.
+      // it's up. The message waits in its queue, should it be opened again.
       if (sent && this.stillOpen(id)) {
         window.groveBench.sendMessage(id, sent.outgoing, sent.images, sent.files);
         // Stopped before main had it to stop: main puts it in the history,
         // and doesn't give it to the agent.
         if (messageStore.userStopCount(id) !== stopsBefore) void window.groveBench.stopSession(id);
+      } else if (sent && sessionStore.sessions.some((s) => s.id === id)) {
+        messageStore.queueFirstMessage(id, sent);
+        arrivalScene.end(id);
       }
       return id;
     } catch (e) {
-      followUpNoted();
-      const onScreen = sessionStore.activeSessionId === id;
-      // Closed or deleted while main was checking: the user is done with it,
-      // so the draft stays gone and nothing is reported.
-      const dropped = !this.stillOpen(id);
-      const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
-      dropRow(id);
-      if (dropped) return null;
-      refused(stripIpcErrorPrefix(errorMessage(e)), onScreen, left);
-      return null;
+      return failed(stripIpcErrorPrefix(errorMessage(e)));
     }
+  }
+
+  /** Whether the thread was deleted, or is about to be. */
+  private isDeleted(id: string): boolean {
+    return sessionStore.deleting.has(id) || !sessionStore.sessions.some((s) => s.id === id);
   }
 
   /** Whether the thread's row is still in the Threads list: not closed

@@ -45,9 +45,11 @@ Each thread has its own list, and it is still there after a restart. Large image
 
 A message you haven't sent is saved on this PC as you type, with its attachments, so it is still in its message box after a restart. That goes for each thread's box, and for a new thread you haven't started: its row is at the top of the sidebar's list. The saved copy goes when you send the message, clear it, or delete the thread.
 
-Large images and files may not be saved: a note tells you when they are too big. The text is kept either way.
+Large images and files may not be saved, and saved ones may go again when there is no more room: a note in that message box tells you. The text is kept either way.
 
 If a new thread can't start, its first message goes back to the new thread's message box. If you have begun another by then, it waits under **Couldn't start** over the empty message box. Anything else you wrote in it, queued or not, is put aside for the next thread you start.
+
+Closing a new thread before it has started keeps its first message too: it waits in that thread's paused queue, or under **Couldn't start** if the thread couldn't be made.
 
 ## File References
 
@@ -132,7 +134,9 @@ With two or more messages queued, **Merge** joins them into one message, in orde
 
 Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue. It brings back only what they took out: messages you edited, moved or added since stay as they are. If you stopped the agent in the meantime, the queue comes back paused.
 
-The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it.
+The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it. If the thread hadn't been made yet, the message waits under **Couldn't start** over the next new thread's message box instead.
+
+Large images and files may not be saved: a note under the queue says so. A message that comes back without some of its files is marked **files gone**. It doesn't go by itself: the queue pauses when it is next. **Edit** it to attach them again, or click **Resume** to send it without.
 
 ### Steering (alpha, Claude only)
 

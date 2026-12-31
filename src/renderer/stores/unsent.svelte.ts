@@ -1,4 +1,5 @@
 import { isAttachedFile, type AttachedFile } from '../lib/file-attachments.js';
+import { onRoomNeeded, saveFiles, saveText } from '../lib/saved-messages.js';
 
 /** A message's text and files, not sent yet. */
 export interface Unsent {
@@ -25,21 +26,13 @@ const WRITE_MS = 1000;
 const MAX_FILES = 1_000_000;
 
 const TOO_BIG = "Some files here are too big to save, so they won't be there if Grove Bench closes before you send this. The text will be.";
+const LET_GO = "There isn't room any more to save the files here, so they won't be there if Grove Bench closes before you send this. The text will be.";
 const NO_ROOM = "There isn't room to save this message, so it will be lost if Grove Bench closes before you send it.";
 
 const isEmpty = (m: Unsent): boolean => !m.text.trim() && m.attachments.length === 0;
 
 const keysWith = (prefix: string): string[] =>
   Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter((k): k is string => !!k?.startsWith(prefix));
-
-function put(key: string, value: string): boolean {
-  try {
-    localStorage.setItem(key, value);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const parse = (key: string): unknown => {
   try {
@@ -56,19 +49,21 @@ const parse = (key: string): unknown => {
  * with every key: they would be written again each time.
  */
 class UnsentStore {
-  /** What couldn't be saved, for that message box to say. Said once each,
-   *  not for every message. */
-  notice = $state.raw<{ id: string; text: string; isError: boolean } | null>(null);
-  private said = new Set<string>();
+  /** What couldn't be saved, by message, for its box to say once it shows
+   *  (takeNotice). Said once each, not for every message typed there. */
+  notices = $state.raw<Readonly<Record<string, { text: string; isError: boolean }>>>({});
+  private said = new Map<string, Set<string>>();
 
   private waiting = new Map<string, () => Unsent>();
   private timer: ReturnType<typeof setTimeout> | undefined;
-  /** The files last written (or found too big) for each message. */
-  private filesDone = new Map<string, AttachedFile[]>();
+  /** The files last written for each message, and whether that was all of
+   *  them. If not, all are tried again with the next save. */
+  private filesDone = new Map<string, { files: AttachedFile[]; all: boolean }>();
 
   constructor() {
     // The window closes: a quit, an update, or a reload.
     globalThis.addEventListener?.('pagehide', () => this.flush());
+    onRoomNeeded(() => this.dropFiles());
   }
 
   /** Save a message soon. `read` gives it as it is by then, with anything
@@ -154,40 +149,68 @@ class UnsentStore {
     const { attachments, ...rest } = message;
     const key = TEXT_PREFIX + id;
     const json = JSON.stringify({ v: VERSION, ...rest });
-    if (localStorage.getItem(key) !== json && !put(key, json)) {
-      // Text matters more than files, whichever message they are with.
-      for (const files of keysWith(FILES_PREFIX)) localStorage.removeItem(files);
-      if (put(key, json)) this.say(id, TOO_BIG, false);
-      else {
-        // What was saved of it before stays: better than nothing.
-        this.say(id, NO_ROOM, true);
-        return;
-      }
+    if (localStorage.getItem(key) !== json && !saveText(key, json)) {
+      // What was saved of it before stays: better than nothing.
+      this.say(id, NO_ROOM, true);
+      return;
     }
     this.writeFiles(id, attachments);
   }
 
   /** Save its files: all of them, or if they are too big the text files. */
   private writeFiles(id: string, files: AttachedFile[]): void {
-    if (this.filesDone.get(id) === files) return;
-    this.filesDone.set(id, files);
+    const done = this.filesDone.get(id);
+    const again = done?.files === files;
+    if (again && done.all) return;
     const key = FILES_PREFIX + id;
     // Out first: it would bring back files taken off since.
-    localStorage.removeItem(key);
-    if (files.length === 0) return;
-    const room = MAX_FILES - keysWith(FILES_PREFIX).reduce((n, k) => n + (localStorage.getItem(k)?.length ?? 0), 0);
+    if (!again) localStorage.removeItem(key);
+    const room = MAX_FILES - keysWith(FILES_PREFIX).reduce((n, k) => n + (k === key ? 0 : localStorage.getItem(k)?.length ?? 0), 0);
     const fits = (list: AttachedFile[]) =>
-      list.reduce((n, f) => n + (f.type === 'text' ? f.content : f.dataUrl).length, 0) <= room && put(key, JSON.stringify(list));
-    if (fits(files)) return;
+      list.reduce((n, f) => n + (f.type === 'text' ? f.content : f.dataUrl).length, 0) <= room && saveFiles(key, JSON.stringify(list));
+    const all = files.length === 0 || fits(files);
+    this.filesDone.set(id, { files, all });
+    if (all) {
+      // Whatever there was to say no longer holds, and is news if it does again.
+      if (files.length > 0) this.said.delete(id);
+      this.takeNotice(id);
+      return;
+    }
     const texts = files.filter((f) => f.type === 'text');
-    if (texts.length > 0) fits(texts);
+    if (!again && texts.length > 0) fits(texts);
     this.say(id, TOO_BIG, false);
   }
 
-  private say(id: string, text: string, isError: boolean): void {
-    if (this.said.has(text)) return;
-    this.said.add(text);
-    this.notice = { id, text, isError };
+  /** Text needs the room (saved-messages.ts): take out the largest files
+   *  saved. They are tried again when their message is next saved. */
+  private dropFiles(): boolean {
+    try {
+      const size = (key: string) => localStorage.getItem(key)?.length ?? 0;
+      const [largest] = keysWith(FILES_PREFIX).toSorted((a, b) => size(b) - size(a));
+      if (!largest) return false;
+      localStorage.removeItem(largest);
+      const id = largest.slice(FILES_PREFIX.length);
+      this.filesDone.delete(id);
+      this.say(id, LET_GO, false);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** What there is to say in a message's box, once. */
+  takeNotice(id: string): { text: string; isError: boolean } | undefined {
+    const { [id]: notice, ...rest } = this.notices;
+    if (notice) this.notices = rest;
+    return notice;
+  }
+
+  /** Have a message's box say something, once. */
+  say(id: string, text: string, isError: boolean): void {
+    const said = this.said.get(id) ?? new Set();
+    if (said.has(text)) return;
+    this.said.set(id, said.add(text));
+    this.notices = { ...this.notices, [id]: { text, isError } };
   }
 }
 
