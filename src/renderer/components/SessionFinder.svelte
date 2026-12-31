@@ -79,10 +79,10 @@
       const goal = goalStore.get(s.id);
       // The same plain text (and length) as the main-process preview, so a
       // conversation reads the same whether or not its messages are loaded.
-      const firstPrompt =
-        firstPromptSnippet(messageStore.getMessages(s.id), PROMPT_MAX_LEN) ||
-        sessionPreviewStore.get(s.id)?.firstPrompt ||
-        '';
+      // With only its newest ones loaded, the first of those isn't its first.
+      const loaded = firstPromptSnippet(messageStore.getMessages(s.id), PROMPT_MAX_LEN);
+      const preview = sessionPreviewStore.get(s.id)?.firstPrompt;
+      const firstPrompt = (messageStore.hasOlderEvents(s.id) ? preview || loaded : loaded || preview) || '';
       return {
         id: s.id,
         name: s.displayName || s.branch || 'New thread',

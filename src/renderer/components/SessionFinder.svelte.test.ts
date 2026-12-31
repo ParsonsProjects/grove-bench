@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/svelte';
 
@@ -137,6 +137,18 @@ describe('SessionFinder', () => {
     } finally {
       messageStore.messagesBySession = {};
     }
+  });
+
+  it('finds a long thread by its first prompt with only its newest messages loaded', async () => {
+    onTestFinished(() => messageStore.destroyAllSessions());
+    messageStore.messagesBySession = { s2: [{ kind: 'user', id: 'u9', text: 'now write the changelog' }] } as any;
+    messageStore.setPagination('s2', 900, 700);
+    mockGroveBench.searchAllEventHistory.mockResolvedValue([]);
+    render(SessionFinder, { onclose: vi.fn() });
+
+    await typeQuery('parser bug');
+
+    expect(screen.getByRole('option')).toHaveTextContent('fix the parser bug');
   });
 
   it('searches conversations across sessions and shows snippets', async () => {
