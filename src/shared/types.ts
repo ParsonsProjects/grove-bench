@@ -2660,14 +2660,16 @@ export interface PlainModelKeyState {
   canStore: boolean;
 }
 
-/** Entries of settings.json that couldn't be read, which the settings go on
- *  without (main's settings.ts). */
+/** What in settings.json couldn't be read, which the settings go on without
+ *  (main's settings.ts). */
 export interface SettingsLeftOut {
   /** What they are, in plain words, never with their values. */
   items: string[];
-  /** The copy of the file as it was. Null when none could be made: nothing
-   *  is saved over the file until one is. */
-  copy: string | null;
+  /** Copies of the file as it was, oldest first: one for each time something
+   *  was left out. */
+  copies: string[];
+  /** The last couldn't be copied: nothing is saved over the file until it is. */
+  notSaving: boolean;
 }
 
 export interface GroveBenchSettings {

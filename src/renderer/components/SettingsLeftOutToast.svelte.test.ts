@@ -28,7 +28,7 @@ describe('SettingsLeftOutToast', () => {
   });
 
   it('names what was left out and where the copy is, until closed', async () => {
-    mockGroveBench.getSettingsLeftOut.mockResolvedValue({ items: ['tool deny rule 2', 'agent 1 (Codex)'], copy: 'C:\\data\\settings-copy-1.json' });
+    mockGroveBench.getSettingsLeftOut.mockResolvedValue({ items: ['tool deny rule 2', 'agent 1 (Codex)'], copies: ['C:\\data\\settings-copy-1.json'], notSaving: false });
     render(SettingsLeftOutToast);
     const toast = await screen.findByTestId('settings-left-out-toast');
     expect(toast).toHaveTextContent('tool deny rule 2');
@@ -44,9 +44,17 @@ describe('SettingsLeftOutToast', () => {
   });
 
   it('says so when no copy could be made', async () => {
-    mockGroveBench.getSettingsLeftOut.mockResolvedValue({ items: ['agent 1'], copy: null });
+    mockGroveBench.getSettingsLeftOut.mockResolvedValue({ items: ['agent 1'], copies: [], notSaving: true });
     render(SettingsLeftOutToast);
     expect(await screen.findByTestId('settings-left-out-toast')).toHaveTextContent("couldn't make a copy");
     expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull();
+  });
+
+  it('names every copy, and still says when the last could not be made', async () => {
+    mockGroveBench.getSettingsLeftOut.mockResolvedValue({ items: ['agent 1', 'Theme'], copies: ['C:\\data\\settings-copy-1.json', 'C:\\data\\settings-copy-2.json'], notSaving: true });
+    render(SettingsLeftOutToast);
+    const toast = await screen.findByTestId('settings-left-out-toast');
+    expect(toast).toHaveTextContent('Your settings file as it was each time: C:\\data\\settings-copy-1.json and settings-copy-2.json');
+    expect(toast).toHaveTextContent("couldn't make a copy");
   });
 });

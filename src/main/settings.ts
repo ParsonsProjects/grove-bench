@@ -100,7 +100,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
 
 /** Bump when a saved field changes meaning or shape, and add a migration
  *  below. Adding a new field with a default needs no bump — validation fills
- *  it in. */
+ *  it in. One removed without a bump goes in RETIRED_SETTINGS. */
 export const SETTINGS_SCHEMA_VERSION = 8;
 
 /** `SETTINGS_MIGRATIONS[n]` upgrades a version-n settings object to n+1. */
@@ -280,7 +280,8 @@ const denyRuleSchema = z.preprocess((rule) => (typeof rule === 'string' ? { patt
 const hexColor = z.string();
 
 /** Field-level validation: an invalid value falls back to its default rather
- *  than rejecting the whole file (`.catch`). Unknown keys are dropped. */
+ *  than rejecting the whole file (`.catch`), and SINGLE_SETTINGS names it for
+ *  the user. Unknown keys are dropped. */
 const settingsSchema = z.object({
   toolAllowRules: listOf(toolRuleSchema, 'tool allow rule'),
   toolDenyRules: listOf(denyRuleSchema, 'tool deny rule', ', so what it refused no longer is'),
@@ -324,10 +325,7 @@ const settingsSchema = z.object({
     baseUrl: z.string().catch(''),
     model: z.string().catch(''),
     jobs: listOf(z.enum(PLAIN_MODEL_JOBS), 'job for the model API'),
-  }).catch(() => {
-    leftOut.push('the model API');
-    return DEFAULT_SETTINGS.plainModel;
-  }),
+  }).catch(DEFAULT_SETTINGS.plainModel),
 
   autoInstallDeps: z.boolean().catch(DEFAULT_SETTINGS.autoInstallDeps),
   submoduleSetup: z.enum(SUBMODULE_SETUPS).catch(DEFAULT_SETTINGS.submoduleSetup),
@@ -375,6 +373,78 @@ const settingsSchema = z.object({
   onlineCatalogs: z.boolean().catch(DEFAULT_SETTINGS.onlineCatalogs),
 }) satisfies z.ZodType<GroveBenchSettings, unknown>;
 
+type Fields = typeof settingsSchema.shape;
+type SingleSetting = { [K in keyof Fields]: Fields[K] extends z.ZodCatch ? K : never }[keyof Fields];
+
+const NO_LIMIT = ', so there is no limit now';
+
+/** What Settings calls each setting with one value, to say which went back
+ *  to its default. */
+const SINGLE_SETTINGS: Record<SingleSetting, string> = {
+  autoSkillSuggestions: 'Suggest skills automatically',
+  showConversationGoal: 'Show the thread goal',
+  promptSuggestions: 'Suggest the next prompt',
+  backgroundPromptSuggestions: 'Also suggest with other agents',
+  showThinkingSummaries: 'Show thinking summaries',
+  cavemanMode: 'Response style',
+  defaultSystemPromptAppend: 'System prompt append',
+  defaultAgent: 'Default agent',
+  memoryAutoSave: 'Auto-save project memory',
+  memoryCompactTimeoutSeconds: 'Compaction timeout',
+  plainModel: 'Model API',
+  autoInstallDeps: 'Auto-install dependencies',
+  submoduleSetup: 'Submodules in new worktrees',
+  worktreeFolder: 'Worktree folder',
+  previewAgentTools: 'Let the agent use the Preview browser',
+  idleSleepMinutes: 'Sleep idle threads',
+  defaultBaseBranch: 'Default base branch',
+  branchNamingRule: 'Branch naming rule',
+  theme: 'Theme',
+  alwaysOnTop: 'Always on top',
+  autoDownloadUpdates: 'Download updates automatically',
+  groveCharacters: 'Show grove characters',
+  boardView: 'Board',
+  groveMap: 'Grove map',
+  diffViewMode: 'Default diff view',
+  defaultActivityView: 'Default thread view',
+  spellcheck: 'Spell checking',
+  steerOnEnter: 'While the agent works, Enter',
+  closeWindow: 'When you close the window',
+  terminalShell: 'Terminal shell',
+  notifyOnTurnComplete: 'Notification when an agent finishes a turn',
+  notifyOnPermission: 'Notification when an agent is waiting on you',
+  notifyOnPrAlert: 'Notification of PR activity',
+  notifyTaskbarFlash: 'Flash the taskbar button',
+  notifyTaskbarBadge: 'Badge the taskbar icon',
+  notifyOnPlanUsage: 'Notification when plan usage reaches your alert level',
+  planUsageAlertPercent: 'Plan usage alert',
+  threadSpendLimitUsd: `Spend limit per thread${NO_LIMIT}`,
+  dailySpendLimitUsd: `Daily spend limit${NO_LIMIT}`,
+  turnToolCallLimit: `Tool calls per turn${NO_LIMIT}`,
+  turnMinutesLimit: `Minutes per turn${NO_LIMIT}`,
+  analyticsEnabled: 'Send anonymous usage data',
+  analyticsPrompted: 'Whether you were asked about usage data',
+  crashReportsEnabled: 'Send crash reports',
+  onlineCatalogs: 'Look up agents and models online',
+};
+
+/** Name the single settings in `input` whose value can't be read. */
+function noteDefaulted(input: RawRecord): void {
+  for (const key of Object.keys(SINGLE_SETTINGS) as SingleSetting[]) {
+    if (input[key] === undefined || input[key] === null) continue;
+    if (!settingsSchema.shape[key].unwrap().safeParse(input[key]).success) leftOut.push(SINGLE_SETTINGS[key]);
+  }
+}
+
+/** Fields earlier versions wrote at this schema version, and gone since. */
+const RETIRED_SETTINGS = new Set(['memoryAutoCompact']);
+
+/** Fields in `input` that this version doesn't know, and so would drop. */
+function noteUnknown(input: RawRecord): void {
+  const unknown = Object.keys(input).filter((key) => !(key in settingsSchema.shape) && key !== 'leftOut' && !RETIRED_SETTINGS.has(key));
+  if (unknown.length > 0) leftOut.push(`settings this version of Grove Bench doesn't have: ${unknown.join(', ')}`);
+}
+
 /**
  * Normalize an arbitrary object into a complete, valid settings object:
  * missing fields get their defaults, invalid values fall back to defaults,
@@ -383,7 +453,8 @@ const settingsSchema = z.object({
  */
 export function validateSettings(raw: unknown): GroveBenchSettings {
   leftOut = [];
-  const input = typeof raw === 'object' && raw !== null ? raw : {};
+  const input = isRecord(raw) ? raw : {};
+  noteDefaulted(input);
   const result = settingsSchema.safeParse({ ...DEFAULT_SETTINGS, ...input });
   if (!result.success) return { ...DEFAULT_SETTINGS };
   return { ...result.data, acpAgents: withAgentIds(result.data.acpAgents) };
@@ -397,7 +468,9 @@ export function upgradeSettings(raw: unknown): { settings: GroveBenchSettings; m
     console.warn(`[settings] settings.json is schema v${fromVersion}, newer than this app (v${SETTINGS_SCHEMA_VERSION}); unknown fields will be dropped on next save`);
   }
   const settings = validateSettings(data); // fills leftOut
-  return { settings, migrated, fromVersion, newerThanApp, leftOut };
+  // An older file's fields are gone on purpose.
+  if (fromVersion >= SETTINGS_SCHEMA_VERSION) noteUnknown(data);
+  return { settings, migrated, fromVersion, newerThanApp, leftOut: [...new Set(leftOut)] };
 }
 
 let cached: GroveBenchSettings | null = null;
@@ -410,12 +483,19 @@ let readFailed = false;
 /** What was left out of the settings and not yet dismissed (settingsLeftOut).
  *  Kept in settings.json too, so a save or a restart before the user has seen
  *  it doesn't end in silence. */
-let notice: SettingsLeftOut | null = null;
+let notice: { items: string[]; copies: string[] } | null = null;
 /** The file on disk holds something the settings in memory don't, and there
  *  is no copy of it yet: it is copied before it is written over. */
 let copyFirst = false;
+/** The file on disk is a newer version's, with nothing saved over it yet. */
+let newerFile = false;
 
-const noticeSchema = z.object({ items: z.array(z.string()).min(1), copy: z.string().nullable() });
+/** `copy`: how a notice was first saved, with one path. */
+const noticeSchema = z.object({
+  items: z.array(z.string()).min(1),
+  copies: z.array(z.string()).catch([]),
+  copy: z.string().nullish().catch(null),
+}).transform(({ items, copies, copy }) => ({ items, copies: copy ? [copy, ...copies] : copies }));
 
 /** Copy settings.json beside itself, under a name its content gives: the same
  *  file read at several launches makes one copy. */
@@ -425,18 +505,28 @@ function keepCopy(): void {
   const copy = path.join(path.dirname(file), `settings-copy-${hash}.json`);
   fs.copyFileSync(file, copy);
   copyFirst = false;
-  if (notice) notice = { ...notice, copy };
+  // Each holds what the ones before it no longer do.
+  if (notice) notice = { ...notice, copies: [...new Set([...notice.copies, copy])] };
+}
+
+/** Copy it now, or, when that fails, before the first save. */
+function copyBeforeSaving(): void {
+  copyFirst = true;
+  try { keepCopy(); } catch (err) { logger.warn('[settings] could not copy settings.json:', err); }
 }
 
 /** What the user should be told was left out of their settings, or null. */
 export function settingsLeftOut(): SettingsLeftOut | null {
-  return notice;
+  return notice && { items: notice.items, copies: notice.copies.filter((copy) => fs.existsSync(copy)), notSaving: copyFirst };
 }
 
-/** The user has seen it. Saved, so it isn't said again. */
+/** The user has seen it. Saved, so it isn't said again; but closing a message
+ *  is no reason to save over a newer version's file, which then says it again
+ *  at the next start. */
 export function dismissSettingsLeftOut(): void {
   const seen = notice;
   notice = null;
+  if (newerFile) return;
   try {
     writeSettingsFile(getSettings());
   } catch (err) {
@@ -460,6 +550,7 @@ function writeSettingsFile(settings: GroveBenchSettings): void {
   }
   const saved = notice ? { ...settings, leftOut: notice } : settings;
   writeFileAtomicSync(getSettingsPath(), JSON.stringify(stampSchemaVersion(saved, SETTINGS_SCHEMA_VERSION), null, 2));
+  newerFile = false;
 }
 
 export function loadSettings(): GroveBenchSettings {
@@ -473,21 +564,23 @@ export function loadSettings(): GroveBenchSettings {
   }
   notice = null;
   copyFirst = false;
-  if (read.kind !== 'ok') {
-    if (read.kind === 'corrupt') notice = { items: ['all of them, as the file is damaged'], copy: `${getSettingsPath()}.corrupt` };
+  newerFile = false;
+  if (read.kind !== 'ok' || !isRecord(read.value)) {
     cached = { ...DEFAULT_SETTINGS };
+    if (read.kind !== 'missing') {
+      notice = { items: ['all of them, as the file is damaged'], copies: [] };
+      copyBeforeSaving();
+    }
     return cached;
   }
   const { settings, migrated, newerThanApp, leftOut: lost } = upgradeSettings(read.value);
   cached = settings;
   // From a save made before the user dismissed it.
-  const earlier = noticeSchema.safeParse((read.value as RawRecord | null)?.leftOut).data;
+  const earlier = noticeSchema.safeParse(read.value.leftOut).data;
   if (lost.length > 0) logger.warn(`[settings] left out of settings.json: ${lost.join('; ')}`);
-  if (earlier || lost.length > 0) notice = { items: [...new Set([...(earlier?.items ?? []), ...lost])], copy: earlier?.copy ?? null };
-  if (lost.length > 0 || newerThanApp) {
-    copyFirst = true;
-    try { keepCopy(); } catch (err) { logger.warn('[settings] could not copy settings.json:', err); }
-  }
+  if (earlier || lost.length > 0) notice = { items: [...new Set([...(earlier?.items ?? []), ...lost])], copies: earlier?.copies ?? [] };
+  newerFile = newerThanApp;
+  if (lost.length > 0 || newerThanApp) copyBeforeSaving();
   // Persist the upgraded shape so the migration only runs once. A newer
   // version's file is left as it is until something is changed.
   if (migrated && !newerThanApp) {
@@ -516,6 +609,7 @@ export function resetSettingsCache(): void {
   readFailed = false;
   notice = null;
   copyFirst = false;
+  newerFile = false;
 }
 
 export function applyImmediateEffects(win: BrowserWindow | null, settings: GroveBenchSettings): void {

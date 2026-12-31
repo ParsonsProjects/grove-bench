@@ -4,7 +4,7 @@ Open Settings from the gear at the foot of the sidebar, or press `Ctrl+,`. Each 
 
 Changes save as you make them; there is no Save button. Toggles and lists save at once, text fields once you pause typing, and number fields when you leave the field or press `Enter`. A number that isn't valid shows a message under the field and isn't saved. The bottom of the panel says when all changes are saved. If a save fails it shows the error, keeps your change and offers **Try again**. If you close Settings before a change is saved, a message in the corner says so; the change waits in Settings until Grove Bench closes.
 
-If Grove Bench can't read part of its settings file, for example after it was edited by hand or saved by a newer version, it leaves out only that part (one tool rule, one agent) and keeps the rest. A message in the corner names what was left out and where the copy of the file as it was is. It comes back at the next start until you close it. Nothing is saved over the file before there is a copy.
+If Grove Bench can't read part of its settings file, for example after it was edited by hand or saved by a newer version, it leaves out only that part (one tool rule, one agent) and keeps the rest; a single setting, such as a spend limit, goes back to its default. A message in the corner names each of them, settings only a newer version has among them, and where the copy of the file as it was is. It comes back at the next start until you close it. For a file from a newer version it comes back until a setting is saved. Nothing is saved over the file before there is a copy.
 
 ## The grove (General)
 

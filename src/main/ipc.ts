@@ -3033,7 +3033,7 @@ export function registerHandlers() {
   ipcMain.handle(IPC.SETTINGS_LEFT_OUT, () => settings.settingsLeftOut());
   ipcMain.handle(IPC.SETTINGS_LEFT_OUT_DISMISS, () => settings.dismissSettingsLeftOut());
   ipcMain.handle(IPC.SETTINGS_LEFT_OUT_OPEN, () => {
-    const copy = settings.settingsLeftOut()?.copy;
+    const copy = settings.settingsLeftOut()?.copies.at(-1);
     if (copy) shell.showItemInFolder(copy);
   });
 
