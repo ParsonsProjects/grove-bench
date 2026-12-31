@@ -41,7 +41,9 @@ Each thread has its own list, and it is still there after a restart. Large image
 
 ## File References
 
-Type `@` followed by a filename to open the file picker. Select a file to reference it in your message — the agent will have that file's content as context.
+Type `@` followed by a filename to open the file picker. Select a file to reference it in your message: the agent will have that file's content as context, up to 100 KB of it. For an image, a PDF or another file that isn't text, it is told what the file is and opens it itself.
+
+An `@` that names nothing in the project, as in an email address or pasted code, is only text.
 
 ## Threads and Pull Requests
 

@@ -379,7 +379,8 @@
     }
 
     if (refs.length > 0) {
-      void buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref)).then((refTags) => {
+      const attachedNames = attachedFiles.map((f) => f.name);
+      void buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref), attachedNames).then((refTags) => {
         send(buildOutgoingMessage([...droppedTags, ...refTags], message));
       });
     } else {
@@ -721,8 +722,8 @@
     const pos = textarea?.selectionStart ?? 0;
     typedTo = pos;
     const textBefore = value.slice(0, pos);
-    // Same characters extractAtRefs accepts: anything but whitespace.
-    const atMatch = textBefore.match(/@(\S*)$/);
+    // Up to where extractAtRefs would end a name.
+    const atMatch = textBefore.match(/@([^\s"<>|?*:]*)$/);
 
     if (atMatch) {
       pickerOpen = true;

@@ -10,28 +10,28 @@
 
 // Shared with main, which reads @-references back out of stored messages.
 export { extractAtRefs } from '../../shared/prompt-text.js';
-import { buildContentBlock } from '../../shared/prompt-text.js';
+import { buildContentBlock, COULD_NOT_READ } from '../../shared/prompt-text.js';
 
 /**
- * Read each @-reference and wrap it in a `<file>`/`<folder>` tag. Unreadable
- * refs (typos, or false positives like the domain of an e-mail address) still
- * produce a tag with a "(could not read)" body so the model knows the
- * reference could not be resolved.
+ * Read each @-reference and wrap it in a `<file>`/`<folder>` tag. `readFile`
+ * gives null for one that names nothing in the project, such as a decorator in
+ * pasted code or an e-mail address: it has no tag, unless a file in `attached`
+ * has its name, whose block would be taken for the reference's when the
+ * message is read back. One that is there but can't be read has a tag saying so.
  */
 export async function buildRefTags(
   refs: string[],
-  readFile: (path: string) => Promise<string>,
+  readFile: (path: string) => Promise<string | null>,
+  attached: readonly string[] = [],
 ): Promise<string[]> {
-  return Promise.all(
+  const tags = await Promise.all(
     refs.map(async (ref) => {
-      const tag = ref.endsWith('/') ? 'folder' : 'file';
-      try {
-        return buildContentBlock(tag, ref, await readFile(ref));
-      } catch {
-        return buildContentBlock(tag, ref, '(could not read)');
-      }
+      const content = await readFile(ref).catch(() => COULD_NOT_READ);
+      if (content === null && !attached.includes(ref)) return [];
+      return [buildContentBlock(ref.endsWith('/') ? 'folder' : 'file', ref, content ?? COULD_NOT_READ)];
     }),
   );
+  return tags.flat();
 }
 
 /**

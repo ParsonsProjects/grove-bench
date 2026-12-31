@@ -2249,7 +2249,7 @@ export interface GroveBenchAPI {
 
   // File operations (for @ file picker)
   listFiles(sessionId: string): Promise<string[]>;
-  readFile(sessionId: string, filePath: string): Promise<string>;
+  readFile(sessionId: string, filePath: string): Promise<string | null>;
   openInEditor(sessionId: string, filePath: string, line?: number, opts?: { linkedRepo?: string }): Promise<void>;
 
   // File revert (for changes review). `renamedFrom`: a rename's old path,

@@ -6,10 +6,15 @@
  * typed and saw.
  */
 
-/** `@` and everything up to whitespace, so names with `+`, `[ ]`, `( )`, `@`
- *  or non-ASCII letters survive (SvelteKit `+page.svelte`, Next.js
- *  `[id].tsx`, `@types/…`, `café.ts`). Paths with spaces aren't supported. */
-const AT_REF_RE = /@(\S+)/g;
+/** `@` and everything up to whitespace or a character no Windows name has:
+ *  names with `+`, `[ ]`, `( )`, `@` or non-ASCII letters survive (SvelteKit
+ *  `+page.svelte`, Next.js `[id].tsx`, `@types/…`, `café.ts`), while
+ *  `@src/a.ts:12` and `@click="save"` end where a name would. An alias
+ *  (`@/lib/utils`) is no path in the project. Paths with spaces aren't
+ *  supported. */
+const AT_REF_RE = /@((?:[A-Za-z]:(?=[\\/])|(?![\\/]))[^\s"<>|?*:]+)/g;
+/** The content of an @-reference's block when what it names can't be read. */
+export const COULD_NOT_READ = '(could not read)';
 /** Punctuation that ends a sentence or closes a bracket around a reference. */
 const TRAILING_PUNCT_RE = /[.,;:!?'"`)\]}>]+$/;
 
@@ -35,9 +40,7 @@ export function buildContentBlock(tag: 'file' | 'folder', path: string, content:
 
 /** A leading block's opening tag. `length` is absent in messages sent before
  *  it was added. */
-const BLOCK_OPEN_RE = /^<(file|folder) path="([^"]*)"(?: length="(\d+)")?>\n/;
-/** Fallback for blocks without a usable `length`: ends at the first closing tag. */
-const FIRST_CLOSE_BLOCK_RE = /^<(file|folder) path="([^"]*)"(?: length="\d+")?>\n([\s\S]*?)\n<\/\1>\n*/;
+const BLOCK_OPEN_RE = /^<(file|folder) path="([^\n]*?)"(?: length="(\d+)")?>\n/;
 
 /** A leading content block: the file or folder path and what it held. */
 export interface SentBlock {
@@ -48,20 +51,19 @@ export interface SentBlock {
 /** The leading content block of `text`, and where it ends. */
 function leadingBlock(text: string): (SentBlock & { tag: 'file' | 'folder'; end: number }) | null {
   const open = BLOCK_OPEN_RE.exec(text);
-  if (!open) return null;
+  // Pasted code once left a `"` in the path of a block with a length. Without
+  // one it is no block of ours.
+  if (!open || (open[3] === undefined && open[2].includes('"'))) return null;
   const tag = open[1] as 'file' | 'folder';
-  if (open[3] !== undefined) {
-    const close = `\n</${open[1]}>`;
-    const contentEnd = open[0].length + Number(open[3]);
-    if (text.startsWith(close, contentEnd)) {
-      let end = contentEnd + close.length;
-      while (text[end] === '\n') end++;
-      return { tag, path: open[2], content: text.slice(open[0].length, contentEnd), end };
-    }
-  }
+  const start = open[0].length;
+  const close = `\n</${tag}>`;
+  let contentEnd = start + Number(open[3] ?? 0);
   // No length, or it doesn't line up: end at the first closing tag
-  const block = FIRST_CLOSE_BLOCK_RE.exec(text);
-  return block ? { tag, path: block[2], content: block[3], end: block[0].length } : null;
+  if (open[3] === undefined || !text.startsWith(close, contentEnd)) contentEnd = text.indexOf(close, start);
+  if (contentEnd < 0) return null;
+  let end = contentEnd + close.length;
+  while (text[end] === '\n') end++;
+  return { tag, path: open[2], content: text.slice(start, contentEnd), end };
 }
 
 /** Split a sent message into its leading content blocks (in order) and the
@@ -128,19 +130,21 @@ export function stripFileContext(sent: string): string {
 /**
  * The files attached to a sent message, with their content, and the typed
  * text. Blocks for @-references are left out: the reference stays in the text.
+ * One that names nothing in the project has no block.
  */
 export function attachedFilesFromSent(sent: string): { files: SentBlock[]; typed: string } {
   const { blocks, typed } = splitSentPrompt(sent);
   if (blocks.length === 0) return { files: [], typed };
   // The editor adds one block per @-reference after the attached files. Take
   // them off the end by count, so an attached file with the same name as a
-  // reference stays.
+  // reference stays. One that couldn't be read is always a reference's, even
+  // if older versions took more of the text for its name.
   const refs = new Map<string, number>();
   for (const ref of extractAtRefs(typed)) refs.set(ref, (refs.get(ref) ?? 0) + 1);
   let end = blocks.length;
   while (end > 0) {
     const left = refs.get(blocks[end - 1].path) ?? 0;
-    if (left === 0) break;
+    if (left === 0 && blocks[end - 1].content !== COULD_NOT_READ) break;
     refs.set(blocks[end - 1].path, left - 1);
     end--;
   }

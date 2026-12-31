@@ -386,6 +386,28 @@ describe('PromptEditor: @ file picker', () => {
   });
 });
 
+describe('PromptEditor: @ in pasted code', () => {
+  it('shows and sends the message as typed', async () => {
+    messageStore.messagesBySession = {};
+    messageStore.queuedBySession = {};
+    messageStore.isReady = { [SID]: true };
+    messageStore.isRunning = { [SID]: false };
+    vi.mocked(mockGroveBench.sendMessage).mockClear();
+    vi.mocked(mockGroveBench.readFile).mockResolvedValue(null);
+    onTestFinished(() => void vi.mocked(mockGroveBench.readFile).mockResolvedValue(''));
+    onTestFinished(() => void cleanup());
+    const typed = 'Why does @app.route("/api") 404?';
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const el = container.querySelector('textarea')!;
+    await fireEvent.input(el, { target: { value: typed } });
+    // The @ list goes at the quote, so Enter sends.
+    await fireEvent.keyDown(el, { key: 'Enter' });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe(typed);
+    expect(messageStore.getMessages(SID).at(-1)).toMatchObject({ kind: 'user', text: typed });
+  });
+});
+
 describe('PromptEditor: threads and pull requests', () => {
   const READ: PrReference = {
     pr: {
