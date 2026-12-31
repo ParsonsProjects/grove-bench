@@ -610,6 +610,43 @@ export async function prList(repoPath: string, branch: string, selfLogin?: strin
   return data.map((item) => parsePr(item, selfLogin)).filter((pr): pr is PrInfo => pr !== null);
 }
 
+/** A PR as prDetails reads it, for the agent (pr-reference.ts). */
+export interface PrDetails {
+  number: number;
+  title: string;
+  body: string;
+  author: string;
+  /** OPEN, CLOSED or MERGED. */
+  state: string;
+  isDraft: boolean;
+  url: string;
+  baseRefName: string;
+  headRefName: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** The first 100: gh lists no more. */
+  files: { path: string; additions: number; deletions: number }[];
+}
+
+/** One PR by its number, or null when the repo has none by it (an issue's
+ *  number, say). Asked for by the user, so it skips the offline cooldown. */
+export async function prDetails(repoPath: string, prNumber: number): Promise<PrDetails | null> {
+  let stdout: string;
+  try {
+    stdout = await ghOnline(
+      ['pr', 'view', String(prNumber), '--json', 'number,title,body,author,state,isDraft,url,baseRefName,headRefName,additions,deletions,changedFiles,files'],
+      repoPath,
+      { bypassCooldown: true },
+    );
+  } catch (e) {
+    if (isNoPrError(e)) return null;
+    throw e;
+  }
+  const pr = JSON.parse(stdout) as Omit<PrDetails, 'author' | 'files'> & { author?: { login?: string } | null; files?: PrDetails['files'] | null };
+  return { ...pr, author: pr.author?.login ?? '', files: pr.files ?? [] };
+}
+
 const OPEN_PR_FIELDS = 'number,title,headRefName,author,isDraft,isCrossRepository,url';
 const OPEN_PR_LIMIT = 50;
 

@@ -111,5 +111,5 @@ These work in a thread and in a new thread's draft.
 | `Alt+S` | Put the message in the prompt editor [aside](prompt-editor.md#put-a-message-aside), or bring the latest one back into the empty box |
 | `Up` / `Down` in the empty prompt editor | Bring back the [messages you sent](prompt-editor.md#earlier-messages) in this thread, and come forward again |
 | `Escape` | Close a popup, picker or panel |
-| `Up` / `Down`, then `Enter` or `Tab` | Pick a file from the `@` list or a command from the `/` list |
+| `Up` / `Down`, then `Enter` or `Tab` | Pick a file or [thread](prompt-editor.md#threads-and-pull-requests) from the `@` list, a pull request from the `#` list or a command from the `/` list |
 | `Ctrl+S` | Save the skill or the memory file you are editing |

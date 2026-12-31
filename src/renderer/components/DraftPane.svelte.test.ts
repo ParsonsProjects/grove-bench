@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import DraftPane from './DraftPane.svelte';
+import { clearOpenPrsForTests } from '../lib/open-prs.js';
 import { draftStore } from '../stores/draft.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { followUpsStore } from '../stores/followUps.svelte.js';
@@ -771,5 +772,43 @@ describe('DraftPane keyboard', () => {
     expect(await fireEvent.keyDown(box, { key: 'Tab', shiftKey: true })).toBe(true);
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(box).toHaveValue('/re');
+  });
+});
+
+describe('DraftPane: threads and pull requests', () => {
+  beforeEach(() => {
+    clearOpenPrsForTests();
+    store.sessions = [{ id: 'old', branch: 'grove/login', repoPath: '/repo/one', status: 'stopped', displayName: 'Login fix' }];
+    mockGroveBench.getThreadReference.mockResolvedValue({ title: 'Login fix', text: 'What was said' });
+    mockGroveBench.getPrReference.mockResolvedValue({ title: 'Branch picker', text: 'What it changes' });
+    mockGroveBench.listOpenPrs.mockResolvedValue([{ number: 12, title: 'Branch picker', headRefName: 'x', author: 'sam', isDraft: false, isCrossRepository: false, url: '' }]);
+  });
+  afterEach(() => { mockGroveBench.listOpenPrs.mockResolvedValue([]); });
+
+  it('attaches what is picked with @ and #, and sends it with the first message', async () => {
+    render(DraftPane);
+    const box = screen.getByLabelText<HTMLTextAreaElement>('First message');
+    await fireEvent.input(box, { target: { value: 'Go on from @login' } });
+    await screen.findByRole('option', { name: /Login fix/ });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    await screen.findByText('Thread: Login fix');
+    expect(box.value).toBe('Go on from "Login fix" ');
+
+    await fireEvent.input(box, { target: { value: `${box.value}and #12` } });
+    await screen.findByRole('option', { name: /Branch picker/ });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    await screen.findByText('PR #12: Branch picker');
+    expect(mockGroveBench.getPrReference).toHaveBeenCalledWith('/repo/one', 12);
+    expect(draftStore.draft?.attachments.map((a) => a.name)).toEqual(['Thread: Login fix', 'PR #12: Branch picker']);
+    expect(createSessionMock()).not.toHaveBeenCalled();
+  });
+
+  it('starts on Enter when @ names no thread', async () => {
+    render(DraftPane);
+    const box = screen.getByLabelText('First message');
+    await fireEvent.input(box, { target: { value: 'Look at @src/app.ts' } });
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(createSessionMock()).toHaveBeenCalled());
   });
 });

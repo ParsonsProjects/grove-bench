@@ -22,6 +22,7 @@ import { resolveBaseBranch } from '../lib/base-branch.js';
 import { saveFirstMessage } from '../lib/queue-storage.js';
 import { findControl } from '../lib/control-shortcuts.js';
 import { attachmentPayload, type AttachedFile } from '../lib/file-attachments.js';
+import { withReference } from '../lib/prompt-references.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 import { trackEvent } from '../lib/analytics.js';
 import { followUpsStore } from './followUps.svelte.js';
@@ -393,6 +394,11 @@ class DraftStore {
 
   addAttachments(files: AttachedFile[]): void {
     if (this.draft) this.draft.attachments = [...this.draft.attachments, ...files];
+  }
+
+  /** Attach a thread or pull request, in place of an older copy of it. */
+  attachReference(added: AttachedFile): void {
+    if (this.draft) this.draft.attachments = withReference(this.draft.attachments, added);
   }
 
   removeAttachment(index: number): void {

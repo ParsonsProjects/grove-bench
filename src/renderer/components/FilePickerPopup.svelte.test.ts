@@ -5,6 +5,7 @@ import { render, cleanup, screen } from '@testing-library/svelte';
 import FilePickerPopup from './FilePickerPopup.svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
+import { store } from '../stores/sessions.svelte.js';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const scrollIntoView = vi.fn();
@@ -88,5 +89,37 @@ describe('FilePickerPopup', () => {
     await flush();
     expect(onselect).not.toHaveBeenCalled();
     expect(selected()).toHaveTextContent('f00.ts');
+  });
+});
+
+describe('FilePickerPopup: threads', () => {
+  beforeEach(() => {
+    store.sessions = Array.from({ length: 5 }, (_, i) => ({ id: `t${i}`, branch: `b${i}`, repoPath: '/repo', status: 'stopped' as const, displayName: `f1 thread ${i}`, lastActiveAt: i }));
+  });
+  afterEach(() => { store.sessions = []; });
+
+  async function withThreads(query: string) {
+    const onselect = vi.fn();
+    const onthread = vi.fn();
+    const { component } = render(FilePickerPopup, { sessionId: 't4', query, listId: 'files', onselect, threadsFrom: '/repo', onthread, onclose: vi.fn() });
+    await flush();
+    return { component, onselect, onthread };
+  }
+
+  it('lists the latest three over the files, with the first file still picked by Enter', async () => {
+    const { component, onselect, onthread } = await withThreads('f1');
+    const options = screen.getAllByRole('option').map((o) => o.textContent?.trim() ?? '');
+    expect(options.slice(0, 3).every((t, i) => t.startsWith(`f1 thread ${3 - i}`))).toBe(true);
+    expect(selected()).toHaveTextContent('f10.ts');
+    component.handleKeydown(key('ArrowUp'));
+    component.handleKeydown(key('Enter'));
+    expect(onthread).toHaveBeenCalledWith('t1');
+    expect(onselect).not.toHaveBeenCalled();
+  });
+
+  it('starts at the first thread when no file matches', async () => {
+    const { component, onthread } = await withThreads('thread-2');
+    component.handleKeydown(key('Enter'));
+    expect(onthread).toHaveBeenCalledWith('t2');
   });
 });

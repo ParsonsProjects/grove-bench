@@ -8,7 +8,7 @@ vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
 import type { ProcessResult } from './process-host-protocol.js';
-import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
+import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, prReviewComments, prDetails, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
 
 const mockRun = vi.mocked(runInAgentHost);
 /** What runInAgentHost resolves with when gh prints `stdout` and exits 0. */
@@ -884,6 +884,23 @@ describe('parseOpenPrs()', () => {
   it('returns [] for output that is not a JSON array', () => {
     expect(parseOpenPrs('not json')).toEqual([]);
     expect(parseOpenPrs('{}')).toEqual([]);
+  });
+});
+
+describe('prDetails()', () => {
+  const json = { number: 7, title: 'Fix login', body: 'Why', author: { login: 'sam' }, state: 'OPEN', isDraft: false, url: 'u', baseRefName: 'main', headRefName: 'fix', additions: 2, deletions: 1, changedFiles: 1, files: [{ path: 'a.ts', additions: 2, deletions: 1 }] };
+
+  it('reads one PR by its number', async () => {
+    mockRun.mockResolvedValue(printed(JSON.stringify(json)));
+    expect(await prDetails('/repo', 7)).toEqual({ ...json, author: 'sam' });
+    expect(mockRun.mock.calls[0][1].slice(0, 3)).toEqual(['pr', 'view', '7']);
+  });
+
+  it('is null for a number that is no PR, and throws for anything else', async () => {
+    mockRun.mockRejectedValueOnce(exited(1, 'GraphQL: Could not resolve to a PullRequest with the number of 7. (repository.pullRequest)'));
+    expect(await prDetails('/repo', 7)).toBeNull();
+    mockRun.mockRejectedValueOnce(exited(4, 'To get started with GitHub CLI, please run: gh auth login'));
+    await expect(prDetails('/repo', 7)).rejects.toThrow('gh auth login');
   });
 });
 

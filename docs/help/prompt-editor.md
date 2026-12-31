@@ -43,6 +43,22 @@ Each thread has its own list, and it is still there after a restart. Large image
 
 Type `@` followed by a filename to open the file picker. Select a file to reference it in your message — the agent will have that file's content as context.
 
+## Threads and Pull Requests
+
+You can attach another thread or a pull request to a message, so the agent knows about it. This works in a thread and in a new thread's first message.
+
+- **A thread**: type `@` and part of its name (use `-` for a space), and pick it from the top of the list. Or drag its row from the sidebar onto the message box. With only `@` typed you see the latest threads in this project. Type more to find threads in other projects too. In a new thread, `@` lists only threads, as there are no files to pick yet.
+- **A pull request**: type `#` and its number, or a word from its title, branch or author. The list has the project's open pull requests. For a closed or merged one, type its whole number and press **Tab**. **Enter** just sends your message, as the number may be an issue's.
+
+What you pick shows as a chip above the box. Click × to take it off again. In the sent message, click its chip to see exactly what the agent got:
+
+- **A thread** gives its name, project, branch, messages, and the names of the files it changed. It has no tool output. A long thread keeps its first message and its newest ones.
+- **A pull request** gives its title, state, description, list of changed files, and the comments that aren't resolved. The agent can read the changes themselves with `gh pr diff`.
+
+Both are as they were when you picked them. Pick one again to get a newer copy, which replaces the old one. If the other thread ran on a different agent, attaching it sends its messages to this thread's provider. `/` and `!` commands can't take attachments, so they can't take these either.
+
+Reading pull requests needs the GitHub CLI (`gh`), signed in.
+
 ## Slash Commands
 
 Type `/` to see available commands:

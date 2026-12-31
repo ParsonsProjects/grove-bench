@@ -14,6 +14,9 @@
   import { lazyComponent } from '../lib/lazy-component.js';
   import { canCompact } from '../lib/agent-commands.js';
   import SlashMenu from './SlashMenu.svelte';
+  import ReferencePopup from './ReferencePopup.svelte';
+  import { dragKind, droppedThread, prAttachment, prToken, threadAttachment, threadMention, withReference } from '../lib/prompt-references.js';
+  import { errorMessage } from '../../shared/error-message.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Kbd } from '$lib/components/ui/kbd/index.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
@@ -114,6 +117,13 @@
   let pickerOpen = $state(false);
   let pickerQuery = $state('');
   let atStartIndex = $state(-1);
+  /** The # list of pull requests, for what is typed after the #. */
+  let prQuery = $state<string | null>(null);
+  let prStart = -1;
+  let prPopup: { handleKeydown(e: KeyboardEvent): boolean } | undefined = $state();
+  let prListed = $state(false);
+  let prActiveId = $state<string>();
+  let repoPath = $derived(sessionStore.sessions.find((s) => s.id === sessionId)?.repoPath ?? '');
   let pickerRef: FilePickerPopup | undefined = $state();
   /** The row the file picker is on, for aria-activedescendant. */
   let pickerActiveId = $state<string>();
@@ -149,13 +159,13 @@
       sendExpanded();
     }
   }
-  // The editor takes dropped files. Dragged text moves or drops in it as
+  // The editor takes dropped files and threads. Dragged text moves or drops in it as
   // usual, which the small box's handlers would stop.
   function handleExpandedDragOver(e: DragEvent) {
-    if (e.dataTransfer?.types.includes('Files')) handleDragOver(e);
+    if (dragKind(e.dataTransfer)) handleDragOver(e);
   }
   function handleExpandedDrop(e: DragEvent) {
-    if (e.dataTransfer?.types.includes('Files')) void handleDrop(e);
+    if (dragKind(e.dataTransfer)) void handleDrop(e);
   }
   function sendExpanded() {
     if (handleSubmit({ steer: steersWith(false) })) expanded = false;
@@ -182,7 +192,7 @@
   $effect(() => {
     messageStore.setAttachments(sessionId, $state.snapshot(attachedFiles));
   });
-  let dragOver = $state(false);
+  let dragOver = $state<'files' | 'thread' | null>(null);
   let dropMessage = $state<{ text: string; isError: boolean } | null>(null);
   let dropMessageTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -218,10 +228,12 @@
 
   const uid = $props.id();
   const pickerListId = `${uid}-files`;
+  const prListId = `${uid}-prs`;
   const commandListId = `${uid}-commands`;
   /** The open list, for a screen reader: the file picker takes the keys first. */
   let listAria = $derived(pickerOpen
     ? comboboxAria(true, pickerListId, pickerActiveId)
+    : prQuery !== null && prListed ? comboboxAria(true, prListId, prActiveId)
     : comboboxAria(commandPickerOpen && filteredCommands.length > 0, commandListId, optionId(commandListId, commandSelectedIndex)));
 
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
@@ -580,6 +592,8 @@
       }
     }
 
+    if (prQuery !== null && prPopup?.handleKeydown(e)) return;
+
     // Command picker navigation
     if (commandPickerOpen && filteredCommands.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -708,6 +722,11 @@
     } else {
       closePicker();
     }
+
+    // A command can't take what # attaches.
+    const pr = isCommand(value) ? null : prToken(textBefore);
+    prQuery = pr?.query ?? null;
+    prStart = pr?.start ?? -1;
   }
 
   function closePicker() {
@@ -715,6 +734,13 @@
     pickerQuery = '';
     atStartIndex = -1;
     pickerActiveId = undefined;
+    prQuery = null;
+    prStart = -1;
+  }
+
+  /** A / command or ! shell command, which goes without attachments. */
+  function isCommand(text: string): boolean {
+    return /^\s*[/!]/.test(text);
   }
 
   function closeCommandPicker() {
@@ -723,12 +749,49 @@
     commandSelectedIndex = 0;
   }
 
-  function selectFile(path: string) {
-    const before = value.slice(0, atStartIndex);
-    const after = value.slice(textarea?.selectionStart ?? value.length);
-    value = before + '@' + path + ' ' + after;
+  /** Put `text` where what was typed for a list is, up to the cursor. */
+  function replaceTyped(start: number, text: string) {
+    const before = `${value.slice(0, start)}${text} `;
+    value = before + value.slice(textarea?.selectionStart ?? value.length).replace(/^ /, '');
     closePicker();
     textarea?.focus();
+    void tick().then(() => {
+      textarea?.setSelectionRange(before.length, before.length);
+      autoResize();
+    });
+  }
+
+  function selectFile(path: string) {
+    replaceTyped(atStartIndex, `@${path}`);
+  }
+
+  // ─── Threads and pull requests (prompt-references) ───
+
+  function selectThread(id: string) {
+    replaceTyped(atStartIndex, threadMention(id));
+    attachReference(() => threadAttachment(id), 'Reading the thread…');
+  }
+
+  function selectPr(number: number) {
+    replaceTyped(prStart, `#${number}`);
+    attachReference(() => prAttachment(repoPath, number), `Reading pull request #${number}…`);
+  }
+
+  /** Attach one once it is read. Send waits for it, as for a file. */
+  function attachReference(read: () => Promise<AttachedFile>, note: string) {
+    showDropMessage(note, false, 60_000);
+    reading++;
+    lastRead = lastRead
+      .then(read)
+      .then(
+        (added) => {
+          attachedFiles = withReference(attachedFiles, added);
+          clearTimeout(dropMessageTimer);
+          dropMessage = null;
+        },
+        (e: unknown) => showDropMessage(`Couldn't attach it: ${errorMessage(e)}`, true, 6000),
+      )
+      .finally(() => { reading--; });
   }
 
   function selectCommand(cmd: { name: string }) {
@@ -776,8 +839,9 @@
 
   function handleDragOver(e: DragEvent) {
     e.preventDefault();
-    if (e.dataTransfer?.types.includes('Files')) {
-      dragOver = true;
+    const kind = dragKind(e.dataTransfer);
+    if (kind && e.dataTransfer) {
+      dragOver = kind;
       e.dataTransfer.dropEffect = 'copy';
     }
   }
@@ -786,7 +850,7 @@
     // Only reset if leaving the container (not entering a child)
     const related = e.relatedTarget as HTMLElement | null;
     if (!container?.contains(related)) {
-      dragOver = false;
+      dragOver = null;
     }
   }
 
@@ -798,8 +862,13 @@
 
   function handleDrop(e: DragEvent) {
     e.preventDefault();
-    dragOver = false;
-    attachAll(Array.from(e.dataTransfer?.files ?? []));
+    dragOver = null;
+    const thread = droppedThread(e.dataTransfer);
+    if (thread === sessionId) showDropMessage('That is this thread. Drop another one to attach it.', false);
+    else if (thread) {
+      attachReference(() => threadAttachment(thread), 'Reading the thread…');
+      refocus();
+    } else attachAll(Array.from(e.dataTransfer?.files ?? []));
   }
 
   /** Files still being read. Send waits for them, and each lot is read after
@@ -865,9 +934,9 @@
 <div
   bind:this={container}
   class="bg-background border-t border-border relative flex flex-col shrink-0 max-h-[50vh] {column ? 'thread-column-inset' : ''}"
-  class:ring-2={dragOver}
-  class:ring-primary={dragOver}
-  class:ring-inset={dragOver}
+  class:ring-2={!!dragOver}
+  class:ring-primary={!!dragOver}
+  class:ring-inset={!!dragOver}
   ondragover={handleDragOver}
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
@@ -888,9 +957,25 @@
         listId={pickerListId}
         bind:activeId={pickerActiveId}
         onselect={selectFile}
+        threadsFrom={isCommand(value) ? null : repoPath}
+        onthread={selectThread}
         onclose={closePicker}
       />
     {/await}
+  {/if}
+
+  {#if prQuery !== null}
+    <ReferencePopup
+      bind:this={prPopup}
+      kind="pr"
+      {repoPath}
+      query={prQuery}
+      listId={prListId}
+      bind:listed={prListed}
+      bind:activeId={prActiveId}
+      onpr={selectPr}
+      onclose={closePicker}
+    />
   {/if}
 
   <!-- Slash command autocomplete -->
@@ -908,7 +993,7 @@
   <!-- Drop overlay -->
   {#if dragOver}
     <div class="absolute inset-0 bg-primary/10 z-40 flex items-center justify-center pointer-events-none">
-      <span class="text-primary text-sm font-medium">Drop files to attach</span>
+      <span class="text-primary text-sm font-medium">{dragOver === 'thread' ? 'Drop to attach this thread' : 'Drop files to attach'}</span>
     </div>
   {/if}
 
@@ -963,7 +1048,7 @@
         ? 'Queued message (Enter saves it, Esc cancels)'
         : steerable
           ? (enterSteers ? 'Message (Enter steers, Alt+Enter queues)' : 'Message (Enter queues, Alt+Enter steers)')
-          : willQueue ? 'Message (Enter to queue, sent when free)' : 'Message (@ files, / commands, ! shell)')}
+          : willQueue ? 'Message (Enter to queue, sent when free)' : 'Message (@ files and threads, # PRs, / commands, ! shell)')}
       aria-keyshortcuts={showSuggestion ? 'Tab' : undefined}
       aria-label={queuedEdit ? 'Queued message' : 'Message'}
       {...listAria}

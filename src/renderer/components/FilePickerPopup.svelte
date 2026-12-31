@@ -23,6 +23,8 @@
 
 <script lang="ts">
   import { searchFiles, initialItems, moveSelection, type PickerResults } from '$lib/file-picker.js';
+  import { threadChoices } from '$lib/prompt-references.js';
+  import ThreadChoiceRow from './ThreadChoiceRow.svelte';
   import { untrack } from 'svelte';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
@@ -38,6 +40,8 @@
     listId,
     activeId = $bindable(),
     onselect,
+    threadsFrom = null,
+    onthread,
     onclose,
   }: {
     sessionId: string;
@@ -47,6 +51,9 @@
     /** The id of the row the keys are on, when there is one. */
     activeId?: string;
     onselect: (path: string) => void;
+    /** Offer the other threads too, this project's first. Null: only files. */
+    threadsFrom?: string | null;
+    onthread?: (id: string) => void;
     onclose: () => void;
   } = $props();
 
@@ -100,12 +107,19 @@
     return searchFiles(files, query, fuse);
   });
 
-  // A different list starts at the top. Keyed on the rows, not the results
+  /** Few enough beside files that those stay in view under them. */
+  let threads = $derived(threadsFrom === null || loading
+    ? []
+    : threadChoices(query, { repoPath: threadsFrom, exclude: sessionId, limit: results.items.length > 0 ? 3 : 20 }));
+  let count = $derived(threads.length + results.items.length);
+
+  // A different list starts at its first file, or first thread when no file
+  // matches: threads are listed over the files, but @ is mostly for files. Keyed on the rows, not the results
   // object, so a status refresh that changes nothing keeps the selection.
-  let resultsKey = $derived(results.items.map((i) => i.entry.path).join('\n'));
+  let resultsKey = $derived([...threads.map((t) => t.id), '', ...results.items.map((i) => i.entry.path)].join('\n'));
   $effect(() => {
     const _k = resultsKey;
-    selectedIndex = 0;
+    selectedIndex = untrack(() => (results.items.length > 0 ? threads.length : 0));
   });
 
   $effect(() => {
@@ -116,14 +130,18 @@
   });
 
   $effect(() => {
-    activeId = !loading && results.items.length > 0 ? optionId(listId, selectedIndex) : undefined;
+    activeId = !loading && count > 0 ? optionId(listId, selectedIndex) : undefined;
   });
+
+  function pick(index: number) {
+    if (index < threads.length) onthread?.(threads[index].id);
+    else onselect(results.items[index - threads.length].entry.path);
+  }
 
   export function handleKeydown(e: KeyboardEvent): boolean {
     // With Shift the keys are the box's own: a new line, back a control,
     // selecting text.
     if (e.shiftKey && e.key !== 'Escape') return false;
-    const count = results.items.length;
     const next = moveSelection(e.key, selectedIndex, count);
     if (next !== null) {
       e.preventDefault();
@@ -132,7 +150,7 @@
     }
     if ((e.key === 'Enter' || e.key === 'Tab') && count > 0) {
       e.preventDefault();
-      onselect(results.items[selectedIndex].entry.path);
+      pick(selectedIndex);
       return true;
     }
     if (e.key === 'Escape') {
@@ -154,16 +172,36 @@
     bind:this={listEl}
     id={listId}
     role="listbox"
-    aria-label="Files"
+    aria-label={threads.length > 0 ? 'Threads and files' : 'Files'}
     class="max-h-60 overflow-y-auto"
   >
     {#if loading}
       <div class="px-3 py-2 text-xs text-muted-foreground">Loading files...</div>
-    {:else if results.items.length === 0}
+    {:else if count === 0}
       <div class="px-3 py-2 text-xs text-muted-foreground">{query ? 'No matches' : 'No files'}</div>
     {:else}
-      {#each results.items as item, i (item.entry.path)}
-        {#if item.group && item.group !== results.items[i - 1]?.group}
+      {#each threads as thread, i (thread.id)}
+        {#if i === 0}<SectionLabel role="presentation" class="px-3 pt-1.5 pb-0.5">Threads</SectionLabel>{/if}
+        <div
+          role="option"
+          tabindex="-1"
+          id={optionId(listId, i)}
+          data-index={i}
+          aria-selected={i === selectedIndex}
+          title="Attach {thread.label}"
+          class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selectedIndex && menuItemActive)}
+          onmousemove={() => { if (selectedIndex !== i) selectedIndex = i; }}
+          onmousedown={(e) => { e.preventDefault(); pick(i); }}
+        >
+          <ThreadChoiceRow {thread} />
+        </div>
+      {/each}
+      {#each results.items as item, at (item.entry.path)}
+        {@const i = threads.length + at}
+        {#if !item.group && at === 0 && threads.length > 0}
+          <SectionLabel role="presentation" class="px-3 pt-1.5 pb-0.5">Files</SectionLabel>
+        {/if}
+        {#if item.group && item.group !== results.items[at - 1]?.group}
           <SectionLabel role="presentation" class="px-3 pt-1.5 pb-0.5">
             {item.group === 'Changed' ? 'Changed files' : 'Project'}
           </SectionLabel>
@@ -177,7 +215,7 @@
           title={item.entry.path}
           class={cn(menuItem(), 'gap-1.5 min-w-0 px-3 cursor-pointer', i === selectedIndex && menuItemActive)}
           onmousemove={() => { if (selectedIndex !== i) selectedIndex = i; }}
-          onmousedown={(e) => { e.preventDefault(); onselect(item.entry.path); }}
+          onmousedown={(e) => { e.preventDefault(); pick(i); }}
         >
           {#if item.entry.isDir}<FolderIcon class="size-3 text-muted-foreground" aria-hidden="true" />{:else}<FileIcon class="size-3 text-muted-foreground" aria-hidden="true" />{/if}
           <span class="shrink-0 text-foreground">{item.entry.filename}{item.entry.isDir ? '/' : ''}</span>
