@@ -12,7 +12,7 @@
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
   import { threadItemsStore } from '../stores/threadItems.svelte.js';
-  import { threadActionsStore } from '../stores/threadActions.svelte.js';
+  import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import { hasAgentReply } from '../lib/message-view.js';
   import { threadLabel } from '../lib/thread-label.js';
@@ -58,7 +58,14 @@
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
 
   let menuOpen = $state(false);
-  let actions = $derived(menuOpen ? threadActionsStore.for(sessionId) : []);
+  /** The goal and the thread's actions as the menu opened: a row that came or
+   *  went as the agent works would move the others under the pointer. */
+  let listed = $state.raw<{ actions: ThreadAction[]; goalOffer: typeof goalOffer; replied: boolean } | null>(null);
+
+  function toggleMenu() {
+    if (!menuOpen) listed = { actions: threadActionsStore.for(sessionId), goalOffer, replied };
+    menuOpen = !menuOpen;
+  }
 
   // ── The agent's tools ──
   let mcpCount = $state(0);
@@ -85,6 +92,11 @@
     if (menuEl?.contains(document.activeElement)) menuEl.querySelector<HTMLElement>('[data-popover-trigger]')?.focus();
     menuOpen = false;
     action();
+  }
+
+  /** One of the thread's own actions, unless it no longer applies. */
+  function runAction({ label, action }: ThreadAction) {
+    run(() => { if (threadActionsStore.for(sessionId).some((a) => a.label === label)) action(); });
   }
 
   /** Tabbed out of: it closes, as it would lie over what has the keyboard.
@@ -195,7 +207,7 @@
           variant="quiet"
           size="sm"
           class="px-2 {menuOpen ? 'bg-accent text-foreground' : ''}"
-          onclick={() => { menuOpen = !menuOpen; }}
+          onclick={toggleMenu}
           aria-expanded={menuOpen}
           aria-haspopup="dialog"
           aria-label="About this thread"
@@ -237,21 +249,21 @@
           </button>
         {/if}
       {/if}
-      {#if goalOffer}
+      {#if listed?.goalOffer}
         <div class={menuSeparator}></div>
-        {#if goalOffer === 'show'}
+        {#if listed.goalOffer === 'show'}
           <button type="button" class={menuItem()} onclick={() => runGoal(() => void goalStore.setHidden(sessionId, false))}>Show the thread goal</button>
         {:else}
           <button type="button" class={menuItem()} onclick={() => runGoal(() => { goalStore.editRequest = sessionId; })}>Add a goal…</button>
-          {#if replied}
+          {#if listed.replied}
             <button type="button" class={menuItem()} onclick={() => runGoal(() => void goalStore.refresh(sessionId))} title="Written by the agent from the thread so far (one background model call)">Write a goal from the thread</button>
           {/if}
         {/if}
       {/if}
       <!-- By place: two groups can share a name, and so their actions. -->
-      {#each actions as item, i (i)}
+      {#each listed?.actions ?? [] as item, i (i)}
         {#if item.separator || i === 0}<div class={menuSeparator}></div>{/if}
-        <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} onclick={() => run(item.action)}>{item.label}</button>
+        <button type="button" class={menuItem({ tone: item.variant ?? 'default' })} onclick={() => runAction(item)}>{item.label}</button>
       {/each}
     </StatusBarPopover>
     </div>

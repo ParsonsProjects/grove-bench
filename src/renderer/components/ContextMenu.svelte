@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { menuPanel, menuItem, menuItemActive, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { cn } from '$lib/utils.js';
   import TodoMark from './TodoMark.svelte';
@@ -18,7 +18,7 @@
   let {
     x,
     y,
-    items,
+    items: live,
     onclose,
     label,
   }: {
@@ -29,6 +29,13 @@
     /** Accessible name for the menu. */
     label?: string;
   } = $props();
+
+  /** The items as it opened. What a thread offers changes as its agent works,
+   *  and an item that came or went would move the others under the pointer. */
+  const items = untrack(() => live);
+
+  // Nothing left to act on (its thread was deleted).
+  $effect(() => { if (live.length === 0) close(); });
 
   let menuEl: HTMLDivElement | undefined = $state();
   const uid = $props.id();
@@ -43,7 +50,7 @@
   let overText = false;
 
   // When any item has an icon, the others get an empty slot so labels line up.
-  let hasIcons = $derived(items.some((item) => item.icon));
+  const hasIcons = items.some((item) => item.icon);
 
   /** What had focus before the menu took it, to give it back. */
   let returnTo: HTMLElement | null = null;
@@ -84,7 +91,8 @@
     if (item.disabled) return;
     // First, so a dialog the item opens returns there when it closes.
     giveFocusBack();
-    item.action();
+    // One that no longer applies does nothing.
+    if (live.some((i) => i.label === item.label && !i.disabled)) item.action();
     onclose();
   }
 

@@ -1675,6 +1675,7 @@
   /** Right-click on a project's tile: what its heading has. */
   let tileMenu = $state<{ x: number; y: number; repo: string } | null>(null);
   function tileMenuItems(repo: string) {
+    if (!store.repos.includes(repo)) return [];
     return [
       { label: 'New thread', icon: 'add', action: () => openNewAgent(repo) },
       { label: 'Scheduled skills', action: () => skillsPanelStore.showScheduled(repo) },
@@ -2386,19 +2387,24 @@
   {/await}
 {/if}
 
-{#if tileMenu}
-  <ContextMenu x={tileMenu.x} y={tileMenu.y} items={tileMenuItems(tileMenu.repo)} label="Project actions" onclose={() => tileMenu = null} />
-{/if}
+<!-- Keyed, so a right-click while one is open opens it afresh. -->
+{#key tileMenu}
+  {#if tileMenu}
+    <ContextMenu x={tileMenu.x} y={tileMenu.y} items={tileMenuItems(tileMenu.repo)} label="Project actions" onclose={() => tileMenu = null} />
+  {/if}
+{/key}
 
-{#if contextMenu}
-  <ContextMenu
-    x={contextMenu.x}
-    y={contextMenu.y}
-    items={getContextMenuItems(contextMenu.sessionId)}
-    label="Thread actions"
-    onclose={() => contextMenu = null}
-  />
-{/if}
+{#key contextMenu}
+  {#if contextMenu}
+    <ContextMenu
+      x={contextMenu.x}
+      y={contextMenu.y}
+      items={getContextMenuItems(contextMenu.sessionId)}
+      label="Thread actions"
+      onclose={() => contextMenu = null}
+    />
+  {/if}
+{/key}
 
 <!-- Rename dialog -->
 {#if renamingSessionId}

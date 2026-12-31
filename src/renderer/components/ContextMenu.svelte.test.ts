@@ -110,3 +110,42 @@ describe('ContextMenu with a screen reader', () => {
     }
   });
 });
+
+describe('ContextMenu over what changes while it is open', () => {
+  const item = (label: string, action = vi.fn()) => ({ label, action });
+  const labels = () => screen.getAllByRole('menuitem').map((el) => el.textContent?.trim());
+
+  it('keeps its items where they are, and runs the one that was pressed', async () => {
+    const props = { x: 0, y: 0, label: 'Thread actions', onclose: vi.fn() };
+    const [snooze, exported, close] = [item('Snooze…'), item('Export Thread…'), item('Close Thread')];
+    const { rerender } = render(ContextMenu, { ...props, items: [snooze, exported, close] });
+    await fireEvent.keyDown(window, { key: 'ArrowDown' });
+    await fireEvent.keyDown(window, { key: 'ArrowDown' });
+
+    // The thread asks something, so it can't be snoozed any more.
+    await rerender({ items: [exported, close] });
+    expect(labels()).toEqual(['Snooze…', 'Export Thread…', 'Close Thread']);
+    await fireEvent.keyDown(window, { key: 'Enter' });
+    expect(exported.action).toHaveBeenCalledOnce();
+    expect(close.action).not.toHaveBeenCalled();
+  });
+
+  it('only closes on an item that no longer applies', async () => {
+    const onclose = vi.fn();
+    const [snooze, close] = [item('Snooze…'), item('Close Thread')];
+    const { rerender } = render(ContextMenu, { x: 0, y: 0, onclose, items: [snooze, close] });
+    await rerender({ items: [close] });
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Snooze…' }));
+    expect(snooze.action).not.toHaveBeenCalled();
+    expect(close.action).not.toHaveBeenCalled();
+    expect(onclose).toHaveBeenCalledOnce();
+  });
+
+  it('closes when nothing is left to act on', async () => {
+    const onclose = vi.fn();
+    const { rerender } = render(ContextMenu, { x: 0, y: 0, onclose, items: [item('Rename')] });
+    expect(onclose).not.toHaveBeenCalled();
+    await rerender({ items: [] });
+    expect(onclose).toHaveBeenCalledOnce();
+  });
+});

@@ -192,12 +192,15 @@
   {/if}
 </div>
 
-{#if menu && group}
-  <ContextMenu
-    x={menu.x}
-    y={menu.y}
-    items={groupMenuItems(group.id)}
-    label="Group"
-    onclose={() => menu = null}
-  />
-{/if}
+<!-- Keyed, so a right-click while it is open opens it afresh. -->
+{#key menu}
+  {#if menu && group}
+    <ContextMenu
+      x={menu.x}
+      y={menu.y}
+      items={groupMenuItems(group.id)}
+      label="Group"
+      onclose={() => menu = null}
+    />
+  {/if}
+{/key}

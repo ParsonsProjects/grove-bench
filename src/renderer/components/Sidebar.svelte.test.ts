@@ -1167,6 +1167,58 @@ describe('Sidebar pins and snoozes', () => {
   });
 });
 
+describe('Sidebar thread menu while things change', () => {
+  const question = { kind: 'question', id: 'q1', requestId: 'r1', toolUseId: 'tu1', questions: [], resolved: false };
+  beforeEach(() => {
+    store.repos = ['/repo-a', '/repo-b'];
+    store.sessions = [
+      { id: 'one', branch: 'feat-1', repoPath: '/repo-a', status: 'running', displayName: 'Alpha' },
+      { id: 'two', branch: 'feat-2', repoPath: '/repo-b', status: 'running', displayName: 'Bravo' },
+    ] as any;
+    store.activeSessionId = null;
+    snoozeStore.resetForTests({}, true);
+  });
+  afterEach(() => snoozeStore.resetForTests());
+
+  const items = () => screen.getAllByRole('menuitem').map((i) => i.textContent?.trim());
+
+  it('keeps its items when the thread asks something, and offers no snooze then', async () => {
+    await renderSidebar();
+    await fireEvent.contextMenu(screen.getByText('Bravo'));
+    const opened = items();
+    messageStore.messagesBySession = { two: [question] } as any;
+    await tick();
+    expect(items()).toEqual(opened);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Snooze…' }));
+    expect(snoozeStore.request).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('closes when its thread goes, or its project from a tile', async () => {
+    await renderSidebar();
+    await fireEvent.contextMenu(screen.getByText('Bravo'));
+    store.sessions = store.sessions.filter((s) => s.id !== 'two');
+    await tick();
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    await fireEvent.contextMenu(within(screen.getByRole('group', { name: 'Projects' })).getByRole('button', { name: 'repo-a' }));
+    expect(screen.getByRole('menu', { name: 'Project actions' })).toBeInTheDocument();
+    store.repos = ['/repo-b', '/repo-c'];
+    await tick();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('is the menu of the row right-clicked last', async () => {
+    store.sessions = store.sessions.map((s) => (s.id === 'two' ? { ...s, status: 'stopped' } : s));
+    useView('projects');
+    await renderSidebar();
+    await fireEvent.contextMenu(screen.getByText('Alpha'));
+    expect(items()).toContain('Close Thread');
+    await fireEvent.contextMenu(screen.getByText('Bravo'));
+    expect(items()).not.toContain('Close Thread');
+  });
+});
+
 describe('Sidebar follow-up flags', () => {
   beforeEach(() => {
     store.repos = ['/repo-a', '/repo-b'];

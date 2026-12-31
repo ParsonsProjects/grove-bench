@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 
 import ThreadHeader from './ThreadHeader.svelte';
@@ -138,6 +139,40 @@ describe('ThreadHeader', () => {
       expect(await screen.findAllByRole('button', { name: 'Add to New group' })).toHaveLength(2);
     } finally {
       remove();
+    }
+  });
+
+  it('keeps its menu as it opened while the thread changes, and runs only what still applies', async () => {
+    thread('claude-code');
+    const before = settingsStore.current.showConversationGoal;
+    const [snooze, close] = ['Snooze…', 'Close Thread'].map((label) => ({ label, icon: 'snooze' as const, action: vi.fn() }));
+    let items = $state.raw([snooze, close]);
+    const remove = threadActionsStore.provide({ items: () => items, finish: vi.fn(), open: vi.fn() });
+    try {
+      goalStore.goals = { t1: { text: null, source: null, hidden: false } };
+      settingsStore.current = { ...settingsStore.current, showConversationGoal: true };
+      render(ThreadHeader, props());
+      const menu = await openMenu();
+      const rows = () => within(menu).getAllByRole('button').map((b) => b.textContent?.trim());
+      const opened = rows();
+      expect(opened).toEqual(expect.arrayContaining(['Snooze…', 'Close Thread']));
+
+      // It replies, and asks something: another goal row, and no snooze.
+      messageStore.messagesBySession = { t1: [{ kind: 'text', id: 'x', text: 'Done.', uuid: 'a' }] };
+      items = [close];
+      await tick();
+      expect(rows()).toEqual(opened);
+      await fireEvent.click(await row(/^Snooze/));
+      expect(snooze.action).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      await openMenu();
+      await fireEvent.click(await row(/^Close Thread/));
+      expect(close.action).toHaveBeenCalledOnce();
+    } finally {
+      remove();
+      goalStore.goals = {};
+      settingsStore.current = { ...settingsStore.current, showConversationGoal: before };
     }
   });
 
