@@ -761,6 +761,20 @@ describe('WorkspacePane taking the turn state from main', () => {
     expect(messageStore.isAwaitingResponse(SID)).toBe(false);
   });
 
+  it('comes back mid-turn after a render error without another one', async () => {
+    const midTurn = { midTurn: true, pendingPromptIds: [], agentLive: true };
+    const note = { type: 'assistant_text', text: 'Looking at the tests first', uuid: 'a1' };
+    const first = await load([prompt, note], midTurn);
+    // The pane comes back with the turn still drawn, then clears it to read
+    // the history again.
+    first.unmount();
+    live = undefined;
+    await load([prompt, note], midTurn);
+
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+    expect(await screen.findByText('Looking at the tests first')).toBeInTheDocument();
+  });
+
   it('does not stay working on a prompt whose turn main finished before it answered the page', async () => {
     const first = await load([prompt, done], IDLE_TURN);
     messageStore.addUserMessage(SID, 'And the linter');

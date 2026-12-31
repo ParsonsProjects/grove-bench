@@ -126,6 +126,19 @@ describe('StatusBarPopover', () => {
     expect(screen.getByTestId('bare')).not.toHaveClass('bg-popover');
   });
 
+  it('stays inside a small window and scrolls, or leaves that to a box drawn inside', () => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(400);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top: 184, bottom: 507, left: 20, right: 300 } as DOMRect);
+    render(StatusBarPopover, { open: true, trigger, children, testid: 'boxed', side: 'below' });
+    render(StatusBarPopover, { open: true, trigger, children, testid: 'bare', side: 'below', surface: 'none' });
+
+    expect(screen.getByTestId('boxed')).toHaveStyle({ maxHeight: '208px' });
+    expect(screen.getByTestId('boxed')).toHaveClass('overflow-y-auto');
+    // A flex column, so what is inside shrinks to it and scrolls itself.
+    expect(screen.getByTestId('bare')).toHaveStyle({ maxHeight: '208px' });
+    expect(screen.getByTestId('bare')).toHaveClass('flex', 'flex-col');
+  });
+
   it('slides in when asked to', async () => {
     const realAnimate = Element.prototype.animate;
     const animate = vi.fn(() => ({ onfinish: null, cancel() {}, currentTime: 0 }) as unknown as Animation);

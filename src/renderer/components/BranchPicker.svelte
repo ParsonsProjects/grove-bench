@@ -120,7 +120,7 @@
 </script>
 
 <!-- Positioned (and animated) by the parent popover wrapper. -->
-<div class={cn(menuPanel(), 'w-80 py-0')}>
+<div class={cn(menuPanel(), 'flex min-h-0 w-80 flex-col py-0')}>
   <div class="p-2 border-b border-border">
     <input
       bind:this={inputEl}
@@ -149,7 +149,7 @@
   {/if}
 
   <!-- mousedown is cancelled so a click leaves the keyboard in the box. -->
-  <div class="max-h-64 overflow-y-auto py-1" bind:this={listEl} id={listId} role="listbox" tabindex="-1" aria-label="Branches" onmousedown={(e) => e.preventDefault()}>
+  <div class="min-h-0 max-h-64 overflow-y-auto py-1" bind:this={listEl} id={listId} role="listbox" tabindex="-1" aria-label="Branches" onmousedown={(e) => e.preventDefault()}>
     {#if loading}
       <div class="px-2 py-3 text-muted-foreground text-center">Loading branches…</div>
     {:else}
