@@ -61,6 +61,14 @@ describe('schedulesStore.runSkill', () => {
     expect(mockGroveBench.recordSkillScheduleRun).not.toHaveBeenCalled();
   });
 
+  it('starts one thread for two clicks, and another skill meanwhile', async () => {
+    const run = (skill: string) => schedulesStore.runSkill({ repoPath: '/repo', agentId: 'claude-code', skill, note: '', start: 'new', permissionMode: '' });
+    expect(await Promise.all([run('triage'), run('triage'), run('deploy')])).toEqual([true, false, true]);
+    expect(startThreadFor).toHaveBeenCalledTimes(2);
+    expect(schedulesStore.startingSkills).toEqual([]);
+    expect(await run('triage')).toBe(true);
+  });
+
   it('says why it did not start, naming the skill', async () => {
     startThreadFor.mockResolvedValue({ error: 'its agent is turned off or was removed' });
     expect(await schedulesStore.runSkill({
@@ -190,6 +198,14 @@ describe('schedulesStore.run', () => {
     schedulesStore.starting = { s1: 'schedule' };
     expect(await schedulesStore.run(schedule(), { scheduled: true })).toBe(false);
     expect(mockGroveBench.recordSkillScheduleRun).toHaveBeenCalledWith('s1', { skipped: 'the last run was still starting' });
+  });
+
+  it('starts one thread for two clicks on Run now, also while the agents still load', async () => {
+    const load = vi.spyOn(agentsStore, 'load').mockResolvedValue(undefined);
+    const both = [schedulesStore.run(schedule()), schedulesStore.run(schedule())];
+    expect(await Promise.all(both)).toEqual([true, false]);
+    expect(startThreadFor).toHaveBeenCalledTimes(1);
+    load.mockRestore();
   });
 
   it('marks who started a run while it starts', async () => {

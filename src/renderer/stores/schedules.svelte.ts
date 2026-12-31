@@ -27,6 +27,9 @@ class SchedulesStore {
   /** Schedules whose run is starting, and who started it: Run now, or the
    *  schedule. Run now can't start two at once. */
   starting = $state<Record<string, 'hand' | 'schedule'>>({});
+  /** Skills being run once, by hand (skillRunKey), so a second click on Run
+   *  doesn't start, and pay for, another thread. */
+  startingSkills = $state<string[]>([]);
   private started = false;
   /** The window has its threads back, so the open-thread cap can count them
    *  (markRestored). */
@@ -129,11 +132,24 @@ class SchedulesStore {
     }
   }
 
-  /** Run a skill once, by hand: its thread opens. Returns whether it started. */
+  /** Whether a run of the skill by hand is starting. */
+  startingSkill(run: Pick<SkillRun, 'repoPath' | 'agentId' | 'skill'>): boolean {
+    return this.startingSkills.includes(skillRunKey(run));
+  }
+
+  /** Run a skill once, by hand: its thread opens. Returns whether it
+   *  started; pressed again meanwhile, nothing more does. */
   async runSkill(run: SkillRun & { model?: string }): Promise<boolean> {
-    const result = await this.startRun(run, true);
-    if ('error' in result) sessionStore.setError(`Skill "${run.skill}" didn't start a thread: ${sentence(result.error)}`);
-    return 'id' in result;
+    if (this.startingSkill(run)) return false;
+    const key = skillRunKey(run);
+    this.startingSkills = [...this.startingSkills, key];
+    try {
+      const result = await this.startRun(run, true);
+      if ('error' in result) sessionStore.setError(`Skill "${run.skill}" didn't start a thread: ${sentence(result.error)}`);
+      return 'id' in result;
+    } finally {
+      this.startingSkills = this.startingSkills.filter((k) => k !== key);
+    }
   }
 
   /** Called once the window has restored its threads (App.svelte). */
@@ -170,6 +186,18 @@ class SchedulesStore {
       if (scheduled) await this.record(schedule.id, { skipped: already === 'hand' ? 'a run by hand was starting' : 'the last run was still starting' });
       return false;
     }
+    // Before anything is waited for, or a second click gets in meanwhile.
+    this.starting = { ...this.starting, [schedule.id]: scheduled ? 'schedule' : 'hand' };
+    try {
+      return await this.start(schedule, scheduled);
+    } finally {
+      const { [schedule.id]: _, ...rest } = this.starting;
+      this.starting = rest;
+    }
+  }
+
+  /** What run does once no other run of the schedule is starting. */
+  private async start(schedule: SkillSchedule, scheduled: boolean): Promise<boolean> {
     if (scheduled && !sessionStore.repos.includes(schedule.repoPath)) {
       // Kept until deleted in the Scheduled tab, and runs again if the
       // project comes back: noted each time, no toast.
@@ -197,22 +225,16 @@ class SchedulesStore {
         return false;
       }
     }
-    this.starting = { ...this.starting, [schedule.id]: scheduled ? 'schedule' : 'hand' };
-    try {
-      const result = await this.startRun(schedule, !scheduled);
-      if ('error' in result) {
-        sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
-        if (scheduled) this.notifyNoStart(schedule, result.error);
-        await this.record(schedule.id, { error: result.error });
-        return false;
-      }
-      const { open } = this.openOnes(this.list.find((s) => s.id === schedule.id) ?? schedule);
-      await this.record(schedule.id, { sessionId: result.id, ...(open.length > 0 ? { open } : {}) });
-      return true;
-    } finally {
-      const { [schedule.id]: _, ...rest } = this.starting;
-      this.starting = rest;
+    const result = await this.startRun(schedule, !scheduled);
+    if ('error' in result) {
+      sessionStore.setError(`Scheduled skill "${schedule.skill}" didn't start a thread: ${sentence(result.error)}`);
+      if (scheduled) this.notifyNoStart(schedule, result.error);
+      await this.record(schedule.id, { error: result.error });
+      return false;
     }
+    const { open } = this.openOnes(this.list.find((s) => s.id === schedule.id) ?? schedule);
+    await this.record(schedule.id, { sessionId: result.id, ...(open.length > 0 ? { open } : {}) });
+    return true;
   }
 
   private async record(id: string, outcome: ScheduleRunReport): Promise<void> {
@@ -231,6 +253,8 @@ class SchedulesStore {
     this.list = i === -1 ? [...this.list, schedule] : this.list.map((s) => (s.id === schedule.id ? schedule : s));
   }
 }
+
+const skillRunKey = (run: Pick<SkillRun, 'repoPath' | 'agentId' | 'skill'>) => [run.repoPath, run.agentId, run.skill].join('\n');
 
 /** A reason as the end of a sentence: one full stop, whatever main sent. */
 function sentence(reason: string): string {

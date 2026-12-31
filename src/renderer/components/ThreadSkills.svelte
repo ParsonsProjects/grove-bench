@@ -425,14 +425,22 @@
     if (suggested) void dismissSkillSuggestion(suggested.id);
   }
 
+  /** A thread is starting for a skill handed to the agent. The other
+   *  suggestions wait: the next one moves up under the pointer, where a
+   *  second click would start one for it too. */
+  let handingOver = $state(false);
+
   /** Hand a skill to the agent in a new thread. Its suggestion is resolved
    *  straight away, as for a manual create, so it can't be handed off twice
    *  while the thread starts. If the thread can't start,
    *  the Add Skill dialog opens with the skill, so nothing is lost; the
    *  drawer closes only once the thread starts, as it holds that dialog. */
   async function askAgent(skill: SkillPromptOpts, from: string | null) {
+    if (handingOver) return;
+    handingOver = true;
     resolveSuggestion(skill.name, from);
-    if (await startSkillThread(sessionId, skill)) {
+    const started = await startSkillThread(sessionId, skill).finally(() => { handingOver = false; });
+    if (started) {
       skillsPanelStore.close();
       return;
     }
@@ -616,6 +624,7 @@
                   size="2xs"
                   data-skill-run={skill.name}
                   onclick={() => runSkill(skill)}
+                  busy={schedulesStore.startingSkill({ repoPath, agentId, skill: skill.name })}
                   disabled={skill.worktreeOnly}
                   title={skill.worktreeOnly
                     ? "A new thread won't have this skill until it's committed and merged"
@@ -681,6 +690,7 @@
               variant="subtle"
               size="2xs"
               onclick={() => askAgentFromSuggestion(suggestion)}
+              disabled={handingOver}
               title={store.isFolderProject(repoPath)
                 ? 'Start a new thread in the project folder where the agent writes this skill, with the mined evidence as notes'
                 : 'Start a new thread on a branch of its own where the agent writes this skill, with the mined evidence as notes'}

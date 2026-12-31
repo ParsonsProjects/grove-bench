@@ -270,6 +270,32 @@ describe('ThreadSkills', () => {
     expect(await screen.findByText("Couldn't read this project's threads for suggestions: disk full")).toBeInTheDocument();
   });
 
+  it('starts one thread for two clicks on Run, or on Ask agent, whose next suggestion moves up under the pointer', async () => {
+    thread('claude-code');
+    const suggestion = (id: string) => ({ id, name: `skill-${id}`, description: 'Run it', rationale: 'r', evidence: ['e'], draftInstructions: 'Steps', sessionCount: 3 });
+    mockGroveBench.getSkillSuggestions.mockResolvedValueOnce([suggestion('a'), suggestion('b')]);
+    let finish!: (result: { error: string }) => void;
+    const run = vi.spyOn(draftStore, 'startThreadFor').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const startThread = vi.spyOn(draftStore, 'startThread').mockReturnValue(new Promise(() => {}));
+    render(ThreadSkills, { sessionId: 't1' });
+    const button = await screen.findByRole('button', { name: 'Run triage in a new thread' });
+    await fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveAttribute('aria-busy', 'true'));
+    await fireEvent.click(button);
+    expect(run).toHaveBeenCalledTimes(1);
+    finish({ error: 'no' });
+    await waitFor(() => expect(button).not.toHaveAttribute('aria-busy'));
+    store.setError(null);
+
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Ask agent' })[0]);
+    const next = screen.getByRole('button', { name: 'Ask agent' });
+    expect(next).toBeDisabled();
+    await fireEvent.click(next);
+    expect(startThread).toHaveBeenCalledTimes(1);
+    run.mockRestore();
+    startThread.mockRestore();
+  });
+
   it('drops a suggestion once its skill is made or handed to the agent, whatever it was renamed to', async () => {
     thread('claude-code');
     const suggestion = (id: string, name: string) => ({ id, name, description: 'Run it', rationale: 'r', evidence: ['e'], draftInstructions: 'Steps', sessionCount: 3 });
