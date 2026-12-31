@@ -29,6 +29,7 @@ beforeEach(() => {
   agentsStore.loaded = true;
   mockGroveBench.getAdapterControls.mockResolvedValue([MODE]);
   mockGroveBench.listBranches.mockResolvedValue(['main', 'next']);
+  mockGroveBench.projectCopyFiles.mockResolvedValue({ patterns: ['.env'], files: [], tracked: 0, more: false, unignored: [] });
   projectSettingsStore.pick('/api');
 });
 afterEach(() => {
@@ -74,7 +75,7 @@ describe('Settings > Projects', () => {
 
   it("starts from Grove's list of files to copy, says what is copied, and can go back to it", async () => {
     mockGroveBench.projectCopyFiles.mockImplementation(async (_repo, patterns) => ({
-      patterns: patterns ?? ['.env', '.npmrc'], files: patterns?.length === 0 ? [] : ['.env'], tracked: 0, more: false,
+      patterns: patterns ?? ['.env', '.npmrc'], files: patterns?.length === 0 ? [] : ['.env'], tracked: 0, more: false, unignored: [],
     }));
     render(ProjectSettings, { ongoto });
     const list = await screen.findByRole('list', { name: 'Files to copy' });
@@ -96,6 +97,30 @@ describe('Settings > Projects', () => {
     expect(await screen.findByText('Nothing is copied.')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: "Use Grove's list" }));
     expect(saved()).toEqual({});
+  });
+
+  it("offers the list only once Grove's is known, so adding to it can't drop it", async () => {
+    let answer!: (found: Awaited<ReturnType<typeof window.groveBench.projectCopyFiles>>) => void;
+    mockGroveBench.projectCopyFiles.mockImplementation((_repo, patterns) => (patterns
+      ? Promise.resolve({ patterns, files: [], tracked: 0, more: false, unignored: [] })
+      : new Promise((resolve) => { answer = resolve; })));
+    render(ProjectSettings, { ongoto });
+    await screen.findByLabelText('Claude Agent');
+    expect(screen.queryByLabelText('Files to copy', { selector: 'input' })).toBeNull();
+
+    // The files can't be looked for: the list is still Grove's.
+    answer({ patterns: ['.env', '.npmrc'], files: [], tracked: 0, more: false, unignored: [], error: 'git was not found' });
+    const field = await screen.findByLabelText('Files to copy', { selector: 'input' });
+    expect(screen.getByText(/git was not found/)).toBeInTheDocument();
+    await fireEvent.input(field, { target: { value: 'a.pem' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(saved()).toEqual({ '/api': { copyFiles: ['.env', '.npmrc', 'a.pem'] } });
+  });
+
+  it("warns about copied files git doesn't ignore", async () => {
+    mockGroveBench.projectCopyFiles.mockResolvedValue({ patterns: ['.env', 'secrets.json'], files: ['.env', 'secrets.json'], tracked: 0, more: false, unignored: ['secrets.json'] });
+    render(ProjectSettings, { ongoto });
+    expect(await screen.findByText(/Git doesn't ignore secrets\.json, so it shows as a change/)).toBeInTheDocument();
   });
 
   it('has only the permission mode for a project without git', async () => {

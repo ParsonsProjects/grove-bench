@@ -79,6 +79,16 @@ export interface CopyFilesMatch {
   more: boolean;
 }
 
+/** What Settings > Projects says about the files to copy. */
+export interface ProjectCopyFiles extends CopyFilesMatch {
+  /** The list these are for. */
+  patterns: string[];
+  /** Files git doesn't ignore, so an agent can commit them. */
+  unignored: string[];
+  /** Why the files couldn't be looked for. */
+  error?: string;
+}
+
 /** What the user set for one project, over the settings for all of them. A
  *  field left out uses those. */
 export interface ProjectSettings {
@@ -2075,7 +2085,7 @@ export interface GroveBenchAPI {
   /** Which files `patterns` would copy into the project's new worktrees.
    *  Null: the list used when the user has set none, which `patterns` in the
    *  answer gives. */
-  projectCopyFiles(repoPath: string, patterns: string[] | null): Promise<CopyFilesMatch & { patterns: string[] }>;
+  projectCopyFiles(repoPath: string, patterns: string[] | null): Promise<ProjectCopyFiles>;
   renameBranch(sessionId: string, newBranchName: string): Promise<{ branch: string }>;
   /** Check out another branch in the conversation's checkout, or with
    *  `create` a new one at HEAD. `busySessionIds` are conversations mid-turn;

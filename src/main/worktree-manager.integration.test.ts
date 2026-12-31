@@ -21,7 +21,7 @@ vi.mock('./logger.js', () => ({
 
 import { WorktreeManager } from './worktree-manager.js';
 import { resetAppStateForTests } from './app-state.js';
-import { matchCopyFiles, MAX_COPIED_FILES } from './copy-files.js';
+import { matchCopyFiles, MAX_COPIED_FILES, unignoredFiles } from './copy-files.js';
 import { getSettings, resetSettingsCache, saveSettings } from './settings.js';
 import { TRASH_RETENTION_MS } from '../shared/types.js';
 
@@ -179,6 +179,39 @@ describe("copying the project's config files into a new worktree, with real git"
     put('.env.example');
     git(repo, 'add', '-f', '.env.example');
     expect(await matchCopyFiles(repo, ['.env*'])).toEqual({ files: ['.env'], tracked: 1, more: false });
+  });
+
+  it('counts only files git has no copy of towards the limit, and takes exact names first', async () => {
+    fs.mkdirSync(path.join(repo, 'data'));
+    for (let i = 0; i <= MAX_COPIED_FILES; i++) fs.writeFileSync(path.join(repo, 'data', `${i}.json`), '');
+    git(repo, 'add', 'data');
+    put('data/secrets.json');
+    put('.env');
+    expect(await matchCopyFiles(repo, ['**/*.json', '.env'])).toEqual({ files: ['.env', 'data/secrets.json'], tracked: MAX_COPIED_FILES + 1, more: false });
+  });
+
+  it('leaves out submodules, links and what Grove writes, and one odd pattern never stops the rest', async () => {
+    const lib = path.join(tmp, 'lib');
+    fs.mkdirSync(lib);
+    git(lib, 'init', '-q');
+    git(lib, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'lib');
+    git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'lib');
+    put('lib/.env');
+    put('.env');
+    put('.claude/settings.local.json');
+    put('.claude/notes.md');
+    put('../shared/.env');
+    fs.symlinkSync(path.join(tmp, 'shared'), path.join(repo, 'link'), 'junction');
+    const patterns = ['lib/.env', '**/.env', 'link/*', '{..,apps}/shared/*', '.claude/*', '.claude/settings.local.json'];
+    expect((await matchCopyFiles(repo, patterns)).files.sort()).toEqual(['.claude/notes.md', '.env']);
+  });
+
+  it('says which files git would show as changes in a worktree', async () => {
+    fs.writeFileSync(path.join(repo, '.gitignore'), '.env\n');
+    put('.env');
+    put('secrets.json');
+    const patterns = ['.env', '*.json'];
+    expect(await unignoredFiles(repo, patterns, (await matchCopyFiles(repo, patterns)).files)).toEqual(['secrets.json']);
   });
 
   it('stops at a limit when a wildcard matches far more than was meant', async () => {

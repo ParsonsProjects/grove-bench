@@ -42,7 +42,7 @@ import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } fro
 import { threadReference } from './thread-reference.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
+import type { ProjectCopyFiles, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
@@ -72,7 +72,7 @@ import { perfSteps, logWindowTiming } from './perf-steps.js';
 import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
 import { mayUseProjectSettings, trustOwnChange } from './project-trust.js';
-import { matchCopyFiles } from './copy-files.js';
+import { matchCopyFiles, unignoredFiles } from './copy-files.js';
 import { branchNamingRule, projectSettings } from '../shared/project-settings.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
@@ -473,6 +473,12 @@ export function registerHandlers() {
   const linkHookFailed = (project: string, output: string) =>
     `${project}'s post-checkout hook failed, so its worktree may not be fully set up:\n${output}`;
 
+  /** What a linked project's branch starts from, and is checked against when
+   *  the thread is deleted: the base branch set for it, else its default. */
+  async function linkBase(repoPath: string): Promise<string> {
+    return projectSettings(settings.getSettings(), repoPath).baseBranch?.trim() || getDefaultBranch(repoPath);
+  }
+
   /**
    * The other projects a new thread asks to work in
    * (CreateSessionOpts.linkedRepos), checked as its own branch is: each an
@@ -502,7 +508,7 @@ export function registerHandlers() {
         }
       }
       const baseBranch = exists ? undefined
-        : projectSettings(settings.getSettings(), linkRepo).baseBranch?.trim() || await getDefaultBranch(linkRepo).catch(() => undefined);
+        : await linkBase(linkRepo).catch(() => undefined);
       plans.push({ repoPath: linkRepo, useExisting: exists, ...(baseBranch ? { baseBranch } : {}) });
     }
     return plans;
@@ -1246,9 +1252,15 @@ export function registerHandlers() {
     return getDefaultBranch(repoPath);
   });
 
-  ipcMain.handle(IPC.PROJECT_COPY_FILES, async (_event, repoPath: string, patterns: unknown) => {
+  ipcMain.handle(IPC.PROJECT_COPY_FILES, async (_event, repoPath: string, patterns: unknown): Promise<ProjectCopyFiles> => {
     const list = Array.isArray(patterns) ? patterns.filter((p) => typeof p === 'string') : [...await worktreeManager.defaultCopyPatterns(repoPath)];
-    return { patterns: list, ...await matchCopyFiles(repoPath, list) };
+    try {
+      const match = await matchCopyFiles(repoPath, list);
+      return { patterns: list, ...match, unignored: await unignoredFiles(repoPath, list, match.files) };
+    } catch (e) {
+      // The list still shows, so it can be changed.
+      return { patterns: list, files: [], tracked: 0, more: false, unignored: [], error: errorMessage(e) };
+    }
   });
 
   ipcMain.handle(IPC.BRANCH_RENAME, async (_event, sessionId: string, newBranchName: string) => {
@@ -2258,7 +2270,7 @@ export function registerHandlers() {
         // taken that would get in the agent's way.
         statusGit(link.path, timeout, deleting).catch(() => null),
         syncStatus(link.path, timed).catch(() => null),
-        getDefaultBranch(link.repoPath).catch(() => null),
+        linkBase(link.repoPath).catch(() => null),
         looseCommits(link.path, timed).catch(() => null),
         deleting ? submoduleCommits(link.path, timed).catch(() => null) : undefined,
       ]);

@@ -2329,6 +2329,20 @@ describe('git handlers', () => {
       expect(c).toMatchObject({ repoPath: '/c', missing: true, branch: null, uncommitted: null });
     });
 
+    it("compares with the base branch set for the linked project, which its branch started from", async () => {
+      m.settings.getSettings.mockReturnValue({ projectSettings: { '/b': { baseBranch: 'next' } } });
+      m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? linkedInfo() : undefined));
+      vi.mocked(git.currentBranch).mockResolvedValue('feat');
+      vi.mocked(git.git).mockResolvedValue('');
+      vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
+      vi.mocked(git.branchCommits).mockResolvedValue([]);
+      vi.mocked(git.syncStatus).mockResolvedValue({ upstream: null, ahead: 0, behind: 0 });
+      vi.mocked(git.looseCommits).mockResolvedValue(0);
+      const [b] = await invoke(IPC.GIT_LINKED_STATUS, 's1');
+      expect(b).toMatchObject({ base: 'next', unmerged: 0 });
+      expect(git.branchCommits).toHaveBeenCalledWith(wt, 'next', expect.anything());
+    });
+
     it('kills git after the timeout a delete check asks for', async () => {
       m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? linkedInfo() : undefined));
       vi.mocked(git.currentBranch).mockResolvedValue('feat');

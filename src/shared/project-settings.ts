@@ -26,6 +26,11 @@ export function savedPermissionMode(settings: Projects & Pick<GroveBenchSettings
     || settings.adapterDefaults?.[agentId]?.[CONTROL_IDS.permissionMode];
 }
 
+/** Files Grove writes into a worktree itself, in lower case. Never copied:
+ *  the project's own Claude Code settings can run hooks, which Grove asks
+ *  about first (project-trust.ts). */
+export const WRITTEN_BY_GROVE: readonly string[] = ['.claude/settings.local.json'];
+
 /** A pattern as it is saved and matched: with `/`, and no `./` in front. */
 export function copyPattern(typed: string): string {
   return typed.trim().replaceAll('\\', '/').replace(/^(\.\/+)+/, '');
@@ -38,5 +43,6 @@ export function copyPatternError(pattern: string): string | null {
   if (p.startsWith('/') || p.startsWith('~') || /^[a-z]:/i.test(p)) return "Use a path inside the project, such as apps/web/.env, not a full path.";
   if (p.split('/').includes('..')) return 'Only files inside the project can be copied.';
   if (p.split('/').includes('.git')) return "Git's own files can't be copied.";
+  if (WRITTEN_BY_GROVE.includes(p.toLowerCase())) return 'Grove Bench writes this file itself in each new worktree.';
   return null;
 }

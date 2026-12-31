@@ -759,7 +759,7 @@ const api: Record<string, unknown> = {
   getConversationGoal: async (id: string) => demoGoal(id),
   getConversationGoals: async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, demoGoal(id)])),
   getDefaultBranch: async () => 'main',
-  projectCopyFiles: async (_repo: string, patterns: string[] | null) => ({ patterns: patterns ?? ['.env', '.env.local', '.env.development', '.npmrc', '.nvmrc'], files: ['.env', ...(patterns?.some((p) => p.includes('*')) ? ['apps/web/.env', 'apps/api/.env'] : [])], tracked: 1, more: false }),
+  projectCopyFiles: async (_repo: string, patterns: string[] | null) => ({ patterns: patterns ?? ['.env', '.env.local', '.env.development', '.npmrc', '.nvmrc'], files: ['.env', ...(patterns?.some((p) => p.includes('*')) ? ['apps/web/.env', 'apps/api/.env'] : [])], tracked: 1, more: false, unignored: patterns?.some((p) => p.includes('*')) ? ['apps/api/.env'] : [] }),
   // Branch picker: `main` is checked out in the project folder, so picking it
   // from a worktree conversation shows the refusal.
   listBranches: async (repoPath: string) => repoPath === REPO_B

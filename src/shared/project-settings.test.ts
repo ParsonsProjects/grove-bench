@@ -23,7 +23,7 @@ describe('files to copy', () => {
     expect(copyPattern(' .\\apps\\web\\.env ')).toBe('apps/web/.env');
   });
 
-  it.each(['', '.', 'C:\\x\\.env', '/etc/passwd', '~/.npmrc', '../.env', 'a/../../b', '.git/config'])('refuses %j', (pattern) => {
+  it.each(['', '.', 'C:\\x\\.env', '/etc/passwd', '~/.npmrc', '../.env', 'a/../../b', '.git/config', '.claude\\Settings.local.json'])('refuses %j', (pattern) => {
     expect(copyPatternError(pattern)).not.toBeNull();
   });
 

@@ -3,14 +3,13 @@
    * One project's own settings, over the ones for every project. A field left
    * empty uses those, and says what they are.
    */
-  import { untrack } from 'svelte';
   import { store } from '../../stores/sessions.svelte.js';
   import { settingsStore } from '../../stores/settings.svelte.js';
   import { agentsStore } from '../../stores/agents.svelte.js';
   import { projectSettingsStore } from '../../stores/projectSettings.svelte.js';
   import { copyPattern, copyPatternError } from '../../../shared/project-settings.js';
   import { errorMessage } from '../../../shared/error-message.js';
-  import { CONTROL_IDS, type ControlDescriptor, type CopyFilesMatch } from '../../../shared/types.js';
+  import { CONTROL_IDS, type ControlDescriptor, type ProjectCopyFiles } from '../../../shared/types.js';
   import type { SettingsSectionId } from '../../lib/settings-search.js';
   import * as Select from '$lib/components/ui/select/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
@@ -63,26 +62,31 @@
   });
 
   // ── Files to copy ──
-  let match = $state.raw<(CopyFilesMatch & { patterns: string[] }) | null>(null);
-  let matchError = $state<string | null>(null);
+  /** What the last look found, and Grove's list, each with its project:
+   *  another project's isn't this one's. */
+  let looked = $state.raw<{ repo: string; found: ProjectCopyFiles } | null>(null);
+  let usual = $state.raw<{ repo: string; patterns: string[] } | null>(null);
+  const match = $derived(looked?.repo === repo ? looked.found : null);
   const copyKey = $derived(JSON.stringify(own.copyFiles ?? null));
   $effect(() => {
     const path = hasGit ? repo : null;
     const patterns = JSON.parse(copyKey) as string[] | null;
-    matchError = null;
-    // Another project's list isn't this one's.
-    if (path !== untrack(() => matchFor)) match = null;
     if (!path) return;
     let stale = false;
-    void window.groveBench.projectCopyFiles(path, patterns).then(
-      (found) => { if (!stale) { match = found; matchFor = path; } },
-      (e: unknown) => { if (!stale) matchError = errorMessage(e); },
-    );
+    void window.groveBench.projectCopyFiles(path, patterns)
+      .catch((e: unknown): ProjectCopyFiles => ({ patterns: patterns ?? [], files: [], tracked: 0, more: false, unignored: [], error: errorMessage(e) }))
+      .then((found) => {
+        if (stale) return;
+        looked = { repo: path, found };
+        if (!patterns) usual = { repo: path, patterns: found.patterns };
+      });
     return () => { stale = true; };
   });
-  let matchFor: string | null = null;
-  const copyFiles = $derived(own.copyFiles ?? match?.patterns ?? []);
+  /** Null until it is known: adding to a guess would save the guess. */
+  const copyFiles = $derived(own.copyFiles ?? (usual?.repo === repo ? usual.patterns : null));
   const SHOWN_FILES = 5;
+  const named = (files: string[]) =>
+    files.slice(0, SHOWN_FILES).join(', ') + (files.length > SHOWN_FILES ? ` and ${files.length - SHOWN_FILES} more` : '');
 
   function setCopyFiles(list: string[] | undefined) {
     if (repo) projectSettingsStore.set(repo, 'copyFiles', list);
@@ -191,7 +195,7 @@
     </SettingsGroup>
   {/if}
 
-  {#if hasGit}
+  {#if hasGit && copyFiles}
     <SettingsGroup title="New worktrees">
       <ListSetting
         setting="project-copy-files"
@@ -212,18 +216,24 @@
         {/snippet}
       </ListSetting>
       <div class="flex flex-col items-start gap-1 text-xs text-muted-foreground" aria-live="polite" data-copy-match>
-        {#if matchError}
-          <p class="text-destructive">Couldn't look for the files: {matchError}</p>
+        {#if match?.error}
+          <p class="text-destructive">Couldn't look for the files: {match.error}</p>
         {:else if match && match.files.length > 0}
           <p>
-            {match.more ? `Only the first ${match.files.length + match.tracked} files are looked at, as more match. ` : ''}Copied now:
-            {match.files.slice(0, SHOWN_FILES).join(', ')}{match.files.length > SHOWN_FILES ? ` and ${match.files.length - SHOWN_FILES} more` : ''}.
+            {match.more ? `Only the first ${match.files.length} are copied, as more match. ` : ''}Copied now:
+            {named(match.files)}.
           </p>
         {:else if match}
           <p>{copyFiles.length > 0 ? 'The project has none of these to copy now.' : 'Nothing is copied.'}</p>
         {/if}
         {#if match?.tracked}
           <p>{match.tracked} more {match.tracked === 1 ? 'is' : 'are'} in git, so a worktree already has {match.tracked === 1 ? 'it' : 'them'}.</p>
+        {/if}
+        {#if match && match.unignored.length > 0}
+          <Notice tone="warning" class="max-w-xl"><p>
+            Git doesn't ignore {named(match.unignored)}, so {match.unignored.length === 1 ? 'it shows' : 'they show'} as a change in
+            new worktrees and an agent can commit {match.unignored.length === 1 ? 'it' : 'them'}. Add {match.unignored.length === 1 ? 'it' : 'them'} to .gitignore to prevent that.
+          </p></Notice>
         {/if}
         {#if own.copyFiles}
           <Button variant="link" size="inline" class="text-xs" onclick={() => setCopyFiles(undefined)}>Use Grove's list</Button>
