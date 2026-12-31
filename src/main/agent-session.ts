@@ -3802,7 +3802,7 @@ class AgentSessionManager {
   getSystemInfo(id: string): AgentSystemInfo | null {
     const session = this.sessions.get(id);
     if (session) return session.systemInfo;
-    const init = lastSystemInit(this.events.load(id));
+    const init = lastSystemInit(eventsSinceAgentChange(this.events.load(id)));
     return init ? systemInfoOf(init) : null;
   }
 

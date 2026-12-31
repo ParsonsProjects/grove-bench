@@ -7505,6 +7505,19 @@ describe('AgentSessionManager.switchAgent', () => {
     return other;
   }
 
+  /** Give a stopped thread `events` as its log, until the returned call. */
+  function logOf(id: string, events: AgentEvent[]): () => void {
+    const log = events.map((e) => JSON.stringify(e)).join('\n');
+    const isLog = (p: unknown) => String(p).endsWith(`${id}.jsonl`);
+    const none = () => { throw new Error('ENOENT'); };
+    vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => (isLog(p) ? { mtimeMs: 1, size: log.length } : none())) as typeof fs.statSync);
+    vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => (isLog(p) ? log : none()));
+    return () => {
+      vi.mocked(fs.statSync).mockImplementation(none);
+      vi.mocked(fs.readFileSync).mockImplementation(none);
+    };
+  }
+
   it("builds the linked projects' prompt again for the new agent, which may not load their CLAUDE.md itself", async () => {
     const other = otherAgent();
     Object.defineProperty(other, 'capabilities', { value: { ...other.capabilities, additionalDirectoryInstructions: false } });
@@ -7616,6 +7629,39 @@ describe('AgentSessionManager.switchAgent', () => {
     await sessionManager.destroySession('sw-clear');
   });
 
+  it('marks it after a /clear of a stopped thread too', async () => {
+    // json-file.ts writes with the default export.
+    const write = vi.mocked((await import('node:fs')).default.writeFileSync);
+    const id = 'sw-clear-stopped';
+    const change = { type: 'agent_changed', from: 'mock', to: 'other', fromName: 'Mock Agent', toName: 'Other Agent', transcript: false } as const;
+    const forget = logOf(id, [{ type: 'user_message', text: 'secret plan' }, change, { type: 'user_message', text: 'go on' }]);
+    write.mockClear();
+    try {
+      sessionManager.clearEventHistory(id);
+      const written = write.mock.calls.filter(([p]) => String(p).includes(id)).map(([, text]) => (text as string).trim());
+      expect(written).toEqual([JSON.stringify(change)]);
+    } finally {
+      forget();
+    }
+  });
+
+  it("doesn't take the old agent's report for the new one's as the thread is opened again", async () => {
+    const id = 'sw-info-log';
+    otherAgent();
+    const forget = logOf(id, [
+      { type: 'system_init', sessionId: 'p', model: 'm', tools: [], slashCommands: ['old-one'] },
+      { type: 'agent_changed', from: 'mock', to: 'other', fromName: 'Mock Agent', toName: 'Other Agent', transcript: true },
+    ]);
+    try {
+      expect(sessionManager.getSystemInfo(id)).toBeNull();
+      await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'other' });
+      expect(sessionManager.getSystemInfo(id)).toBeNull();
+    } finally {
+      forget();
+      await sessionManager.destroySession(id);
+    }
+  });
+
   it('keeps the transcript for the message after a slash command', async () => {
     const other = otherAgent();
     await sessionManager.createSession({ id: 'sw-4', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
@@ -7631,6 +7677,32 @@ describe('AgentSessionManager.switchAgent', () => {
     expect(sent[0]).toBe('/compact');
     expect(sent[1]).toMatch(/^Note from Grove Bench[\s\S]*\ngo on$/);
     await sessionManager.destroySession('sw-4');
+  });
+
+  it("doesn't say that work stopped with the old agent when it had ended by itself", async () => {
+    const id = 'sw-tasks-ended';
+    const other = otherAgent();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    await sessionManager.sendMessage(id, 'go');
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [
+      { taskId: 't1', taskType: 'local_agent', description: 'Look for callers' },
+      { taskId: 't2', taskType: 'local_bash', description: 'npm start' },
+    ] });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.liveBackgroundTasks).toHaveLength(2));
+    const notes = () => sessionManager.getEventHistory(id).flatMap((e) => (e.type === 'task_notification' ? [`${e.taskId} ${e.taskStatus}`] : []));
+    // One finishes while the switch stops the turn.
+    const { control, lastHandle } = mockAdapter;
+    vi.mocked(lastHandle!.interrupt!).mockImplementationOnce(async () => {
+      control!.emitEvent({ type: 'task_notification', taskId: 't1', taskStatus: 'completed', summary: 'Found 3', outputFile: '' });
+      control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+      await vi.waitFor(() => expect(notes()).toHaveLength(1));
+    });
+
+    await sessionManager.switchAgent(id, 'other', { transcript: false });
+    await vi.waitFor(() => expect(other.lastHandle).toBeTruthy());
+    expect(notes()).toEqual(['t1 completed', 't2 stopped']);
+    await sessionManager.destroySession(id);
   });
 
   it('says which background work stopped with the old agent', async () => {
@@ -7957,6 +8029,25 @@ describe('AgentSessionManager.switchAgent', () => {
       await sessionManager.destroySession('sw-back');
     });
 
+    it('has the transcript only once the turn that carries it ends, when its session was gone and a command goes first', async () => {
+      const id = 'sw-back-gone-behind';
+      await thereAndBack(id);
+      // Both sent before the agent finds that its session is gone.
+      await sessionManager.sendMessage(id, '/review');
+      await sessionManager.sendMessage(id, 'go on');
+      const starts = mockAdapter.startCallCount;
+      mockAdapter.control!.error(new ResumeNotFoundError('No conversation found'));
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+      await vi.waitFor(() => expect(sentTo(mockAdapter)).toEqual(['/review', expect.stringMatching(/User: plan it[\s\S]*\ngo on$/)]));
+
+      const took = () => sessionManager.getEventHistory(id).slice(-1).map((e) => e.type === 'result' && !!e.tookTranscript);
+      await says(mockAdapter, id, { type: 'result', subtype: 'success', isError: false });
+      expect(took()).toEqual([false]);
+      await says(mockAdapter, id, { type: 'result', subtype: 'success', isError: false });
+      expect(took()).toEqual([true]);
+      await sessionManager.destroySession(id);
+    });
+
     it('gets the transcript it never had the time before', async () => {
       const id = 'sw-back-due';
       const { other } = await thereAndBack(id);
@@ -8099,12 +8190,7 @@ describe('AgentSessionManager.switchAgent', () => {
     const log = [turn('kept from other'), move('mock', 'other', false, 'mock-1'), turn('asked other'), move('other', 'acp-codex', true, 'other-1'), turn('asked codex')];
     vi.mocked(worktreeManager.getWorktreeOrManifest).mockResolvedValue({ id, path: '/repo', repoPath: '/repo', branch: 'main' } as never);
     vi.mocked(worktreeManager.getAdapterType).mockResolvedValue('acp-codex');
-    const isLog = (p: unknown) => String(p).endsWith(`${id}.jsonl`);
-    const statSync = vi.mocked(fs.statSync);
-    const readFileSync = vi.mocked(fs.readFileSync);
-    const [stat, read] = [statSync.getMockImplementation(), readFileSync.getMockImplementation()];
-    statSync.mockImplementation(((p: string, ...rest: []) => (isLog(p) ? { mtimeMs: 1, size: 1 } : stat?.(p, ...rest))) as never);
-    readFileSync.mockImplementation(((p: string, ...rest: []) => (isLog(p) ? log.map((e) => JSON.stringify(e)).join('\n') : read?.(p, ...rest))) as never);
+    const forget = logOf(id, log);
     vi.mocked(fs.appendFileSync).mockClear();
     try {
       expect(sessionManager.canReturnToAgent(id, 'other')).toBe(true);
@@ -8119,8 +8205,7 @@ describe('AgentSessionManager.switchAgent', () => {
         { type: 'status', message: expect.stringContaining('Switched back from codex to Other Agent') as string },
       ]);
     } finally {
-      statSync.mockImplementation(stat as never);
-      readFileSync.mockImplementation(read as never);
+      forget();
       vi.mocked(worktreeManager.getWorktreeOrManifest).mockResolvedValue(undefined);
       vi.mocked(worktreeManager.getAdapterType).mockResolvedValue(undefined);
     }
