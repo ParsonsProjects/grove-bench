@@ -356,6 +356,35 @@ describe('done, close, reopen, started and remove', () => {
   });
 });
 
+describe('text you can\'t see', () => {
+  const hidden = [...'psst'].map((c) => String.fromCodePoint(0xE0000 + c.charCodeAt(0))).join('') + '\u200B\u202E';
+  const HIDDEN = /[\p{DI}]/u;
+
+  it('is left out of all an agent writes, in every place', async () => {
+    const ops = followUpOperationsFor({ ...thread, displayName: `Fix${hidden} login`, branch: `claude/${hidden}login` }, projects);
+    const { followUp } = await ops.add({ title: `Fix${hidden} it`, details: `First${hidden}\n\nSecond 👩‍💻` });
+    expect(followUp).toMatchObject({ title: 'Fix it', details: 'First\n\nSecond 👩‍💻', fromLabel: 'Fix login', fromBranch: 'claude/login' });
+    expect(ops.done(followUp.id, `All${hidden} done`)).toMatchObject({ doneNote: 'All done', doneBranch: 'claude/login' });
+    // Its branch is still its own.
+    expect(await ops.add({ title: 'Fix it', details: '' })).toMatchObject({ existing: true, sameBranch: true });
+    const other = (await ops.add({ title: 'Other', details: '' })).followUp;
+    expect(ops.close(other.id, `Not${hidden} needed`)).toMatchObject({ closeReason: 'Not needed', closedBranch: 'claude/login' });
+    await expect(ops.add({ title: hidden, details: '' })).rejects.toThrow('needs a title');
+  });
+
+  it('is left out of ones saved before it was, for the drawer and an agent', () => {
+    disk = JSON.stringify([
+      { id: 'aaaaaa', repoPath: '/repo', title: `Old${hidden}`, details: `d${hidden}`, createdAt: 1, fromLabel: `L${hidden}` },
+      { id: 'bbbbbb', repoPath: '/repo', title: hidden, details: '', createdAt: 1, doneAt: Date.now(), doneNote: `n${hidden}`, doneBranch: `b${hidden}` },
+    ]);
+    expect(listFollowUps()).toEqual([
+      { id: 'aaaaaa', repoPath: '/repo', title: 'Old', details: 'd', createdAt: 1, fromLabel: 'L' },
+      { id: 'bbbbbb', repoPath: '/repo', title: 'Untitled', details: '', createdAt: 1, doneAt: expect.any(Number), doneNote: 'n', doneBranch: 'b' },
+    ]);
+    expect(followUpsForSystemPrompt('/repo')).not.toMatch(HIDDEN);
+  });
+});
+
 describe('many that ended lately', () => {
   /** Open ones an agent can finish, and what it does it with. */
   const openOnes = (count: number) => Array.from({ length: count }, (_, i) => addFollowUp({ repoPath: '/repo', title: `t${i}`, details: '' }).followUp.id);

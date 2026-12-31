@@ -26,6 +26,7 @@ import {
   type FollowUpPriority,
   type FollowUpsChange,
 } from '../shared/follow-ups.js';
+import { withoutHidden } from '../shared/drawn-text.js';
 import type { LinkedCheckout } from '../shared/types.js';
 import type { FollowUpOperations } from './adapters/types.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
@@ -46,9 +47,22 @@ function without(f: FollowUp, key: keyof FollowUp): FollowUp {
   return rest as FollowUp;
 }
 
+/** What an agent or a thread wrote in one. */
+const TEXTS = ['title', 'details', 'fromLabel', 'fromBranch', 'doneNote', 'doneBranch', 'closeReason', 'closedBranch'] as const;
+
+/** `f` with nothing in its texts that you wouldn't see: the next agent reads
+ *  them. */
+function withShownText(f: FollowUp): FollowUp {
+  const shown = { ...f };
+  for (const key of TEXTS) if (isString(shown[key])) shown[key] = withoutHidden(shown[key]);
+  if (!shown.title.trim()) shown.title = 'Untitled';
+  return shown;
+}
+
 /** The entries of the file that are follow-ups; anything else is dropped.
  *  A priority that isn't one is dropped too, leaving the follow-up normal,
- *  and so is a branch that isn't text, as agents and the drawer show it. */
+ *  and so is a branch that isn't text, as agents and the drawer show it.
+ *  One saved before what you can't see was left out loses it here. */
 function validEntries(value: unknown): FollowUp[] {
   if (!Array.isArray(value)) return [];
   return value.filter((f): f is FollowUp => !!f && typeof f === 'object'
@@ -60,7 +74,7 @@ function validEntries(value: unknown): FollowUp[] {
       if (kept.priority !== undefined && !isFollowUpPriority(kept.priority)) kept = without(kept, 'priority');
       if (kept.doneBranch !== undefined && !isString(kept.doneBranch)) kept = without(kept, 'doneBranch');
       if (kept.closedBranch !== undefined && !isString(kept.closedBranch)) kept = without(kept, 'closedBranch');
-      return kept;
+      return withShownText(kept);
     });
 }
 
@@ -178,9 +192,14 @@ function newId(taken: readonly FollowUp[]): string {
   }
 }
 
-/** One line, cut to `max` characters. */
+/** One line with nothing hidden in it, cut to `max` characters. */
 function oneLine(text: string, max: number): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, max);
+  return withoutHidden(text).replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/** A branch as it is saved and compared: undefined for none. */
+function shownBranch(branch: string | undefined): string | undefined {
+  return (branch && withoutHidden(branch).trim()) || undefined;
 }
 
 /** How recently a follow-up must have been done or closed to stop an agent
@@ -248,7 +267,7 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
       .sort((a, b) => (followUpEndedAt(b) ?? 0) - (followUpEndedAt(a) ?? 0))[0];
     if (ended) {
       const branch = followUpEndedBranch(ended);
-      return { followUp: ended, existing: true, ...(branch && branch === input.branchHere?.trim() ? { sameBranch: true } : {}) };
+      return { followUp: ended, existing: true, ...(branch && branch === shownBranch(input.branchHere) ? { sameBranch: true } : {}) };
     }
   }
   if (open.length >= FOLLOW_UP_LIMITS.openPerProject) {
@@ -257,16 +276,17 @@ export function addFollowUp(input: FollowUpInput, now = Date.now()): { followUp:
         ? 'Mark finished ones done, or close or delete some, first.'
         : 'Ask the user to clear some in the Follow-ups drawer, or mark finished ones done or close ones that aren\'t needed.'));
   }
+  const fromBranch = shownBranch(input.fromBranch);
   const followUp: FollowUp = {
     id: newId(list),
     repoPath: input.repoPath,
     title,
-    details: input.details.trim().slice(0, FOLLOW_UP_LIMITS.details),
+    details: withoutHidden(input.details).trim().slice(0, FOLLOW_UP_LIMITS.details),
     createdAt: now,
     priority: isFollowUpPriority(input.priority) ? input.priority : 'normal',
     ...(input.fromSessionId ? { fromSessionId: input.fromSessionId } : {}),
     ...(input.fromLabel?.trim() ? { fromLabel: oneLine(input.fromLabel, 200) } : {}),
-    ...(input.fromBranch?.trim() ? { fromBranch: input.fromBranch.trim() } : {}),
+    ...(fromBranch ? { fromBranch } : {}),
     ...(input.fromRepoPath && input.fromRepoPath !== input.repoPath ? { fromRepoPath: input.fromRepoPath } : {}),
   };
   save([...list, followUp], [followUp]);
@@ -298,7 +318,7 @@ function opened(f: FollowUp): FollowUp {
 
 /** Text an agent gave, cut to the note limit; empty when it gave none. */
 function noteText(text: string | undefined): string {
-  return text ? text.trim().slice(0, FOLLOW_UP_LIMITS.note) : '';
+  return text ? withoutHidden(text).trim().slice(0, FOLLOW_UP_LIMITS.note) : '';
 }
 
 /** The branch a thread has in a project, if it has one there: its own
@@ -307,7 +327,7 @@ type BranchIn = (repoPath: string) => string | undefined;
 
 /** The branch `branchIn` gives for `f`'s project, trimmed; undefined for none. */
 function branchFor(f: FollowUp, branchIn: BranchIn | undefined): string | undefined {
-  return branchIn?.(f.repoPath)?.trim() || undefined;
+  return shownBranch(branchIn?.(f.repoPath));
 }
 
 /** Mark it done, by a thread's agent (`sessionId`, with what it said it
