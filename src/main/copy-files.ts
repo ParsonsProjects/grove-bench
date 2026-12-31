@@ -11,6 +11,24 @@ export const DEFAULT_COPY_PATTERNS: readonly string[] = ['.env', '.env.local', '
 export const MAX_COPIED_FILES = 500;
 
 const isFile = (file: string) => fs.stat(file).then((s) => s.isFile(), () => false);
+
+/** Says whether a file is in a folder that is a link: its files can be outside
+ *  the project. Git on Windows goes into a junction as if it were a folder. */
+function linkCheck(repoPath: string): (file: string) => Promise<boolean> {
+  const seen = new Map<string, Promise<boolean>>();
+  const inLink = (file: string): Promise<boolean> => {
+    const dir = path.posix.dirname(file);
+    if (dir === '.') return Promise.resolve(false);
+    let answer = seen.get(dir);
+    if (!answer) {
+      answer = fs.lstat(path.join(repoPath, dir)).then((s) => s.isSymbolicLink() || inLink(dir), () => true);
+      seen.set(dir, answer);
+    }
+    return answer;
+  };
+  return inLink;
+}
+
 const paths = (out: string) => out.split('\0').filter(Boolean);
 
 /** `patterns` as git's pathspecs: the exact names, and the wildcards. */
@@ -28,7 +46,7 @@ async function pathspecs(repoPath: string, patterns: readonly string[]): Promise
 }
 
 /** The files `specs` name that git doesn't track. Git doesn't go into
- *  submodules, other repositories or links: a file copied into a submodule's
+ *  submodules or other repositories: a file copied into a submodule's
  *  empty folder would stop it being checked out there. */
 async function untracked(repoPath: string, { names, wildcards }: { names: string[]; wildcards: string[] }, ...args: string[]): Promise<string[]> {
   const list = async (specs: string[], ...more: string[]) =>
@@ -51,10 +69,11 @@ export async function matchCopyFiles(repoPath: string, patterns: readonly string
     untracked(repoPath, specs),
     git(['ls-files', '-z', '--', ...all], repoPath).then(paths),
   ]);
+  const inLink = linkCheck(repoPath);
   const files: string[] = [];
   for (const file of candidates) {
     // A link to a folder, or another repository's folder, is listed too.
-    if (!(await isFile(path.join(repoPath, file)))) continue;
+    if (await inLink(file) || !(await isFile(path.join(repoPath, file)))) continue;
     if (files.length === MAX_COPIED_FILES) return { files, tracked: new Set(tracked).size, more: true };
     files.push(file);
   }
