@@ -5,6 +5,8 @@
   import XIcon from '@lucide/svelte/icons/x';
   import { type AttachedFile, attachedSize, formatFileSize } from '$lib/file-attachments.js';
   import AttachmentIcon from './AttachmentIcon.svelte';
+  import GitPullRequestIcon from '@lucide/svelte/icons/git-pull-request';
+  import MessageSquareIcon from '@lucide/svelte/icons/message-square';
 
   let { files, onremove, class: className = '' }: {
     files: AttachedFile[];
@@ -21,6 +23,8 @@
     >
       {#if file.type === 'image'}
         <img src={file.dataUrl} alt={file.name} class="w-5 h-5 object-cover shrink-0" />
+      {:else if file.type === 'text' && file.ref}
+        {#if file.ref.startsWith('pr:')}<GitPullRequestIcon class="size-3 shrink-0" aria-hidden="true" />{:else}<MessageSquareIcon class="size-3 shrink-0" aria-hidden="true" />{/if}
       {:else}
         <AttachmentIcon mediaType={file.type === 'file' ? file.mediaType : ''} />
       {/if}

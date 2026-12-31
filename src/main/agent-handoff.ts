@@ -7,9 +7,10 @@
  * in the session it had (agent-conversation.ts), so it gets only what was
  * said since. What doesn't fit it can read with thread_read (grove-thread).
  *
- * This is the one place a conversation's content goes from one provider to
- * another, so it only happens when the user picked it in the switch dialog,
- * which says so. Background tasks read only what came after the last switch
+ * This sends a conversation's content from one provider to another, so it
+ * only happens when the user picked it in the switch dialog, which says so.
+ * The only other place is a thread the user attaches (thread-reference.ts).
+ * Background tasks read only what came after the last switch
  * (eventsSinceAgentChange), but for the branch's name, which is made from the
  * first message the agent may see (eventsAgentMaySee).
  */
@@ -19,6 +20,7 @@ import { subagentParent } from '../shared/types.js';
 import { changesFiles, toolViewOf } from '../shared/tool-view.js';
 import { cutSentBlocks, cutWhole, userEventText } from '../shared/prompt-text.js';
 import { ownEventIndexes, withoutSession } from './agent-conversation.js';
+import { toolCalls } from './tool-calls.js';
 
 /** The longest transcript for a model whose context size isn't known, in
  *  characters (roughly 8k tokens). */
@@ -175,8 +177,14 @@ interface ThreadMessage {
   index: number;
 }
 
+type UserMessage = Extract<AgentEvent, { type: 'user_message' }>;
+
+/** A user's message whole. Attachments sent with nothing typed read by name,
+ *  not as an empty line. */
+const wholeText = (e: UserMessage): string => (e.text.trim() ? e.text : userEventText(e));
+
 /** The messages of `events`. `fromName` is the agent the thread began with. */
-function threadMessages(events: readonly AgentEvent[], fromName: string): ThreadMessage[] {
+export function threadMessages(events: readonly AgentEvent[], fromName: string, userText = wholeText): ThreadMessage[] {
   const messages: ThreadMessage[] = [];
   let speaker = fromName;
   let reply: { text: string; index: number } | null = null;
@@ -193,8 +201,7 @@ function threadMessages(events: readonly AgentEvent[], fromName: string): Thread
       speaker = e.toName;
     } else if (e.type === 'user_message') {
       flush();
-      // Attachments sent with nothing typed read by name, not as an empty line.
-      add('User', e.text.trim() ? e.text : userEventText(e), index);
+      add('User', userText(e), index);
     } else if (e.type === 'assistant_text' && !subagentParent(e)) {
       reply = { text: reply ? `${reply.text}\n${e.text}` : e.text, index: reply?.index ?? index };
     }
@@ -203,9 +210,21 @@ function threadMessages(events: readonly AgentEvent[], fromName: string): Thread
   return messages;
 }
 
-/** Who had the thread first: the agent before its first switch. */
-function firstAgentName(history: readonly AgentEvent[]): string {
-  return history.find((e) => e.type === 'agent_changed')?.fromName ?? 'Agent';
+/** Who had the thread first: the agent before its first switch, or `now`,
+ *  the one it has, when it never switched. */
+export function firstAgentName(history: readonly AgentEvent[], now = 'Agent'): string {
+  return history.find((e) => e.type === 'agent_changed')?.fromName ?? now;
+}
+
+/** The files the agents' tools changed, as their calls name them. */
+export function changedPaths(events: readonly AgentEvent[]): string[] {
+  const files = new Set<string>();
+  for (const call of toolCalls(events).values()) {
+    const view = toolViewOf(call);
+    if (!changesFiles(view, call.toolCategory)) continue;
+    for (const p of [view.path, ...(view.morePaths ?? [])]) if (p) files.add(p);
+  }
+  return [...files];
 }
 
 const line = (m: ThreadMessage, text = m.text) => `[${m.n}] ${m.who}: ${text}`;
@@ -281,7 +300,7 @@ export function handoffNote(
   const known = opts.afresh ? 0 : knownUpTo(history, index);
   const since = Math.max(known, agreedFrom(history, index));
   const messages = threadMessages(before, firstAgentName(history)).filter((m) => m.index >= since && !isSending(history[m.index]));
-  const files = new Set<string>();
+  const fileList = changedPaths(before.slice(since));
   /** Attached files and images, as "name: path", in the order sent. */
   const attached: string[] = [];
   for (const e of before.slice(since)) {
@@ -290,12 +309,9 @@ export function handoffNote(
       for (const a of [...(e.images ?? []), ...(e.files ?? [])]) {
         if (a.name) attached.push(`${a.name}: ${path.join(opts.attachmentsDir, a.file)}`);
       }
-    } else if (e.type === 'assistant_tool_use') {
-      const view = toolViewOf(e);
-      if (view.path && changesFiles(view, e.toolCategory)) files.add(view.path);
     }
   }
-  if (known > 0 && messages.length === 0 && files.size === 0) return null;
+  if (known > 0 && messages.length === 0 && fileList.length === 0) return null;
 
   // Keep the newest messages when it's long: they matter most to carrying on.
   // Whole ones, but for one so long that it would push out the rest.
@@ -318,7 +334,6 @@ export function handoffNote(
   const intro = known > 0
     ? `Note from Grove Bench, the app running this conversation: while you were away the user ran it on ${switched.fromName}, and has now switched it back to you in the same folder. Below is a transcript of ${ownToo ? 'what you may have missed, with your own turns since then' : 'what was said since your last turn'} (messages only, no tool output). Files may have changed, so read them again for their current state.`
     : `Note from Grove Bench, the app running this conversation: it started with ${firstAgentName(history)}, and the user has switched it to you in the same folder. Below is a transcript of ${since > 0 ? 'the part of it the user chose to send you' : 'it so far'} (messages only, no tool output). The files may have changed since, so read them for their current state.`;
-  const fileList = [...files];
   return [
     intro,
     '',

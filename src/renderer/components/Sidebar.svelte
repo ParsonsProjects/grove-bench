@@ -72,6 +72,7 @@
   import { triageForSprite, triageCounts, matchesTriageFilter, TRIAGE_FILTERS, TRIAGE_FILTER_LABELS, type TriageFilter, type TriageEntry } from '../lib/session-triage.js';
   import type { SessionSubtitle } from '../lib/session-subtitle.js';
   import { threadSubtitle as rowSubtitle, SUBTITLE_TONE_CLASS } from '../lib/thread-subtitle.js';
+  import { THREAD_DRAG_TYPE } from '../lib/prompt-references.js';
   import { threadLabel as sessionRowLabel } from '../lib/thread-label.js';
   import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
   import { goalStore } from '../stores/goals.svelte.js';
@@ -1828,6 +1829,8 @@
       <button
         onclick={(e) => { if (!isDestroying) toggleSession(session.id, e.detail); }}
         disabled={isDestroying}
+        draggable={!isDestroying}
+        ondragstart={(e) => { e.dataTransfer?.setData(THREAD_DRAG_TYPE, session.id); }}
         aria-current={store.activeSessionId === session.id ? 'true' : undefined}
         tabindex={key === navStop ? 0 : -1}
         data-region-focus={key === navStop || undefined}

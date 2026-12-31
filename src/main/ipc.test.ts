@@ -117,7 +117,7 @@ vi.mock('./git.js', async (importOriginal) => {
 vi.mock('./gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./gh.js')>()),
   prsForBranches: vi.fn(), prCreate: vi.fn(), prReviewComments: vi.fn(), ghLogin: vi.fn(), openPrs: vi.fn(), reviewRequestedPrs: vi.fn(),
-  prJobLog: vi.fn(), prRerunFailed: vi.fn(),
+  prJobLog: vi.fn(), prRerunFailed: vi.fn(), prDetails: vi.fn(),
 }));
 // Its input checks are real; what it does on GitHub is a stand-in.
 vi.mock('./pr-actions.js', async (importOriginal) => ({
@@ -1440,7 +1440,7 @@ describe('SESSION_EXPORT', () => {
     await invoke(IPC.SESSION_EXPORT, 's1');
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(parsed.events).toEqual(events);
-    expect(parsed.thread).toMatchObject({ id: 's1', title: 'Login fix', branch: 'feat', agent: 'Claude Agent' });
+    expect(parsed.thread).toEqual({ id: 's1', title: 'Login fix', project: 'repo', branch: 'feat', agent: 'Claude Agent' });
   });
 
   it('writes nothing when the dialog is cancelled', async () => {
@@ -1455,6 +1455,18 @@ describe('SESSION_EXPORT', () => {
     await invoke(IPC.SESSION_EXPORT, 's1');
     const options = vi.mocked(dialog.showSaveDialog).mock.calls.at(-1)!.at(-1) as Electron.SaveDialogOptions;
     expect(path.basename(options.defaultPath!)).toBe('feat.md');
+  });
+
+  it('writes a thread up for another one it is attached to', async () => {
+    const { title, text } = await invoke(IPC.SESSION_REFERENCE, 's1') as { title: string; text: string };
+    expect(title).toBe('Login fix');
+    expect(text).toContain('User: Fix the login\n\nClaude Agent: Done.');
+
+    m.sessionManager.getEventHistory.mockReturnValue([]);
+    await expect(invoke(IPC.SESSION_REFERENCE, 's1')).rejects.toThrow('That thread has no messages yet.');
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(undefined);
+    await expect(invoke(IPC.SESSION_REFERENCE, 's1')).rejects.toThrow('That thread is gone.');
+    await expect(invoke(IPC.SESSION_REFERENCE, '../x')).rejects.toThrow('That thread is gone.');
   });
 
   it('refuses a thread that is gone, or an id that isn\'t one', async () => {
@@ -2470,6 +2482,31 @@ describe('pull requests', () => {
     m.worktreeManager.validateRepo.mockResolvedValue(false);
     expect(await invoke(IPC.PR_LIST_OPEN, '/nowhere')).toEqual([]);
     expect(gh.openPrs).not.toHaveBeenCalled();
+  });
+
+  it('PR_REFERENCE reads a PR and all its comments, or none when they can\'t be read', async () => {
+    m.worktreeManager.validateRepo.mockResolvedValue(true);
+    const pr = {
+      number: 7, title: 'Fix login', body: 'Why', author: 'sam', state: 'OPEN', isDraft: false, url: 'https://github.com/o/r/pull/7',
+      baseRefName: 'main', headRefName: 'fix/login', additions: 2, deletions: 1, changedFiles: 0, files: [],
+    };
+    vi.mocked(gh.prDetails).mockResolvedValue(pr);
+    vi.mocked(gh.prReviewComments).mockResolvedValueOnce({ list: [], more: false });
+    expect(await invoke(IPC.PR_REFERENCE, '/repo', 7)).toEqual({ pr, comments: { list: [], more: false } });
+    expect(gh.prReviewComments).toHaveBeenCalledWith('/repo', 7, null, { all: true });
+    vi.mocked(gh.prReviewComments).mockRejectedValue(new Error('no'));
+    expect(await invoke(IPC.PR_REFERENCE, '/repo', 7)).toEqual({ pr, comments: null });
+  });
+
+  it('PR_REFERENCE says why there is nothing to attach', async () => {
+    m.worktreeManager.validateRepo.mockResolvedValue(true);
+    vi.mocked(gh.prDetails).mockResolvedValue(null);
+    await expect(invoke(IPC.PR_REFERENCE, '/repo', 7)).rejects.toThrow('This project has no pull request #7.');
+    vi.mocked(gh.prDetails).mockRejectedValue(Object.assign(new Error('Command failed: gh pr view'), { stderr: 'HTTP 403: No access (https://api.github.com/x)' }));
+    await expect(invoke(IPC.PR_REFERENCE, '/repo', 7)).rejects.toThrow(/^HTTP 403: No access$/);
+    await expect(invoke(IPC.PR_REFERENCE, '/repo', '7; x')).rejects.toThrow('Not a pull request number.');
+    m.worktreeManager.validateRepo.mockResolvedValue(false);
+    await expect(invoke(IPC.PR_REFERENCE, '/nowhere', 7)).rejects.toThrow('no pull requests');
   });
 
   it('PR_REVIEW_REQUESTS lists a project\'s review requests as background work', async () => {

@@ -334,6 +334,7 @@ const api: GroveBenchAPI = {
   // PR info
   getPrs: (sessionId: string) => ipcRenderer.invoke(IPC.PR_LIST, sessionId),
   listOpenPrs: (repoPath: string) => ipcRenderer.invoke(IPC.PR_LIST_OPEN, repoPath),
+  getPrReference: (repoPath: string, prNumber: number) => ipcRenderer.invoke(IPC.PR_REFERENCE, repoPath, prNumber),
   listReviewRequests: (repoPath: string) => ipcRenderer.invoke(IPC.PR_REVIEW_REQUESTS, repoPath),
   createPr: (sessionId: string, opts: import('../shared/types.js').PrCreateOpts) =>
     ipcRenderer.invoke(IPC.PR_CREATE, sessionId, opts),
@@ -438,6 +439,7 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.OPEN_SESSION_FOLDER, sessionId, linkedRepo),
   exportThread: (sessionId: string) =>
     ipcRenderer.invoke(IPC.SESSION_EXPORT, sessionId) as Promise<string | null>,
+  getThreadReference: (sessionId: string) => ipcRenderer.invoke(IPC.SESSION_REFERENCE, sessionId),
 
   // Memory
   memoryList: (repoPath: string) => ipcRenderer.invoke(IPC.MEMORY_LIST, repoPath),

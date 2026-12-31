@@ -325,6 +325,11 @@ const mockGroveBench = {
   renameBranch: vi.fn(() => notMocked('renameBranch')),
   openSessionFolder: vi.fn(() => Promise.resolve()),
   exportThread: vi.fn(() => Promise.resolve(null)),
+  getThreadReference: vi.fn((_sessionId: string) => Promise.resolve({ title: 'A thread', text: 'What was said' })),
+  getPrReference: vi.fn((_repoPath: string, prNumber: number) => Promise.resolve<import('../../shared/types.js').PrReference>({
+    pr: { number: prNumber, title: 'A pull request', body: 'Why', author: 'sam', state: 'OPEN', isDraft: false, url: '', baseRefName: 'main', headRefName: 'x', additions: 1, deletions: 0, changedFiles: 0, files: [] },
+    comments: { list: [], more: false },
+  })),
   exportUsage: vi.fn(() => Promise.resolve(null)),
   getOpenTabs: vi.fn(() => Promise.resolve([] as string[])),
   setOpenTabs: vi.fn(),

@@ -12,6 +12,7 @@ import { toolViewOf, toolViewSummary } from '../shared/tool-view.js';
 import { localDay } from '../shared/limits.js';
 import { userEventParts } from '../shared/prompt-text.js';
 import { safeFileName } from './fs-utils.js';
+import { toolCalls } from './tool-calls.js';
 
 export interface ThreadExportInfo {
   id: string;
@@ -53,31 +54,6 @@ function plain(text: string): string {
  *  its indent, which can make it code. */
 function block(text: string): string {
   return text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
-}
-
-type ToolCall = Pick<Extract<AgentEvent, { type: 'assistant_tool_use' }>, 'toolName' | 'toolInput' | 'toolView'>;
-
-/** Each tool call as the thread shows it, by its event: with the updates
- *  applied that fill it in as it runs (ACP agents send its name and input
- *  that way). An update goes to the latest call with its id, as an agent
- *  that restarts can use an id again. */
-function toolCalls(events: readonly AgentEvent[]): Map<AgentEvent, ToolCall> {
-  const byEvent = new Map<AgentEvent, ToolCall>();
-  const latest = new Map<string, ToolCall>();
-  for (const e of events) {
-    if (e.type === 'assistant_tool_use') {
-      const call: ToolCall = { toolName: e.toolName, toolInput: e.toolInput, toolView: e.toolView };
-      byEvent.set(e, call);
-      latest.set(e.toolUseId, call);
-    } else if (e.type === 'tool_update') {
-      const call = latest.get(e.toolUseId);
-      if (!call) continue;
-      if (e.toolName !== undefined) call.toolName = e.toolName;
-      if (e.toolInput !== undefined) call.toolInput = e.toolInput;
-      if (e.toolView !== undefined) call.toolView = e.toolView;
-    }
-  }
-  return byEvent;
 }
 
 /** Replies the app sends for the user when they typed none: not theirs. */

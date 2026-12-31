@@ -1,3 +1,4 @@
+import type { PrReference } from '../../shared/types.js';
 import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/svelte';
@@ -12,6 +13,8 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 import { threadCommentStore } from '../stores/threadComments.svelte.js';
 import { promptStash } from '../stores/promptStash.svelte.js';
 import type { ChatMessage } from '../stores/messages.svelte.js';
+import { clearOpenPrsForTests } from '../lib/open-prs.js';
+import { THREAD_DRAG_TYPE } from '../lib/prompt-references.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
 
 const SID = 'prompt-session';
@@ -383,8 +386,170 @@ describe('PromptEditor: @ file picker', () => {
   });
 });
 
+describe('PromptEditor: threads and pull requests', () => {
+  const READ: PrReference = {
+    pr: {
+      number: 12, title: 'Branch picker', body: 'What it changes', author: 'sam', state: 'OPEN', isDraft: false, url: '',
+      baseRefName: 'main', headRefName: 'feat/picker', additions: 1, deletions: 0, changedFiles: 0, files: [],
+    },
+    comments: null,
+  };
+  const PR = { number: 12, title: 'Branch picker', headRefName: 'feat/picker', author: 'sam', isDraft: false, isCrossRepository: false, url: '' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearOpenPrsForTests();
+    messageStore.destroyAllSessions();
+    messageStore.messagesBySession = { [SID]: [] };
+    Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+    mockGroveBench.listFiles.mockResolvedValue(['src/app.ts']);
+    mockGroveBench.listOpenPrs.mockResolvedValue([PR]);
+    mockGroveBench.getThreadReference.mockResolvedValue({ title: 'Login "fix"', text: 'What was said' });
+    mockGroveBench.getPrReference.mockResolvedValue(READ);
+    sessionStore.sessions = [
+      { id: SID, branch: 'grove/me', repoPath: '/repo', status: 'running' },
+      { id: 'other', branch: 'grove/login', repoPath: '/repo', status: 'stopped', displayName: 'Login "fix"' },
+    ];
+  });
+  afterEach(() => {
+    cleanup();
+    sessionStore.sessions = [];
+    mockGroveBench.listOpenPrs.mockResolvedValue([]);
+  });
+
+  async function type(text: string): Promise<HTMLTextAreaElement> {
+    const box = document.querySelector('textarea')!;
+    box.value = text;
+    box.setSelectionRange(text.length, text.length);
+    await fireEvent.input(box);
+    return box;
+  }
+
+  function sentTo() {
+    const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+    onTestFinished(() => submit.mockRestore());
+    return submit;
+  }
+
+  it('attaches the thread picked from the @ list, and names it in the message', async () => {
+    const submit = sentTo();
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('carry on from @login');
+    await fireEvent.mouseDown(await screen.findByTitle('Attach Login "fix"'));
+
+    expect(box.value).toBe(`carry on from "Login 'fix'" `);
+    expect(await screen.findByText("Thread: Login 'fix'")).toBeInTheDocument();
+    expect(mockGroveBench.getThreadReference).toHaveBeenCalledWith('other');
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({
+      outgoing: `<file path="Thread: Login 'fix'" length="13">\nWhat was said\n</file>\n\ncarry on from "Login 'fix'"`,
+    }));
+  });
+
+  it('attaches the pull request picked from the # list', async () => {
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('like #picker');
+    await screen.findByRole('option', { name: /Branch picker/ });
+    expect(box).toHaveAttribute('aria-controls', screen.getByRole('listbox', { name: 'Pull requests' }).id);
+    await fireEvent.keyDown(box, { key: 'Enter' });
+
+    expect(box.value).toBe('like #12 ');
+    expect(await screen.findByText('PR #12: Branch picker')).toBeInTheDocument();
+    expect(mockGroveBench.getPrReference).toHaveBeenCalledWith('/repo', 12);
+  });
+
+  it('sends a number that is no open pull request on Enter, and looks it up on Tab', async () => {
+    const submit = sentTo();
+    render(PromptEditor, { sessionId: SID });
+    let box = await type('fixes #1');
+    await screen.findByRole('option', { name: /Pull request #1/ });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({ outgoing: 'fixes #1' }));
+
+    mockGroveBench.getPrReference.mockRejectedValueOnce(new Error("Error invoking remote method 'pr:reference': Error: This project has no pull request #1."));
+    box = await type('fixes #1');
+    await screen.findByRole('option', { name: /Pull request #1/ });
+    await fireEvent.keyDown(box, { key: 'Tab' });
+    expect(await screen.findByText("Couldn't attach it: This project has no pull request #1.")).toBeInTheDocument();
+    expect(box.value).toBe('fixes #1 ');
+  });
+
+  it('waits for one still being read before it sends', async () => {
+    const submit = sentTo();
+    let done!: (r: PrReference) => void;
+    mockGroveBench.getPrReference.mockReturnValueOnce(new Promise((r) => { done = r; }));
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('#12');
+    await screen.findByRole('option');
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(screen.getByText('Reading pull request #12…')).toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(submit).not.toHaveBeenCalled();
+    done(READ);
+    await screen.findByText('PR #12: Branch picker');
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't attach one to another message opened in the box while it is read", async () => {
+    let done!: (r: PrReference) => void;
+    mockGroveBench.getPrReference.mockReturnValueOnce(new Promise((r) => { done = r; }));
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('#12');
+    await screen.findByRole('option');
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    messageStore.requestPromptInsert(SID, 'a queued message', { replace: true, attachments: [], replaceAttachments: true });
+    await waitFor(() => expect(box.value).toBe('a queued message'));
+    done(READ);
+    expect(await screen.findByText(/^PR #12: Branch picker wasn't attached/)).toBeInTheDocument();
+    expect(screen.queryByText('PR #12: Branch picker')).not.toBeInTheDocument();
+  });
+
+  it('closes the list when the cursor moves off what was typed', async () => {
+    const submit = sentTo();
+    render(PromptEditor, { sessionId: SID });
+    const box = await type('see #12');
+    await screen.findByRole('option');
+    await fireEvent(box, new Event('selectionchange'));
+    expect(screen.getByRole('option')).toBeInTheDocument();
+    box.setSelectionRange(0, 0);
+    await fireEvent(box, new Event('selectionchange'));
+    expect(screen.queryByRole('option')).not.toBeInTheDocument();
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({ outgoing: 'see #12' }));
+  });
+
+  it('offers neither after a command, which takes no attachments', async () => {
+    render(PromptEditor, { sessionId: SID });
+    await type('/review #12');
+    await type('!git show @login');
+    await screen.findByText('No matches');
+    expect(mockGroveBench.listOpenPrs).not.toHaveBeenCalled();
+    expect(screen.queryByRole('option')).not.toBeInTheDocument();
+  });
+
+  it('attaches a thread dropped on it, but not itself', async () => {
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const drag = (id: string) => ({ types: [THREAD_DRAG_TYPE], getData: () => id, files: [], dropEffect: 'none' });
+    const box = container.firstElementChild!;
+    await fireEvent.dragOver(box, { dataTransfer: drag('other') });
+    expect(screen.getByText('Drop to attach this thread')).toBeInTheDocument();
+    await fireEvent.drop(box, { dataTransfer: drag('other') });
+    expect(await screen.findByText("Thread: Login 'fix'")).toBeInTheDocument();
+    // Again: the newer copy takes its place.
+    await fireEvent.drop(box, { dataTransfer: drag('other') });
+    await waitFor(() => expect(mockGroveBench.getThreadReference).toHaveBeenCalledTimes(2));
+    await tick();
+    expect(screen.getAllByText("Thread: Login 'fix'")).toHaveLength(1);
+
+    await fireEvent.drop(box, { dataTransfer: drag(SID) });
+    expect(screen.getByText('That is this thread. Drop another one to attach it.')).toBeInTheDocument();
+    expect(mockGroveBench.getThreadReference).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('PromptEditor: suggested next prompt', () => {
-  const DEFAULT_PLACEHOLDER = 'Message (@ files, / commands, ! shell)';
+  const DEFAULT_PLACEHOLDER = 'Message (@ files and threads, # PRs, / commands, ! shell)';
 
   beforeEach(() => {
     messageStore.destroyAllSessions();

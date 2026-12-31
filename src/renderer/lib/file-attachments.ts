@@ -72,7 +72,8 @@ export const TEXT_EXTENSIONS = new Set([
 ]);
 
 export type AttachedFile =
-  | { name: string; content: string; type: 'text' }
+  /** `ref`: a thread or pull request, written up as text (prompt-references.ts). */
+  | { name: string; content: string; type: 'text'; ref?: string }
   | { name: string; dataUrl: string; type: 'image' }
   /** Any other file: the agent gets it inline where it can take the type (a
    *  small PDF, audio for some agents), otherwise the path of a saved copy. */

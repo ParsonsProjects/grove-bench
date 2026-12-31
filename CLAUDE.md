@@ -31,6 +31,8 @@ src/
     token-usage-log.ts # [token-usage] lines in the app log: each background request's tokens, and what a new conversation's context holds after its first turn
     agent-conversation.ts # Which part of a thread its agent remembers, and the session an agent goes back to when the thread is switched back to it
     agent-handoff.ts   # The transcript an agent gets when a thread is switched to it, and thread_read for what it leaves out
+    thread-reference.ts # What an agent gets of another thread attached to a message (@, or dropped on the message box)
+    tool-calls.ts      # A thread's tool calls with the updates that fill them in applied
     agent-utils.ts     # Agent helper utilities
     terminal.ts        # node-pty management
     terminal-shell.ts  # The shells on this PC (Settings > Terminal shell), and what a terminal starts

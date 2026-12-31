@@ -73,6 +73,8 @@ Click a thread to switch to it. The workspace will show that thread's activity, 
 
 If the thread you are on moves to another heading, you move with it. If it goes from the list, you land on the next one.
 
+To tell one thread's agent about another thread, drag that thread's row onto the message box ([more](prompt-editor.md#threads-and-pull-requests)).
+
 To change the sidebar's width, drag its right edge, or go to it with `Tab` (after the buttons at the foot) and press `Left` or `Right`, or `Home` and `End` for the narrowest and widest.
 
 ## Waiting for my review
