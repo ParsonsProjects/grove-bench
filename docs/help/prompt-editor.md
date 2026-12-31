@@ -121,7 +121,7 @@ If you scroll up, the **Bottom** button shows how many are queued. If a panel co
 
 Each queued message shows its first line. Click it to see the whole message, and click again to fold it. On each message:
 
-- **Edit** opens it in the message box. It keeps its place in the queue while you edit: **Enter** saves it there, and **Esc** or **Cancel** leaves it as it was. Whatever you had typed in the box comes back afterwards. The message being edited, and the ones behind it, wait until you're done.
+- **Edit** opens it in the message box. It keeps its place in the queue while you edit: **Enter** saves it there, and **Esc** or **Cancel** leaves it as it was. **Edit** on another message, **Send** and **Merge** save your changes first. Whatever you had typed in the box comes back afterwards. The message being edited, and the ones behind it, wait until you're done.
 - The **up and down arrows** change the order.
 - **×** removes it.
 - **Send** (while the agent is idle) sends it now, ahead of the others. A paused queue stays paused for the rest.
@@ -130,7 +130,7 @@ With two or more messages queued, **Merge** joins them into one message, in orde
 
 Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue. It brings back only what they took out: messages you edited, moved or added since stay as they are. If you stopped the agent in the meantime, the queue comes back paused.
 
-The queue is saved, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it.
+The queue is saved, with a message you were editing as you had changed it, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it.
 
 ### Steering (alpha, Claude only)
 

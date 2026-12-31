@@ -18,11 +18,12 @@ import { prerequisitesStore } from './prerequisites.svelte.js';
 import { base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
 import { unsentStore, type Unsent } from './unsent.svelte.js';
 import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue } from '../lib/queue-storage.js';
-import { buildRefTags, withRefTags } from '../lib/prompt-file-refs.js';
+import { buildRefTags, composeMessage, extractAtRefs, withRefTags } from '../lib/prompt-file-refs.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
 import { liveEventsMissingFrom } from '../../shared/live-events.js';
 import { CONTINUE_PROMPT } from '../../shared/cut-off.js';
+import { isSlashCommand } from '../../shared/slash-command.js';
 import { agentCallInput, isAgentCall, isMessageVisible, subagentOf, threadMessages, type MessageViewMode } from '../lib/message-view.js';
 import { limitName, type LimitKind } from '../../shared/limits.js';
 
@@ -376,6 +377,10 @@ interface Reading {
  *  screen when it is to go at once: they mostly take a few milliseconds. */
 const SHOW_READING_MS = 300;
 
+/** The longest what is typed in a queued message waits to be saved for a
+ *  restart. */
+const SAVE_EDIT_MS = 1000;
+
 /** How long a steer waits before it goes to the agent, so Take back works:
  *  once Claude Code has it, the SDK offers no way to take it back. */
 export const TAKE_BACK_MS = 5_000;
@@ -423,6 +428,15 @@ function queuedSteer(s: SteerItem): QueuedMessage {
     outgoing: s.outgoing,
     ...(s.typed ? { typed: s.typed } : {}),
     ...(s.about ? { about: s.about } : {}),
+  };
+}
+
+/** A queued message saved after an edit: `now` in its place. */
+function editedItem(was: QueuedMessage, now: Omit<QueuedMessage, 'id'>): QueuedMessage {
+  return {
+    ...now, id: was.id,
+    ...(was.about && !now.isCommand ? { about: was.about } : {}),
+    ...(was.turnedAway && !now.isCommand ? { turnedAway: was.turnedAway } : {}),
   };
 }
 
@@ -533,7 +547,10 @@ class MessageStore {
    *  loadOlderEvents): it only makes messages, so it must not touch other
    *  stores (background tasks, rate limits, usage, git status, checkpoints,
    *  the Preview tab). This store's own state is the scratch instance's. */
-  constructor(private readonly sideEffects = true) {}
+  constructor(private readonly sideEffects = true) {
+    // The window closes: a quit, an update, or a reload.
+    if (sideEffects) globalThis.addEventListener?.('pagehide', () => this.saveEdits());
+  }
 
   /** All finalized messages per session */
   messagesBySession = $state<Record<string, ChatMessage[]>>({});
@@ -1362,13 +1379,27 @@ class MessageStore {
   }
 
   /** Keep what the message box holds for a restart. While a queued message
-   *  is open in it, that is what the box held before: the queue has the
-   *  message. */
+   *  is open in it, that is what the box held before: the queue is saved with
+   *  the message as changed (saveWaiting). */
   private saveUnsent(sessionId: string) {
     // A replayed page is old news, and so is what a rewind in it put back.
     if (!this.sideEffects || this._replayBuffer !== null) return;
+    if (this.queuedEditBySession[sessionId]) {
+      this.editsToSave.add(sessionId);
+      this.saveEditsTimer ??= setTimeout(() => this.saveEdits(), SAVE_EDIT_MS);
+    }
     unsentStore.save(sessionId, () => this.queuedEditBySession[sessionId]?.stash
       ?? { text: this.getDraft(sessionId), attachments: this.attachmentsBySession[sessionId] ?? NO_FILES });
+  }
+
+  private editsToSave = new Set<string>();
+  private saveEditsTimer: ReturnType<typeof setTimeout> | undefined;
+  private saveEdits() {
+    clearTimeout(this.saveEditsTimer);
+    this.saveEditsTimer = undefined;
+    const threads = [...this.editsToSave];
+    this.editsToSave.clear();
+    for (const id of threads) if (this.queuedEditBySession[id]) this.saveWaiting(id);
   }
 
   getAttachments(sessionId: string): AttachedFile[] {
@@ -1442,10 +1473,13 @@ class MessageStore {
     this.setQueue(sessionId, queue.toSpliced(at, 0, ...items));
   }
 
-  /** Save the queue, behind any steer still in its hold: it hasn't gone. */
+  /** Save the queue, behind any steer still in its hold: it hasn't gone. The
+   *  message open in the box is saved as it is there. */
   private saveWaiting(sessionId: string) {
     const held = this.getSteers(sessionId).filter((s) => s.phase === 'holding').map((s) => queuedSteer(s));
-    saveQueue(sessionId, $state.snapshot<QueuedMessage[]>([...held, ...this.getQueue(sessionId)]));
+    const editing = this.queuedEditBySession[sessionId]?.id;
+    const queue = this.getQueue(sessionId).map((m) => (m.id === editing ? this.asEdited(sessionId, m) ?? m : m));
+    saveQueue(sessionId, $state.snapshot<QueuedMessage[]>([...held, ...queue]));
   }
 
   isQueuePaused(sessionId: string): boolean {
@@ -1602,15 +1636,7 @@ class MessageStore {
     if (edit) {
       const queue = this.getQueue(sessionId);
       if (queue.some((m) => m.id === edit.id)) {
-        this.setQueue(sessionId, queue.map((m) => (m.id !== edit.id ? m : {
-          ...item, id: m.id,
-          ...(m.about && !item.isCommand ? { about: m.about } : {}),
-          ...(m.turnedAway && !item.isCommand ? { turnedAway: m.turnedAway } : {}),
-        })));
-        // Saved at once, so the box is free. It only goes once the files it
-        // names are read (flushQueue).
-        this.reading.delete(edit.id);
-        if (item.refs?.length) this.readRefs(sessionId, edit.id);
+        this.saveInPlace(sessionId, edit.id, item);
         this.closeQueuedEdit(sessionId);
         this.flushQueue(sessionId);
         return 'queued';
@@ -1633,14 +1659,54 @@ class MessageStore {
     return 'queued';
   }
 
+  /** Save an edited message in its place in the queue. It only goes once the
+   *  files it names are read (flushQueue). */
+  private saveInPlace(sessionId: string, id: string, item: Omit<QueuedMessage, 'id'>) {
+    this.setQueue(sessionId, this.getQueue(sessionId).map((m) => (m.id === id ? editedItem(m, item) : m)));
+    this.reading.delete(id);
+    if (item.refs?.length) this.readRefs(sessionId, id);
+  }
+
+  /** The queued message open in the box, as it is there: `item` itself when it
+   *  wasn't changed. Null for something that can't wait in the queue: a shell
+   *  command, /rewind, or a command with files. */
+  private asEdited(sessionId: string, item: QueuedMessage): QueuedMessage | null {
+    if (!this.isEditChanged(sessionId, item)) return item;
+    const text = this.getDraft(sessionId).trim();
+    const files = $state.snapshot<AttachedFile[]>(this.getAttachments(sessionId));
+    const command = isSlashCommand(text, this.getSystemInfo(sessionId).slashCommands);
+    if (text.startsWith('!') || text === '/rewind' || (command && files.length > 0)) return null;
+    return editedItem(item, command
+      ? { displayText: text, outgoing: text, isCommand: true }
+      : { ...composeMessage(text, files, extractAtRefs(text)), isCommand: false });
+  }
+
+  /** Something else is done with the queue while a message is open in the box:
+   *  save what was changed there, as Enter does. What can't be saved is put
+   *  aside. */
+  private saveQueuedEdit(sessionId: string): Pick<PromptInsert, 'putAside'> {
+    const id = this.queuedEditBySession[sessionId]?.id;
+    const item = this.getQueue(sessionId).find((m) => m.id === id);
+    if (!item) return {};
+    const edited = this.asEdited(sessionId, item);
+    if (!edited) return { putAside: this.putEditAside(sessionId) };
+    if (edited !== item) this.saveInPlace(sessionId, item.id, edited);
+    return {};
+  }
+
+  private putEditAside(sessionId: string): Saved {
+    return promptStash.add(sessionId, this.getDraft(sessionId), $state.snapshot<AttachedFile[]>(this.getAttachments(sessionId)));
+  }
+
   /** Remove one queued message. Undo brings it back for a few seconds. */
   removeQueuedMessage(sessionId: string, id: string) {
-    const queue = this.getQueue(sessionId);
-    if (!queue.some((m) => m.id === id)) return;
-    this.offerQueueUndo(sessionId, 'Message removed.');
+    if (!this.getQueue(sessionId).some((m) => m.id === id)) return;
     const editing = this.queuedEditBySession[sessionId]?.id === id;
-    this.setQueue(sessionId, queue.filter((m) => m.id !== id));
-    if (editing) this.closeQueuedEdit(sessionId);
+    // Undo brings it back as it was changed.
+    const aside = editing ? this.saveQueuedEdit(sessionId) : {};
+    this.offerQueueUndo(sessionId, 'Message removed.');
+    this.setQueue(sessionId, this.getQueue(sessionId).filter((m) => m.id !== id));
+    if (editing) this.closeQueuedEdit(sessionId, aside);
     // It may have been holding the queue (see flushQueue).
     this.flushQueue(sessionId);
   }
@@ -1648,18 +1714,25 @@ class MessageStore {
   /** Remove every queued message. Undo brings them back for a few seconds. */
   clearQueue(sessionId: string) {
     if (this.getQueue(sessionId).length === 0) return;
+    const aside = this.saveQueuedEdit(sessionId);
     this.offerQueueUndo(sessionId, 'Queue cleared.');
     this.setQueue(sessionId, []);
-    this.closeQueuedEdit(sessionId);
+    this.closeQueuedEdit(sessionId, aside);
   }
 
   /** Open a queued message in the message box to edit it. It keeps its
-   *  place: Enter saves it there (see submitOrQueue), and Cancel or Esc
-   *  leaves it as it was. Whatever the box held comes back afterwards.
-   *  Returns false for nothing to edit. */
+   *  place: Enter saves it there (see submitOrQueue), as do Edit on another,
+   *  Send and Merge, and Cancel or Esc leaves it as it was. Whatever the box
+   *  held comes back afterwards. Returns false for nothing to edit. */
   editQueuedMessage(sessionId: string, id: string): boolean {
     const item = this.getQueue(sessionId).find((m) => m.id === id);
     if (!item) return false;
+    if (this.queuedEditBySession[sessionId]?.id === id) {
+      // Already open, maybe changed: only back to the box.
+      this.requestPromptInsert(sessionId, '');
+      return true;
+    }
+    const aside = this.saveQueuedEdit(sessionId);
     // Moving from one queued message to another keeps the first one's stash:
     // the box held the other message, not the user's draft.
     const stash = this.queuedEditBySession[sessionId]?.stash
@@ -1667,7 +1740,7 @@ class MessageStore {
     this.queuedEditBySession = { ...this.queuedEditBySession, [sessionId]: { id, stash } };
     // It no longer goes by itself once its files are read.
     delete this.reading.get(id)?.then;
-    this.putInPrompt(sessionId, item.typed?.text ?? item.displayText, item.typed?.attachments ?? []);
+    this.putInPrompt(sessionId, item.typed?.text ?? item.displayText, item.typed?.attachments ?? [], aside);
     // Moving the edit off the next message lets that one go.
     this.flushQueue(sessionId);
     return true;
@@ -1696,6 +1769,8 @@ class MessageStore {
     if (!edit) return;
     delete this.queuedEditBySession[sessionId];
     this.putInPrompt(sessionId, edit.stash.text, edit.stash.attachments, aside);
+    // It may have been saved with changes that were dropped.
+    if (this.sideEffects) this.saveWaiting(sessionId);
   }
 
   /** Whether the queued message open in the box was changed there. Emptying
@@ -1718,10 +1793,7 @@ class MessageStore {
     for (const m of items) this.forgetInQueueUndo(sessionId, m.id);
     const open = items.find((m) => m.id === this.queuedEditBySession[sessionId]?.id);
     if (!open) return;
-    const putAside = this.isEditChanged(sessionId, open)
-      ? promptStash.add(sessionId, this.getDraft(sessionId), $state.snapshot<AttachedFile[]>(this.getAttachments(sessionId)))
-      : undefined;
-    this.closeQueuedEdit(sessionId, putAside ? { putAside } : {});
+    this.closeQueuedEdit(sessionId, this.isEditChanged(sessionId, open) ? { putAside: this.putEditAside(sessionId) } : {});
   }
 
   /** Make the box hold exactly `text` and `attachments`, mounted or not. */
@@ -1759,6 +1831,12 @@ class MessageStore {
    *  queue order with a blank line between them. Undo splits them again. */
   mergeQueue(sessionId: string): boolean {
     if (this.queueMergeBlocker(sessionId) !== null) return false;
+    const aside = this.saveQueuedEdit(sessionId);
+    // Changed into a command, or too big now.
+    if (this.queueMergeBlocker(sessionId) !== null) {
+      this.closeQueuedEdit(sessionId, aside);
+      return false;
+    }
     const queue = this.getQueue(sessionId);
     const join = (parts: string[]) => parts.filter((p) => p.trim()).join('\n\n');
     const images = queue.flatMap((m) => m.images ?? []);
@@ -1782,7 +1860,7 @@ class MessageStore {
       ...(turnedAway.length > 0 ? { turnedAway } : {}),
     };
     this.offerQueueUndo(sessionId, `${queue.length} messages merged into one.`, [merged.id]);
-    this.closeQueuedEdit(sessionId);
+    this.closeQueuedEdit(sessionId, aside);
     this.setQueue(sessionId, [merged]);
     if (merged.refs) this.readRefs(sessionId, merged.id);
     this.flushQueue(sessionId);
@@ -1795,6 +1873,7 @@ class MessageStore {
    *  Returns false when it doesn't go now (the agent is working, or see isHeld). */
   sendQueuedNow(sessionId: string, id: string): boolean {
     if (this.getIsRunning(sessionId) || this.isHeld(sessionId)) return false;
+    if (this.queuedEditBySession[sessionId]?.id === id) this.closeQueuedEdit(sessionId, this.saveQueuedEdit(sessionId));
     const queue = this.getQueue(sessionId);
     const item = queue.find((m) => m.id === id);
     if (!item) return false;
@@ -1802,7 +1881,6 @@ class MessageStore {
       this.readRefs(sessionId, id, 'send');
       return false;
     }
-    if (this.queuedEditBySession[sessionId]?.id === id) this.closeQueuedEdit(sessionId);
     this.setQueue(sessionId, queue.filter((m) => m.id !== id));
     this.forgetInQueueUndo(sessionId, id);
     this.dispatch(sessionId, item);
@@ -1861,7 +1939,8 @@ class MessageStore {
     this.dismissQueueUndo(sessionId);
     // An edit of a message Undo takes out (a merge's) has nothing to save to.
     const edit = this.queuedEditBySession[sessionId];
-    if (edit && added.has(edit.id)) this.closeQueuedEdit(sessionId);
+    const merged = this.getQueue(sessionId).find((m) => m.id === edit?.id && added.has(m.id));
+    if (merged) this.closeQueuedEdit(sessionId, this.isEditChanged(sessionId, merged) ? { putAside: this.putEditAside(sessionId) } : {});
     const queue = this.getQueue(sessionId).filter((m) => !added.has(m.id));
     undo.queue.forEach((m, i) => {
       if (queue.some((q) => q.id === m.id)) return;
@@ -1927,6 +2006,7 @@ class MessageStore {
    *  this turn instead of waiting for the next. */
   steerQueued(sessionId: string, id: string): boolean {
     if (!this.getIsRunning(sessionId) || this.isHeld(sessionId)) return this.sendQueuedNow(sessionId, id);
+    if (this.queuedEditBySession[sessionId]?.id === id) this.closeQueuedEdit(sessionId, this.saveQueuedEdit(sessionId));
     const queue = this.getQueue(sessionId);
     const item = queue.find((m) => m.id === id);
     if (!item || !this.canSteerQueued(item)) return false;
@@ -1934,7 +2014,6 @@ class MessageStore {
       this.readRefs(sessionId, id, 'steer');
       return false;
     }
-    if (this.queuedEditBySession[sessionId]?.id === id) this.closeQueuedEdit(sessionId);
     this.setQueue(sessionId, queue.filter((m) => m.id !== id));
     this.forgetInQueueUndo(sessionId, id);
     this.holdSteer(sessionId, item);

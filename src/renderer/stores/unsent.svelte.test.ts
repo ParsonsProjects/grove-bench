@@ -200,7 +200,8 @@ describe("a thread's message box over a restart", () => {
     app = await startApp();
     expect(app.messageStore.getDraft(SID)).toBe('half typed\nand this');
     expect(app.messageStore.getAttachments(SID)).toEqual([]);
-    expect(app.messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['queued']);
+    // The queue has the message as it was changed.
+    expect(app.messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['[notes.txt] queued, being edited']);
   });
 
   it('is left alone by a page of history read again', async () => {

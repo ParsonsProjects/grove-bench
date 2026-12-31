@@ -331,6 +331,74 @@ describe('a message that names a file', () => {
   });
 });
 
+describe('a queued message changed in the box', () => {
+  const queued = () => messageStore.getQueue(SID).map((m) => m.outgoing);
+  const CODE = '<file path="src/app.ts" length="7">\ncontent\n</file>\n\n';
+
+  /** Two messages in a paused queue, the first open in the box and changed. */
+  async function changed(running: boolean) {
+    agentsStore.list = [{ id: 'claude-code', displayName: 'Claude Agent', capabilities: { steering: true }, isDefault: true }];
+    onTestFinished(() => void (agentsStore.list = []));
+    messageStore.setIsRunning(SID, true);
+    for (const text of ['one', 'two']) messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+    messageStore.pauseQueue(SID);
+    messageStore.setIsRunning(SID, running);
+    messageStore.setDraft(SID, 'my draft');
+    render(PromptEditor, { sessionId: SID });
+    render(MessageQueue, { sessionId: SID });
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+    await waitFor(() => expect(messageBox().value).toBe('one'));
+    await type('one, see @src/app.ts ');
+  }
+
+  it('is sent as changed with Send on its row', async () => {
+    await changed(false);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Send' })[0]);
+    await waitFor(() => expect(sentTexts()).toEqual([`${CODE}one, see @src/app.ts`]));
+    expect(messageBox().value).toBe('my draft');
+    expect(queued()).toEqual(['two']);
+  });
+
+  it('is steered as changed with Send now on its row', async () => {
+    await changed(true);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Send now' })[0]);
+    await waitFor(() => expect(messageStore.getSteers(SID).map((s) => s.outgoing)).toEqual([`${CODE}one, see @src/app.ts`]));
+    expect(messageBox().value).toBe('my draft');
+  });
+
+  it('is saved when another is steered', async () => {
+    await changed(true);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Send now' })[1]);
+    expect(messageStore.getSteers(SID).map((s) => s.outgoing)).toEqual(['two']);
+    expect(messageBox().value).toBe('one, see @src/app.ts ');
+    expect(queued()).toEqual(['one']);
+  });
+
+  it('is saved when another is opened', async () => {
+    await changed(false);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[1]);
+    await waitFor(() => expect(messageBox().value).toBe('two'));
+    await waitFor(() => expect(queued()).toEqual([`${CODE}one, see @src/app.ts`, 'two']));
+    await press('Escape');
+    await waitFor(() => expect(messageBox().value).toBe('my draft'));
+  });
+
+  it('stays in the box with Edit on its own row', async () => {
+    await changed(false);
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+    expect(messageBox().value).toBe('one, see @src/app.ts ');
+    await press('Escape');
+    expect(queued()).toEqual(['one', 'two']);
+  });
+
+  it('is merged as changed', async () => {
+    await changed(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Merge' }));
+    await waitFor(() => expect(queued()).toEqual([`${CODE}one, see @src/app.ts\n\ntwo`]));
+    expect(messageBox().value).toBe('my draft');
+  });
+});
+
 describe('a file still being read when the message in the box changes', () => {
   /** A file whose text comes when the test says so. */
   function slowFile() {

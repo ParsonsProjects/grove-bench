@@ -4877,6 +4877,101 @@ describe('a message the usage limit turned away', () => {
   });
 });
 
+describe('a queued message changed in the box when something else happens', () => {
+  const file = { name: 'a.txt', content: 'hi', type: 'text' as const };
+  const image = { name: 'a.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' as const };
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const waiting = () => messageStore.getQueue(SID).map((m) => m.outgoing);
+  const idOf = (text: string) => messageStore.getQueue(SID).find((m) => m.outgoing === text)!.id;
+  const saved = () => (loadQueues()[SID] ?? []).map((m) => m.outgoing);
+
+  beforeEach(() => {
+    messageStore.setIsRunning(SID, true);
+    for (const text of ['one', 'two']) say(text);
+    messageStore.setDraft(SID, 'my draft');
+    messageStore.editQueuedMessage(SID, idOf('one'));
+  });
+
+  it('is saved with its files', () => {
+    messageStore.setDraft(SID, 'one, fixed ');
+    messageStore.setAttachments(SID, [file, image]);
+    messageStore.editQueuedMessage(SID, idOf('two'));
+    expect(messageStore.getQueue(SID)[0]).toMatchObject({
+      displayText: '[a.txt, a.png] one, fixed',
+      outgoing: '<file path="a.txt" length="2">\nhi\n</file>\n\none, fixed',
+      images: [{ data: 'AAAA', mediaType: 'image/png', name: 'a.png' }],
+      typed: { text: 'one, fixed', attachments: [file, image] },
+    });
+  });
+
+  it.each([
+    ['Edit on another', () => messageStore.editQueuedMessage(SID, idOf('two')), ['one', 'two']],
+    ['Merge', () => messageStore.mergeQueue(SID), ['one\n\ntwo']],
+  ])('is left as it was by %s once the box is emptied', (_what, act, left) => {
+    messageStore.setDraft(SID, ' ');
+    act();
+    expect(waiting()).toEqual(left);
+  });
+
+  it.each([
+    ['Remove', () => messageStore.removeQueuedMessage(SID, idOf('one'))],
+    ['Clear queue', () => messageStore.clearQueue(SID)],
+  ])('comes back as changed with Undo of %s', (_what, act) => {
+    messageStore.setDraft(SID, 'one, fixed');
+    act();
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+    messageStore.undoQueueChange(SID);
+    expect(waiting()).toEqual(['one, fixed', 'two']);
+  });
+
+  it('is put aside when Undo splits the merge it is of', () => {
+    messageStore.mergeQueue(SID);
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    messageStore.setDraft(SID, 'both, fixed');
+    messageStore.undoQueueChange(SID);
+    expect(waiting()).toEqual(['one', 'two']);
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+    expect(promptStash.list(SID).map((p) => p.text)).toEqual(['both, fixed']);
+  });
+
+  it('is put aside when it is something that never waits in the queue', () => {
+    messageStore.setDraft(SID, '!npm test');
+    messageStore.mergeQueue(SID);
+    expect(waiting()).toEqual(['one\n\ntwo']);
+    expect(promptStash.list(SID).map((p) => p.text)).toEqual(['!npm test']);
+  });
+
+  it("isn't merged once changed into a command", () => {
+    messageStore.setDraft(SID, '/clear');
+    expect(messageStore.mergeQueue(SID)).toBe(false);
+    expect(messageStore.getQueue(SID)).toMatchObject([{ outgoing: '/clear', isCommand: true }, { outgoing: 'two' }]);
+    expect(messageStore.getDraft(SID)).toBe('my draft');
+  });
+
+  it('is saved for a restart as it is in the box, until Cancel', () => {
+    messageStore.setDraft(SID, 'one, fixed');
+    window.dispatchEvent(new Event('pagehide'));
+    expect(saved()).toEqual(['one, fixed', 'two']);
+    expect(waiting()).toEqual(['one', 'two']);
+
+    messageStore.cancelQueuedEdit(SID);
+    expect(saved()).toEqual(['one', 'two']);
+  });
+
+  it('is saved within a second or so, in case of a crash', () => {
+    vi.useFakeTimers();
+    try {
+      messageStore.setAttachments(SID, []);
+      window.dispatchEvent(new Event('pagehide'));
+      messageStore.setDraft(SID, 'one, fixed');
+      vi.advanceTimersByTime(1000);
+      expect(saved()).toEqual(['one, fixed', 'two']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('a steer given back unread, open in the box when the agent reads it after all', () => {
   const file = { name: 'a.txt', content: 'hi', type: 'text' as const };
   const read: AgentEvent = { type: 'user_message', text: 'steer', uuid: 'u-steer', steer: true };
