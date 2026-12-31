@@ -220,7 +220,7 @@
 
   // ─── Turns cut off when Grove Bench last stopped (shared/cut-off.ts) ───
 
-  /** The threads found cut off at launch, for CutOffToast. Null until looked. */
+  /** The open threads found cut off at launch, for CutOffToast. Null until looked. */
   let launchCutOffs = $state<string[] | null>(null);
   let cutOffToastClosed = $state(false);
 

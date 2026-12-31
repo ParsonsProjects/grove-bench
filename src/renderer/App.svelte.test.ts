@@ -16,6 +16,7 @@ import { followUpsStore } from './stores/followUps.svelte.js';
 import { agentMonitorStore } from './stores/agentMonitor.svelte.js';
 import { commandPaletteStore } from './stores/commandPalette.svelte.js';
 import { previewStore } from './stores/preview.svelte.js';
+import { sessionPreviewStore } from './stores/sessionPreviews.svelte.js';
 import { snoozeStore } from './stores/snooze.svelte.js';
 import { TURN_SETTLE_MS } from './lib/turn-end.js';
 import { AGENTS_ENDED_MS } from './lib/os-notify.js';
@@ -502,6 +503,33 @@ describe('App unread flag', () => {
     flushSync();
 
     expect(mockGroveBench.setAttentionBadge).toHaveBeenLastCalledWith(1, null, 1);
+  }));
+
+  it('counts a turn cut off when Grove Bench closed in open threads only, and lists only those', () => withBadge(true, async () => {
+    mockGroveBench.listRepos.mockResolvedValue(['/repo']);
+    mockGroveBench.listWorktrees.mockResolvedValue(['cut-a', 'cut-b', 'cut-closed'].map((id, i) => (
+      { id, branch: `feat-${id}`, repoPath: '/repo', path: `/wt/${id}`, createdAt: i, lastActiveAt: i }
+    )));
+    getOpenTabs.mockResolvedValue(['cut-a', 'cut-b']);
+    const preview = { firstPrompt: 'Run the tests', lastText: 'Running them', cutOff: { reason: 'update' as const, at: 5 } };
+    mockGroveBench.getSessionPreviews.mockResolvedValue({ 'cut-a': preview, 'cut-b': preview, 'cut-closed': preview });
+    // The toast slides in, which jsdom can't do.
+    const realAnimate = Element.prototype.animate;
+    Element.prototype.animate = vi.fn(() => ({ cancel: () => {}, currentTime: 0, onfinish: null }) as unknown as Animation);
+    try {
+      render(App);
+      const toast = await screen.findByTestId('cut-off-toast', {}, { timeout: 5000 });
+
+      expect(toast).toHaveTextContent('2 turns were cut off');
+      expect(toast).toHaveTextContent('feat-cut-b');
+      expect(toast).not.toHaveTextContent('feat-cut-closed');
+      expect(mockGroveBench.setAttentionBadge).toHaveBeenLastCalledWith(2, null, 2);
+    } finally {
+      cleanup();
+      Element.prototype.animate = realAnimate;
+      mockGroveBench.getSessionPreviews.mockResolvedValue({});
+      sessionPreviewStore.previews = {};
+    }
   }));
 
   it('still tells the tray how many threads need attention with the badge turned off', () => withBadge(false, async () => {
