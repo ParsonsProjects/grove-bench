@@ -11,7 +11,8 @@ export function lastTurnFailedIn(events: readonly AgentEvent[]): boolean {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if (subagentParent(e) !== undefined) continue;
-    if (e.type === 'result') return e.isError;
+    // An overtaken one is of the stopped turn before the last prompt.
+    if (e.type === 'result' && !e.overtaken) return e.isError;
     if (e.type === 'user_message' && !e.steer) return error;
     if (e.type === 'error' || (e.type === 'auth_status' && e.authError)) error = true;
   }

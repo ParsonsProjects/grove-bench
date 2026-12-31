@@ -19,6 +19,12 @@ describe('openCutOff', () => {
     expect(openCutOff([prompt(), cut, exit, prompt(), result])).toBeNull();
   });
 
+  it("counts a turn left unfinished past the result of the stopped one before it", () => {
+    const overtaken: AgentEvent = { type: 'result', subtype: 'success', isError: false, overtaken: true };
+    expect(openCutOff([prompt(), prompt(), overtaken], true)).toEqual({ reason: 'unknown', inferred: true });
+    expect(openCutOff([prompt(), prompt(), overtaken, result], true)).toBeNull();
+  });
+
   it("isn't answered by a steer, or by a subagent's events", () => {
     expect(openCutOff([prompt(), cut, exit, { type: 'user_message', text: 'and this', steer: true }])).toEqual({ reason: 'update', at: 1_000 });
     expect(openCutOff([prompt(), cut, { type: 'result', subtype: 'success', isError: false, parentToolUseId: 't1' } as AgentEvent])).toEqual({ reason: 'update', at: 1_000 });

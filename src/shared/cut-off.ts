@@ -60,6 +60,8 @@ export function openCutOff(events: readonly AgentEvent[], inferTail = false): (C
         tasksListed = true;
         break;
       case 'result':
+        // Of the stopped turn before the last prompt.
+        if (e.overtaken) break;
         if (!ended && replied && e.at !== undefined) unfinished = true;
         ended = true;
         break;

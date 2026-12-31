@@ -114,6 +114,8 @@ describe('lastTurnFailedIn', () => {
     ['a turn that worked after one that failed', [prompt, bad, prompt, ok], false],
     ['a crash after a message sent into the turn', [prompt, error, { type: 'user_message', text: 'And this', steer: true }, exit], true],
     ["a subagent's work after the turn", [prompt, bad, { type: 'user_message', text: 'Look', parentToolUseId: 'tu1' } as AgentEvent, { type: 'assistant_text', text: 'Found it', uuid: '', parentToolUseId: 'tu1' }], true],
+    ['a crash after the late result of the stopped turn before', [prompt, prompt, { ...ok, overtaken: true }, error, exit], true],
+    ['a turn that failed before the late result of the stopped one', [prompt, prompt, { ...bad, overtaken: true }, exit], false],
     ['a turn cut off', [prompt, { type: 'turn_cut_off', reason: 'quit' }, exit], false],
   ];
 

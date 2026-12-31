@@ -5656,6 +5656,13 @@ describe('Resume straight after Stop, before the stopped turn reports', () => {
     expect(sent()).toEqual(['go', 'a', 'b']);
   });
 
+  it("leaves the stopped turn's late result out when reopened, as it does live", () => {
+    const events: AgentEvent[] = [logged('go'), logged('a'), { ...ended, overtaken: true, totalCostUsd: 9 }];
+    messageStore.clearSession(SID);
+    messageStore.replayEvents(SID, events);
+    expect(messageStore.getMessages(SID).map((m) => m.kind)).toEqual(['user', 'user']);
+  });
+
   it('takes the result of a turn that had just ended when Stop came, and the next one', () => {
     for (const e of [ended, synced]) messageStore.ingestEvent(SID, e);
     expect(messageStore.getIsRunning(SID)).toBe(false);

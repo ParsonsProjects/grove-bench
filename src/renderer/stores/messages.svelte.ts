@@ -3808,8 +3808,11 @@ class MessageStore {
     if (this._replayBuffer === null) {
       const stopped = this.stoppedTurns[sessionId];
       delete this.stoppedTurns[sessionId];
-      if (event.overtaken || (stopped && this.awaitingResponse[sessionId])) return;
+      if (stopped && this.awaitingResponse[sessionId]) return;
     }
+    // In a replay too: the line would end the wrong turn. Its cost counts all
+    // the same, in main (usage-ledger.ts, countUsage).
+    if (event.overtaken) return;
     // Desktop notification anchored to the SDK's authoritative end-of-turn
     // event (live only) — a crashed or stopped session never produces one, so
     // it can't claim a turn "finished" that actually died. Main gates on
