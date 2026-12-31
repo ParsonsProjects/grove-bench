@@ -963,7 +963,7 @@ describe('Sidebar finishing a thread', () => {
     expect(store.sessions.find((s) => s.id === 's1')?.status).toBe('stopped');
     expect(mockGroveBench.closeSession).toHaveBeenCalledWith('s1');
     expect(store.activeSessionId).toBe('s3');
-    expect(threadActionsStore.finished).toEqual({ id: 's1', label: 'Sidebar revamp' });
+    expect(threadActionsStore.finished).toMatchObject({ what: 'Done with', threads: [{ id: 's1', label: 'Sidebar revamp', wasOpen: true }] });
 
     messageStore.messagesBySession = {};
     threadActionsStore.finish('s3');
@@ -987,6 +987,42 @@ describe('Sidebar finishing a thread', () => {
     await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop and close' }));
     expect(mockGroveBench.closeSession).toHaveBeenCalledWith('s1');
     expect(store.activeSessionId).toBe('s2');
+  });
+
+  it('offers Undo after every close, one of which brings back what was closed together', async () => {
+    store.activeSessionId = null;
+    store.needsAttention = { s2: true };
+    groupStore.groups = [{ id: 'g', name: 'Billing', sessionIds: ['s1', 's3', 's4'] }];
+    groupStore.ready = true;
+    const [, , groups] = starterViews();
+    useView('groups', { views: [{ ...groups, filters: [] }] });
+    try {
+      await renderSidebar();
+      const offered = () => threadActionsStore.finished?.threads.map((t) => t.id);
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Close thread News' }));
+      expect(threadActionsStore.finished).toMatchObject({ what: 'Closed', threads: [{ id: 's2', label: 'News', wasOpen: false, wasUnread: true }] });
+
+      const row = document.querySelector<HTMLElement>('[data-nav-key$="|s1"] button')!;
+      row.focus();
+      await fireEvent.keyDown(row, { key: 'Delete' });
+      expect(offered()).toEqual(['s1']);
+      store.deferResume('s1');
+
+      await fireEvent.contextMenu(screen.getByText('Sidebar revamp'));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Close Thread' }));
+      expect(offered()).toEqual(['s1']);
+      store.deferResume('s1');
+      await tick();
+
+      // Not the one that was closed already.
+      await fireEvent.contextMenu(screen.getByText('Billing'));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Close all threads' }));
+      expect(offered()).toEqual(['s1', 's3']);
+    } finally {
+      groupStore.groups = [];
+      groupStore.ready = false;
+    }
   });
 });
 
@@ -1051,7 +1087,7 @@ describe('Sidebar pins and snoozes', () => {
     await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /In an hour/ }));
 
     expect(snoozeStore.until('two')).toBeGreaterThanOrEqual(before + HOUR - 60_000);
-    expect(threadActionsStore.finished).toMatchObject({ id: 'two', label: 'Bravo', snoozed: { wasOpen: false } });
+    expect(threadActionsStore.finished).toMatchObject({ what: 'Snoozed', threads: [{ id: 'two', label: 'Bravo', wasOpen: false }] });
     expect(names()).toEqual(['Alpha', 'Charlie']);
     expect(screen.getByRole('group', { name: 'Filter threads' })).toHaveTextContent('Idle 2');
 
@@ -1072,7 +1108,7 @@ describe('Sidebar pins and snoozes', () => {
     await choose('Alpha', 'Snooze…');
     await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Tomorrow/ }));
     expect(store.activeSessionId).toBe('three');
-    expect(threadActionsStore.finished?.snoozed?.wasOpen).toBe(true);
+    expect(threadActionsStore.finished?.threads[0].wasOpen).toBe(true);
   });
 
   it('keeps an unread flag from bringing the thread straight back', async () => {
@@ -1082,7 +1118,7 @@ describe('Sidebar pins and snoozes', () => {
     await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Tomorrow/ }));
     expect(store.needsAttention).toEqual({});
     // For Undo to put back.
-    expect(threadActionsStore.finished?.snoozed?.wasUnread).toBe(true);
+    expect(threadActionsStore.finished?.threads[0].wasUnread).toBe(true);
   });
 
   it('says where a project\'s threads are when they are all pinned or snoozed', async () => {

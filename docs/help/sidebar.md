@@ -149,7 +149,11 @@ Right-click a thread and choose **Mark as To Do** to keep track of something you
 
 ## Closed threads
 
-To put a thread aside, whether it's done or you'll come back to it later, click **Done** at the top of the thread, right-click it and choose **Close Thread**, or hover it and click the **✕**. **Done** also opens the next thread in the list's project that needs you, or else one with something new, and offers **Undo** for a few seconds. This shuts down its agent, background commands and terminal, including any dev servers they started, and takes it out of **Open**. If it's still working (in the middle of a turn, or a background agent is running), Grove Bench asks first, as closing cuts that work off. The count at the foot of the sidebar lists closed threads, latest first, and views such as **Projects** show them faded. Its copy of the project and its branch are kept, so you can go back to it: press `Ctrl+R` to find it, or `Ctrl+Shift+T` for the last one you closed. Opening it starts its agent again and puts it back in **Open**.
+To put a thread aside, whether it's done or you'll come back to it later, click **Done** at the top of the thread, right-click it and choose **Close Thread**, or hover it and click the **✕**. **Done** also opens the next thread in the list's project that needs you, or else one with something new. This shuts down its agent, background commands and terminal, including any dev servers they started, and takes it out of **Open**. If it's still working (in the middle of a turn, or a background agent is running), Grove Bench asks first, as closing cuts that work off.
+
+For a few seconds after closing, a message offers **Undo**, once for all of a group's threads closed together. It puts each thread back as it was: in **Open**, unread or snoozed if it was, and on screen if you had it open, which starts its agent again. A turn that closing stopped stays stopped: send a message to go on with it.
+
+The count at the foot of the sidebar lists closed threads, latest first, and views such as **Projects** show them faded. Its copy of the project and its branch are kept, so you can go back to it: press `Ctrl+R` to find it, or `Ctrl+Shift+T` for the last one you closed. Opening it starts its agent again and puts it back in **Open**.
 
 ## Context Menu
 

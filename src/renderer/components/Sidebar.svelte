@@ -23,7 +23,7 @@
   import AlarmClockIcon from '@lucide/svelte/icons/alarm-clock';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
   import { nextThread } from '../lib/next-thread.js';
-  import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
+  import { threadActionsStore, type ThreadAction, type ThreadBefore } from '../stores/threadActions.svelte.js';
   import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
   import WandSparklesIcon from '@lucide/svelte/icons/wand-sparkles';
   import ListTodoIcon from '@lucide/svelte/icons/list-todo';
@@ -695,36 +695,45 @@
   /** Conversations waiting on the close confirmation, as they were when it
    *  was asked: how many were mid-turn, how many more had a background agent
    *  running, and whether any had one. */
-  type CloseAsk = { ids: string[]; midTurn: number; agentOnly: number; agents: boolean; then?: (ids: string[]) => void };
+  type CloseAsk = { ids: string[]; midTurn: number; agentOnly: number; agents: boolean; done: boolean };
   let confirmClose = $state<CloseAsk | null>(null);
 
   /** Close conversations, asking first when any is working (mid-turn, or a
    *  background agent still running): closing cuts that work off, and the ✕
    *  is easy to click in passing. */
-  function requestClose(ids: string[], then?: (ids: string[]) => void) {
+  function requestClose(ids: string[], done = false) {
     const threads = store.sessions.filter((s) => ids.includes(s.id));
     const midTurn = threads.filter((s) => messageStore.getIsRunning(s.id)).length;
     const withAgent = threads.filter((s) => backgroundAgentRunning(s));
     const agentOnly = withAgent.filter((s) => !messageStore.getIsRunning(s.id)).length;
-    if (midTurn + agentOnly > 0) confirmClose = { ids, midTurn, agentOnly, agents: withAgent.length > 0, then };
-    else closeAll(ids, then);
+    if (midTurn + agentOnly > 0) confirmClose = { ids, midTurn, agentOnly, agents: withAgent.length > 0, done };
+    else closeAll(ids, done);
   }
 
-  function closeAll(ids: string[], then?: (ids: string[]) => void) {
-    for (const id of ids) void stopSession(id);
-    then?.(ids);
+  /** Close them, and offer Undo. `done`: with Done, which goes on to the next
+   *  thread. One closed some other way meanwhile isn't Undo's to bring back. */
+  function closeAll(ids: string[], done: boolean) {
+    const threads = store.sessions.filter((s) => ids.includes(s.id) && (done || store.isOpenTab(s))).map(threadBefore);
+    if (threads.length === 0) return;
+    for (const { id } of threads) void stopSession(id);
+    if (done) openNextThread(threads[0].id);
+    threadActionsStore.finished = { what: done ? 'Done with' : 'Closed', threads };
+  }
+
+  function threadBefore(session: (typeof store.sessions)[number]): ThreadBefore {
+    return {
+      id: session.id,
+      label: sessionRowLabel(session),
+      wasOpen: store.activeSessionId === session.id,
+      wasUnread: store.isUnread(session),
+      snoozedUntil: snoozeStore.until(session.id),
+    };
   }
 
   /** Done, in the thread's header: close it, and on to the next that needs
    *  an answer or has news. With nothing left, the landing screen. */
   function finishThread(id: string) {
-    const session = store.sessions.find((s) => s.id === id);
-    if (!session) return;
-    const label = sessionRowLabel(session);
-    requestClose([id], () => {
-      openNextThread(id);
-      threadActionsStore.finished = { id, label };
-    });
+    requestClose([id], true);
   }
 
   function openNextThread(from: string) {
@@ -739,12 +748,11 @@
   function snoozeThread(id: string, until: number) {
     const session = store.sessions.find((s) => s.id === id);
     if (!session) return;
-    const wasOpen = store.activeSessionId === id;
-    const wasUnread = store.isUnread(session);
+    const before = threadBefore(session);
     store.clearNeedsAttention(id);
     snoozeStore.set(id, until);
-    if (wasOpen) openNextThread(id);
-    threadActionsStore.finished = { id, label: sessionRowLabel(session), snoozed: { until, wasOpen, wasUnread } };
+    if (before.wasOpen) openNextThread(id);
+    threadActionsStore.finished = { what: 'Snoozed', threads: [before], until };
   }
 
   /** The close confirmation's words: why the threads are still working, and
@@ -770,7 +778,7 @@
   function closeConfirmed() {
     const asked = confirmClose;
     confirmClose = null;
-    if (asked) closeAll(asked.ids, asked.then);
+    if (asked) closeAll(asked.ids, asked.done);
   }
 
   /** Open a draft conversation in `repo` (default: the open conversation's
