@@ -19,7 +19,7 @@
 //              the last list a session request carried
 // FAKE_ACP_PIDS: a file for its pid and that of a process it starts, which
 // outlives it unless its whole tree is killed.
-// Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
+// Prompt texts pick a turn: 'wait', 'titled-exec', 'bare-ask', 'env', 'roots', 'unasked', 'unasked-read',
 // 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'mode-text', 'state', 'refuse', 'fail',
 // 'fail-late', 'cost', 'cached-cost', 'steps [...]'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
@@ -38,6 +38,7 @@ let effort = 'low';
 let sessions = 0;
 let lastMcpServers = [];
 let lastRoots = null;
+let sessionCwd = null;
 let busy = false;
 let spent = 0;
 let keySignedIn = false;
@@ -226,6 +227,28 @@ async function prompt(params) {
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'e1', status: answer.outcome.optionId === 'ok' ? 'completed' : 'failed' });
     return { stopReason: 'end_turn' };
   }
+  if (text.startsWith('bare-ask ')) {
+    // Like OpenCode 1: the call starts with its own folder and no command,
+    // and the request has the command alone. The input comes 'before' or
+    // 'after' that, or 'never', and can name a folder.
+    const [, when, workdir] = text.split(' ');
+    const input = { command: 'git status', ...(workdir ? { workdir } : { cwd: sessionCwd }) };
+    const call = { toolCallId: 'b1', kind: 'execute', title: 'bash', status: 'pending' };
+    const say = () => update(sid, { sessionUpdate: 'tool_call_update', ...call, status: 'in_progress', rawInput: input });
+    // In one write, so they arrive together however slow the computer is.
+    process.stdout.cork();
+    update(sid, { sessionUpdate: 'tool_call', ...call, rawInput: { cwd: sessionCwd } });
+    if (when === 'before') say();
+    const asked = request('session/request_permission', {
+      sessionId: sid, toolCall: { ...call, rawInput: { command: 'git status' } },
+      options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
+    });
+    if (when === 'after') say();
+    process.stdout.uncork();
+    const answer = await asked;
+    update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'b1', status: answer.outcome.optionId === 'ok' ? 'completed' : 'failed' });
+    return { stopReason: 'end_turn' };
+  }
   if (text.startsWith('ask-for ')) {
     // Asks about one call, named like OpenCode names an MCP tool (its
     // title), or a read of the path given.
@@ -360,6 +383,7 @@ async function handle(msg) {
       if (scenario === 'keyauth' && !keySignedIn) return fail(-32000, 'This client is no longer supported');
       lastMcpServers = params.mcpServers ?? [];
       lastRoots = params.additionalDirectories ?? null;
+      sessionCwd = params.cwd;
       // A new session starts with the agent's own defaults.
       sessions++;
       model = 'm1';

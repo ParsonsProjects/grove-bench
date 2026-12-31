@@ -84,6 +84,21 @@ export function commandOf(rawInput: unknown): string | undefined {
   return undefined;
 }
 
+/** The names agents give a command's folder: Codex's `cwd`
+ *  (codex-acp 0.16.0 and 2.18.0), OpenCode's `workdir`, and the like. */
+const FOLDER_FIELDS = ['cwd', 'workdir', 'dir_path', 'directory', 'working_directory', 'workingDirectory'];
+
+/** A call's otherFolder, where its rawInput names the folder. Undefined when
+ *  it doesn't. The thread's own only counts with the command: OpenCode 1
+ *  gives that folder before it knows the input, which may name another. */
+export function folderOf(rawInput: unknown, cwd: string): string | false | undefined {
+  const input = rec(rawInput);
+  const named = FOLDER_FIELDS.map((key) => input[key]).filter((v): v is string => typeof v === 'string' && v !== '');
+  // path.relative takes any case and either slash on Windows.
+  const other = named.find((folder) => path.relative(cwd, path.resolve(cwd, folder)) !== '');
+  return other ?? (named.length > 0 && commandOf(rawInput) ? false : undefined);
+}
+
 /** The paths a call names: its locations, its diffs, and common rawInput fields. */
 function pathsOf(call: AcpToolCall): string[] {
   const out: string[] = [];

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import {
-  agentControls, agentModeTone, mcpToolOf, categoryForKind, commandOf, configIdForControl, mergeToolCall, modelList, pickPermissionOption,
+  agentControls, agentModeTone, mcpToolOf, categoryForKind, commandOf, configIdForControl, folderOf, mergeToolCall, modelList, pickPermissionOption,
   planSummary, specifierFor, toolNameFor, toolViewFor,
 } from './mapping.js';
 import { customAcpAgents } from './presets.js';
@@ -87,6 +87,21 @@ describe('tool calls', () => {
     expect(toolViewFor(call, CWD)).toEqual({ kind: 'shell', command: 'git status', otherFolder: 'sub' });
     expect(toolViewFor({ ...call, otherFolder: false }, CWD)).not.toHaveProperty('otherFolder');
     expect(commandOf({ command: ['git', 'commit', '-m', 'a b'] })).toBe('git commit -m "a b"');
+  });
+
+  it("reads a command's folder from its input, under any agent's name for it", () => {
+    const folder = (input: Record<string, unknown>) => folderOf({ command: 'git status', ...input }, CWD);
+    for (const key of ['cwd', 'workdir', 'dir_path']) {
+      expect(folder({ [key]: 'sub' })).toBe('sub');
+      expect(folder({ [key]: path.dirname(CWD) })).toBe(path.dirname(CWD));
+      // Codex names the thread's own with every command.
+      const own = process.platform === 'win32' ? [CWD.toUpperCase(), CWD.toLowerCase().replaceAll('\\', '/')] : [];
+      for (const same of [CWD, CWD + path.sep, '.', ...own]) expect(folder({ [key]: same })).toBe(false);
+    }
+    expect(folder({ cwd: CWD, workdir: 'sub' })).toBe('sub');
+    for (const none of [{}, { cwd: '' }, { cwd: null }]) expect(folder(none)).toBeUndefined();
+    // Before the command is known, the thread's own folder says nothing.
+    expect(folderOf({ cwd: CWD }, CWD)).toBeUndefined();
   });
 
   it('reads fetches as URLs or web searches', () => {

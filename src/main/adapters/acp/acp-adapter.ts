@@ -61,7 +61,7 @@ import {
   type AcpPromptResponse, type AcpStopReason, type AcpToolCall,
 } from './protocol.js';
 import {
-  AGENT_MODE_CONTROL, agentControls, categoryForKind, configIdForControl, contentImages, contentText, firstText,
+  AGENT_MODE_CONTROL, agentControls, categoryForKind, commandOf, configIdForControl, contentImages, contentText, firstText, folderOf,
   mergeToolCall, modelList, pickPermissionOption, planSummary, planText, specifierFor, toolNameFor, toolViewFor,
   type AcpModelList,
 } from './mapping.js';
@@ -113,6 +113,9 @@ export interface AcpAgentDefinition {
    *  it is in a way of its own. `version` is what the agent calls itself,
    *  `cwd` the thread's folder. */
   readCall?(call: AcpToolCall, version: string | undefined, cwd: string): AcpToolCall;
+  /** Its request for a command leaves out the folder, which only the tool
+   *  call names. That can come after the request. */
+  requestOmitsFolder?: true;
   /** For an agent that asks about MCP calls with a title only: whether it
    *  shows all of a call's arguments, so a yes to it can count for the call. */
   titleShowsArguments?: TitleShowsArguments;
@@ -175,6 +178,9 @@ export const LATE_TOOL_QUIET_MS = 120_000;
 /** How long to wait for the agent's slash commands, which agents send just
  *  after the session starts, before telling Grove the session is ready. */
 const COMMANDS_WAIT_MS = 300;
+/** How long a request waits for the call that names its folder
+ *  (requestOmitsFolder), before it counts as not said. */
+const FOLDER_WAIT_MS = 500;
 /** How long a background request (generateText) may take to answer. */
 const GENERATE_TIMEOUT_MS = 180_000;
 /** How much of the agent's stderr is kept for error messages. */
@@ -968,6 +974,8 @@ class AcpQuery {
   private pendingPermissions = new Set<(outcome: AcpPermissionOutcome) => void>();
   /** Calls this turn the agent asked Grove about. */
   private askedCalls = new Set<string>();
+  /** Requests waiting for their call's folder (folderSaid), by call. */
+  private folderWaits = new Map<string, () => void>();
   /** Whether this process was already caught acting without asking. */
   private warnedUnasked = false;
 
@@ -1753,8 +1761,11 @@ class AcpQuery {
     if (!update?.toolCallId) return;
     const id = update.toolCallId;
     const prev = this.tools.get(id);
-    const call = mergeToolCall(prev, this.def.readCall?.(update, this.init?.agentInfo?.version ?? undefined, this.config.cwd) ?? update);
+    const { cwd } = this.config;
+    const read = this.def.readCall?.(update, this.init?.agentInfo?.version ?? undefined, cwd) ?? update;
+    const call = mergeToolCall(prev, { ...read, otherFolder: read.otherFolder ?? folderOf(read.rawInput, cwd) });
     this.tools.set(id, call);
+    if (call.otherFolder !== '') this.folderWaits.get(id)?.();
     // A late update to a call that already ended changes nothing shown.
     if (prev && !this.openTools.has(id)) return;
     this.replied = true;
@@ -1874,9 +1885,21 @@ class AcpQuery {
     };
 
     // The request carries the call; show it first if the agent hadn't yet.
-    this.onToolCall(req.toolCall);
-    const call = this.tools.get(req.toolCall.toolCallId)!;
-    const d = this.describe(call);
+    const id = req.toolCall.toolCallId;
+    const command = this.def.requestOmitsFolder && commandOf(req.toolCall.rawInput);
+    // Without the call it is for, nobody has said where this command runs.
+    const unsaid = command && command !== commandOf(this.tools.get(id)?.rawInput);
+    this.onToolCall(unsaid ? { ...req.toolCall, otherFolder: folderOf(req.toolCall.rawInput, this.config.cwd) ?? '' } : req.toolCall);
+    let call = this.tools.get(id)!;
+    let d = this.describe(call);
+    if (command && d.toolView.otherFolder === '') {
+      const ended = await this.unlessTurnEnds(this.folderSaid(id));
+      if (ended) return ended;
+      // Only the folder, and only for this command: the request is what runs.
+      const now = this.tools.get(id);
+      if (commandOf(now?.rawInput) === command) call = { ...call, otherFolder: now?.otherFolder };
+      d = this.describe(call);
+    }
     const decision = this.autoDecision(d);
     if (decision === 'deny') return answer(decision);
     // A yes would hold for good with this agent, so it has to be the user's.
@@ -1907,6 +1930,17 @@ class AcpQuery {
       ...(isPlan ? { isPlanExecution: true, planText: firstText(call.content) ?? call.title ?? '' } : {}),
     });
     return this.unlessTurnEnds(asked.then((res: PermissionResponse) => answer(res.behavior === 'allow' ? 'allow' : 'deny')));
+  }
+
+  /** Waits, not for long, until a call says which folder it runs in. */
+  private async folderSaid(id: string): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    await new Promise<void>((resolve) => {
+      this.folderWaits.set(id, resolve);
+      timer = setTimeout(resolve, FOLDER_WAIT_MS);
+    });
+    clearTimeout(timer);
+    this.folderWaits.delete(id);
   }
 
   /**
