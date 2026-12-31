@@ -121,10 +121,11 @@ export function validateFileSize(file: { name: string; size: number }, kind: Att
 }
 
 /** Make `name` unique against `taken` by appending a counter before the
- *  extension: image.png → image-2.png → image-3.png. */
-export function uniquifyFileName(name: string, taken: Set<string>): string {
+ *  extension: image.png → image-2.png → image-3.png. A title has none, only
+ *  dots of its own. */
+export function uniquifyFileName(name: string, taken: Set<string>, { isTitle = false } = {}): string {
   if (!taken.has(name)) return name;
-  const dot = name.lastIndexOf('.');
+  const dot = isTitle ? -1 : name.lastIndexOf('.');
   const base = dot > 0 ? name.slice(0, dot) : name;
   const ext = dot > 0 ? name.slice(dot) : '';
   for (let i = 2; ; i++) {
@@ -224,7 +225,7 @@ export function attachmentPayload(attached: AttachedFile[]): {
   const files: FileAttachment[] = [];
   for (const f of attached) {
     if (f.type === 'text') {
-      tags.push(buildContentBlock('file', f.name, f.content));
+      tags.push(buildContentBlock('file', f.name, f.content, f.ref));
     } else if (f.type === 'image') {
       // dataUrl format: "data:image/png;base64,iVBOR..."
       const mediaType = dataUrlMediaType(f.dataUrl) || 'image/png';
@@ -246,7 +247,7 @@ export async function reattach(
   read: (file: string) => Promise<string | null>,
 ): Promise<AttachedFile[]> {
   const readSafely = (file: string) => read(file).catch(() => null);
-  const texts: AttachedFile[] = (msg.files ?? []).map((f) => ({ name: f.path, content: f.content, type: 'text' }));
+  const texts: AttachedFile[] = (msg.files ?? []).map((f) => ({ name: f.path, content: f.content, type: 'text', ...(f.ref ? { ref: f.ref } : {}) }));
   const images = await Promise.all((msg.images ?? []).map(async (img): Promise<AttachedFile | null> => {
     if ('dataUrl' in img) return { name: img.name, dataUrl: img.dataUrl, type: 'image' };
     if (!('file' in img)) return null;

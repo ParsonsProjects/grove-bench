@@ -2,7 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import '../__mocks__/setup.js';
 import { store } from '../stores/sessions.svelte.js';
 import { prChoices, prToken, threadChoices, threadMention, withReference } from './prompt-references.js';
-import type { AttachedFile } from './file-attachments.js';
+import { attachmentPayload, reattach, type AttachedFile } from './file-attachments.js';
+import { buildOutgoingMessage } from './prompt-file-refs.js';
+import { attachedFilesFromSent } from '../../shared/prompt-text.js';
 
 const session = (id: string, displayName: string, repoPath = '/shop', lastActiveAt = 1) =>
   ({ id, branch: `grove/${id}`, repoPath, status: 'stopped' as const, displayName, lastActiveAt });
@@ -72,4 +74,18 @@ it('withReference replaces the same one and tells two of a name apart', () => {
   const one = withReference([file], ref('thread:a', 'old'));
   expect(withReference(one, ref('thread:a', 'new'))).toEqual([file, ref('thread:a', 'new')]);
   expect(withReference(one, ref('thread:b', 'x')).map((f) => f.name)).toEqual(['a.txt', 'Thread: Login', 'Thread: Login-2']);
+});
+
+it('withReference counts after the whole title, which may end in a version', () => {
+  const ref = (n: number): AttachedFile => ({ type: 'text', name: 'Thread: Bump lodash to 4.17.21', content: '', ref: `thread:${n}` });
+  expect(withReference([ref(1)], ref(2)).map((f) => f.name)).toEqual(['Thread: Bump lodash to 4.17.21', 'Thread: Bump lodash to 4.17.21-2']);
+});
+
+it('withReference replaces one that came back with a rewound message', async () => {
+  const ref = (content: string): AttachedFile => ({ type: 'text', name: 'PR #7: Login', content, ref: 'pr:C:\\shop#7' });
+  const { tags } = attachmentPayload([ref('old')]);
+  const { files } = attachedFilesFromSent(buildOutgoingMessage(tags, 'Look at this'));
+  const back = await reattach({ files }, async () => null);
+  expect(back).toEqual([ref('old')]);
+  expect(withReference(back, ref('new'))).toEqual([ref('new')]);
 });

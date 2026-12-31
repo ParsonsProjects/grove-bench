@@ -97,7 +97,7 @@ export async function prAttachment(repoPath: string, number: number): Promise<At
 export function withReference(attached: readonly AttachedFile[], added: AttachedFile): AttachedFile[] {
   const ref = added.type === 'text' ? added.ref : undefined;
   const others = attached.filter((f) => !(f.type === 'text' && ref !== undefined && f.ref === ref));
-  return [...others, { ...added, name: uniquifyFileName(added.name, new Set(others.map((f) => f.name))) }];
+  return [...others, { ...added, name: uniquifyFileName(added.name, new Set(others.map((f) => f.name)), { isTitle: true }) }];
 }
 
 /** The id of the thread being dropped, or null when it's something else. */

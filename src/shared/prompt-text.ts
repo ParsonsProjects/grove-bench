@@ -32,20 +32,22 @@ export function extractAtRefs(text: string): string[] {
 /**
  * Wrap file or folder content in the block the agent receives. `length` lets
  * parseSentPrompt skip exactly the content, which may itself contain a
- * `</file>` line (an XML file, or this very module).
+ * `</file>` line (an XML file, or this very module). `ref` is what an
+ * attached thread or pull request is known by (AttachedFile).
  */
-export function buildContentBlock(tag: 'file' | 'folder', path: string, content: string): string {
-  return `<${tag} path="${path}" length="${content.length}">\n${content}\n</${tag}>`;
+export function buildContentBlock(tag: 'file' | 'folder', path: string, content: string, ref?: string): string {
+  return `<${tag} path="${path}" length="${content.length}"${ref ? ` ref="${ref}"` : ''}>\n${content}\n</${tag}>`;
 }
 
 /** A leading block's opening tag. `length` is absent in messages sent before
  *  it was added. */
-const BLOCK_OPEN_RE = /^<(file|folder) path="([^\n]*?)"(?: length="(\d+)")?>\n/;
+const BLOCK_OPEN_RE = /^<(file|folder) path="([^\n]*?)"(?: length="(\d+)"(?: ref="([^"\n]*)")?)?>\n/;
 
 /** A leading content block: the file or folder path and what it held. */
 export interface SentBlock {
   path: string;
   content: string;
+  ref?: string;
 }
 
 /** The leading content block of `text`, and where it ends. */
@@ -63,7 +65,7 @@ function leadingBlock(text: string): (SentBlock & { tag: 'file' | 'folder'; end:
   if (contentEnd < 0) return null;
   let end = contentEnd + close.length;
   while (text[end] === '\n') end++;
-  return { tag, path: open[2], content: text.slice(start, contentEnd), end };
+  return { tag, path: open[2], content: text.slice(start, contentEnd), ...(open[4] ? { ref: open[4] } : {}), end };
 }
 
 /** Split a sent message into its leading content blocks (in order) and the
@@ -72,8 +74,9 @@ function splitSentPrompt(sent: string): { blocks: SentBlock[]; typed: string } {
   const blocks: SentBlock[] = [];
   let typed = sent;
   for (let b = leadingBlock(typed); b; b = leadingBlock(typed)) {
-    blocks.push({ path: b.path, content: b.content });
-    typed = typed.slice(b.end);
+    const { tag: _tag, end, ...block } = b;
+    blocks.push(block);
+    typed = typed.slice(end);
   }
   return { blocks, typed };
 }

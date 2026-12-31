@@ -464,7 +464,7 @@ describe('PromptEditor: threads and pull requests', () => {
     expect(mockGroveBench.getThreadReference).toHaveBeenCalledWith('other');
     await fireEvent.keyDown(box, { key: 'Enter' });
     expect(submit).toHaveBeenCalledWith(SID, expect.objectContaining({
-      outgoing: `<file path="Thread: Login 'fix'" length="13">\nWhat was said\n</file>\n\ncarry on from "Login 'fix'"`,
+      outgoing: `<file path="Thread: Login 'fix'" length="13" ref="thread:other">\nWhat was said\n</file>\n\ncarry on from "Login 'fix'"`,
     }));
   });
 
