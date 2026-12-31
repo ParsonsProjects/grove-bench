@@ -76,6 +76,21 @@ describe('an agent writing and deleting memory', () => {
     expect(agent.delete('repo/a.md')).toBe(false);
   });
 
+  it('has it read a long file rather than show it in the refusal, which an agent may cut short', () => {
+    const long = `${'x'.repeat(9000)} THE END`;
+    memory.writeMemoryFile(REPO, 'repo/a.md', long);
+    const agent = thread();
+    for (const change of [() => agent.write('repo/a.md', 'short'), () => agent.delete('repo/a.md')]) {
+      // However often it tries.
+      for (let i = 0; i < 2; i++) expect(change).toThrow(/memory_read/);
+      expect(change).not.toThrow(/xxx/);
+    }
+    expect(memory.readMemoryFile(REPO, 'repo/a.md')).toBe(long);
+    expect(agent.read('repo/a.md')).toContain('THE END');
+    agent.write('repo/a.md', 'short');
+    expect(memory.readMemoryFile(REPO, 'repo/a.md')).toBe('short');
+  });
+
   it('asks once before it brings back a file that was deleted since', () => {
     const agent = thread();
     agent.write('repo/a.md', 'mine');

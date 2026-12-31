@@ -11,8 +11,13 @@ import type { MemoryOperations } from './adapters/types.js';
  * thread keeps it while its agent remembers the conversation (see
  * ManagedSession.memorySeen). A file that is different, or that the agent
  * never read, is left alone, and the refusal carries its text: the agent has
- * then seen it, and can bring both together in one more call.
+ * then seen it, and can bring both together in one more call. A long one it
+ * is told to read first.
  */
+
+/** An agent may show the model only the start and end of a long error, and a
+ *  file written again from that would lose its middle. */
+const MAX_SHOWN_CHARS = 8000;
 export function memoryOperationsFor(repoPath: string, seen: Map<string, string>): MemoryOperations {
   /** Throws, for the agent to read, unless the file is as it last saw it. */
   function checkSeen(relativePath: string, action: 'write' | 'delete', content?: string): void {
@@ -25,8 +30,13 @@ export function memoryOperationsFor(repoPath: string, seen: Map<string, string>)
       throw new Error(`Not written: ${relativePath} was deleted since you last saw it, by the user or another thread. Leave it, unless it is still needed: then write it again.`);
     }
     if (now === had || now === content) return;
-    seen.set(key, now);
     const why = had === undefined ? 'exists already and you haven\'t read it' : 'was changed since you last saw it, by the user or another thread';
+    if (now.length > MAX_SHOWN_CHARS) {
+      throw new Error(action === 'write'
+        ? `Not written: ${relativePath} ${why}. Read it with memory_read, keep what still holds in it, add yours, and write the whole file again.`
+        : `Not deleted: ${relativePath} ${why}. Read it with memory_read, and delete it again if it should still go.`);
+    }
+    seen.set(key, now);
     throw new Error(action === 'write'
       ? `Not written: ${relativePath} ${why}. Keep what still holds in it, add yours, and write the whole file again. It now holds:\n\n${now}`
       : `Not deleted: ${relativePath} ${why}. Delete it again if it should still go. It now holds:\n\n${now}`);
