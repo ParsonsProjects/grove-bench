@@ -180,6 +180,18 @@ describe('threadItems files', () => {
   });
 });
 
+describe('threadItems of an answer', () => {
+  it('lists what was attached to it as yours', () => {
+    const answer: AgentEvent = {
+      type: 'permission_resolved', requestId: 'r', toolUseId: 't', decision: 'deny', message: 'this',
+      images: [{ file: 'aa.png', name: 'shot.png' }], files: [{ file: 'bb.pdf', name: 'spec.pdf', mediaType: 'application/pdf', size: 10 }],
+    };
+    expect(threadItems([answer]).files).toMatchObject([{ kind: 'file', eventIndex: 0 }, { kind: 'image', from: 'user', eventIndex: 0 }]);
+    expect(touchesThreadItems(answer)).toBe(true);
+    expect(touchesThreadItems({ type: 'permission_resolved', requestId: 'r', toolUseId: 't', decision: 'allow' })).toBe(false);
+  });
+});
+
 describe('touchesThreadItems', () => {
   it('picks out events that can change the lists', () => {
     expect(touchesThreadItems(use('TodoWrite', { todos: [] }))).toBe(true);

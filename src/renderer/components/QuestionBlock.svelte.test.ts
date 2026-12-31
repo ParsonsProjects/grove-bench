@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, screen, fireEvent, within } from '@testing-library/svelte';
+import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 import QuestionBlock from './QuestionBlock.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
@@ -69,7 +69,8 @@ describe('QuestionBlock with only its own answers', () => {
     expect(answer).toBeDisabled();
     await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
     await fireEvent.click(answer);
-    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'Postgres', ['Postgres']);
+    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'Postgres', ['Postgres'], []);
+    expect(screen.queryByRole('button', { name: 'Attach files to your answer' })).toBeNull();
     resolve.mockRestore();
   });
 });
@@ -83,5 +84,55 @@ describe('QuestionBlock for a screen reader', () => {
     await fireEvent.click(postgres);
     expect(sqlite).toHaveAttribute('aria-pressed', 'false');
     expect(postgres).toHaveAttribute('aria-pressed', 'true');
+  });
+});
+
+describe('QuestionBlock with files attached to the answer', () => {
+  const png = () => new File(['x'], 'image.png', { type: 'image/png' });
+  const clipboard = (...files: File[]) => ({ items: files.map((f) => ({ kind: 'file', type: f.type, getAsFile: () => f })), getData: () => '' });
+  const input = () => screen.getByRole('textbox', { name: 'Your own answer' });
+  const answer = () => screen.getByRole('button', { name: 'Answer' });
+
+  it('sends pasted screenshots, with nothing typed', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolveQuestion').mockReturnValue(undefined);
+    render(QuestionBlock, { ...props, resolved: false });
+    expect(answer()).toBeDisabled();
+    await fireEvent.paste(input(), { clipboardData: clipboard(png(), png()) });
+    // Not without them.
+    await fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(resolve).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove image-2.png' })).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove image.png' }));
+    await fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('s1', 'r1', '', undefined, [expect.objectContaining({ type: 'image', name: 'image-2.png' })]);
+    resolve.mockRestore();
+  });
+
+  it('takes dropped files, a text file as a file too, along with the choice', async () => {
+    const resolve = vi.spyOn(messageStore, 'resolveQuestion').mockReturnValue(undefined);
+    render(QuestionBlock, { ...props, questions: [questions[0]], resolved: false });
+    await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
+    await fireEvent.drop(screen.getByRole('group'), { dataTransfer: { types: ['Files'], files: [new File(['a'], 'app.ts')] } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove app.ts' })).toBeInTheDocument());
+    await fireEvent.click(answer());
+    expect(resolve).toHaveBeenCalledWith('s1', 'r1', 'Postgres', ['Postgres'], [expect.objectContaining({ type: 'file', name: 'app.ts', mediaType: 'text/plain' })]);
+    resolve.mockRestore();
+  });
+
+  it('says why one was left out', async () => {
+    render(QuestionBlock, { ...props, resolved: false });
+    const big = new File(['x'], 'big.zip');
+    Object.defineProperty(big, 'size', { value: 26 * 1024 * 1024 });
+    await fireEvent.drop(input(), { dataTransfer: { types: ['Files'], files: [big] } });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Skipped: big.zip (too large, max 25MB)'));
+  });
+
+  it('shows them once answered', () => {
+    render(QuestionBlock, {
+      ...props, resolved: true, response: 'Like this',
+      images: [{ file: 'aa.png', name: 'shot.png' }], attachments: [{ file: 'bb.pdf', name: 'spec.pdf', mediaType: 'application/pdf', size: 10 }],
+    });
+    expect(screen.getByRole('img', { name: 'shot.png' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'spec.pdf' })).toBeInTheDocument();
   });
 });

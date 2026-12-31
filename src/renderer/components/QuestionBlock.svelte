@@ -1,9 +1,15 @@
 <script lang="ts">
-  import { messageStore, type QuestionItem } from '../stores/messages.svelte.js';
+  import { messageStore, type QuestionItem, type ThreadFile, type ThreadImage } from '../stores/messages.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import { settingsStore } from '../stores/settings.svelte.js';
+  import PaperclipIcon from '@lucide/svelte/icons/paperclip';
   import AgentSprite from './AgentSprite.svelte';
+  import AttachmentChips from './AttachmentChips.svelte';
+  import ImageAttachments from './ImageAttachments.svelte';
+  import SentFiles from './SentFiles.svelte';
+  import { type AttachedFile, filesFromPaste, isPlainPaste, longPasteNote, processFiles } from '../lib/file-attachments.js';
+  import { dragKind } from '../lib/prompt-references.js';
   import { sessionRepoColor } from '../lib/session-repo-color.js';
   import { PERMISSION_TIMEOUT_MINUTES } from '../../shared/types.js';
 
@@ -15,6 +21,8 @@
     resolved,
     response,
     selectedLabels,
+    images,
+    attachments,
     timedOut = false,
   }: {
     sessionId: string;
@@ -25,6 +33,9 @@
     resolved: boolean;
     response?: string;
     selectedLabels?: string[];
+    /** Attached to the answer. */
+    images?: ThreadImage[];
+    attachments?: ThreadFile[];
     /** Closed because nobody answered in time. */
     timedOut?: boolean;
   } = $props();
@@ -32,6 +43,7 @@
   // Track selections per question (index in questions array → selected option indices)
   let selections = $state<Record<number, Set<number>>>({});
   let freeformText = $state('');
+  let attached = $state<AttachedFile[]>([]);
   /** Questions shown with nothing left out (QuestionItem.full). */
   let unfolded = $state<Record<number, boolean>>({});
   const uid = $props.id();
@@ -53,8 +65,61 @@
   }
 
   let canSubmit = $derived(
-    Object.values(selections).some((s) => s.size > 0) || freeformText.trim().length > 0
+    Object.values(selections).some((s) => s.size > 0) || freeformText.trim().length > 0 || attached.length > 0
   );
+
+  // ── Files attached to the answer (paste, drop, the paperclip) ──
+  let note = $state<{ text: string; isError: boolean } | null>(null);
+  let dropping = $state(false);
+  let fileInput = $state<HTMLInputElement>();
+  let answerInput = $state<HTMLInputElement>();
+  /** Files still being read: the answer waits for them. Each lot is read
+   *  after the one before, so it is checked against those files too. */
+  let reading = 0;
+  let lastRead: Promise<void> = Promise.resolve();
+  /** The last key pressed was Ctrl+Shift+V: its paste stays text. */
+  let plainPaste = false;
+
+  function attach(added: File[], pasted = false) {
+    if (added.length === 0) return;
+    reading++;
+    note = null;
+    lastRead = lastRead.then(async () => {
+      const { files, skipped } = await processFiles(added, attached, { renameDuplicates: pasted, allowText: false });
+      attached = [...attached, ...files];
+      if (skipped.length > 0) note = { text: `Skipped: ${skipped.join(', ')}`, isError: true };
+      else if (pasted && added[0].type === 'text/plain') note = { text: longPasteNote(files[0].name, 'answer'), isError: false };
+    }).catch((err) => console.warn('[question] could not attach the files:', err)).finally(() => { reading--; });
+    answerInput?.focus();
+  }
+
+  function handlePaste(e: ClipboardEvent) {
+    const files = filesFromPaste(e.clipboardData, { keepText: plainPaste });
+    plainPaste = false;
+    if (files.length === 0) return;
+    e.preventDefault();
+    attach(files, true);
+  }
+
+  let takesFiles = $derived(!resolved && !choicesOnly);
+
+  function handleDragOver(e: DragEvent) {
+    if (!takesFiles || dragKind(e.dataTransfer) !== 'files') return;
+    e.preventDefault();
+    dropping = true;
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  }
+
+  function handleDragLeave(e: DragEvent & { currentTarget: HTMLElement }) {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dropping = false;
+  }
+
+  function handleDrop(e: DragEvent) {
+    dropping = false;
+    if (!takesFiles || dragKind(e.dataTransfer) !== 'files') return;
+    e.preventDefault();
+    attach([...(e.dataTransfer?.files ?? [])]);
+  }
 
   function buildResponse(): string {
     const parts: string[] = [];
@@ -77,8 +142,12 @@
   }
 
   function submit() {
+    if (reading > 0) {
+      note = { text: 'Still reading the attached files. Answer again in a moment.', isError: false };
+      return;
+    }
     const text = buildResponse();
-    if (!text) return;
+    if (!text && attached.length === 0) return;
     // Collect exact labels for accurate resolved-state rendering
     const labels: string[] = [];
     for (let qIdx = 0; qIdx < questions.length; qIdx++) {
@@ -90,10 +159,12 @@
         }
       }
     }
-    messageStore.resolveQuestion(sessionId, requestId, text, labels.length > 0 ? labels : undefined);
+    messageStore.resolveQuestion(sessionId, requestId, text, labels.length > 0 ? labels : undefined, $state.snapshot(attached));
+    attached = [];
   }
 
   function handleKeydown(e: KeyboardEvent) {
+    plainPaste = isPlainPaste(e);
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       submit();
@@ -101,8 +172,13 @@
   }
 </script>
 
+<!-- Files can be dropped anywhere on it; the paperclip does the same. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="py-1 my-1 border-l-4 {resolved ? 'border-border' : 'border-status-attention'} pl-3"
+  class="py-1 my-1 border-l-4 {resolved ? 'border-border' : 'border-status-attention'} pl-3 {dropping ? 'bg-primary/10' : ''}"
+  ondragover={handleDragOver}
+  ondragleave={handleDragLeave}
+  ondrop={handleDrop}
   data-request={requestId}
   data-waiting={resolved ? undefined : sessionId}
 >
@@ -167,17 +243,34 @@
     <div class="text-xs mt-2 text-muted-foreground">
       answered{#if response}: <span class="text-foreground">{response}</span>{/if}
     </div>
+    {#if images?.length}<ImageAttachments {sessionId} {images} class="mt-1.5" />{/if}
+    {#if attachments?.length}<div class="mt-1.5"><SentFiles {sessionId} files={attachments} /></div>{/if}
   {:else if choicesOnly}
     <Button variant="outline-success" size="sm" class="mt-3" onclick={submit} disabled={!canSubmit}>
       Answer
     </Button>
   {:else}
     <!-- Free-form reply area -->
-    <div class="flex gap-2 mt-3 items-center">
+    {#if attached.length > 0}
+      <AttachmentChips files={attached} onremove={(i) => { attached = attached.filter((_, at) => at !== i); answerInput?.focus(); }} class="mt-3" />
+    {/if}
+    <div class="flex gap-2 {attached.length > 0 ? 'mt-1.5' : 'mt-3'} items-center">
+      <Button variant="quiet" size="icon-sm" onclick={() => fileInput?.click()} title="Attach files to your answer" aria-label="Attach files to your answer">
+        <PaperclipIcon />
+      </Button>
       <input
+        bind:this={fileInput}
+        type="file"
+        multiple
+        class="hidden"
+        onchange={(e) => { attach([...(e.currentTarget.files ?? [])]); e.currentTarget.value = ''; }}
+      />
+      <input
+        bind:this={answerInput}
         type="text"
         bind:value={freeformText}
         onkeydown={handleKeydown}
+        onpaste={handlePaste}
         placeholder="Or type a custom response..."
         aria-label="Your own answer"
         class="flex-1 text-xs bg-card border border-border h-8 px-2 py-1 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
@@ -193,5 +286,6 @@
         <ArrowUpIcon />
       </Button>
     </div>
+    <p role="status" class="text-xs {note ? 'mt-1' : ''} {note?.isError ? 'text-destructive' : 'text-muted-foreground'}">{note?.text ?? ''}</p>
   {/if}
 </div>

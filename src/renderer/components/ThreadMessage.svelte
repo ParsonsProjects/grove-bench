@@ -92,6 +92,8 @@
     resolved={msg.resolved}
     response={msg.response}
     selectedLabels={msg.selectedLabels}
+    images={msg.images}
+    attachments={msg.attachments}
     timedOut={msg.timedOut}
   />
 

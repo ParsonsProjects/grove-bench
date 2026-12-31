@@ -49,7 +49,7 @@ import { UsageLedger, eventLogSources, recordOf, summarize, usageLedgerPath, typ
 import { lastSystemInit, systemInfoOf } from '../shared/live-events.js';
 import { StreamDeltas, isStreamDelta } from './session-stream.js';
 import {
-  requestPermission, respondToPermission as answerPermission, denyPendingPermissions,
+  requestPermission, respondToPermission as answerPermission, answerWithFiles, denyPendingPermissions,
   awaitElicitation, respondToElicitation as answerElicitation, cancelElicitations,
 } from './session-permissions.js';
 import { missingSkill, missingSkillWarning, SessionSkills } from './session-skills.js';
@@ -1961,9 +1961,10 @@ class AgentSessionManager {
    * Returns true if the permission was found and resolved, false if it was
    * already resolved or the session/request no longer exists (e.g. timed out).
    */
-  respondToPermission(id: string, decision: PermissionDecision): boolean {
+  respondToPermission(id: string, decision: PermissionDecision): boolean | Promise<boolean> {
     const session = this.sessions.get(id);
-    return !!session && answerPermission(session, decision);
+    if (!session) return false;
+    return decision.images?.length || decision.files?.length ? answerWithFiles(session, decision) : answerPermission(session, decision);
   }
 
   /** Answer a pending MCP elicitation. Returns false when it already

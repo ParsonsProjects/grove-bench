@@ -110,6 +110,11 @@ export function threadMarkdown(events: readonly AgentEvent[], info: ThreadExport
     say(agent, `> Error: ${text}`);
   };
 
+  const sayAttached = (names: readonly (string | undefined)[]) => {
+    const named = names.filter((n) => !!n) as string[];
+    if (named.length > 0) say('You', `Attached: ${named.map(inlineCode).join(', ')}`);
+  };
+
   for (const e of events) {
     if (subagentParent(e)) continue;
     switch (e.type) {
@@ -117,11 +122,10 @@ export function threadMarkdown(events: readonly AgentEvent[], info: ThreadExport
         // What was typed, without the contents of attached text files and
         // @-mentioned files, which are sent with it.
         const { typed, names } = userEventParts(e);
-        const attached = names.filter(Boolean);
         section = null;
         speak('You');
         say('You', block(typed));
-        if (attached.length > 0) say('You', `Attached: ${attached.map(inlineCode).join(', ')}`);
+        sayAttached(names);
         break;
       }
       case 'assistant_text':
@@ -146,6 +150,7 @@ export function threadMarkdown(events: readonly AgentEvent[], info: ThreadExport
         // A reply the user typed: an answer to the agent's question, or what
         // to change in a plan or why not to run a tool.
         if (e.message && !DEFAULT_REPLIES.has(e.message)) say('You', block(e.message));
+        sayAttached([...(e.images ?? []), ...(e.files ?? [])].map((f) => f.name));
         break;
       case 'error':
         error(e.message);

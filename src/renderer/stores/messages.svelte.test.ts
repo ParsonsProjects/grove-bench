@@ -2660,6 +2660,44 @@ describe('resolveQuestion', () => {
   });
 });
 
+describe('an answer with files', () => {
+  const asked = { type: 'permission_request', toolName: 'AskUserQuestion', toolInput: { questions: [] }, toolUseId: 't1', requestId: 'q1', toolCategory: 'question' } as AgentEvent;
+  const resolved: AgentEvent = {
+    type: 'permission_resolved', requestId: 'q1', toolUseId: 't1', decision: 'deny', message: 'this',
+    images: [{ file: 'aa.png', name: 'shot.png' }], files: [{ file: 'bb.log', name: 'app.log', mediaType: 'text/plain', size: 3 }],
+  };
+  const question = () => messageStore.getMessages(SID).find((m) => m.kind === 'question');
+
+  it('is sent with them, and shows the saved ones once main has them', () => {
+    messageStore.ingestEvent(SID, asked);
+    messageStore.resolveQuestion(SID, 'q1', 'this', undefined, [
+      { type: 'image', name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' },
+      { type: 'file', name: 'app.log', dataUrl: 'data:text/plain;base64,YWJj', mediaType: 'text/plain', size: 3 },
+    ]);
+    expect(mockGroveBench.respondToPermission).toHaveBeenLastCalledWith(SID, {
+      requestId: 'q1', behavior: 'deny', message: 'this',
+      images: [{ data: 'AAAA', mediaType: 'image/png', name: 'shot.png' }],
+      files: [{ data: 'YWJj', mediaType: 'text/plain', name: 'app.log' }],
+    });
+    expect(question()).toMatchObject({ images: [{ name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' }], attachments: [{ name: 'app.log', size: 3 }] });
+    messageStore.ingestEvent(SID, resolved);
+    expect(question()).toMatchObject({ resolved: true, response: 'this', images: resolved.images, attachments: resolved.files });
+  });
+
+  it('drops the ones main could not save', () => {
+    messageStore.ingestEvent(SID, asked);
+    messageStore.resolveQuestion(SID, 'q1', 'this', undefined, [{ type: 'image', name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' }]);
+    messageStore.ingestEvent(SID, { ...resolved, images: undefined, files: undefined });
+    expect(question()).toMatchObject({ response: 'this', images: undefined });
+  });
+
+  it('shows them when the thread is opened again', () => {
+    messageStore.ingestEvent(SID, asked);
+    messageStore.ingestEvent(SID, resolved);
+    expect(question()).toMatchObject({ resolved: true, response: 'this', images: resolved.images, attachments: resolved.files });
+  });
+});
+
 describe('getRewindPoints', () => {
   it('returns user messages that have UUIDs (most recent first)', () => {
     messageStore.messagesBySession[SID] = [

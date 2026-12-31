@@ -490,6 +490,14 @@ describe('pruneAttachments', () => {
     expect(fs.existsSync(path.join(folder('abc123'), dropped.file))).toBe(false);
   });
 
+  it('keeps what was attached to an answer', async () => {
+    const [image] = await saveImages('abc123', [{ data: PNG, mediaType: 'image/png' }]);
+    const [file] = await saveFiles('abc123', [{ data: 'YWJj', mediaType: '', name: 'a.log' }]);
+    ageAll('abc123');
+    await pruneAttachments('abc123', [{ type: 'permission_resolved', requestId: 'r', toolUseId: 't', decision: 'deny', images: [image], files: [file.stored] }]);
+    expect(fs.readdirSync(folder('abc123')).sort()).toEqual([image.file, file.stored.file].sort());
+  });
+
   it("keeps the copies of images a turn made that its list still shows", async () => {
     const [kept, dropped] = await saveImages('abc123', [
       { data: PNG, mediaType: 'image/png' },
