@@ -77,6 +77,7 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: 'taskbar-flash', section: 'notifications', label: 'Flash the taskbar button' },
   { id: 'taskbar-badge', section: 'notifications', label: 'Badge the taskbar icon', keywords: 'count' },
 
+  { id: 'disk-space', section: 'git', label: 'Disk space', keywords: 'storage size free reclaim node_modules clean worktrees' },
   { id: 'project', section: 'projects', label: 'Project', keywords: 'repository per project own settings' },
   { id: 'project-base-branch', section: 'projects', label: "A project's base branch", keywords: 'main master develop per project' },
   { id: 'project-branch-rule', section: 'projects', label: "A project's branch naming rule", keywords: 'ticket prefix per project' },
