@@ -9,7 +9,7 @@ import { draftStore } from '../stores/draft.svelte.js';
 import { movedProjectStore } from '../stores/movedProject.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import type { ClonedProject } from '../../shared/types.js';
-import type { CloneProgress } from '../../shared/new-project.js';
+import { NO_GIT_IDENTITY, type CloneProgress } from '../../shared/new-project.js';
 
 const api = window.groveBench;
 
@@ -46,10 +46,13 @@ afterEach(() => {
 describe('A folder on this computer', () => {
   it('goes to the folder picker, and adds a git repository as a git project', async () => {
     vi.mocked(api.addRepo).mockResolvedValueOnce({ kind: 'git', path: '/repo/new' });
+    store.setMissingProject('/repo/new', true);
     await open();
     await fireEvent.click(button(/^A folder on this computer/));
     await waitFor(() => expect(store.repos).toEqual(['/repo/new']));
     expect(store.isFolderProject('/repo/new')).toBe(false);
+    // Its folder was gone when Grove Bench started.
+    expect(store.isMissingProject('/repo/new')).toBe(false);
     expect(addProjectStore.view).toBeNull();
   });
 
@@ -197,10 +200,17 @@ describe('A new project', () => {
     expect(store.repos).toHaveLength(1);
   });
 
-  it('says what is wrong with a name, and what git needs first', async () => {
-    vi.mocked(api.hasGitIdentity).mockResolvedValueOnce(false);
+  it('shows how to set a name and email when git has none', async () => {
+    vi.mocked(api.createProject).mockRejectedValueOnce(new Error(`Error invoking remote method 'repo:create': Error: ${NO_GIT_IDENTITY}`));
     await open('new');
+    await type('Folder name', 'fresh');
+    await fireEvent.click(button('Create'));
     expect(await screen.findByText(/Git doesn't have your name and email/)).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(NO_GIT_IDENTITY);
+  });
+
+  it('says what is wrong with a name', async () => {
+    await open('new');
     await type('Folder name', 'a:b');
     expect(screen.getByText(/A folder name can't contain/)).toBeInTheDocument();
     expect(button('Create')).toBeDisabled();

@@ -244,6 +244,13 @@ describe('getDefaultBranch()', () => {
     expect(await getDefaultBranch('/repo')).toBe('master');
   });
 
+  it('falls back to the branch checked out when there is no other sign', async () => {
+    // origin/HEAD, then main and master (each local, then remote), then init.defaultBranch.
+    for (let i = 0; i < 6; i++) mockExeca.mockRejectedValueOnce(new Error('no'));
+    mockExeca.mockResolvedValueOnce(printed('refs/heads/trunk\n'));
+    expect(await getDefaultBranch('/repo')).toBe('trunk');
+  });
+
   it('returns main when nothing can be detected', async () => {
     mockExeca.mockRejectedValue(new Error('fail'));
     expect(await getDefaultBranch('/repo')).toBe('main');

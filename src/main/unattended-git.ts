@@ -9,7 +9,8 @@
  * a question nobody can answer would hang it. A credential manager's own
  * sign-in window still shows. With --progress git keeps writing while it
  * downloads, so it is stopped once it has written nothing for GIT_IDLE_MS,
- * however long a big download takes.
+ * however long a big download takes, unless its caller lets the user see and
+ * stop it (mayGoQuiet).
  */
 import { spawnProcess } from './process-host.js';
 import { logger } from './logger.js';
@@ -87,16 +88,18 @@ export interface UnattendedGitOptions {
   signal: AbortSignal;
   /** What git writes, as it arrives: its progress, among the rest. */
   onOutput?: (chunk: string) => void;
+  /** Never stop it for writing nothing. */
+  mayGoQuiet?: boolean;
 }
 
 /**
  * Run git with `args`. `finished` rejects with an UnattendedGitError, holding
  * git's output without its progress, when git fails or writes nothing for
- * GIT_IDLE_MS, and with the signal's reason when aborted. Both of those
+ * GIT_IDLE_MS (unless `mayGoQuiet`), and with the signal's reason when aborted. Both of those
  * reject at once; `closed` settles once git has ended, for a caller that has
  * to clean up after it.
  */
-export function runUnattendedGit(args: string[], { cwd, env, signal, onOutput }: UnattendedGitOptions): { finished: Promise<void>; closed: Promise<void> } {
+export function runUnattendedGit(args: string[], { cwd, env, signal, onOutput, mayGoQuiet = false }: UnattendedGitOptions): { finished: Promise<void>; closed: Promise<void> } {
   signal.throwIfAborted();
   // stdout 'ignore': git writes its progress and errors to stderr.
   // agentOutput false: git isn't an agent, so the health line leaves it out.
@@ -121,7 +124,7 @@ export function runUnattendedGit(args: string[], { cwd, env, signal, onOutput }:
     // The idle time counts from git's start, not while the agent host
     // starts (spawnProcess bounds that wait), and from its last output.
     const idle = () => {
-      if (settled) return;
+      if (settled || mayGoQuiet) return;
       clearTimeout(timer);
       timer = setTimeout(() => {
         kill();

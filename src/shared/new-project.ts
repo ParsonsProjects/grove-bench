@@ -4,6 +4,9 @@
  */
 import { DEVICE_NAME, FORBIDDEN } from './memory-file.js';
 
+/** Why a new project got no first commit. The dialog shows how to set them. */
+export const NO_GIT_IDENTITY = 'Git needs your name and email to make the first commit.';
+
 /** What to clone, and what its folder is called unless the user says. */
 export interface CloneAddress {
   url: string;

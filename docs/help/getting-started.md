@@ -43,7 +43,7 @@ Click **Add** beside the project tiles at the top of the sidebar, or **Add a pro
 
 The project then appears in the sidebar, ready for new threads. **Clone a repository** and **New project** are in the [command palette](keyboard-shortcuts.md#command-palette) too, and both need git.
 
-A clone or a new project always gets a folder of its own: pick its name and the folder it goes in. One that exists already is never written to. A clone can take a while. Close the dialog and it carries on, and a message at the bottom right says how far it is, with **Stop**. A clone that fails or is stopped leaves nothing behind. The exception is one that has downloaded but has files Windows can't write, such as one with a name Windows doesn't allow: it is added, and a message names them.
+A clone or a new project always gets a folder of its own: pick its name and the folder it goes in. One that exists already is never written to. A clone can take a while. Close the dialog and it carries on, and a message at the bottom right says how far it is, with **Stop**. A clone that fails or is stopped is deleted, and a message says where its folder is if it couldn't be. One that has downloaded but has files Windows can't write, such as one with a name Windows doesn't allow, is kept and added, and a message names them. An empty repository gets a first commit, as threads need one to branch from; it stays on this computer until you push it.
 
 Git can't ask for a password in Grove Bench. It uses the sign-in it already has, or its credential manager's own window. If a private repository fails, sign in from a terminal first (for GitHub, `gh auth login`), then try again. With SSH, connect to the server once in a terminal, so it's a known host.
 

@@ -109,16 +109,22 @@ class AddProjectStore {
    *  over, which it then asks. It is added either way. */
   private async add({ path, kind }: ClonedProject): Promise<void> {
     store.clearError();
-    store.addRepo(path, { folder: kind === 'folder' });
+    this.list(path, kind);
     await movedProjectStore.check(path).catch(() => {});
   }
 
   /** The same for a clone that ran with the dialog closed: its toast has the
    *  offer, as a dialog would take the keyboard from what the user does now. */
   private async addQuietly({ path, kind }: ClonedProject): Promise<void> {
-    store.addRepo(path, { folder: kind === 'folder' });
+    this.list(path, kind);
     const moved = await window.groveBench.leftBehind(path).catch(() => null);
     if (moved && this.added?.path === path) this.added = { ...this.added, moved };
+  }
+
+  /** It may be back where a project's folder was missing. */
+  private list(path: string, kind: ClonedProject['kind']) {
+    store.addRepo(path, { folder: kind === 'folder' });
+    store.setMissingProject(path, false);
   }
 }
 

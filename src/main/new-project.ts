@@ -9,16 +9,21 @@ import path from 'node:path';
 import { getGitIdentity, git, gitExit } from './git.js';
 import { inspectProjectFolder } from './project-path.js';
 import { pathExists } from './fs-utils.js';
-import { removeTree } from './remove-tree.js';
+import { createRemoveTree } from './remove-tree.js';
 import { readSubmoduleConfig } from './worktree-submodules.js';
 import { runUnattendedGit, unattendedEnv, UnattendedGitError } from './unattended-git.js';
 import { logger } from './logger.js';
-import { cloneAddress, cloneProgress, folderNameProblem, type CloneProgress } from '../shared/new-project.js';
+import { cloneAddress, cloneProgress, folderNameProblem, NO_GIT_IDENTITY, type CloneProgress } from '../shared/new-project.js';
+import { errorMessage } from '../shared/error-message.js';
 import type { ClonedProject, CloneProjectOpts, NewProjectOpts, PickedProject } from '../shared/types.js';
 
 /** Longest a clone that failed or was stopped waits for git to end before
  *  its folder is looked at or deleted. */
 const GIT_END_WAIT_MS = 10_000;
+
+/** A delete thread of its own: quitting waits for a stopped clone's folder to
+ *  go, which mustn't queue behind a removed thread's node_modules. */
+const removeTree = createRemoveTree();
 
 /** The one clone running. */
 let running: { stop: AbortController; done: Promise<unknown> } | null = null;
@@ -32,7 +37,8 @@ export async function stopClone(): Promise<void> {
   await running.done;
 }
 
-/** Clone a repository into a new folder. Null when it was stopped. */
+/** Clone a repository into a new folder. Null when it was stopped and its
+ *  folder is gone. */
 export async function cloneProject(opts: CloneProjectOpts, onProgress: (progress: CloneProgress) => void): Promise<ClonedProject | null> {
   if (running) throw new Error('Another project is being cloned. Wait for it to finish, or stop it.');
   const address = cloneAddress(opts.address);
@@ -51,11 +57,14 @@ async function runClone(url: string, { parent, name }: NewProjectOpts, signal: A
   const folder = await makeFolder(parent, name);
   let ended: Promise<void> = Promise.resolve();
   try {
-    const env = unattendedEnv(process.env, (await readSubmoduleConfig(parent)).sshCommand);
+    const env = unattendedEnv(process.env, await hasOwnSsh(folder, url));
     let partial = '';
     let last = '';
     const { finished, closed } = runUnattendedGit(['clone', '--progress', '--', url, folder], {
       cwd: parent, env, signal,
+      // Git LFS says nothing while it downloads a file, however big. The
+      // user sees how far the clone is and can stop it.
+      mayGoQuiet: true,
       onOutput: (chunk) => {
         // Up to its last line end: the rest may be half a line.
         const text = partial + chunk;
@@ -73,19 +82,60 @@ async function runClone(url: string, { parent, name }: NewProjectOpts, signal: A
     // git may still be writing in the folder.
     await atMost(GIT_END_WAIT_MS, ended);
     if (signal.aborted) {
-      await removeFolder(folder);
+      const left = await removeFolder(folder);
+      if (left) throw new Error(`The clone was stopped. ${left}`, { cause: e });
       return null;
     }
     // Downloaded, but some files couldn't be written: a name Windows doesn't
     // allow, or a path too long for it. git keeps the clone then, and so
-    // does this.
-    if (e instanceof UnattendedGitError && await hasCommits(folder)) {
-      return { ...await inspectProjectFolder(folder), warning: `Cloned, but git couldn't write all of its files:\n${e.message}` };
+    // does this. A git that was killed (no exit code) left it half done.
+    if (e instanceof UnattendedGitError && e.exitCode !== undefined && await hasCommits(folder)) {
+      return { ...await inspectClone(folder), warning: `Cloned, but git couldn't write all of its files:\n${e.message}` };
     }
-    await removeFolder(folder);
-    throw e instanceof UnattendedGitError ? new Error(withHint(e.message)) : e;
+    const left = await removeFolder(folder);
+    if (!left && !(e instanceof UnattendedGitError)) throw e;
+    const why = e instanceof UnattendedGitError ? withHint(e.message) : errorMessage(e);
+    throw new Error(left ? `${why}\n${left}` : why, { cause: e });
   }
-  return inspectProjectFolder(folder);
+  const cloned = await inspectClone(folder);
+  const warning = await hasCommits(folder) ? null : await startEmptyClone(folder);
+  return warning ? { ...cloned, warning } : cloned;
+}
+
+/** What was cloned, as a project. git can refuse the folder it has just
+ *  written, such as on a drive with no owners ("dubious ownership"). The
+ *  download is kept, as its message says how to allow it. */
+async function inspectClone(folder: string): Promise<PickedProject> {
+  try {
+    return await inspectProjectFolder(folder);
+  } catch (e) {
+    throw new Error(`Cloned to ${folder}, but it couldn't be added. ${errorMessage(e)}\nThe folder was kept: once that's sorted out, add it as a folder on this computer.`, { cause: e });
+  }
+}
+
+/** Whether the user runs their own ssh for a repository in `folder`. Their
+ *  settings can depend on where it is or its address (includeIf), and git
+ *  only reads those inside a repository, so it is one for a moment. */
+async function hasOwnSsh(folder: string, url: string): Promise<boolean> {
+  await git(['init', '--quiet'], folder);
+  await git(['config', 'remote.origin.url', url], folder);
+  const { sshCommand } = await readSubmoduleConfig(folder);
+  await fs.rm(path.join(folder, '.git'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  return sshCommand;
+}
+
+/** A clone with nothing checked out: a repository that is still empty gets
+ *  the first commit a thread needs. Returns what to tell the user. */
+async function startEmptyClone(folder: string): Promise<string> {
+  if ((await git(['for-each-ref', '--count=1'], folder)).trim()) {
+    return "The server didn't say which branch is the default, so no files were checked out. Set the base branch in Settings > Projects before you start a thread.";
+  }
+  try {
+    await firstCommit(folder);
+    return 'The repository was empty, so it now has a first commit for threads to branch from. It is only on this computer until you push it.';
+  } catch (e) {
+    return `The repository is empty, and a thread needs a commit to branch from. Making one failed: ${errorMessage(e)}`;
+  }
 }
 
 /** Make an empty project: a folder with git set up and a first commit, which
@@ -93,20 +143,27 @@ async function runClone(url: string, { parent, name }: NewProjectOpts, signal: A
 export async function createProject({ parent, name }: NewProjectOpts): Promise<PickedProject> {
   const folder = await makeFolder(parent, name);
   try {
-    if (await getGitIdentity(folder) === null) throw new Error('Git needs your name and email to make the first commit.');
     await git(['init', '--quiet'], folder);
     // Without the user's own choice, main: git's own default is still
     // master. `init -b` needs git 2.28.
     if ((await gitExit(['config', 'init.defaultBranch'], folder)).exitCode !== 0) {
       await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], folder);
     }
-    // Unsigned: signing can ask for a passphrase, with nowhere to type it.
-    await git(['commit', '--quiet', '--allow-empty', '--no-verify', '--no-gpg-sign', '-m', 'Initial commit'], folder);
+    await firstCommit(folder);
+    return await inspectProjectFolder(folder);
   } catch (e) {
-    await removeFolder(folder);
-    throw e;
+    const left = await removeFolder(folder);
+    throw left ? new Error(`${errorMessage(e)}\n${left}`, { cause: e }) : e;
   }
-  return inspectProjectFolder(folder);
+}
+
+/** An empty first commit. The name and email are looked up in the repository,
+ *  as the user's settings can depend on where it is. Unsigned, and without
+ *  the user's hooks (--no-verify leaves some on): either can ask something,
+ *  with nowhere to answer. */
+async function firstCommit(folder: string): Promise<void> {
+  if (await getGitIdentity(folder) === null) throw new Error(NO_GIT_IDENTITY);
+  await git(['-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Initial commit'], folder);
 }
 
 /** Make the project's folder, which must not exist yet. */
@@ -134,9 +191,15 @@ async function atMost(ms: number, work: Promise<void>): Promise<void> {
   clearTimeout(timer);
 }
 
-/** Delete a folder made here. */
-async function removeFolder(folder: string): Promise<void> {
-  await removeTree(folder).catch((e: unknown) => logger.warn(`Couldn't delete ${folder}, left by a project that wasn't added:`, e));
+/** Delete a folder made here. Returns what to tell the user when it stays. */
+async function removeFolder(folder: string): Promise<string | null> {
+  try {
+    await removeTree(folder);
+    return null;
+  } catch (e) {
+    logger.warn(`Couldn't delete ${folder}, left by a project that wasn't added:`, e);
+    return `Its folder couldn't be deleted, so delete it yourself: ${folder}`;
+  }
 }
 
 /** Whether the clone in `folder` has its commits. Its own .git first: git

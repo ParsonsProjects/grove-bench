@@ -19,7 +19,7 @@
   import { addProjectStore as add } from '../stores/addProject.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { keepFocus } from '../lib/return-focus.js';
-  import { cloneAddress, folderNameProblem } from '../../shared/new-project.js';
+  import { cloneAddress, folderNameProblem, NO_GIT_IDENTITY } from '../../shared/new-project.js';
   import { gitReady } from '../../shared/prerequisites.js';
 
   let view = $derived(add.view ?? 'choose');
@@ -38,15 +38,6 @@
     if (!add.parent || !add.name || nameProblem) return null;
     const slash = add.parent.includes('\\') ? '\\' : '/';
     return `${add.parent.replace(/[\\/]+$/, '')}${slash}${add.name}`;
-  });
-
-  /** git has no name and email, so it would refuse the first commit. */
-  let identityMissing = $state(false);
-  $effect(() => {
-    if (view !== 'new' || !add.parent) return;
-    let stale = false;
-    window.groveBench.hasGitIdentity(add.parent).then((has) => { if (!stale) identityMissing = !has; }).catch(() => {});
-    return () => { stale = true; };
   });
 
   /** The folder's name follows the address until the user changes it. */
@@ -173,9 +164,9 @@
         </div>
 
         {#if noGit}<GitNotice boxed />{/if}
-        {#if view === 'new' && identityMissing && !noGit}<GitIdentityNotice beforeStart />{/if}
         {#if add.failed?.way === view}
           <Notice tone="danger"><p class="whitespace-pre-line">{add.failed.why}</p></Notice>
+          {#if add.failed.why === NO_GIT_IDENTITY}<GitIdentityNotice beforeStart />{/if}
         {/if}
 
         <Dialog.Footer>
