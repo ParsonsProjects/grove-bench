@@ -362,6 +362,15 @@ describe('what the user kept from an agent', () => {
     expect(readThread(history, { from: 3, to: 3 })).toBe('[3] y: y replied');
   });
 
+  it('even when it comes back without its session', () => {
+    const afresh = [...history.slice(0, 6), move('x', 'y', true)];
+    const text = handoffNote(afresh, 6)!;
+    expect(text).toContain('asked y');
+    expect(text).toContain('the part of it the user chose to send you');
+    expect(text).not.toContain('private to x');
+    expect(readThread(afresh, {})).not.toContain('private to x');
+  });
+
   it('even when its session turned out to be gone', () => {
     const text = handoffNote([...history, { type: 'status', message: 'afresh', newConversation: true }], 6)!;
     expect(text).toContain('asked y');

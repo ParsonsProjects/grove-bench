@@ -8024,6 +8024,43 @@ describe('AgentSessionManager.switchAgent', () => {
     }
   });
 
+  it('goes back to the session an agent had, from one that is gone', async () => {
+    const { worktreeManager } = await import('./worktree-manager.js');
+    const id = 'sw-gone-back';
+    otherAgent();
+    const turn = (text: string): AgentEvent => ({ type: 'user_message', text });
+    const move = (from: string, to: string, transcript: boolean, fromSession: string): AgentEvent =>
+      ({ type: 'agent_changed', from, to, fromName: from, toName: to, transcript, tracked: true, fromSession, fromModel: 'mock-lite' });
+    const log = [turn('kept from other'), move('mock', 'other', false, 'mock-1'), turn('asked other'), move('other', 'acp-codex', true, 'other-1'), turn('asked codex')];
+    vi.mocked(worktreeManager.getWorktreeOrManifest).mockResolvedValue({ id, path: '/repo', repoPath: '/repo', branch: 'main' } as never);
+    vi.mocked(worktreeManager.getAdapterType).mockResolvedValue('acp-codex');
+    const isLog = (p: unknown) => String(p).endsWith(`${id}.jsonl`);
+    const statSync = vi.mocked(fs.statSync);
+    const readFileSync = vi.mocked(fs.readFileSync);
+    const [stat, read] = [statSync.getMockImplementation(), readFileSync.getMockImplementation()];
+    statSync.mockImplementation(((p: string, ...rest: []) => (isLog(p) ? { mtimeMs: 1, size: 1 } : stat?.(p, ...rest))) as never);
+    readFileSync.mockImplementation(((p: string, ...rest: []) => (isLog(p) ? log.map((e) => JSON.stringify(e)).join('\n') : read?.(p, ...rest))) as never);
+    vi.mocked(fs.appendFileSync).mockClear();
+    try {
+      expect(sessionManager.canReturnToAgent(id, 'other')).toBe(true);
+      await sessionManager.switchAgent(id, 'other', { transcript: true });
+
+      expect(worktreeManager.saveProviderSessionId).toHaveBeenCalledWith(id, 'other-1');
+      expect(worktreeManager.saveModel).toHaveBeenCalledWith(id, 'mock-lite');
+      expect(worktreeManager.saveContextUsage).toHaveBeenCalledWith(id, null);
+      const logged = vi.mocked(fs.appendFileSync).mock.calls.flatMap(([, lines]) => String(lines).trim().split('\n').map((l) => JSON.parse(l) as AgentEvent));
+      expect(logged).toEqual([
+        expect.objectContaining({ type: 'agent_changed', to: 'other', returned: true, transcript: true }),
+        { type: 'status', message: expect.stringContaining('Switched back from codex to Other Agent') as string },
+      ]);
+    } finally {
+      statSync.mockImplementation(stat as never);
+      readFileSync.mockImplementation(read as never);
+      vi.mocked(worktreeManager.getWorktreeOrManifest).mockResolvedValue(undefined);
+      vi.mocked(worktreeManager.getAdapterType).mockResolvedValue(undefined);
+    }
+  });
+
   it('refuses an agent it doesn\'t know', async () => {
     await sessionManager.createSession({ id: 'sw-3', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
     await expect(sessionManager.switchAgent('sw-3', 'nope', { transcript: true })).rejects.toThrow(/Unknown agent/);

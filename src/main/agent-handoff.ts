@@ -243,11 +243,9 @@ function lastSwitchTo(history: readonly AgentEvent[], to: string, index: number)
 
 /** Where in `history` what the user agreed to send the agent the switch at
  *  `index` brought starts. For one that had the thread before, not the part
- *  they kept from it then: they were asked about what was said since. */
+ *  they kept from it then, whether or not it still has its session. */
 function agreedFrom(history: readonly AgentEvent[], index: number): number {
-  const e = history[index] as AgentChanged;
-  if (!e.returned) return 0;
-  const before = lastSwitchTo(history, e.to, index);
+  const before = lastSwitchTo(history, (history[index] as AgentChanged).to, index);
   if (before === -1) return 0;
   return (history[before] as AgentChanged).transcript ? agreedFrom(history, before) : before + 1;
 }
@@ -307,7 +305,7 @@ export function handoffNote(
   const ownToo = known > 0 && messages.some((m) => m.who === switched.toName);
   const intro = known > 0
     ? `Note from Grove Bench, the app running this conversation: while you were away the user ran it on ${switched.fromName}, and has now switched it back to you in the same folder. Below is a transcript of ${ownToo ? 'what you may have missed, with your own turns since then' : 'what was said since your last turn'} (messages only, no tool output). Files may have changed, so read them again for their current state.`
-    : `Note from Grove Bench, the app running this conversation: it started with ${firstAgentName(history)}, and the user has switched it to you in the same folder. Below is a transcript of it so far (messages only, no tool output). The files may have changed since, so read them for their current state.`;
+    : `Note from Grove Bench, the app running this conversation: it started with ${firstAgentName(history)}, and the user has switched it to you in the same folder. Below is a transcript of ${since > 0 ? 'the part of it the user chose to send you' : 'it so far'} (messages only, no tool output). The files may have changed since, so read them for their current state.`;
   const fileList = [...files];
   return [
     intro,
