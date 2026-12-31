@@ -836,7 +836,6 @@ export function transformMessage(
         durationMs: message.duration_ms,
         isError: message.is_error,
         errors: 'errors' in message ? message.errors : undefined,
-        numTurns: message.num_turns,
         contextWindow,
       });
       break;

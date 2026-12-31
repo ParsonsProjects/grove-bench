@@ -336,7 +336,7 @@ describe('AcpAdapter', () => {
     expect(turn.find((e) => e.type === 'tool_result' && e.toolUseId === planId)).toMatchObject({ isError: false, content: '[x] Write a.txt' });
 
     expect(turn.find((e) => e.type === 'usage')).toMatchObject({ inputTokens: 1200 });
-    expect(turn.at(-1)).toMatchObject({ type: 'result', subtype: 'success', isError: false, numTurns: 1, contextWindow: 100000 });
+    expect(turn.at(-1)).toMatchObject({ type: 'result', subtype: 'success', isError: false, contextWindow: 100000 });
     expect(await adapter.getConversationTitle('s1')).toBe('Writing a file');
 
     handle.close();
@@ -501,7 +501,7 @@ describe('AcpAdapter', () => {
       const events = await rest;
       expect(texts(events)).toEqual(['By the way', 'all good']);
       expect(events.find((e) => e.type === 'tool_result')).toMatchObject({ toolUseId: 'after', isError: false });
-      expect(events.at(-1)).toMatchObject({ isError: false, durationMs: 0, numTurns: 1 });
+      expect(events.at(-1)).toMatchObject({ isError: false, durationMs: 0 });
       handle.close();
     });
 
@@ -1526,7 +1526,7 @@ describe('AcpAdapter', () => {
     // One turn, the second message's: 'ask' would have asked a permission.
     expect(events.filter((e) => e.type === 'result')).toHaveLength(1);
     expect(events.some((e) => e.type === 'assistant_text' && e.text.includes('echo'))).toBe(true);
-    expect(events.at(-1)).toMatchObject({ isError: false, numTurns: 1 });
+    expect(events.at(-1)).toMatchObject({ isError: false });
     handle.close();
   });
 

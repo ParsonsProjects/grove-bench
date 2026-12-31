@@ -620,9 +620,6 @@ class MessageStore {
   /** Context window size per session (from result's modelUsage, or default 200k) */
   contextWindowBySession = $state<Record<string, number>>({});
 
-  /** Number of turns per session */
-  turnsBySession = $state<Record<string, number>>({});
-
 
 
   /** The agent's guess at each thread's next prompt, shown in the empty
@@ -1343,10 +1340,6 @@ class MessageStore {
 
   getContextWindow(sessionId: string): number {
     return this.contextWindowBySession[sessionId] ?? 200_000;
-  }
-
-  getTurns(sessionId: string): number {
-    return this.turnsBySession[sessionId] ?? 0;
   }
 
   getActivity(sessionId: string) {
@@ -3464,7 +3457,6 @@ class MessageStore {
     this.setMessagesForMutation(sessionId, []);
     this.streamingText[sessionId] = '';
     delete this.usageBySession[sessionId];
-    delete this.turnsBySession[sessionId];
     delete this.paginationBySession[sessionId];
     this.orphanReplayEvents.delete(sessionId);
     this.pushMessage(sessionId, { kind: 'system', id: nextId(), text: 'Thread cleared' });
@@ -3828,9 +3820,6 @@ class MessageStore {
     this.toolProgressBySession[sessionId] = {};
     if (event.contextWindow) {
       this.contextWindowBySession[sessionId] = event.contextWindow;
-    }
-    if (event.numTurns) {
-      this.turnsBySession[sessionId] = event.numTurns;
     }
     this.pushMessage(sessionId, {
       kind: 'result',
@@ -4463,7 +4452,7 @@ class MessageStore {
       this.isRunning, this.activityBySession,
       this.toolProgressBySession, this.isReady, this.historyLoaded, this.modelBySession,
       this.modeBySession, this.controlsBySession, this.usageBySession,
-      this.systemInfoBySession, this.mcpLiveBySession, this.contextWindowBySession, this.turnsBySession,
+      this.systemInfoBySession, this.mcpLiveBySession, this.contextWindowBySession,
       this.promptSuggestionBySession,
       this.activeTabBySession, this.viewModeBySession,
       this.draftBySession, this.attachmentsBySession, this.preservedEditHistory, this.paginationBySession,

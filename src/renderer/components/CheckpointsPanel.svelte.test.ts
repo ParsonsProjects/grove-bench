@@ -508,7 +508,7 @@ describe('CheckpointsPanel: keeping up', () => {
   });
 
   it.each<[string, AgentEvent]>([
-    ['a turn ends', { type: 'result', subtype: 'success', result: '', isError: false, totalCostUsd: 0, durationMs: 1, numTurns: 1 }],
+    ['a turn ends', { type: 'result', subtype: 'success', result: '', isError: false, totalCostUsd: 0, durationMs: 1 }],
     ['the agent stops', { type: 'process_exit' }],
   ])('reads the list, the counts and the turn on screen again when %s, and keeps what is picked', async (_name, event) => {
     mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [file('a.ts'), file('b.ts')] });

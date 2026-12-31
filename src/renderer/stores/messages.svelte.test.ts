@@ -44,7 +44,6 @@ beforeEach(() => {
   messageStore.promptSuggestionBySession = {};
   backgroundTaskStore.tasksBySession = {};
   messageStore.contextWindowBySession = {};
-  messageStore.turnsBySession = {};
   messageStore.controlsBySession = {};
   messageStore.rewindDialogOpen = {};
   messageStore.paginationBySession = {};
@@ -679,17 +678,15 @@ describe('ingestEvent — result', () => {
     expect(msgs[1].kind).toBe('result');
   });
 
-  it('stores context window and turns', () => {
+  it('stores the context window', () => {
     messageStore.ingestEvent(SID, {
       type: 'result',
       subtype: 'success',
       isError: false,
       contextWindow: 100000,
-      numTurns: 5,
     });
 
     expect(messageStore.getContextWindow(SID)).toBe(100000);
-    expect(messageStore.getTurns(SID)).toBe(5);
   });
 
   it('counts a finished turn as activity, but not one played back from history', () => {
@@ -2570,14 +2567,14 @@ describe('ingestEvent — rewind', () => {
     const events: AgentEvent[] = [
       { type: 'user_message', text: 'first', uuid: 'cp-1' },
       { type: 'assistant_text', text: 'response 1', uuid: 'r-1' },
-      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false, numTurns: 1 },
+      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false },
       { type: 'user_message', text: 'second', uuid: 'cp-2' },
       { type: 'assistant_text', text: 'response 2', uuid: 'r-2' },
-      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false, numTurns: 1 },
+      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false },
       { type: 'rewind', toMessageId: 'cp-1' },
       { type: 'user_message', text: 'third', uuid: 'cp-3' },
       { type: 'assistant_text', text: 'response 3', uuid: 'r-3' },
-      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false, numTurns: 1 },
+      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false },
     ] as AgentEvent[];
 
     messageStore.replayEvents(SID, events);

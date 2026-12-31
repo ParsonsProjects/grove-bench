@@ -1240,7 +1240,6 @@ describe('transformMessage()', () => {
         sessionCostUsd: 0.05,
         durationMs: 3000,
         isError: false,
-        numTurns: 3,
       });
     });
 
