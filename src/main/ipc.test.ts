@@ -1088,6 +1088,42 @@ describe('conversation lifecycle', () => {
     expect(m.worktreeManager.remove).not.toHaveBeenCalled();
   });
 
+  it('SESSION_RESUME starts no agent for a thread being deleted, until a delete fails', async () => {
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
+    let failRemove!: (e: Error) => void;
+    m.worktreeManager.remove.mockImplementationOnce(() => new Promise((_, reject) => { failRemove = reject; }));
+    const deleting = invoke(IPC.SESSION_DESTROY, 's1', false);
+    await vi.waitFor(() => expect(failRemove).toBeDefined());
+
+    await expect(invoke(IPC.SESSION_RESUME, 's1', '/repo')).rejects.toThrow('This thread is being deleted.');
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    failRemove(new Error('in use'));
+    await expect(deleting).rejects.toThrow('in use');
+    await invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1' }));
+  });
+
+  it('SESSION_RESUME gives up when the thread is deleted while its ended agent closes', async () => {
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
+    m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'error' });
+    let closed!: () => void;
+    m.sessionManager.closeSession.mockImplementationOnce(() => new Promise<void>((r) => { closed = r; }));
+    let removed!: () => void;
+    m.worktreeManager.remove.mockImplementationOnce(() => new Promise<void>((r) => { removed = r; }));
+
+    const resuming = invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    const refused = expect(resuming).rejects.toThrow('This thread is being deleted.');
+    const deleting = invoke(IPC.SESSION_DESTROY, 's1', false);
+    await vi.waitFor(() => expect(removed).toBeDefined());
+    closed();
+
+    await refused;
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+    removed();
+    await deleting;
+  });
+
   it('SESSION_DESTROY stops everything before removing the worktree, then drops bookmarks', async () => {
     await invoke(IPC.SESSION_DESTROY, 's1', true);
 

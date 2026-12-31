@@ -576,6 +576,22 @@ describe('App auto-resume', () => {
     return onStatus;
   }
 
+  it('Ctrl+Shift+T passes over a thread being deleted', async () => {
+    await openStoppedConversation();
+    store.sessions = [...store.sessions, { id: 'older', branch: 'b', repoPath: '/repo', status: 'stopped' }, { id: 'going', branch: 'c', repoPath: '/repo', status: 'stopped' }] as any;
+    store.pushRecentlyClosed('older');
+    store.pushRecentlyClosed('going');
+    store.deleting = new Set(['going']);
+    mockGroveBench.resumeSession.mockClear();
+
+    await fireEvent.keyDown(window, { key: 'T', ctrlKey: true, shiftKey: true });
+    flushSync();
+
+    store.deleting = new Set();
+    expect(store.activeSessionId).toBe('older');
+    expect(mockGroveBench.resumeSession.mock.calls.map((call: unknown[]) => call[0])).toEqual(['older']);
+  });
+
   it('does not resume again in a loop when the resumed agent stops before connecting', async () => {
     const onStatus = await openStoppedConversation();
 

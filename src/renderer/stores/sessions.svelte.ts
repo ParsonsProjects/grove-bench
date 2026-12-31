@@ -37,11 +37,13 @@ class SessionStore {
    *  say), so their threads aren't listed. */
   missingRepos = $state<string[]>([]);
   /** The open thread, or null (the landing, the draft). Moving off a thread
-   *  notes the time in lastLeftAt, and opening one puts it in the history. */
+   *  notes the time in lastLeftAt, and opening one puts it in the history.
+   *  One being deleted doesn't open: that would start its agent again. */
   get activeSessionId(): string | null {
     return this._activeSessionId;
   }
   set activeSessionId(id: string | null) {
+    if (id !== null && untrack(() => this.deleting.has(id))) return;
     const left = this._activeSessionId;
     if (left !== null && left !== id) this.lastLeftAt.set(left, Date.now());
     this._activeSessionId = id;

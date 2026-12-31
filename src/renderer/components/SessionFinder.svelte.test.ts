@@ -284,6 +284,18 @@ describe('SessionFinder', () => {
     messageStore.clearJump('s1');
   });
 
+  it('leaves out a thread being deleted, and its hits already listed', async () => {
+    onTestFinished(() => { store.deleting = new Set(); });
+    render(SessionFinder, { onclose: vi.fn() });
+    await typeQuery('parser');
+    expect(screen.getAllByRole('option')).toHaveLength(2); // the thread and a message in it
+
+    store.deleting = new Set(['s2']);
+
+    await vi.waitFor(() => expect(screen.queryByRole('option')).toBeNull());
+    await vi.waitFor(() => expect(mockGroveBench.searchAllEventHistory).toHaveBeenLastCalledWith(['s1'], 'parser', 3, 30));
+  });
+
   it('does not select past an empty list, so Enter after late hits opens the first one', async () => {
     let finish!: (hits: CrossSessionSearchHit[]) => void;
     mockGroveBench.searchAllEventHistory.mockReturnValueOnce(new Promise((r) => { finish = r; }));
