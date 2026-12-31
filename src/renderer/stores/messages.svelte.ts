@@ -1429,6 +1429,18 @@ class MessageStore {
     this.saveWaiting(sessionId);
   }
 
+  /** Put messages in at the front of the queue, or at place `at`. Undo keeps
+   *  them there: one it brings back goes behind them, as before the change. */
+  private putAhead(sessionId: string, items: QueuedMessage[], at = 0) {
+    const queue = this.getQueue(sessionId);
+    const undo = this.queueUndoBySession[sessionId];
+    if (undo) {
+      const undoAt = at === 0 ? 0 : undo.queue.findIndex((m) => m.id === queue[at - 1].id) + 1;
+      this.queueUndoBySession = { ...this.queueUndoBySession, [sessionId]: { ...undo, queue: undo.queue.toSpliced(undoAt, 0, ...items) } };
+    }
+    this.setQueue(sessionId, queue.toSpliced(at, 0, ...items));
+  }
+
   /** Save the queue, behind any steer still in its hold: it hasn't gone. */
   private saveWaiting(sessionId: string) {
     const held = this.getSteers(sessionId).filter((s) => s.phase === 'holding').map((s) => queuedSteer(s));
@@ -1518,7 +1530,7 @@ class MessageStore {
     this.justSubmitted = new Set([...this.justSubmitted, id]);
     setTimeout(() => (this.justSubmitted = new Set([...this.justSubmitted].filter((s) => s !== id))), SHOW_READING_MS);
     const at = then === 'steer' ? this.steersAhead(sessionId) : 0;
-    this.setQueue(sessionId, this.getQueue(sessionId).toSpliced(at, 0, { ...item, id }));
+    this.putAhead(sessionId, [{ ...item, id }], at);
     this.readRefs(sessionId, id, then);
   }
 
@@ -1950,7 +1962,7 @@ class MessageStore {
     }
     this.setSteers(sessionId, this.getSteers(sessionId).filter((s) => !ids.has(s.id)));
     const items = steers.map((s): QueuedMessage => ({ ...queuedSteer(s), ...(opts.notRead ? { notRead: true, steerUuid: s.id } : {}) }));
-    this.setQueue(sessionId, [...items, ...this.getQueue(sessionId)]);
+    this.putAhead(sessionId, items);
     if (opts.pause) this.pauseQueue(sessionId);
     this.flushQueue(sessionId);
   }
@@ -2015,7 +2027,7 @@ class MessageStore {
   continueCutOff(sessionId: string) {
     if (!this.hasQueuedContinue(sessionId)) {
       const item: QueuedMessage = { id: nextId(), displayText: CONTINUE_PROMPT, outgoing: CONTINUE_PROMPT, continued: true };
-      this.setQueue(sessionId, [item, ...this.getQueue(sessionId)]);
+      this.putAhead(sessionId, [item]);
     }
     this.unpauseQueue(sessionId);
     if (this.getIsReady(sessionId)) this.flushQueue(sessionId, { resumed: true });
@@ -2024,7 +2036,11 @@ class MessageStore {
   /** Dismiss the thread's cut-off turn: it stays as it is, and a Continue
    *  still waiting in the queue goes. Main logs it, so it stays dismissed. */
   dismissCutOff(sessionId: string) {
-    if (this.hasQueuedContinue(sessionId)) this.setQueue(sessionId, this.getQueue(sessionId).filter((m) => !m.continued));
+    const waiting = this.getQueue(sessionId).find((m) => m.continued);
+    if (waiting) {
+      this.setQueue(sessionId, this.getQueue(sessionId).filter((m) => !m.continued));
+      this.forgetInQueueUndo(sessionId, waiting.id);
+    }
     this.markCutOffDismissed(sessionId);
     void window.groveBench.dismissCutOff(sessionId).catch(() => {});
   }
@@ -2216,7 +2232,7 @@ class MessageStore {
     if (at >= 0) this.messagesBySession[sessionId] = msgs.toSpliced(at, 1);
     // A steer the agent never read that went as a message is an ordinary one.
     const { notRead: _notRead, steerUuid: _steerUuid, first: _first, ...rest } = item;
-    this.setQueue(sessionId, [{ ...rest, id: nextId(), turnedAway: uuid ? [uuid] : item.turnedAway ?? [] }, ...this.getQueue(sessionId)]);
+    this.putAhead(sessionId, [{ ...rest, id: nextId(), turnedAway: uuid ? [uuid] : item.turnedAway ?? [] }]);
   }
 
   /** Get all currently pending tool calls with their progress info. */

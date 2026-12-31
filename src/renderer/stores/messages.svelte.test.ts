@@ -4889,6 +4889,41 @@ describe('undoing a queue change after something else happened', () => {
     expect(waiting()).toEqual(['a', 'b', 'c']);
   });
 
+  const limitHit: AgentEvent[] = [
+    { type: 'rate_limit', status: 'rejected', rateLimitType: 'five_hour', resetsAt: Date.now() / 1000 + 3600 },
+    { type: 'result', subtype: 'success', isError: true },
+  ];
+
+  it.each([
+    ['one removed', () => messageStore.removeQueuedMessage(SID, idOf('a'))],
+    ['a cleared queue', () => messageStore.clearQueue(SID)],
+    ['a merge', () => messageStore.mergeQueue(SID)],
+  ])('puts %s back behind a message the usage limit returned since', (_what, change) => {
+    change();
+    for (const e of limitHit) messageStore.ingestEvent(SID, e);
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['go', 'a', 'b', 'c']);
+  });
+
+  it('puts one back behind a steer that missed the turn', () => {
+    messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' });
+    messageStore.removeQueuedMessage(SID, idOf('a'));
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['steer', 'a', 'b', 'c']);
+  });
+
+  it("doesn't bring back a Continue that was dismissed since", () => {
+    messageStore.removeQueuedMessage(SID, idOf('a'));
+    messageStore.continueCutOff(SID);
+    messageStore.dismissCutOff(SID);
+    messageStore.undoQueueChange(SID);
+
+    expect(waiting()).toEqual(['a', 'b', 'c']);
+  });
+
   it('still splits a merge again, ahead of what was queued since', () => {
     messageStore.mergeQueue(SID);
     say('d');
