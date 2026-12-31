@@ -79,6 +79,7 @@
     try {
       await navigator.clipboard.writeText(text);
       copied = true;
+      problem = null;
     } catch (e) {
       problem = `Couldn't copy it: ${errorMessage(e)}`;
     }

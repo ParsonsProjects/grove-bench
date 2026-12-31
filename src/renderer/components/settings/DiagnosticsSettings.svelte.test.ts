@@ -26,12 +26,21 @@ describe('DiagnosticsSettings', () => {
     appLogStore.hide();
   });
 
+  it('leaves what the app log keeps alone until the settings have loaded, but still opens the log', () => {
+    settingsStore.loaded = false;
+    render(DiagnosticsSettings);
+    expect(screen.queryByRole('radio', { name: 'Warnings and errors' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Show app log' })).toBeInTheDocument();
+  });
+
   it('sets what the app log keeps', async () => {
+    settingsStore.loaded = true;
     render(DiagnosticsSettings);
     expect(screen.getByRole('radio', { name: 'Everything' })).toBeChecked();
     await fireEvent.click(screen.getByRole('radio', { name: 'Warnings and errors' }));
     expect(settingsStore.draft.logLevel).toBe('warn');
     settingsStore.draft.logLevel = 'debug';
+    settingsStore.loaded = false;
   });
 
   it('shows the performance log in the file manager', async () => {

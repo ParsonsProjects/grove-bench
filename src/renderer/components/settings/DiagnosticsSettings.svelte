@@ -31,21 +31,26 @@
       <Button size="sm" variant="subtle" onclick={() => { settingsStore.panelOpen = false; appLogStore.show(); }}>Show app log</Button>
     </div>
   </SettingRow>
-  <SettingRow
-    setting="log-level"
-    label="What the app log keeps"
-    description="From now on. Everything helps most when you report a problem; the log never takes more than about 50 MB."
-  >
-    <Segmented.Root
-      bind:value={() => settingsStore.draft.logLevel, (v) => { settingsStore.draft.logLevel = v as LogLevel; }}
-      class="self-start"
-      aria-label="What the app log keeps"
+  <!-- This section shows before the settings have loaded, so that the log can
+       say why they didn't. Setting this then would save the defaults over
+       all of the user's own. -->
+  {#if settingsStore.loaded}
+    <SettingRow
+      setting="log-level"
+      label="What the app log keeps"
+      description="From now on. Everything helps most when you report a problem; the log never takes more than about 50 MB."
     >
-      <Segmented.Item value="debug">Everything</Segmented.Item>
-      <Segmented.Item value="info">No debug lines</Segmented.Item>
-      <Segmented.Item value="warn">Warnings and errors</Segmented.Item>
-    </Segmented.Root>
-  </SettingRow>
+      <Segmented.Root
+        bind:value={() => settingsStore.draft.logLevel, (v) => { settingsStore.draft.logLevel = v as LogLevel; }}
+        class="self-start"
+        aria-label="What the app log keeps"
+      >
+        <Segmented.Item value="debug">Everything</Segmented.Item>
+        <Segmented.Item value="info">No debug lines</Segmented.Item>
+        <Segmented.Item value="warn">Warnings and errors</Segmented.Item>
+      </Segmented.Root>
+    </SettingRow>
+  {/if}
 </SettingsGroup>
 
 <SettingsGroup title="Slowness">

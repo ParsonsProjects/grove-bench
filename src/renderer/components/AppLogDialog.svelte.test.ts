@@ -58,6 +58,16 @@ describe('AppLogDialog', () => {
     expect(screen.getByRole('button', { name: 'Copy 1 entry' })).toBeInTheDocument();
   });
 
+  it('says when it can\'t copy, until a copy works', async () => {
+    await open();
+    writeText.mockRejectedValueOnce(new Error('Clipboard busy'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy all' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Clipboard busy');
+    await fireEvent.click(screen.getByRole('button', { name: 'Copy all' }));
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('draws a long log a page at a time, and says when the files go further back', async () => {
     await open(Array.from({ length: 650 }, (_, i) => line(i, 'INFO', `n${i}`)).join('\n'), true);
     expect(rows()).toHaveLength(300);

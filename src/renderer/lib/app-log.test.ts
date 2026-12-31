@@ -19,6 +19,11 @@ describe('parseAppLog', () => {
     expect(entries.map((e) => e.raw).join('\n')).toBe(LOG.split('\n').slice(1, -1).join('\n'));
   });
 
+  it('keeps an entry with a bare carriage return in it, as programs print progress', () => {
+    const progress = '[2026-10-21T09:00:04.000Z] [WARN] The hook failed: 10%\r100%\u2028done';
+    expect(parseAppLog(`${LOG}${progress}\n`).at(-1)).toMatchObject({ level: 'warn', message: 'The hook failed: 10%\r100%\u2028done', raw: progress });
+  });
+
   it('reads Windows line ends, and nothing from an empty log', () => {
     expect(parseAppLog(LOG.replaceAll('\n', '\r\n'))).toEqual(parseAppLog(LOG));
     expect(parseAppLog('')).toEqual([]);

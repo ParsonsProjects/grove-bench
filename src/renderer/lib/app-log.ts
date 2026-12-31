@@ -11,7 +11,8 @@ export interface LogEntry {
   raw: string;
 }
 
-const ENTRY = /^\[(\d{4}-\d\d-\d\dT[\d:.]+Z)\] \[(DEBUG|INFO|WARN|ERROR)\] ?(.*)$/;
+/** `[^]`, not `.`: a program's output can have a bare \r in it. */
+const ENTRY = /^\[(\d{4}-\d\d-\d\dT[\d:.]+Z)\] \[(DEBUG|INFO|WARN|ERROR)\] ?([^]*)$/;
 
 /** The log's text (logger.ts, formatMessage) as entries, oldest first. */
 export function parseAppLog(text: string): LogEntry[] {
