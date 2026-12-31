@@ -416,8 +416,9 @@ export type AgentEvent =
    *  (agent-handoff.ts). `promptRefused`: a dropped prompt the agent itself
    *  turned down, not one that was stopped or that a connection, sign-in or
    *  usage limit failed. `refusedTranscript`: that prompt carried the
-   *  transcript. */
-  | { type: 'result'; promptDropped?: true; promptRefused?: true; tookTranscript?: true; refusedTranscript?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
+   *  transcript. `overtaken`: the next message had joined the history
+   *  already, so its turn is under way and this is not its end. */
+  | { type: 'result'; overtaken?: true; promptDropped?: true; promptRefused?: true; tookTranscript?: true; refusedTranscript?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
   | { type: 'permission_request'; toolName: string; toolInput: unknown; toolUseId: string; requestId: string; decisionReason?: string; suggestions?: unknown[]; isPlanExecution?: boolean; toolCategory?: ToolCategory; toolView?: ToolView; planText?: string }
   | { type: 'thinking'; thinking: string; uuid: string; parentToolUseId?: string }
   | { type: 'partial_text'; text: string }

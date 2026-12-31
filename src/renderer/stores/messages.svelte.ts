@@ -500,7 +500,7 @@ function promptAnsweredIn(events: readonly AgentEvent[], prompt: PendingPrompt):
     const e = events[i];
     if (subagentParent(e)) continue;
     if (e.type === 'user_message') ended = false;
-    else if (e.type === 'result' || e.type === 'process_exit') ended = true;
+    else if ((e.type === 'result' && !e.overtaken) || e.type === 'process_exit') ended = true;
   }
   return ended;
 }
@@ -670,8 +670,10 @@ class MessageStore {
   private stoppingSession: Record<string, ReadonlySet<string>> = {};
   /** The message sent last, while the agent hasn't begun to answer it. */
   private unanswered: Record<string, Omit<QueuedMessage, 'id'>> = {};
-  /** Threads whose turn the user stopped and whose result hasn't come. With
-   *  another message sent since, that result says nothing about its turn. */
+  /** Threads whose turn the user stopped, until its result comes or main has
+   *  the next message. A result before that isn't of that message's turn:
+   *  main sent it before it had the message. After that, main says when a
+   *  result is of the turn before (`overtaken`). */
   private stoppedTurns: Record<string, true> = {};
   /** MCP and limit questions that came during a stop background subagents
    *  outlive. They don't say who asks, so they wait for its end: the ones
@@ -3494,11 +3496,12 @@ class MessageStore {
   }
 
   private onResult(sessionId: string, event: Extract<AgentEvent, { type: 'result' }>) {
-    // The stopped turn's, with the next message (Resume, say) already on its
-    // way: that one's turn is only starting.
-    if (this._replayBuffer === null && this.stoppedTurns[sessionId]) {
+    // The turn before's (a stopped one's, say), with the next message already
+    // on its way: that one's turn is only starting.
+    if (this._replayBuffer === null) {
+      const stopped = this.stoppedTurns[sessionId];
       delete this.stoppedTurns[sessionId];
-      if (this.awaitingResponse[sessionId]) return;
+      if (event.overtaken || (stopped && this.awaitingResponse[sessionId])) return;
     }
     // Desktop notification anchored to the SDK's authoritative end-of-turn
     // event (live only) — a crashed or stopped session never produces one, so
@@ -3582,6 +3585,7 @@ class MessageStore {
       return;
     }
     this.firstMessageSent(sessionId, event.text);
+    if (this._replayBuffer === null) delete this.stoppedTurns[sessionId];
     // The usage limit turned it away, and it waits in the queue to go again.
     if (event.uuid && this.getQueue(sessionId).some((m) => m.turnedAway?.includes(event.uuid!))) return;
     // When replay-user-messages is enabled, the SDK replays user messages
@@ -4037,6 +4041,7 @@ class MessageStore {
     // for the old history sees it gone and is dropped.
     delete this.paginationBySession[sessionId];
     delete this.stoppingSession[sessionId];
+    delete this.stoppedTurns[sessionId];
     delete this.askedWhileStopping[sessionId];
     delete this.userExplicitMode[sessionId];
     this.streamBuf.delete(sessionId);

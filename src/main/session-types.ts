@@ -147,6 +147,11 @@ export interface ManagedSession {
    *  of surfacing it as an error. Cleared once the interrupt's result/throw is
    *  consumed. */
   interrupting: boolean;
+  /** The run whose turn was interrupted, until that turn's result comes. It
+   *  can come late, once the next message has gone (Claude Code), and isn't
+   *  that message's then. An agent that reports none for it says when the
+   *  next turn begins (system_init). */
+  stoppedTurn?: AgentQueryHandle | null;
   /** Whether a memory auto-save is currently in progress. */
   autoSaveInProgress: boolean;
   /** Emit function for sending events to the renderer — set by createEmitter. */

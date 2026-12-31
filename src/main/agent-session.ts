@@ -1100,6 +1100,7 @@ class AgentSessionManager {
         // Intercept system_init to capture provider session ID and update status
         if (event.type === 'system_init') {
           session.status = 'running';
+          session.stoppedTurn = null;
           session.providerSessionId = handle.getSessionId();
           // A rewind's truncated resume has forked, and that is the fork's id:
           // later restarts resume it as it is. Not before: until the first
@@ -1338,12 +1339,16 @@ class AgentSessionManager {
     const { id } = session;
     // When the turn ended, for the Usage dialog's ranges.
     event.at ??= Date.now();
-    this.markTranscript(session, handle, event);
+    // A stopped turn's, after the next message went: that one's turn runs on.
+    const late = session.stoppedTurn === handle && !session.interrupting;
+    const stopped = late || session.interrupting;
+    session.stoppedTurn = null;
+    if (!late) this.markTranscript(session, handle, event);
     let logged!: () => void;
     const logging = new Promise<void>((resolve) => { logged = resolve; });
     session.resultLogging = logging;
     // A prompt sent from here on starts the next turn.
-    if (session.turnHandle === handle) session.turnHandle = null;
+    if (session.turnHandle === handle && !late) session.turnHandle = null;
     session.promptBehindTurn = null;
     try {
       // A finished turn is activity too, as much as a prompt sent.
@@ -1352,7 +1357,7 @@ class AgentSessionManager {
       });
       this.denyEndedTurnPermissions(session, emit);
       // The files the turn made go just ahead of its result.
-      await this.endTurnFiles(session, emit);
+      if (!late) await this.endTurnFiles(session, emit);
       void this.countUsage(session, event);
       // After a new conversation's first turn: what its context holds
       // before it grows (the token log).
@@ -1377,10 +1382,12 @@ class AgentSessionManager {
         logger.warn(`[prompt-suggestions] could not ask for ${id}:`, err);
       }
 
+      // The next message joined the history meanwhile.
+      if (session.unsentPrompts?.size || (session.turnHandle && session.turnHandle === session.queryHandle)) event.overtaken = true;
       // A turn ended by a user interrupt reports abort/teardown errors
       // (e.g. "Request was aborted", in-flight tool failures). The user
       // asked to stop, so present a clean result instead of dumping them.
-      if (session.interrupting || this.stoppedRuns.has(handle)) {
+      if (stopped || session.interrupting || this.stoppedRuns.has(handle)) {
         session.interrupting = false;
         emit({ ...event, isError: false, errors: undefined });
       } else {
@@ -1740,6 +1747,11 @@ class AgentSessionManager {
     for (const send of this.sending.get(id) ?? []) send.stopped = true;
   }
 
+  /** Whether a prompt other than `than` is on its way to the agent. */
+  private sendingAnother(id: string, than?: { stopped: boolean }): boolean {
+    return [...this.sending.get(id) ?? []].some((send) => send !== than && !send.stopped);
+  }
+
   /** Send a prompt. True once the agent has it; false when the session is
    *  gone or never connected; 'nothing-to-send' when every attachment was
    *  left out and nothing was typed; 'stopped' when a Stop came before the
@@ -1957,8 +1969,9 @@ class AgentSessionManager {
       // Given up on, with nothing else under way: the history says its turn
       // ended, as the window was told (ipc's notDelivered), so the next start
       // doesn't take it for a turn a crash cut off (cut-off.ts). A close
-      // writes its own (shutDown).
-      if (!delivered && !session.destroying && !turnInFlight(session)) session.emit?.({ type: 'process_exit' });
+      // writes its own (shutDown). Not one stopped with the next prompt on
+      // its way: the window would take that one's turn for over.
+      if (!delivered && !session.destroying && !turnInFlight(session) && !(send.stopped && this.sendingAnother(id, send))) session.emit?.({ type: 'process_exit' });
     }
   }
 
@@ -2591,6 +2604,7 @@ class AgentSessionManager {
     // Flag the interrupt so the resulting turn's abort/teardown noise (reported
     // via the result's errors or a thrown abort) is treated as a clean stop.
     session.interrupting = true;
+    if (session.turnHandle === handle) session.stoppedTurn = handle;
     let settle!: () => void;
     const settled = session.interruptSettled = new Promise<void>((r) => { settle = r; });
     let unsent: boolean;
@@ -2618,9 +2632,10 @@ class AgentSessionManager {
       session.turnHandle = null;
       // Dropped before the agent started on it, so no result will end the
       // turn in the history; without one it would read as cut off by a crash
-      // (cut-off.ts).
+      // (cut-off.ts). Not with the next prompt on its way (see sendPrompt).
       if (unsent) {
-        emit({ type: 'process_exit' });
+        session.stoppedTurn = null;
+        if (!this.sendingAnother(id)) emit({ type: 'process_exit' });
         // The next prompt carries what this one would have told the agent.
         session.handoffSent = undefined;
         this.returnLinkNote(session);
@@ -2641,7 +2656,7 @@ class AgentSessionManager {
    *  (cut-off.ts). Not with another prompt on its way: that one takes over. */
   private async endStoppedTurn(session: ManagedSession): Promise<void> {
     await session.resultLogging;
-    if ([...this.sending.get(session.id) ?? []].some((send) => !send.stopped)) return;
+    if (this.sendingAnother(session.id)) return;
     if (openCutOff(session.eventHistory, true)?.inferred) session.emit?.({ type: 'process_exit' });
   }
 

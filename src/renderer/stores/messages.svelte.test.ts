@@ -4859,6 +4859,51 @@ describe('Resume straight after Stop, before the stopped turn reports', () => {
     expect(sent()).toEqual(['go', 'a', 'b']);
   });
 
+  // An agent that says it has started only once (ACP), so nothing but main's
+  // copy of the message marks its turn.
+  const logged = (text: string): AgentEvent => ({ type: 'user_message', text, uuid: `u-${text}` });
+
+  it('ends the new turn on its own result when the stopped prompt never reached the agent', () => {
+    for (const e of [logged('go'), synced]) messageStore.ingestEvent(SID, e);
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, logged('a'));
+
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+    messageStore.ingestEvent(SID, logged('b'));
+    messageStore.ingestEvent(SID, ended);
+    expect(messageStore.getIsRunning(SID)).toBe(false);
+  });
+
+  it('and when the pane reads the history again before that result', () => {
+    messageStore.resumeQueue(SID);
+    messageStore.clearSession(SID);
+    messageStore.replayEvents(SID, [logged('go'), logged('a')]);
+    messageStore.applyTurnState(SID, { midTurn: true, pendingPromptIds: [], agentLive: true }, true);
+
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+
+  it("keeps the new turn going on the stopped one's result, come after main had the message", () => {
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, logged('a'));
+    messageStore.ingestEvent(SID, { ...ended, overtaken: true });
+    expect(sent()).toEqual(['go', 'a']);
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+
+  it('takes the result of a turn that had just ended when Stop came, and the next one', () => {
+    for (const e of [ended, synced]) messageStore.ingestEvent(SID, e);
+    expect(messageStore.getIsRunning(SID)).toBe(false);
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, logged('a'));
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+
   it('counts the stopped result as an end when nothing was sent since', () => {
     messageStore.ingestEvent(SID, ended);
     messageStore.resumeQueue(SID);
