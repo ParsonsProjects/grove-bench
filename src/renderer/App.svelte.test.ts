@@ -5,6 +5,7 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
 import { flushSync } from 'svelte';
 
 import App from './App.svelte';
+import { announcer } from './stores/announcer.svelte.js';
 import { store } from './stores/sessions.svelte.js';
 import { messageStore } from './stores/messages.svelte.js';
 import { settingsStore } from './stores/settings.svelte.js';
@@ -19,7 +20,7 @@ import { previewStore } from './stores/preview.svelte.js';
 import { sessionPreviewStore } from './stores/sessionPreviews.svelte.js';
 import { snoozeStore } from './stores/snooze.svelte.js';
 import { TURN_SETTLE_MS } from './lib/turn-end.js';
-import { AGENTS_ENDED_MS } from './lib/os-notify.js';
+import { AGENTS_ENDED_MS, notifyOs } from './lib/os-notify.js';
 import { sessionSpriteState } from './lib/session-sprite-state.js';
 import { mockGroveBench } from './__mocks__/setup.js';
 import { threadActionsStore } from './stores/threadActions.svelte.js';
@@ -1381,5 +1382,29 @@ describe('App New follow-up dialog', () => {
     followUpsStore.openAdd();
     expect(await screen.findByRole('dialog', { name: 'New follow-up' }, { timeout: 5000 })).toBeInTheDocument();
     followUpsStore.closeAdd();
+  });
+});
+
+describe('App: threads out of sight', () => {
+  it('reads out what happens in them, in a live region that is there from the start, and counts them in the window title', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    mockGroveBench.notify.mockResolvedValue(true);
+    announcer.lines = [];
+    try {
+      render(App);
+      const region = screen.getByTestId('announcer');
+      expect(region).toHaveAttribute('aria-live', 'polite');
+      expect(region.textContent).toBe('');
+      store.sessions = [{ id: 'far', branch: 'feat-far', repoPath: '/repo', status: 'running' }];
+      flushSync();
+      expect(document.title).toBe('Grove Bench');
+      notifyOs('turn_complete', 'far', 'Agent finished a turn');
+      store.markNeedsAttention('far');
+      flushSync();
+      await vi.waitFor(() => expect(region).toHaveTextContent('feat-far: Agent finished a turn'));
+      expect(document.title).toBe('(1) Grove Bench');
+    } finally {
+      mockGroveBench.notify.mockResolvedValue(false);
+    }
   });
 });
