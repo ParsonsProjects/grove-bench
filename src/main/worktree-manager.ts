@@ -2,11 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, isTracked, gitOperation } from './git.js';
+import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, gitOperation } from './git.js';
 import { logger } from './logger.js';
 import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
-import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, PermissionMode, ThreadContextUsage, TrashedThread, WorktreeConfig, WorktreeInfo, WorktreeRepoConfig } from '../shared/types.js';
+import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, PermissionMode, ThreadContextUsage, TrashedThread, WorktreeConfig, WorktreeInfo } from '../shared/types.js';
 import { isPermissionMode, TRASH_RETENTION_MS } from '../shared/types.js';
 import { loadTrashedThreads, saveTrashedThreads } from './app-state.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
@@ -15,6 +15,8 @@ import type { AutoNameDecision, DisplayNameSource, DisplayNameState } from './se
 import type { SavedThreadLimits } from './session-limits.js';
 import { parseContextUsage } from './session-context-usage.js';
 import { getSettings } from './settings.js';
+import { chosenBaseBranch, projectSettings } from '../shared/project-settings.js';
+import { DEFAULT_COPY_PATTERNS, matchCopyFiles, MAX_COPIED_FILES } from './copy-files.js';
 import { isPathInside } from './agent-utils.js';
 import { worktreeFolderError } from '../shared/worktree-folder.js';
 
@@ -69,7 +71,6 @@ async function removeIfEmpty(dir: string): Promise<void> {
     await fs.rmdir(dir);
   } catch { /* not empty, or gone */ }
 }
-const DEFAULT_COPY_PATTERNS = ['.env', '.env.local', '.env.development', '.npmrc', '.nvmrc'];
 
 /** Entries written before the agent was recorded all ran Claude Code. */
 const LEGACY_AGENT_TYPE = 'claude-code';
@@ -1377,8 +1378,8 @@ export class WorktreeManager {
   private async deleteBranchQuietly(repoPath: string, branch: string, force: boolean): Promise<void> {
     // A conversation can switch onto the default branch; closing it must not
     // take that branch with it.
-    if (branch === (await getDefaultBranch(repoPath).catch(() => null))) {
-      logger.info(`Keeping branch ${branch}: it is the repository's default branch`);
+    if (branch === chosenBaseBranch(getSettings(), repoPath) || branch === (await getDefaultBranch(repoPath).catch(() => null))) {
+      logger.info(`Keeping branch ${branch}: it is the repository's default branch, or the base branch in Settings`);
       return;
     }
     try {
@@ -1541,36 +1542,47 @@ export class WorktreeManager {
     return [...repos];
   }
 
-  async copyUntrackedFiles(worktreeId: string, files: string[]): Promise<number> {
-    const info = this.worktrees.get(worktreeId);
-    if (!info) return 0;
-    return this.copyProjectFiles(info.repoPath, info.path, files);
-  }
-
-  /** Copy `files` (paths in the project, such as .env) from the project
-   *  folder into one of its new worktrees, skipping those it doesn't have.
-   *  Returns how many were copied.
+  /** Copy the project's config files (such as .env) from its folder into one
+   *  of its new worktrees. Returns how many were copied.
    *
-   *  One git tracks is skipped too, and so is one the worktree already has:
-   *  the worktree's branch has its own version, or none, and the project
-   *  folder may be on another branch. Its version would show as a change,
-   *  and go into the branch with the agent's next commit. */
-  async copyProjectFiles(repoPath: string, worktreePath: string, files: string[]): Promise<number> {
+   *  One git tracks is skipped, and so is one the worktree already has: the
+   *  worktree's branch has its own version, or none, and the project folder
+   *  may be on another branch. Its version would show as a change, and go
+   *  into the branch with the agent's next commit. */
+  async copyConfigFiles(repoPath: string, worktreePath: string): Promise<number> {
+    const { files, more } = await matchCopyFiles(repoPath, await this.copyPatterns(repoPath));
+    if (more) logger.warn(`More than ${MAX_COPIED_FILES} files in ${repoPath} match the ones to copy: only the first ${MAX_COPIED_FILES} are`);
     let copied = 0;
     for (const file of files) {
-      const src = path.join(repoPath, file);
       const dest = path.join(worktreePath, file);
       try {
-        await fs.access(src);
-        if (await isTracked(repoPath, file)) continue;
         await fs.mkdir(path.dirname(dest), { recursive: true });
-        await fs.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+        await fs.copyFile(path.join(repoPath, file), dest, fs.constants.COPYFILE_EXCL);
         copied++;
-      } catch {
-        // Not in the project, or in the worktree already: skip
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') logger.warn(`Could not copy ${file} into ${worktreePath}:`, e);
       }
     }
     return copied;
+  }
+
+  /** The files to copy into a project's new worktrees: the user's list, else
+   *  defaultCopyPatterns. */
+  private async copyPatterns(repoPath: string): Promise<readonly string[]> {
+    return projectSettings(getSettings(), repoPath).copyFiles ?? await this.defaultCopyPatterns(repoPath);
+  }
+
+  /** The list used when the user has set none. Earlier versions wrote the
+   *  files they found at the project's first worktree to config.json: that
+   *  only counts when somebody has added to it, or a file made since would
+   *  never be copied. */
+  async defaultCopyPatterns(repoPath: string): Promise<readonly string[]> {
+    try {
+      const saved = JSON.parse(await fs.readFile(path.join(this.getWorktreeRoot(), this.repoHash(repoPath), CONFIG_FILE), 'utf-8')) as { copyFiles?: unknown };
+      const files = Array.isArray(saved.copyFiles) ? saved.copyFiles.filter((f) => typeof f === 'string') : [];
+      if (files.some((f) => !DEFAULT_COPY_PATTERNS.includes(f))) return files;
+    } catch { /* none, or not readable */ }
+    return DEFAULT_COPY_PATTERNS;
   }
 
   async renameBranch(id: string, newName: string): Promise<string> {
@@ -2478,40 +2490,6 @@ export class WorktreeManager {
     }
 
     return totalCleaned;
-  }
-
-  /**
-   * Load or initialize per-repo config for auto-copy file lists.
-   */
-  async getRepoConfig(repoPath: string): Promise<WorktreeRepoConfig> {
-    const hash = this.repoHash(repoPath);
-    const configPath = path.join(this.getWorktreeRoot(), hash, CONFIG_FILE);
-    try {
-      const data = await fs.readFile(configPath, 'utf-8');
-      return JSON.parse(data) as WorktreeRepoConfig;
-    } catch {
-      // Scan for common untracked files on first use
-      const copyFiles: string[] = [];
-      for (const pattern of DEFAULT_COPY_PATTERNS) {
-        try {
-          await fs.access(path.join(repoPath, pattern));
-          copyFiles.push(pattern);
-        } catch { /* doesn't exist */ }
-      }
-      const config: WorktreeRepoConfig = { copyFiles };
-      await this.saveRepoConfig(repoPath, config);
-      return config;
-    }
-  }
-
-  async saveRepoConfig(repoPath: string, config: WorktreeRepoConfig): Promise<void> {
-    const hash = this.repoHash(repoPath);
-    const configDir = path.join(this.getWorktreeRoot(), hash);
-    await fs.mkdir(configDir, { recursive: true });
-    await fs.writeFile(
-      path.join(configDir, CONFIG_FILE),
-      JSON.stringify(config, null, 2),
-    );
   }
 
   /**

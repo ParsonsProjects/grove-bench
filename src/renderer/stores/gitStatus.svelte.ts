@@ -1,5 +1,6 @@
 import type { ChangedFile, DiffScope, GitOperation, GitStatusEntry, GitStatusResult } from '../../shared/types.js';
 import { store as sessionStore } from './sessions.svelte.js';
+import { chosenBaseBranch } from '../../shared/project-settings.js';
 import { settingsStore } from './settings.svelte.js';
 import { ipcErrorText } from '../lib/mcp-errors.js';
 import { filesIn, openingScope } from '../lib/changes-tabs.js';
@@ -112,14 +113,15 @@ class GitStatusStore {
   }
 
   /** What to compare with: the open PR's base branch (so Committed is the
-   *  PR's diff), else the one in Settings, else the repo's default branch. */
+   *  PR's diff), else the one in Settings (the project's own first), else the
+   *  repo's default branch. */
   private async baseOf(id: string): Promise<Base> {
     const prBase = this.prBase?.(id);
     if (prBase) return { base: prBase, asPr: true };
-    const chosen = settingsStore.current.defaultBaseBranch?.trim();
-    if (chosen) return { base: chosen };
     const { threadId, linkedRepo } = parseCheckoutId(id);
     const repoPath = linkedRepo ?? sessionStore.sessions.find((s) => s.id === threadId)?.repoPath;
+    const chosen = chosenBaseBranch(settingsStore.current, repoPath ?? '');
+    if (chosen) return { base: chosen };
     // Not listed yet: guess, and look it up properly next time.
     if (!repoPath) return { base: 'main' };
     let lookup = this.detectedBases.get(id);

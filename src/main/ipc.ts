@@ -72,6 +72,8 @@ import { perfSteps, logWindowTiming } from './perf-steps.js';
 import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
 import { mayUseProjectSettings, trustOwnChange } from './project-trust.js';
+import { matchCopyFiles } from './copy-files.js';
+import { branchNamingRule, projectSettings } from '../shared/project-settings.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
 import { applyAttentionBadge } from './attention-badge.js';
@@ -387,7 +389,7 @@ export function registerHandlers() {
     return !!(await getGitIdentity(dir));
   });
 
-  ipcMain.handle(IPC.REPO_REMOVE, async (_event, repoPath: string) => {
+  ipcMain.handle(IPC.REPO_REMOVE, async (event, repoPath: string) => {
     const activeSessions = sessionManager.getSessionsByRepo(repoPath);
     if (activeSessions.length > 0) {
       throw new Error('Cannot remove a project while it has active threads');
@@ -412,6 +414,12 @@ export function registerHandlers() {
     await worktreeManager.forgetDirectThreads(repoPath);
     // Last, so a failed cleanup leaves the project both shown and remembered.
     forgetProject(repoPath);
+    try {
+      const left = settings.forgetProjectSettings(repoPath);
+      if (left) event.sender.send(IPC.SETTINGS_CHANGED, { projectSettings: left });
+    } catch (e) {
+      logger.warn(`[settings] couldn't drop the settings of removed project ${repoPath}:`, e);
+    }
   });
 
   // ─── Sessions ───
@@ -470,7 +478,7 @@ export function registerHandlers() {
    * (CreateSessionOpts.linkedRepos), checked as its own branch is: each an
    * added git project other than the thread's, where `branch` is free to
    * check out. One that has the branch continues it; the rest get it new,
-   * from their default branch.
+   * from the base branch set for the project, else its default branch.
    */
   async function planLinks(repoPath: string, linkedRepos: unknown, branch: string): Promise<Array<{ repoPath: string; useExisting: boolean; baseBranch?: string }>> {
     if (!Array.isArray(linkedRepos) || linkedRepos.length === 0) return [];
@@ -493,7 +501,8 @@ export function registerHandlers() {
           throw new Error(`${branch} is checked out at ${holder} in ${name}. A branch can only be checked out in one place, so pick another branch name or switch ${name} off it.`);
         }
       }
-      const baseBranch = exists ? undefined : await getDefaultBranch(linkRepo).catch(() => undefined);
+      const baseBranch = exists ? undefined
+        : projectSettings(settings.getSettings(), linkRepo).baseBranch?.trim() || await getDefaultBranch(linkRepo).catch(() => undefined);
       plans.push({ repoPath: linkRepo, useExisting: exists, ...(baseBranch ? { baseBranch } : {}) });
     }
     return plans;
@@ -696,11 +705,8 @@ export function registerHandlers() {
 
         // Auto-copy untracked files (.env, etc.)
         try {
-          const config = await worktreeManager.getRepoConfig(opts.repoPath);
-          if (config.copyFiles.length > 0) {
-            const copied = await worktreeManager.copyUntrackedFiles(worktree.id, config.copyFiles);
-            logger.info(`Copied ${copied} config file(s) to worktree`);
-          }
+          const copied = await worktreeManager.copyConfigFiles(opts.repoPath, worktree.path);
+          if (copied > 0) logger.info(`Copied ${copied} config file(s) to worktree`);
         } catch (e) {
           logger.warn('Failed to copy untracked files:', e);
         }
@@ -758,8 +764,7 @@ export function registerHandlers() {
             if (submoduleError) emitPrelaunch({ type: 'error', message: submoduleError });
             signal.throwIfAborted();
             try {
-              const config = await worktreeManager.getRepoConfig(plan.repoPath);
-              if (config.copyFiles.length > 0) await worktreeManager.copyProjectFiles(plan.repoPath, link.path, config.copyFiles);
+              await worktreeManager.copyConfigFiles(plan.repoPath, link.path);
             } catch (e) {
               logger.warn(`Failed to copy untracked files to ${link.path}:`, e);
             }
@@ -985,8 +990,7 @@ export function registerHandlers() {
     const submoduleError = await linkSubmodules(link.path, project, new AbortController().signal);
     let warning = [hookError && linkHookFailed(project, hookError), submoduleError].filter(Boolean).join('\n\n') || undefined;
     try {
-      const config = await worktreeManager.getRepoConfig(plan.repoPath);
-      if (config.copyFiles.length > 0) await worktreeManager.copyProjectFiles(plan.repoPath, link.path, config.copyFiles);
+      await worktreeManager.copyConfigFiles(plan.repoPath, link.path);
     } catch (e) {
       logger.warn(`Failed to copy untracked files to ${link.path}:`, e);
     }
@@ -1242,6 +1246,11 @@ export function registerHandlers() {
     return getDefaultBranch(repoPath);
   });
 
+  ipcMain.handle(IPC.PROJECT_COPY_FILES, async (_event, repoPath: string, patterns: unknown) => {
+    const list = Array.isArray(patterns) ? patterns.filter((p) => typeof p === 'string') : [...await worktreeManager.defaultCopyPatterns(repoPath)];
+    return { patterns: list, ...await matchCopyFiles(repoPath, list) };
+  });
+
   ipcMain.handle(IPC.BRANCH_RENAME, async (_event, sessionId: string, newBranchName: string) => {
     const newName = await worktreeManager.renameBranch(sessionId, newBranchName);
     sessionManager.setBranch(sessionId, newName);
@@ -1281,7 +1290,7 @@ export function registerHandlers() {
         cwd: live.worktreePath,
         task,
         title,
-        rule: settings.getSettings().branchNamingRule || null,
+        rule: branchNamingRule(settings.getSettings(), live.repoPath) || null,
       }, source);
       branchAutoNamePending.delete(sessionId);
       // The user may have renamed it while the name was being generated.

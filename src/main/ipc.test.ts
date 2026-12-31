@@ -26,19 +26,19 @@ const m = vi.hoisted(() => {
       'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'usageRecords', 'getSystemInfo', 'setLinked', 'unlinkStopped',
     ),
     worktreeManager: fns(
-      'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'getRepoConfig',
-      'copyUntrackedFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
+      'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'defaultCopyPatterns',
+      'copyConfigFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'listRepos', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote',
-      'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'copyProjectFiles', 'unlinkProject',
+      'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'unlinkProject',
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
     previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage', 'find'),
     adapterRegistry: fns('get', 'getDefault', 'getBuiltInDefault', 'list'),
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
-    settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut'),
+    settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut', 'forgetProjectSettings'),
     appState: fns(
       'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
       'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
@@ -227,7 +227,7 @@ beforeEach(() => {
   m.worktreeManager.create.mockImplementation(async (c: { id: string; branchName: string }) => ({
     id: c.id, path: wt, branch: c.branchName, repoPath: '/repo', createdAt: 0,
   }));
-  m.worktreeManager.getRepoConfig.mockResolvedValue({ copyFiles: [] });
+  m.worktreeManager.copyConfigFiles.mockResolvedValue(0);
   m.worktreeManager.threadsLinking.mockResolvedValue([]);
   vi.mocked(detectPackageManager).mockResolvedValue('npm');
 
@@ -303,6 +303,19 @@ describe('repos', () => {
     expect(m.previewManager.forgetProject).toHaveBeenCalledWith('/repo');
     expect(m.worktreeManager.forgetDirectThreads).toHaveBeenCalledWith('/repo');
     expect(m.appState.forgetProject).toHaveBeenCalledWith('/repo');
+  });
+
+  it("REPO_REMOVE drops the project's own settings, and tells the window", async () => {
+    m.sessionManager.getSessionsByRepo.mockReturnValue([]);
+    m.projectPath.projectKind.mockResolvedValue('folder');
+    m.settings.forgetProjectSettings.mockReturnValueOnce({ '/b': { baseBranch: 'dev' } });
+    await invoke(IPC.REPO_REMOVE, '/repo');
+    expect(m.settings.forgetProjectSettings).toHaveBeenCalledWith('/repo');
+    expect(sender.send).toHaveBeenCalledWith(IPC.SETTINGS_CHANGED, { projectSettings: { '/b': { baseBranch: 'dev' } } });
+
+    // Settings that can't be saved don't keep the project.
+    m.settings.forgetProjectSettings.mockImplementationOnce(() => { throw new Error('locked'); });
+    await expect(invoke(IPC.REPO_REMOVE, '/repo')).resolves.toBeUndefined();
   });
 });
 
@@ -580,6 +593,15 @@ describe('SESSION_CREATE', () => {
       }));
     });
 
+    it('starts a linked project from the base branch set for it', async () => {
+      m.settings.getSettings.mockReturnValue({ projectSettings: { '/b': { baseBranch: 'next' } } });
+      vi.mocked(git.branchExistsAnywhere).mockResolvedValue(false);
+      vi.mocked(git.getDefaultBranch).mockResolvedValue('develop');
+      await create({ id: 'abc12345', branchName: 'feat', linkedRepos: ['/b'] });
+      await lastSetup().promise;
+      expect(m.worktreeManager.createLink).toHaveBeenCalledWith('abc12345', expect.objectContaining({ baseBranch: 'next' }));
+    });
+
     it('continues the branch where the other project has it and nothing has it checked out', async () => {
       vi.mocked(git.branchExistsAnywhere).mockImplementation(async (cwd: string) => cwd === '/b');
       vi.mocked(git.worktreeBranches).mockResolvedValue(new Map([['main', '/b']]));
@@ -650,8 +672,6 @@ describe('SESSION_CREATE', () => {
   });
 
   it('returns at once and sets up in the background: worktree, copied files, agent', async () => {
-    m.worktreeManager.getRepoConfig.mockResolvedValue({ copyFiles: ['.env'] });
-
     const result = await create({
       permissionMode: 'not-a-mode', model: '', controls: { effort: 'high', permissionMode: 'x', count: 3 },
     });
@@ -667,7 +687,7 @@ describe('SESSION_CREATE', () => {
     expect(m.worktreeManager.create).toHaveBeenCalledWith(expect.objectContaining({
       repoPath: '/repo', branchName: `grove/${result.id}`, id: result.id,
     }));
-    expect(m.worktreeManager.copyUntrackedFiles).toHaveBeenCalledWith(result.id, ['.env']);
+    expect(m.worktreeManager.copyConfigFiles).toHaveBeenCalledWith('/repo', wt);
     // Unknown modes, empty models and non-string controls are dropped.
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({
       id: result.id, cwd: wt, repoPath: '/repo', window: win,
@@ -728,12 +748,11 @@ describe('SESSION_CREATE', () => {
 
   it('sets up the submodules of a project that has them, before copying files in and installing its dependencies', async () => {
     m.settings.getSettings.mockReturnValue({ autoInstallDeps: true, submoduleSetup: 'all' });
-    m.worktreeManager.getRepoConfig.mockResolvedValue({ copyFiles: ['vendor/lib/.env'] });
     const dir = worktreeWith({ '.gitmodules': '[submodule "lib"]\n', 'package.json': '{}' });
     const order: string[] = [];
     vi.mocked(readSubmoduleConfig).mockResolvedValue({ active: [], sshCommand: false });
     vi.mocked(initSubmodules).mockImplementation(async () => { order.push('submodules'); });
-    m.worktreeManager.copyUntrackedFiles.mockImplementation(async () => { order.push('copy'); });
+    m.worktreeManager.copyConfigFiles.mockImplementation(async () => { order.push('copy'); return 1; });
     vi.mocked(installDependencies).mockImplementation(async () => { order.push('install'); });
     vi.mocked(detectPackageManager).mockResolvedValue('npm');
 
@@ -1133,6 +1152,14 @@ describe('BRANCH_AUTO_NAME', () => {
     m.worktreeManager.renameBranch.mockImplementation(async (_id: string, name: string) => name);
     return live;
   }
+
+  it("follows the project's own naming rule over the one for all of them", async () => {
+    m.settings.getSettings.mockReturnValue({ branchNamingRule: '<type>/<name>', projectSettings: { '/repo': { branchNamingRule: 'me/<name>' } } });
+    const live = liveOnPlaceholder('a0000101');
+    vi.mocked(generateBranchName).mockResolvedValue('me/dark-mode');
+    await invoke(IPC.BRANCH_AUTO_NAME, 'a0000101');
+    expect(generateBranchName).toHaveBeenCalledWith(expect.objectContaining({ rule: 'me/<name>' }), live.adapter);
+  });
 
   it('renames the placeholder from the first prompt', async () => {
     const live = liveOnPlaceholder('a0000001');

@@ -21,6 +21,8 @@ vi.mock('./logger.js', () => ({
 
 import { WorktreeManager } from './worktree-manager.js';
 import { resetAppStateForTests } from './app-state.js';
+import { matchCopyFiles, MAX_COPIED_FILES } from './copy-files.js';
+import { getSettings, resetSettingsCache, saveSettings } from './settings.js';
 import { TRASH_RETENTION_MS } from '../shared/types.js';
 
 // Real git is slow to start on Windows.
@@ -40,6 +42,7 @@ beforeEach(() => {
   tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gb-wt-')));
   repo = path.join(tmp, 'repo');
   const userData = path.join(tmp, 'userData');
+  resetSettingsCache();
   root = path.join(userData, 'worktrees');
   vi.mocked(app.getPath).mockImplementation((name: string) => (name === 'userData' ? userData : path.join(tmp, name)));
 
@@ -128,9 +131,7 @@ describe("copying the project's config files into a new worktree, with real git"
     fs.writeFileSync(path.join(repo, '.env'), 'SECRET=1\n');
     const m = new WorktreeManager();
 
-    const { copyFiles } = await m.getRepoConfig(repo);
-    expect(copyFiles).toEqual(['.env', '.npmrc', '.nvmrc']);
-    expect(await m.copyProjectFiles(repo, wtPath, [...copyFiles, '.gone'])).toBe(1);
+    expect(await m.copyConfigFiles(repo, wtPath)).toBe(1);
 
     expect(inWorktree('.env')).toBe('SECRET=1\n');
     expect(inWorktree('.nvmrc')).toBe('22\n');
@@ -140,15 +141,68 @@ describe("copying the project's config files into a new worktree, with real git"
 
   it("doesn't bring in a file only the project folder's branch has", async () => {
     commit(repo, { '.nvmrc': '18\n' });
-    expect(await new WorktreeManager().copyProjectFiles(repo, wtPath, ['.nvmrc'])).toBe(0);
+    expect(await new WorktreeManager().copyConfigFiles(repo, wtPath)).toBe(0);
     expect(fs.existsSync(path.join(wtPath, '.nvmrc'))).toBe(false);
   });
 
   it("doesn't write over a file the branch tracks and the project folder doesn't", async () => {
     commit(wtPath, { '.npmrc': 'registry=https://new\n' });
     fs.writeFileSync(path.join(repo, '.npmrc'), 'registry=https://mine\n');
-    expect(await new WorktreeManager().copyProjectFiles(repo, wtPath, ['.npmrc'])).toBe(0);
+    expect(await new WorktreeManager().copyConfigFiles(repo, wtPath)).toBe(0);
     expect(inWorktree('.npmrc')).toBe('registry=https://new\n');
+  });
+
+  const setCopyFiles = (copyFiles: string[]) => saveSettings({ ...getSettings(), projectSettings: { [repo]: { copyFiles } } });
+  const put = (name: string, text = name) => {
+    fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+    fs.writeFileSync(path.join(repo, name), text);
+  };
+
+  it("copies the project's own list, wildcards too, and nothing for an empty one", async () => {
+    for (const name of ['.env', 'apps/web/.env', 'apps/api/.env', 'node_modules/x/.env', 'certs/a/dev.pem', 'app/[id]/.env', '../outside.env']) put(name);
+    const m = new WorktreeManager();
+    setCopyFiles([]);
+    expect(await m.copyConfigFiles(repo, wtPath)).toBe(0);
+
+    setCopyFiles(['**/.env', 'certs/**', 'app/[id]/.env', '../outside.env', path.join(repo, '.env')]);
+    // .env, web, api, [id], and the certificate.
+    expect(await m.copyConfigFiles(repo, wtPath)).toBe(5);
+    expect(inWorktree('apps/web/.env')).toBe('apps/web/.env');
+    expect(inWorktree('app/[id]/.env')).toBe('app/[id]/.env');
+    expect(inWorktree('certs/a/dev.pem')).toBe('certs/a/dev.pem');
+    expect(fs.existsSync(path.join(wtPath, 'node_modules/x/.env'))).toBe(false);
+    expect(fs.existsSync(path.join(wtPath, '../outside.env'))).toBe(false);
+  });
+
+  it('says what a list would copy, and what git has', async () => {
+    put('.env');
+    put('.env.example');
+    git(repo, 'add', '-f', '.env.example');
+    expect(await matchCopyFiles(repo, ['.env*'])).toEqual({ files: ['.env'], tracked: 1, more: false });
+  });
+
+  it('stops at a limit when a wildcard matches far more than was meant', async () => {
+    fs.mkdirSync(path.join(repo, 'out'));
+    for (let i = 0; i <= MAX_COPIED_FILES; i++) fs.writeFileSync(path.join(repo, 'out', `${i}.txt`), '');
+    const found = await matchCopyFiles(repo, ['out/*']);
+    expect(found.files).toHaveLength(MAX_COPIED_FILES);
+    expect(found.more).toBe(true);
+  });
+
+  it('copies a file made after the first worktree, but keeps to a config.json somebody added to', async () => {
+    const config = path.join(path.dirname(wtPath), 'config.json');
+    // What earlier versions wrote for a project with no .env yet.
+    fs.writeFileSync(config, JSON.stringify({ copyFiles: ['.npmrc'] }));
+    put('.env');
+    put('secrets.json');
+    const m = new WorktreeManager();
+    expect(await m.copyConfigFiles(repo, wtPath)).toBe(1);
+
+    fs.rmSync(path.join(wtPath, '.env'));
+    fs.writeFileSync(config, JSON.stringify({ copyFiles: ['secrets.json'] }));
+    expect(await m.copyConfigFiles(repo, wtPath)).toBe(1);
+    expect(fs.existsSync(path.join(wtPath, '.env'))).toBe(false);
+    expect(inWorktree('secrets.json')).toBe('secrets.json');
   });
 });
 

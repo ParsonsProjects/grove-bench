@@ -112,6 +112,7 @@ const mockGroveBench = {
   gitCherryPick: vi.fn(() => Promise.resolve({ success: true } as import('../../shared/types.js').GitOpResult)),
   gitSquash: vi.fn(() => Promise.resolve({ success: true } as import('../../shared/types.js').GitOpResult)),
   getDefaultBranch: vi.fn(() => Promise.resolve('main')),
+  projectCopyFiles: vi.fn((_repoPath: string, patterns: string[] | null) => Promise.resolve({ patterns: patterns ?? ['.env'], files: [] as string[], tracked: 0, more: false })),
   addRepo: vi.fn(() => Promise.resolve(null as import('../../shared/types.js').PickedProject | null)),
   rememberRepo: vi.fn(() => Promise.resolve()),
   repoKind: vi.fn(() => Promise.resolve('git' as import('../../shared/types.js').ProjectKind)),

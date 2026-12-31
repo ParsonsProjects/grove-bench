@@ -31,6 +31,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   previewAgentTools: true,
   idleSleepMinutes: 30,
   defaultBaseBranch: 'main',
+  projectSettings: {},
   branchNamingRule: '',
   theme: 'system',
   alwaysOnTop: false,

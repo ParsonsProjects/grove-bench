@@ -113,11 +113,20 @@ Control how the agent handles actions that need approval. The mode new threads s
 
 ## Branches & roots (Git & worktrees)
 
-- **Default base branch**: The branch new worktrees start from (e.g. `main`). Leave it empty to use each project's default branch
+- **Default base branch**: The branch new worktrees start from (e.g. `main`). Leave it empty to use each project's default branch. One project can have its own under **Projects**
 - **Branch naming rule**: How to name a branch when a new thread starts without one, in your own words (e.g. `<type>/<ticket>-<short-description>`). Leave it empty to copy the style of the project's recent branch names
 - **Worktree folder**: Where new worktrees go. Leave it empty to use the app's data folder (`%APPDATA%\grove-bench\worktrees`). A short folder on a [Dev Drive](https://learn.microsoft.com/windows/dev-drive), such as `D:\wt`, can make installs faster. Use a full path, outside the app's data folder and outside the project. One longer than 60 characters, about as long as the default, gets a warning, because Git and many build tools on Windows stop at 260 characters. Worktrees made there are locked in git (`git worktree lock`), so they aren't pruned while their drive isn't connected; Grove unlocks one when you delete its thread, so to remove one yourself, run `git worktree unlock` first. Worktrees already made stay where they are
 - **Auto-install dependencies**: Install dependencies automatically when a worktree is created (off by default), with the package manager the project's lockfile names (npm, pnpm, Yarn or Bun; npm when there is none). Installing runs the project's install scripts and those of its packages, before any agent starts and without asking, so only turn it on if you trust your projects. Installs use your own package cache, so packages the project folder already installed aren't downloaded again
 - **Submodules in new worktrees**: A new worktree's submodules start as empty folders. For a project that has them, Grove can check them out before installing dependencies: **All levels** (submodules inside submodules too), **Top level only**, or **Off** (the default). It's off by default because checkpoints and rewind don't cover the files inside a submodule yet: rewinding leaves an agent's changes there in place. Grove doesn't change the project's git config to do it, and keeps to the submodules a `submodule.active` setting picks, if the project has one. Each worktree fetches its own copy, which can take a while for large ones. If it fails (no network, or a submodule you can't sign in to), the thread says so, shows the command to run in the Terminal tab once that's sorted, and still starts
+
+## Plots (Projects)
+
+What one project does differently. Pick the project at the top, or right-click it in the sidebar and choose **Project settings**. Anything you leave empty uses the setting for every project. A project without git only has the permission mode. Removing a project removes these settings too.
+
+- **Base branch**: The branch this project's new worktrees start from, and what its changes and pull requests are compared with. It wins over **Default base branch**, also when a thread in another project works in this one. It warns you when the project has no branch by that name
+- **Branch naming rule**: Wins over the rule under **Git & worktrees**
+- **Permission mode**: The mode new threads in this project start in, for each agent. It wins over the agent's default, and each thread can still change it. A thread that works in several projects uses its own project's mode
+- **Files to copy**: A new worktree starts with only what's in git, so Grove copies these from the project folder: `.env`, `.env.local`, `.env.development`, `.npmrc` and `.nvmrc`, unless you change the list. Type a file's path in the project. `*` matches any name and `**` any folders, so `apps/*/.env` copies each app's; wildcards skip `node_modules`. The line under the list says what would be copied now. Files in git are left out, as the worktree has its branch's own. At most 500 files are copied. An empty list copies nothing; **Use Grove's list** goes back. Worktrees already made don't change
 
 ## Bells (Notifications)
 

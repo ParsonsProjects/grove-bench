@@ -2542,7 +2542,7 @@ describe('Sidebar delete conversation', () => {
     await openDeleteDialog();
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete the branch' }));
     expect(await screen.findByText(/This project has no branch named main, so fix-parser couldn't be checked/)).toBeInTheDocument();
-    expect(screen.getByText(/change Default base branch in Settings/)).toBeInTheDocument();
+    expect(screen.getByText(/change Base branch in Settings/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
   });
 
@@ -3344,7 +3344,7 @@ describe('Sidebar as an inbox', () => {
     await renderSidebar();
     await fireEvent.contextMenu(tile('web'));
     const menu = await screen.findByRole('menu', { name: 'Project actions' });
-    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['New thread', 'Scheduled skills', 'Remove project']);
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['New thread', 'Scheduled skills', 'Project settings', 'Remove project']);
     await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Remove project' }));
     expect(await screen.findByRole('dialog')).toHaveTextContent('web');
   });

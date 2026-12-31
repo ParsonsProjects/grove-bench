@@ -21,7 +21,7 @@ vi.mock('./logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { loadSettings, saveSettings, getSettings, applyImmediateEffects, windowBackground, upgradeSettings, validateSettings, resetSettingsCache, SETTINGS_SCHEMA_VERSION } from './settings.js';
+import { loadSettings, saveSettings, getSettings, applyImmediateEffects, windowBackground, upgradeSettings, validateSettings, resetSettingsCache, forgetProjectSettings, SETTINGS_SCHEMA_VERSION } from './settings.js';
 import { NIGHT, PAPER } from '../shared/brand.js';
 import { nativeTheme, type BrowserWindow } from 'electron';
 
@@ -458,5 +458,21 @@ describe('validateSettings', () => {
   it('saveSettings normalizes what it caches', () => {
     saveSettings({ ...loadSettings(), theme: 'bogus' as any });
     expect(getSettings().theme).toBe('system');
+  });
+});
+
+describe("a project's own settings", () => {
+  it('are kept with what a newer version added, and one that is damaged is left out alone and named', () => {
+    const good = { baseBranch: 'dev', permissionModes: { 'claude-code': 'plan' }, copyFiles: [], later: 1 };
+    const { settings, leftOut } = upgradeSettings({ schemaVersion: SETTINGS_SCHEMA_VERSION, projectSettings: { '/a': good, '/b': { copyFiles: '.env' } } });
+    expect(settings.projectSettings).toEqual({ '/a': good });
+    expect(leftOut).toEqual(['settings of the project /b']);
+  });
+
+  it('go with a removed project', () => {
+    saveSettings({ ...getSettings(), projectSettings: { '/a': { baseBranch: 'dev' }, '/b': { baseBranch: 'main' } } });
+    expect(forgetProjectSettings('/a')).toEqual({ '/b': { baseBranch: 'main' } });
+    expect(getSettings().projectSettings).toEqual({ '/b': { baseBranch: 'main' } });
+    expect(forgetProjectSettings('/a')).toBeNull();
   });
 });

@@ -69,8 +69,28 @@ export interface LinkedCheckout {
   branch: string;
 }
 
-export interface WorktreeRepoConfig {
-  copyFiles: string[];
+/** Which of a project's files go into its new worktrees (copy-files.ts). */
+export interface CopyFilesMatch {
+  /** Paths from the project's folder, with `/`. */
+  files: string[];
+  /** How many more match but are in git, so a worktree has them already. */
+  tracked: number;
+  /** More match than are copied (MAX_COPIED_FILES). */
+  more: boolean;
+}
+
+/** What the user set for one project, over the settings for all of them. A
+ *  field left out uses those. */
+export interface ProjectSettings {
+  /** As defaultBaseBranch. */
+  baseBranch?: string;
+  /** As branchNamingRule. */
+  branchNamingRule?: string;
+  /** The permission mode new threads start in, by agent id. */
+  permissionModes?: Record<string, string>;
+  /** Files to copy into new worktrees: paths in the project, `*` allowed.
+   *  Left out = Grove's own list; empty = none. */
+  copyFiles?: string[];
 }
 
 // ─── Session ───
@@ -2052,6 +2072,10 @@ export interface GroveBenchAPI {
   listCheckedOutBranches(repoPath: string): Promise<Record<string, string>>;
   /** The repo's default branch (origin/HEAD, falling back to main/master). */
   getDefaultBranch(repoPath: string): Promise<string>;
+  /** Which files `patterns` would copy into the project's new worktrees.
+   *  Null: the list used when the user has set none, which `patterns` in the
+   *  answer gives. */
+  projectCopyFiles(repoPath: string, patterns: string[] | null): Promise<CopyFilesMatch & { patterns: string[] }>;
   renameBranch(sessionId: string, newBranchName: string): Promise<{ branch: string }>;
   /** Check out another branch in the conversation's checkout, or with
    *  `create` a new one at HEAD. `busySessionIds` are conversations mid-turn;
@@ -2888,6 +2912,8 @@ export interface GroveBenchSettings {
    *  words (e.g. "<type>/<ticket>-<short-description>"). Empty = copy the
    *  pattern of the repo's recent branch names. */
   branchNamingRule: string;
+  /** Settings of a project's own, by its folder (shared/project-settings.ts). */
+  projectSettings: Record<string, ProjectSettings>;
   theme: 'system' | 'dark' | 'light';
   alwaysOnTop: boolean;
 
@@ -3350,6 +3376,7 @@ export const IPC = {
   BRANCH_LIST: 'branch:list',
   BRANCH_CHECKED_OUT: 'branch:checkedOut',
   BRANCH_DEFAULT: 'branch:default',
+  PROJECT_COPY_FILES: 'project:copy-files',
   BRANCH_RENAME: 'branch:rename',
   BRANCH_SWITCH: 'branch:switch',
   BRANCH_SYNC: 'branch:sync',

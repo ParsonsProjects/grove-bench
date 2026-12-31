@@ -33,6 +33,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   idleSleepMinutes: 30,
   defaultBaseBranch: '',
   branchNamingRule: '',
+  projectSettings: {},
   theme: 'system',
   alwaysOnTop: false,
   autoDownloadUpdates: true,
@@ -66,7 +67,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
 /** Settings edited in a text field. Typing saves them after a pause rather
  *  than on every key; everything else saves as soon as it changes. */
 const TEXT_SETTINGS: ReadonlySet<string> = new Set<keyof GroveBenchSettings>([
-  'defaultSystemPromptAppend', 'defaultBaseBranch', 'branchNamingRule',
+  'defaultSystemPromptAppend', 'defaultBaseBranch', 'branchNamingRule', 'projectSettings',
   'plainModel', // its model's name is typed
 ]);
 const TEXT_SAVE_DELAY_MS = 500;
