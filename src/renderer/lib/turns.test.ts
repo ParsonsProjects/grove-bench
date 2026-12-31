@@ -13,7 +13,9 @@ import {
   turnViewMessages,
   type Turn,
 } from './turns.js';
-import type { ChatMessage } from '../stores/messages.svelte.js';
+import { messageStore, type ChatMessage } from '../stores/messages.svelte.js';
+import { lastTurnFailedIn } from '../../shared/last-turn.js';
+import type { AgentEvent } from '../../shared/types.js';
 
 const user = (id: string, extra: object = {}): ChatMessage => ({ kind: 'user', id, text: `prompt ${id}`, ...extra });
 const text = (id: string): ChatMessage => ({ kind: 'text', id, text: `text ${id}`, uuid: '' });
@@ -84,6 +86,44 @@ describe('lastTurnFailed', () => {
     // The turn before it is no longer the last.
     expect(lastTurnFailed([user('u1'), result('r1', true), user('u2'), text('a')])).toBe(false);
     expect(lastTurnFailed([])).toBe(false);
+  });
+
+  it('takes an error in a turn whose start is not loaded as why it stopped', () => {
+    expect(lastTurnFailed([text('a'), error('e1')], true)).toBe(true);
+    expect(lastTurnFailed([text('a')], true)).toBe(false);
+    // All there is: an error from before the first turn.
+    expect(lastTurnFailed([error('e1')])).toBe(false);
+  });
+});
+
+describe('lastTurnFailedIn', () => {
+  const prompt: AgentEvent = { type: 'user_message', text: 'Go' };
+  const ok: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+  const bad: AgentEvent = { type: 'result', subtype: 'error_during_execution', isError: true };
+  const error: AgentEvent = { type: 'error', message: 'The agent stopped before it finished.' };
+  const exit: AgentEvent = { type: 'process_exit' };
+  const histories: [string, AgentEvent[], boolean][] = [
+    ['nothing yet', [], false],
+    ['an error before any prompt', [error], false],
+    ['a turn that worked', [prompt, ok, exit], false],
+    ['a turn that failed', [prompt, bad, exit], true],
+    ['an agent that crashed', [prompt, error, exit], true],
+    ['a sign-in that failed', [prompt, { type: 'auth_status', isAuthenticating: false, output: [], authError: 'expired' }, exit], true],
+    ['a note after a turn that worked', [prompt, ok, error, exit], false],
+    ['a turn stopped with no result', [prompt, bad, prompt, exit], false],
+    ['a turn that worked after one that failed', [prompt, bad, prompt, ok], false],
+    ['a crash after a message sent into the turn', [prompt, error, { type: 'user_message', text: 'And this', steer: true }, exit], true],
+    ["a subagent's work after the turn", [prompt, bad, { type: 'user_message', text: 'Look', parentToolUseId: 'tu1' } as AgentEvent, { type: 'assistant_text', text: 'Found it', uuid: '', parentToolUseId: 'tu1' }], true],
+    ['a turn cut off', [prompt, { type: 'turn_cut_off', reason: 'quit' }, exit], false],
+  ];
+
+  // The sidebar goes by the history until the thread is opened, then by its messages.
+  it.each(histories)('says the same as the messages of %s', (_name, events, failed) => {
+    messageStore.replayEvents('failed-in', events);
+    const loaded = lastTurnFailed(messageStore.getMessages('failed-in'));
+    messageStore.destroySession('failed-in');
+    expect(loaded).toBe(failed);
+    expect(lastTurnFailedIn(events)).toBe(failed);
   });
 });
 

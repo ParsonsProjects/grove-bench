@@ -241,3 +241,11 @@ describe('Tabs and Segmented', () => {
     expect(group).toContainElement(split);
   });
 });
+
+describe('Dialog', () => {
+  it('stays inside the window: a long name breaks, and what is taller scrolls', async () => {
+    render(KitFixture, { dialog: 'Delete thread?' });
+    expect(await screen.findByRole('dialog', { name: 'Delete thread?' }))
+      .toHaveClass('break-words', 'grid-cols-[minmax(0,1fr)]', 'max-h-[calc(100%-2rem)]', 'overflow-y-auto');
+  });
+});

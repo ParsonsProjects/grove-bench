@@ -282,7 +282,7 @@
                 aria-pressed={isPr(pr)}
                 class={cn(menuItem({ selected: isPr(pr) }), 'flex-col items-stretch gap-0 py-1.5')}
               >
-                <span class="truncate text-foreground"><span class="text-muted-foreground">#{pr.number}</span> {pr.title}</span>
+                <span dir="auto" class="truncate text-foreground"><span class="text-muted-foreground">#{pr.number}</span> {pr.title}</span>
                 <span class="truncate text-caption text-muted-foreground">{pr.headRefName}{pr.author ? ` · ${pr.author}` : ''}{pr.isDraft ? ' · draft' : ''}</span>
               </button>
             {/each}
@@ -309,7 +309,7 @@
                 class={cn(menuItem(), 'flex-col items-stretch gap-0 py-1.5 cursor-not-allowed')}
                 title="Git checks a branch out in one place only, so a new thread can't open {row.branch}"
               >
-                <span class="truncate">{row.pr ? `#${row.pr.number} ${row.pr.title}` : row.branch}</span>
+                <span dir="auto" class="truncate">{row.pr ? `#${row.pr.number} ${row.pr.title}` : row.branch}</span>
                 <span class="truncate text-caption text-muted-foreground">{row.pr ? `${row.branch} · ` : ''}{row.held}</span>
               </button>
             {/each}

@@ -92,7 +92,7 @@
         aria-expanded={open}
       >
         {#if inFolder}<FolderIcon class="size-3" />{:else}<GitBranchIcon class="size-3" />{/if}
-        <span class="hidden @[16rem]:inline truncate max-w-20 @sm:max-w-32 @2xl:max-w-48">{project}</span>
+        <span dir="auto" class="hidden @[16rem]:inline truncate max-w-20 @sm:max-w-32 @2xl:max-w-48">{project}</span>
         <span class="hidden @[16rem]:inline text-muted-foreground/40">/</span>
         <span class="truncate max-w-20 @sm:max-w-32 @2xl:max-w-56 text-foreground">{whereLabel}</span>
         {#if linked.length > 0 && !inFolder}<span>+{linked.length}</span>{/if}
@@ -109,7 +109,7 @@
           aria-pressed={repo === draft.repoPath}
           title={repo}
         >
-          <span class="truncate">{store.repoDisplayName(repo)}</span>
+          <span dir="auto" class="truncate">{store.repoDisplayName(repo)}</span>
         </button>
       {/each}
     </PopupRow>
@@ -141,7 +141,7 @@
           >
             <!-- Ticks: more than one can be picked. -->
             <CheckIcon class="size-3 shrink-0 {linked.includes(repo) ? '' : 'invisible'}" aria-hidden="true" />
-            <span class="truncate">{store.repoDisplayName(repo)}</span>
+            <span dir="auto" class="truncate">{store.repoDisplayName(repo)}</span>
           </button>
         {/each}
         {#if linked.length > 0 && mayNotTakeFolders}

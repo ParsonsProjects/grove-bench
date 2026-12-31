@@ -330,6 +330,18 @@ describe('SessionStore', () => {
     });
   });
 
+  it('does not open a thread being deleted, until its delete fails', () => {
+    store.activeSessionId = 's1';
+    store.deleting = new Set(['s2']);
+    store.activeSessionId = 's2';
+    expect(store.activeSessionId).toBe('s1');
+
+    store.deleting = new Set();
+    store.activeSessionId = 's2';
+    expect(store.activeSessionId).toBe('s2');
+    store.activeSessionId = null;
+  });
+
   describe('recentlyClosed', () => {
     it('pushRecentlyClosed adds to stack', () => {
       store.pushRecentlyClosed('s1');

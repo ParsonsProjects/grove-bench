@@ -3763,6 +3763,16 @@ describe('outgoing message queue', () => {
       expect(loadQueues()[SID]?.map((m) => m.outgoing)).toEqual(['fix it']);
     });
 
+    it('is still the first message once edited, or merged with another', () => {
+      messageStore.editQueuedMessage(SID, first.id);
+      messageStore.submitMessage(SID, { displayText: 'fix it now', outgoing: 'fix it now' });
+      expect(messageStore.getQueue(SID)).toMatchObject([{ outgoing: 'fix it now', first: true }]);
+
+      messageStore.queuedBySession = { [SID]: [...messageStore.getQueue(SID), { id: '2', displayText: 'later', outgoing: 'later' }] };
+      expect(messageStore.mergeQueue(SID)).toBe(true);
+      expect(messageStore.getQueue(SID)).toMatchObject([{ first: true }]);
+    });
+
     it('leaves the queue when the history shows main had it after all', () => {
       messageStore.submitMessage(SID, { displayText: 'and this', outgoing: 'and this' });
       messageStore.queuedBySession = { [SID]: [first, { id: '2', displayText: 'later', outgoing: 'later' }] };
@@ -4286,38 +4296,237 @@ describe('appendToPrompt', () => {
 });
 
 describe('findMessageForEvent', () => {
-  it('finds a message that arrived live by its event\'s uuid', async () => {
-    const id = 'search-live';
-    messageStore.addUserMessage(id, 'live prompt');
-    messageStore.ingestEvent(id, { type: 'user_message', text: 'live prompt', uuid: 'u-live' });
-    messageStore.ingestEvent(id, { type: 'assistant_text', text: 'reply', uuid: 'a-live' });
-    mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({
-      events: [{ type: 'user_message', text: 'live prompt', uuid: 'u-live' }], totalCount: 8, startIndex: 7,
-    } as never);
+  const id = 'jump-target';
+  /** The thread's history as main has it. */
+  let log: AgentEvent[] = [];
+  let send!: (event: AgentEvent, index?: number) => void;
+  /** An event arrives as main sends it: logged first, with its place there. */
+  const live = (...events: AgentEvent[]) => {
+    for (const event of events) send(event, log.push(event) - 1);
+  };
+  const ask = (n: string): AgentEvent => ({ type: 'user_message', text: `ask ${n}`, uuid: `u${n}` });
+  const answer = (n: string): AgentEvent => ({ type: 'assistant_text', text: `answer ${n}`, uuid: `a${n}` });
+  const done: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+  const call = (n: string): AgentEvent => ({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: { command: n }, toolUseId: n, uuid: `c${n}` });
+  const returned = (n: string): AgentEvent => ({ type: 'tool_result', toolUseId: n, content: `out ${n}`, isError: false });
+  const turn = (n: string) => [ask(n), answer(n), done];
+  /** Open the thread on its newest `size` events. */
+  const open = (size: number) => {
+    const from = Math.max(0, log.length - size);
+    messageStore.setPagination(id, log.length, from);
+    messageStore.replayEvents(id, log.slice(from), undefined, from);
+  };
+  /** What the event at `index` leads to. */
+  const target = async (index: number) => {
+    const found = await messageStore.findMessageForEvent(id, index);
+    const m = messageStore.getMessages(id).find((x) => x.id === found);
+    if (!m) return found;
+    return m.kind === 'tool_call' || m.kind === 'question' ? `${m.kind} ${m.toolUseId}` : 'text' in m ? m.text : m.kind;
+  };
 
-    const found = await messageStore.findMessageForEvent(id, 7);
-
-    const target = messageStore.getMessages(id).find((m) => m.kind === 'user');
-    expect(found).toBe(target!.id);
-    expect(mockGroveBench.getEventHistoryPage).toHaveBeenCalledWith(id, 1, 8);
-    // Stamped: the next lookup needs no fetch.
-    expect(messageStore.getEventIndexForMessageId(id, target!.id)).toBe(7);
+  beforeEach(() => {
+    log = [];
+    mockGroveBench.onAgentEvent.mockImplementation(((_id: string, cb: typeof send) => { send = cb; return vi.fn(); }) as never);
+    mockGroveBench.getEventHistoryPage.mockImplementation((async (_id: string, limit: number, before = log.length) => {
+      const end = Math.min(before, log.length);
+      const startIndex = Math.max(0, end - limit);
+      return { events: log.slice(startIndex, end), totalCount: log.length, startIndex, turn: IDLE_TURN };
+    }));
+    messageStore.subscribe(id);
+  });
+  afterEach(() => {
     messageStore.destroySession(id);
+    mockGroveBench.onAgentEvent.mockReset().mockImplementation(() => vi.fn());
+    mockGroveBench.getEventHistoryPage.mockReset().mockResolvedValue({ events: [], totalCount: 0, startIndex: 0, turn: IDLE_TURN });
   });
 
-  it("finds a turn's files that arrived live by their first file", async () => {
-    const id = 'search-live-made';
-    const made = (path: string) => ({ type: 'files_made', files: [{ path, kind: 'pdf', size: 1 }] }) as AgentEvent;
-    messageStore.ingestEvent(id, made('one.pdf'));
-    messageStore.ingestEvent(id, { type: 'assistant_text', text: 'between', uuid: 'a1' });
-    messageStore.ingestEvent(id, made('two.pdf'));
-    mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({ events: [made('one.pdf')], totalCount: 9, startIndex: 4 } as never);
+  it('finds every message of a new thread, in any order, ones with no uuid too', async () => {
+    messageStore.addUserMessage(id, 'ask 1');
+    live(...turn('1'), { type: 'status', message: 'a note' }, ...turn('2'));
 
-    const found = await messageStore.findMessageForEvent(id, 4);
+    expect(await target(6)).toBe('result');
+    expect(await target(0)).toBe('ask 1');
+    expect(await target(5)).toBe('answer 2');
+    expect(await target(3)).toBe('a note');
+    expect(await messageStore.findMessageForEvent(id, 2)).toBe(messageStore.getMessages(id).find((m) => m.kind === 'result')!.id);
+  });
 
-    const target = messageStore.getMessages(id).find((m) => m.kind === 'files_made' && m.files[0].path === 'one.pdf');
-    expect(found).toBe(target!.id);
-    messageStore.destroySession(id);
+  it('finds what arrived after a thread was reopened, and what was there', async () => {
+    log = [...turn('1'), ...turn('2')];
+    open(200);
+    live(...turn('3'), { type: 'files_made', files: [{ path: 'one.pdf', kind: 'pdf', size: 1 }] }, answer('4'));
+
+    expect(await target(7)).toBe('answer 3');
+    expect(await target(9)).toBe('files_made');
+    expect(await target(4)).toBe('answer 2');
+    expect(await target(10)).toBe('answer 4');
+  });
+
+  it('finds an event held while the history page loaded', async () => {
+    log = turn('1');
+    messageStore.holdLiveEvents(id);
+    live(ask('2'));
+    const page = [...log];
+    live(answer('2'));
+    messageStore.setPagination(id, page.length, 0);
+    messageStore.replayEvents(id, page, undefined, 0);
+    messageStore.releaseLiveEvents(id, page);
+
+    expect(await target(3)).toBe('ask 2');
+    expect(await target(4)).toBe('answer 2');
+  });
+
+  it('finds the messages after a rewind, not the ones it took out', async () => {
+    log = turn('1');
+    open(200);
+    live(...turn('2'), ...turn('3'));
+    log = log.slice(0, 3);
+    live({ type: 'rewind', toMessageId: 'u2' }, ...turn('4'));
+
+    expect(await target(4)).toBe('ask 4');
+    expect(await target(5)).toBe('answer 4');
+    expect(await target(1)).toBe('answer 1');
+    expect(await target(7)).toBeNull();
+  });
+
+  it('finds the messages after a /clear, whose history starts again', async () => {
+    log = [...turn('1'), ...turn('2')];
+    open(200);
+    log = [];
+    send({ type: 'conversation_cleared' });
+    live(...turn('3'));
+
+    expect(await target(0)).toBe('ask 3');
+    expect(await target(1)).toBe('answer 3');
+    expect(await target(4)).toBeNull();
+  });
+
+  it('finds the messages of older pages, and still the live ones', async () => {
+    log = [...turn('1'), ...turn('2'), ...turn('3')];
+    open(3);
+    live(...turn('4'));
+    await messageStore.loadOlderUntil(id, 0);
+
+    expect(await target(1)).toBe('answer 1');
+    expect(await target(4)).toBe('answer 2');
+    expect(await target(10)).toBe('answer 4');
+  });
+
+  it("goes to a result's own call, among calls made together", async () => {
+    live(ask('1'), call('one'), call('two'), returned('one'), returned('two'), answer('1'));
+
+    expect(await target(3)).toBe('tool_call one');
+    expect(await target(4)).toBe('tool_call two');
+  });
+
+  it("goes to the call before a result, not a later one with the same id", async () => {
+    live(call('one'), returned('one'), answer('1'), call('one'), returned('one'));
+
+    const calls = messageStore.getMessages(id).filter((m) => m.kind === 'tool_call');
+    expect(await messageStore.findMessageForEvent(id, 1)).toBe(calls[0].id);
+    expect(await messageStore.findMessageForEvent(id, 4)).toBe(calls[1].id);
+  });
+
+  it("goes to a result's call in an older page", async () => {
+    log = [ask('1'), call('long'), ...Array.from({ length: 300 }, (_, i) => answer(`n${i}`)), returned('long'), answer('1')];
+    open(2);
+
+    expect(await target(302)).toBe('tool_call long');
+  });
+
+  it("goes to the call that started a subagent for what the subagent did, reading back no further", async () => {
+    const by = (parentToolUseId: string, event: AgentEvent) => ({ ...event, parentToolUseId }) as AgentEvent;
+    log = [
+      ...Array.from({ length: 500 }, (_, i) => answer(`n${i}`)),
+      call('agent'), by('agent', call('nested')), by('nested', call('task')),
+      ...Array.from({ length: 300 }, (_, i) => answer(`m${i}`)),
+      by('nested', returned('task')), by('agent', returned('nested')),
+    ];
+    open(2);
+
+    expect(await target(803)).toBe('tool_call agent');
+    expect(messageStore.olderEventCount(id)).toBeGreaterThan(200);
+    expect(await target(804)).toBe('tool_call agent');
+  });
+
+  it.each(['live', 'reopened'])('goes to what waits for you in place of its call, and to the call once answered (%s)', async (how) => {
+    const asked = (id: string, toolCategory: 'question' | 'bash'): AgentEvent[] => {
+      const use = { toolName: 'Tool', toolInput: {}, toolUseId: id, toolCategory };
+      return [{ type: 'assistant_tool_use', ...use, uuid: `c${id}` }, { type: 'tool_update', toolUseId: id, toolInput: { more: 1 } }, { type: 'permission_request', ...use, requestId: `r${id}` }];
+    };
+    const events = [...asked('q', 'question'), ...asked('p', 'bash')];
+    if (how === 'live') live(...events);
+    else {
+      log = events;
+      open(200);
+      messageStore.resolveReplayedPermissions(id, new Set(['rq', 'rp']));
+    }
+
+    expect([await target(0), await target(1)]).toEqual(['question q', 'question q']);
+    expect([await target(3), await target(4)]).toEqual(['permission', 'permission']);
+
+    live({ type: 'permission_resolved', requestId: 'rq', toolUseId: 'q', decision: 'deny', message: 'This' },
+      { type: 'permission_resolved', requestId: 'rp', toolUseId: 'p', decision: 'allow' });
+
+    expect([await target(0), await target(3)]).toEqual(['tool_call q', 'tool_call p']);
+  });
+
+  it("goes to a subagent's question, which the thread shows, for its answer", async () => {
+    const question = { toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Which?', options: [] }] }, toolUseId: 'q', toolCategory: 'question' as const };
+    live(call('agent'), { type: 'assistant_tool_use', ...question, uuid: 'cq', parentToolUseId: 'agent' }, { type: 'permission_request', ...question, requestId: 'r' },
+      { type: 'permission_resolved', requestId: 'r', toolUseId: 'q', decision: 'deny', message: 'This one' });
+
+    expect(await target(3)).toBe('question q');
+  });
+
+  it("goes to the question for a question's answer", async () => {
+    const question = { toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Which?', options: [] }] }, toolUseId: 'q', toolCategory: 'question' as const };
+    live(ask('1'), { type: 'assistant_tool_use', ...question, uuid: 'cq' }, { type: 'permission_request', ...question, requestId: 'r' }, returned('q'));
+
+    expect(await target(3)).toBe('question q');
+  });
+
+  it('does not take the text a stop left half written for what ended the turn', async () => {
+    live(ask('1'), answer('1'));
+    messageStore.streamingText[id] = 'half a reply';
+    live(done);
+
+    expect(await target(2)).toBe('result');
+  });
+
+  it('finds nothing for a message that never joined the thread, rather than another one', async () => {
+    live(...turn('1'));
+    log.push({ type: 'user_message', text: 'turned away', uuid: 'away' });
+
+    expect(await target(3)).toBeNull();
+    expect(await target(20)).toBeNull();
+  });
+
+  it("finds nothing in the place of a prompt that was sent again", async () => {
+    live(ask('1'));
+    log[0] = { type: 'sent_again' };
+    messageStore.messagesBySession[id] = [];
+    live(...turn('2'));
+
+    expect(await target(0)).toBeNull();
+    expect(await target(1)).toBe('ask 2');
+  });
+
+  it("fails when the history can't be read", async () => {
+    live(call('one'), returned('one'));
+    mockGroveBench.getEventHistoryPage.mockRejectedValue(new Error('disk error'));
+
+    await expect(messageStore.findMessageForEvent(id, 1)).rejects.toThrow('disk error');
+  });
+
+  it('knows where a question held during a stop is', async () => {
+    live(ask('1'), { type: 'assistant_tool_use', toolName: 'Agent', toolInput: {}, toolUseId: 'bg', uuid: 'cbg' },
+      { type: 'task_started', taskId: 't', toolUseId: 'bg', description: 'look' }, returned('bg'));
+    messageStore.markSessionStopped(id, { byUser: true, keepBackground: true });
+    live({ type: 'elicitation_request', requestId: 'e', request: { serverName: 'jira', message: 'Which one?' } } as AgentEvent,
+      { type: 'mode_sync', mode: 'default', source: 'session' });
+
+    expect(await target(4)).toBe('elicitation');
   });
 });
 

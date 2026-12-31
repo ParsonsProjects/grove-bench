@@ -1,4 +1,5 @@
 import type { CollapsedPanels, CollapsiblePanel } from '../../shared/types.js';
+import { readSaved } from './saved-thread-state.svelte.js';
 
 /**
  * Which sidebars are folded down to a thin rail: the main sidebar, the
@@ -10,14 +11,19 @@ import type { CollapsedPanels, CollapsiblePanel } from '../../shared/types.js';
 class PanelStore {
   collapsed = $state<CollapsedPanels>({});
 
-  async load() {
-    try {
-      const saved = await window.groveBench.getCollapsedPanels();
-      // A toggle made while loading wins over the saved value.
-      this.collapsed = { ...saved, ...this.collapsed };
-    } catch (e) {
-      console.error('Failed to load collapsed panels:', e);
-    }
+  /** Loading the saved flags, or it failed: nothing is saved, as the flags
+   *  here would replace all of them. */
+  private notRead = false;
+
+  async load(retryMs?: number) {
+    this.notRead = true;
+    const saved = await readSaved('collapsed panels', () => window.groveBench.getCollapsedPanels(), retryMs);
+    if (!saved) return;
+    this.notRead = false;
+    // A toggle made while loading wins over the saved value.
+    const toggled = Object.keys(this.collapsed).length > 0;
+    this.collapsed = { ...saved, ...this.collapsed };
+    if (toggled) this.save();
   }
 
   isCollapsed(panel: CollapsiblePanel): boolean {
@@ -26,7 +32,11 @@ class PanelStore {
 
   toggle(panel: CollapsiblePanel) {
     this.collapsed = { ...this.collapsed, [panel]: !this.isCollapsed(panel) };
-    window.groveBench.setCollapsedPanels($state.snapshot(this.collapsed));
+    this.save();
+  }
+
+  private save() {
+    if (!this.notRead) window.groveBench.setCollapsedPanels($state.snapshot(this.collapsed));
   }
 }
 

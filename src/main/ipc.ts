@@ -654,9 +654,10 @@ export function registerHandlers() {
     // renderer subscribes after they were sent.
     prelaunchEvents.set(id, []);
     const emitPrelaunch = (evt: import('../shared/types.js').AgentEvent) => {
-      prelaunchEvents.get(id)?.push(evt);
+      const events = prelaunchEvents.get(id);
+      events?.push(evt);
       if (!win.isDestroyed()) {
-        win.webContents.send(`${IPC.AGENT_EVENT}:${id}`, evt);
+        win.webContents.send(`${IPC.AGENT_EVENT}:${id}`, evt, ...(events ? [events.length - 1] : []));
       }
     };
 
@@ -842,30 +843,45 @@ export function registerHandlers() {
     return { id, branch, agentType: opts.adapterType ?? adapterRegistry.getDefault().id };
   }
 
+  /** Threads being deleted: none may start again meanwhile, its agent in a
+   *  worktree that is going. */
+  const deletingThreads = new Set<string>();
+  const refuseIfDeleting = (id: string) => {
+    if (deletingThreads.has(id)) throw new Error('This thread is being deleted.');
+  };
+
   ipcMain.handle(IPC.SESSION_RESUME, async (event, id: string, repoPath: string) => {
+    refuseIfDeleting(id);
     const startedAt = performance.now();
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) throw new Error('No window found');
 
+    // Closed while it was still starting, and opened again: what is there is
+    // about to be closed, so this starts a new agent once it has gone.
+    const closing = sessionManager.waitingClose(id);
+
     // Its agent is up (or asleep, or starting): just reattach the window so
     // events flow to the new webContents.
-    const existing = sessionManager.getSession(id);
+    const existing = closing ? undefined : sessionManager.getSession(id);
     if (existing && existing.status !== 'stopped' && existing.status !== 'error') {
       sessionManager.reattachWindow(id, win);
       return { id: existing.id, branch: existing.branch };
     }
-    // Its agent ended (exited or crashed, died in system sleep, or failed to
-    // start) but the session is still held: reattaching would leave the tab
-    // looking live with nothing behind it. Close it and resume below, as
-    // after an app restart.
-    if (existing) await sessionManager.closeSession(id);
-
     // The renderer already shows the tab and its input while this runs, so
-    // register the resume as a pending setup: prompts sent meanwhile are held
-    // by sendMessage() until the session exists.
-    perfSteps.begin(id, 'resume', startedAt);
-    if (existing) perfSteps.step(id, 'close old agent');
+    // register the resume as a pending setup, before anything is waited for:
+    // prompts sent meanwhile are held by sendMessage() until the session
+    // exists, and a close or a delete ends it too.
     const resumePromise = (async () => {
+      if (closing) await closing;
+      // Its agent ended (exited or crashed, died in system sleep, or failed
+      // to start) but the session is still held: reattaching would leave the
+      // tab looking live with nothing behind it. Close it and resume below,
+      // as after an app restart.
+      if (existing) await sessionManager.closeSession(id);
+      // Deleted meanwhile: no agent for a thread that is going.
+      refuseIfDeleting(id);
+      perfSteps.begin(id, 'resume', startedAt);
+      if (existing) perfSteps.step(id, 'close old agent');
       const worktree = await worktreeManager.getWorktreeOrManifest(id);
       if (!worktree) {
         throw new Error(`Worktree ${id} not found`);
@@ -903,7 +919,8 @@ export function registerHandlers() {
       return { id: session.id, branch: session.branch, agentType: session.agentType };
     })();
     resumePromise.catch(() => perfSteps.fail(id, 'resume failed'));
-    sessionManager.trackPendingSetup(id, resumePromise);
+    if (closing) sessionManager.trackReopen(id, resumePromise);
+    else sessionManager.trackPendingSetup(id, resumePromise);
     return resumePromise;
   });
 
@@ -1041,10 +1058,15 @@ export function registerHandlers() {
     logger.info(`Destroying session: id=${id}, deleteBranch=${deleteBranch}`);
     // Refuse before stopping anything if other conversations share its worktree.
     await worktreeManager.assertRemovable(id);
-    previewManager.close(id);
-    await terminalManager.killAllForSession(id);
-    await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
-    await worktreeManager.remove(id, deleteBranch);
+    deletingThreads.add(id);
+    try {
+      previewManager.close(id);
+      await terminalManager.killAllForSession(id);
+      await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
+      await worktreeManager.remove(id, deleteBranch);
+    } finally {
+      deletingThreads.delete(id);
+    }
     // Cascade: no orphan bookmarks. The conversation is already gone, so a
     // bookmarks file that can't be read right now doesn't fail the delete.
     try { bookmarks.removeBookmarksForSession(id); } catch (err) { logger.warn(`Could not remove bookmarks for ${id}:`, err); }
@@ -1374,6 +1396,8 @@ export function registerHandlers() {
   ipcMain.handle(IPC.WORKTREE_LIST_REPOS, async () => {
     return listProjects(await worktreeManager.listRepos());
   });
+
+  ipcMain.handle(IPC.WORKTREE_THREAD_IDS, () => worktreeManager.threadIds());
 
   // ─── Prerequisites ───
 
@@ -2734,7 +2758,8 @@ export function registerHandlers() {
     if (typeof repoPath !== 'string' || (await projectKind(repoPath)) === 'missing') {
       throw new Error(`The project folder ${repoPath} wasn't found.`);
     }
-    const worktrees = await worktreeManager.list(repoPath);
+    // Only worktrees git says are there: this writes a file in each.
+    const worktrees = (await worktreeManager.list(repoPath)).filter((w) => !w.unchecked);
     await adapter.approveProjectMcpServer(name, [repoPath, ...worktrees.map((w) => w.path)]);
   });
 

@@ -74,10 +74,12 @@ async function withLockRetry<T>(op: () => Promise<T>, stop: () => boolean = () =
   }
 }
 
-export function readJsonFile(filePath: string): JsonFileRead {
+/** `waitForLock` false: one try, which doesn't hold up the main process. */
+export function readJsonFile(filePath: string, waitForLock = true): JsonFileRead {
   let text: string;
   try {
-    text = withLockRetrySync(() => fs.readFileSync(filePath, 'utf-8'));
+    const read = () => fs.readFileSync(filePath, 'utf-8');
+    text = waitForLock ? withLockRetrySync(read) : read();
   } catch (error) {
     if (errorCode(error) === 'ENOENT') return { kind: 'missing' };
     logger.warn(`[json-file] could not read ${filePath}:`, error);

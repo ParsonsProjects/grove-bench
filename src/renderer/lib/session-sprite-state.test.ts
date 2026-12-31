@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { sessionSpriteState } from './session-sprite-state.js';
+import { sessionSpriteState, threadWaitsForYou } from './session-sprite-state.js';
 import { store } from '../stores/sessions.svelte.js';
+import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 
 afterEach(() => {
@@ -8,6 +9,10 @@ afterEach(() => {
   store.deferredResume = {};
   messageStore.setIsRunning('s1', false);
   messageStore.messagesBySession = {};
+  messageStore.queuedBySession = {};
+  messageStore.queuePausedBySession = {};
+  sessionPreviewStore.previews = {};
+  store.sessions = [];
 });
 
 describe('sessionSpriteState', () => {
@@ -49,6 +54,36 @@ describe('sessionSpriteState', () => {
     expect(sessionSpriteState({ id: 's1', status: 'running' })).toBe('working');
     messageStore.setIsRunning('s1', false);
     expect(sessionSpriteState({ id: 's1', status: 'running' })).toBe('ready');
+  });
+
+  it('shows a failed turn after a restart too, before the thread is opened', () => {
+    sessionPreviewStore.previews = { s1: { firstPrompt: 'go', lastText: 'On it', failed: true } };
+    store.deferResume('s1');
+    expect(sessionSpriteState({ id: 's1', status: 'stopped' })).toBe('error');
+    // Once its messages are here, they say.
+    messageStore.messagesBySession = { s1: [{ kind: 'user', id: 'u1', text: 'again' }] } as never;
+    expect(sessionSpriteState({ id: 's1', status: 'stopped' })).toBe('sleeping');
+    messageStore.messagesBySession = {};
+    store.deferredResume = {};
+    expect(sessionSpriteState({ id: 's1', status: 'stopped' })).toBe('stopped');
+  });
+
+  it("waits for you while a new thread's first message hasn't gone, until it is closed", () => {
+    const first = { id: 'first-s1', displayText: 'fix it', outgoing: 'fix it', first: true };
+    messageStore.queuedBySession = { s1: [first] };
+    messageStore.queuePausedBySession = { s1: true };
+    store.sessions = [{ id: 's1', branch: 'a', repoPath: '/r', status: 'stopped' }] as never;
+    const look = () => [sessionSpriteState(store.sessions[0]), threadWaitsForYou('s1')];
+    expect(look()).toEqual(['stopped', false]);
+    store.deferResume('s1');
+    expect(look()).toEqual(['permission', true]);
+    // A message of yours went ahead of it: at work.
+    messageStore.setIsRunning('s1', true);
+    expect(look()).toEqual(['working', false]);
+    messageStore.setIsRunning('s1', false);
+    // Any other queue a restart paused waits quietly.
+    messageStore.queuedBySession = { s1: [{ ...first, first: undefined }] };
+    expect(look()).toEqual(['sleeping', false]);
   });
 
   it('shows a removal in progress over everything else', () => {

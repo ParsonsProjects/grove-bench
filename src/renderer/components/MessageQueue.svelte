@@ -174,7 +174,7 @@
         {#each steers as steer (steer.id)}
           <li class="flex items-center gap-2 text-xs px-3 py-1.5" data-testid="steer-row">
             <Pulse size="xs" class="mx-0.5" />
-            <span class="min-w-0 flex-1 truncate text-sm text-foreground/90" title={steer.displayText}>{firstLine(steer.displayText)}</span>
+            <span dir="auto" class="min-w-0 flex-1 truncate text-sm text-foreground/90" title={steer.displayText}>{firstLine(steer.displayText)}</span>
             {#if steer.phase === 'holding'}
               <span class="text-muted-foreground shrink-0 tabular-nums">Sending in {secondsLeft(steer.sendAt, clock.now)}s</span>
               <Button
@@ -199,7 +199,7 @@
             <span class="text-primary/60 text-sm shrink-0" aria-hidden="true">&gt;</span>
             <button
               type="button"
-              class="min-w-0 flex-1 text-left text-sm cursor-pointer {open ? 'whitespace-pre-wrap break-words max-h-48 overflow-y-auto' : 'truncate'} {item.isCommand ? 'font-mono text-primary' : 'text-muted-foreground hover:text-foreground'}"
+              dir="auto" class="min-w-0 flex-1 text-left text-sm cursor-pointer {open ? 'whitespace-pre-wrap break-words max-h-48 overflow-y-auto' : 'truncate'} {item.isCommand ? 'font-mono text-primary' : 'text-muted-foreground hover:text-foreground'}"
               onclick={() => (openId = open ? null : item.id)}
               aria-expanded={more > 0 ? open : undefined}
               title={open ? 'Show the first line only' : item.displayText}

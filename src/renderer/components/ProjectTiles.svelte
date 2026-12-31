@@ -79,7 +79,7 @@
         >{name.charAt(0).toUpperCase()}</span>
         <!-- The whole name is in the button's label and its tooltip. -->
         <span class="w-full text-center text-micro leading-3 whitespace-pre" data-tile-name>
-          {#each tileName(name) as line, i (i)}<span class="block truncate">{line}</span>{/each}
+          {#each tileName(name) as line, i (i)}<span dir="auto" class="block truncate">{line}</span>{/each}
         </span>
         {#if count}
           <span class="absolute top-0.5 right-1 min-w-3.5 bg-status-attention px-0.5 text-center text-micro leading-3.5 font-bold text-background" aria-hidden="true">{count}</span>

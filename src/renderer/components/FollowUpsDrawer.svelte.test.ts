@@ -165,6 +165,31 @@ describe('FollowUpsDrawer', () => {
     expect(store.activeSessionId).toBe('s2');
   });
 
+  it('puts one back with the others once its thread is closed, and not before', async () => {
+    store.sessions = [
+      { id: 's1', branch: 'claude/a', repoPath: '/repo-a', status: 'running', displayName: 'First try' },
+      { id: 's2', branch: 'claude/b', repoPath: '/repo-a', status: 'stopped', displayName: 'Second try' },
+    ];
+    followUpsStore.list = [fu({ startedSessionIds: ['s1', 's2'] })];
+    render(FollowUpsDrawer);
+    // The newest is closed, but the one before it is still at work.
+    const small = screen.getByRole('article', { name: 'Add tests for refresh, in progress' });
+    expect(within(small).getByRole('button', { name: 'First try' })).toBeInTheDocument();
+
+    store.updateStatus('s1', 'stopped');
+    const whole = await screen.findByRole('article', { name: 'Add tests for refresh' });
+    expect(within(whole).getByText('Started before: its thread was closed before the work was done')).toBeInTheDocument();
+
+    // Open and asleep, as after a restart, is open.
+    store.deferResume('s2');
+    try {
+      const again = await screen.findByRole('article', { name: 'Add tests for refresh, in progress' });
+      expect(within(again).getByRole('button', { name: 'Second try' })).toBeInTheDocument();
+    } finally {
+      store.deferredResume = {};
+    }
+  });
+
   it('marks done or closes one a thread is working on from its two lines', async () => {
     const setDone = vi.spyOn(followUpsStore, 'setDone').mockResolvedValue();
     const close = vi.spyOn(followUpsStore, 'close').mockResolvedValue();

@@ -456,7 +456,7 @@
       {/if}
       <div class="flex items-center gap-1.5 text-micro text-muted-foreground min-w-0">
         <span class="shrink-0">PR #{reviewPr.number}</span>
-        {#if reviewPr.title}<span class="truncate" title={reviewPr.title}>{reviewPr.title}</span>{/if}
+        {#if reviewPr.title}<span dir="auto" class="truncate" title={reviewPr.title}>{reviewPr.title}</span>{/if}
         {#if reviewPr.reviewDecision === 'APPROVED'}
           <span class="ml-auto shrink-0 text-green-400">approved</span>
         {:else if reviewPr.reviewDecision === 'CHANGES_REQUESTED'}

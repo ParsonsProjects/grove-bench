@@ -20,6 +20,9 @@
 
   let query = $state('');
   let hits = $state<EventSearchHit[]>([]);
+  /** The query `hits` are for. The last one's stay in view while a new one is
+   *  searched for, so the list doesn't flicker, but go nowhere. */
+  let hitsQuery = $state('');
   let selected = $state(0);
   let loading = $state(false);
   let inputEl: HTMLInputElement;
@@ -35,6 +38,7 @@
   $effect(() => {
     const q = query.trim();
     if (!q) {
+      reqToken++; // a search still in flight is for a query that's gone
       hits = [];
       loading = false;
       return;
@@ -46,7 +50,11 @@
         const results = await window.groveBench.searchEventHistory(sessionId, q);
         if (token !== reqToken) return; // a newer query superseded this one
         hits = results;
+        hitsQuery = q;
         selected = 0;
+      } catch (e) {
+        if (token === reqToken) hits = []; // the last query's
+        throw e;
       } finally {
         if (token === reqToken) loading = false;
       }
@@ -57,7 +65,7 @@
 
   function jumpTo(index: number) {
     const hit = hits[index];
-    if (hit) onjump(hit);
+    if (hit && hitsQuery === query.trim()) onjump(hit);
   }
 
   /** Move the selection with the keys, and keep it in view. */

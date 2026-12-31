@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, untrack } from 'svelte';
   import { menuPanel, menuItem, menuItemActive, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { cn } from '$lib/utils.js';
   import TodoMark from './TodoMark.svelte';
@@ -8,6 +8,8 @@
 
   interface ContextMenuItem {
     label: string;
+    /** Names the item where its label can change, as one with a count does. */
+    id?: string;
     icon?: string;
     action: () => void;
     variant?: 'default' | 'destructive';
@@ -18,7 +20,7 @@
   let {
     x,
     y,
-    items,
+    items: live,
     onclose,
     label,
   }: {
@@ -29,6 +31,13 @@
     /** Accessible name for the menu. */
     label?: string;
   } = $props();
+
+  /** The items as it opened. What a thread offers changes as its agent works,
+   *  and an item that came or went would move the others under the pointer. */
+  const items = untrack(() => live);
+
+  // Nothing left to act on (its thread was deleted).
+  $effect(() => { if (live.length === 0) close(); });
 
   let menuEl: HTMLDivElement | undefined = $state();
   const uid = $props.id();
@@ -43,7 +52,7 @@
   let overText = false;
 
   // When any item has an icon, the others get an empty slot so labels line up.
-  let hasIcons = $derived(items.some((item) => item.icon));
+  const hasIcons = items.some((item) => item.icon);
 
   /** What had focus before the menu took it, to give it back. */
   let returnTo: HTMLElement | null = null;
@@ -84,7 +93,8 @@
     if (item.disabled) return;
     // First, so a dialog the item opens returns there when it closes.
     giveFocusBack();
-    item.action();
+    // One that no longer applies does nothing.
+    if (live.some((i) => (i.id ?? i.label) === (item.id ?? item.label) && !i.disabled)) item.action();
     onclose();
   }
 
@@ -99,10 +109,25 @@
     return activeIndex;
   }
 
+  /** The arrow keys' item, in sight when the menu is taller than the window. */
+  function moveTo(index: number) {
+    activeIndex = index;
+    byKey = true;
+    menuEl?.querySelectorAll('[role="menuitem"]')[index]?.scrollIntoView?.({ block: 'nearest' });
+  }
+
   function handleDismiss(e: MouseEvent) {
     if (menuEl && !menuEl.contains(e.target as Node)) {
       onclose();
     }
+  }
+
+  /** The pointer came to an item. Not one the arrow keys scrolled under it,
+   *  which the browser reports too. */
+  function pointAt(e: MouseEvent, index: number) {
+    if (byKey && !e.movementX && !e.movementY) return;
+    activeIndex = items[index].disabled ? -1 : index;
+    byKey = false;
   }
 
   const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta']);
@@ -114,14 +139,12 @@
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
-      activeIndex = step(e.key === 'ArrowDown' ? 1 : -1);
-      byKey = true;
+      moveTo(step(e.key === 'ArrowDown' ? 1 : -1));
     } else if (!overText && (e.key === 'Home' || e.key === 'End')) {
       e.preventDefault();
       e.stopPropagation();
       activeIndex = -1;
-      activeIndex = step(e.key === 'Home' ? 1 : -1);
-      byKey = true;
+      moveTo(step(e.key === 'Home' ? 1 : -1));
     } else if (e.key === 'Enter' || (!overText && e.key === ' ')) {
       e.preventDefault();
       e.stopPropagation();
@@ -185,14 +208,16 @@
      It can also open over a dialog, which turns off pointer events on the
      page and closes on any pointerdown outside itself. So the menu sits above
      dialogs, turns pointer events back on, and keeps its pointerdowns to
-     itself. -->
+     itself.
+     Many groups, or one with a long name, don't push it off the window: it
+     scrolls, and names wrap. -->
 <div
   bind:this={menuEl}
   role="menu"
   tabindex="-1"
   aria-label={label}
   aria-activedescendant={activeIndex >= 0 ? `${uid}-${activeIndex}` : undefined}
-  class={menuPanel({ padding: 'list', class: 'outline-none fixed z-[100] pointer-events-auto min-w-[160px] whitespace-nowrap' })}
+  class={menuPanel({ padding: 'list', class: 'outline-none fixed z-[100] pointer-events-auto w-max min-w-40 max-w-80 max-h-[calc(100vh-8px)] overflow-y-auto' })}
   style="left: {adjustedX}px; top: {adjustedY}px;"
   onmousedown={(e) => e.preventDefault()}
   onpointerdown={(e) => e.stopPropagation()}
@@ -209,7 +234,7 @@
       disabled={item.disabled}
       aria-disabled={item.disabled || undefined}
       onclick={() => choose(item)}
-      onmouseenter={() => { activeIndex = item.disabled ? -1 : i; byKey = false; }}
+      onmouseenter={(e) => pointAt(e, i)}
       class={cn(
         menuItem({ tone: item.variant === 'destructive' ? 'destructive' : 'default' }),
         item.disabled && 'cursor-default',
@@ -250,7 +275,7 @@
       {:else if hasIcons}
         <span class="w-3 shrink-0" aria-hidden="true"></span>
       {/if}
-      {item.label}
+      <span class="min-w-0 wrap-anywhere">{item.label}</span>
     </button>
   {/each}
 </div>

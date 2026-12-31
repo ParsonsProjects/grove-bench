@@ -41,11 +41,25 @@ describe('panelStore', () => {
     expect(panelStore.isCollapsed('changesFiles')).toBe(true);
   });
 
-  it('stays usable when loading fails', async () => {
-    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    mockGroveBench.getCollapsedPanels.mockRejectedValueOnce(new Error('nope'));
-    await panelStore.load();
-    expect(panelStore.isCollapsed('sidebar')).toBe(false);
-    err.mockRestore();
+  it('saves a toggle made while loading with the saved flags, once they are read', async () => {
+    mockGroveBench.getCollapsedPanels.mockResolvedValueOnce(null).mockResolvedValueOnce({ changesFiles: true });
+    const loading = panelStore.load(0);
+    panelStore.toggle('sidebar');
+    expect(mockGroveBench.setCollapsedPanels).not.toHaveBeenCalled();
+    await loading;
+    expect(mockGroveBench.setCollapsedPanels.mock.calls).toEqual([[{ changesFiles: true, sidebar: true }]]);
+  });
+
+  it('stays usable when the flags can\'t be read, and saves nothing over them', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockGroveBench.getCollapsedPanels.mockResolvedValue(null);
+    await panelStore.load(0);
+    panelStore.toggle('sidebar');
+    expect(panelStore.isCollapsed('sidebar')).toBe(true);
+    expect(mockGroveBench.setCollapsedPanels).not.toHaveBeenCalled();
+    // The next launch.
+    mockGroveBench.getCollapsedPanels.mockReset().mockResolvedValue({});
+    await panelStore.load(0);
+    warn.mockRestore();
   });
 });

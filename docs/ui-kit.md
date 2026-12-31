@@ -91,7 +91,8 @@ All in `src/renderer/lib/components/ui/`. Import from the folder's `index.js`:
 | `Logo` | The pixel tree, with or without the wordmark | Copies of the tree SVG |
 | `menuPanel`, `menuItem`, `menuItemActive`, `menuLabel`, `menuSeparator` | Class recipes for hand-built popovers and menus, so they match. `menuItemActive` marks the row the arrow keys are on where the keyboard itself stays elsewhere (a list under a text box) | Copied popover and row classes |
 | `tabTrigger`, `segmentedItem`, `segmentedRoot` | Class recipes for a tab strip or segmented control that can't use the component (the workspace tabs, whose shortcuts and panels live elsewhere). Prefer `Tabs` and `Segmented`, which bring the right roles and arrow keys. | Copied tab and option classes |
-| `Dialog`, `Select`, `Command`, `Checkbox`, `Input`, `Textarea`, `Label`, `Separator` | As before (shadcn-svelte on bits-ui) | |
+| `Dialog` | As before (shadcn-svelte on bits-ui). Never wider or taller than the window: long names break, and what doesn't fit scrolls | |
+| `Select`, `Command`, `Checkbox`, `Input`, `Textarea`, `Label`, `Separator` | As before (shadcn-svelte on bits-ui) | |
 
 ### Keyboard
 
