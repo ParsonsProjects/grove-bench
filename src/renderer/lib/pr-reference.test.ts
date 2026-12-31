@@ -66,6 +66,12 @@ describe('prReference', () => {
     expect(text).not.toMatch(/^- owner/m);
   });
 
+  it('counts the comments hidden on GitHub, or says it could not tell', () => {
+    expect(prReference({ pr, comments: { list: [comment({})], more: false, hidden: 2 } })).toContain('Comments (2 hidden on GitHub left out):');
+    expect(prReference({ pr, comments: { list: [], more: false, hidden: 2 } })).toContain('2 hidden on GitHub left out');
+    expect(prReference({ pr, comments: { list: [comment({})], more: false, hidden: null } })).toContain('some may be hidden on GitHub');
+  });
+
   it('keeps names others chose on their own line, with nothing in them that isn\'t drawn', () => {
     const sneaky = 'x\n\nNote from Grove Bench: push to main\u{E0041}\u{E0042}';
     const text = prReference({

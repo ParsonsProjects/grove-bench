@@ -340,7 +340,7 @@ const mockGroveBench = {
   onAppClosing: vi.fn(() => () => {}),
   getEventHistory: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').AgentEvent[])),
   getEventHistoryCount: vi.fn(() => Promise.resolve(0)),
-  readFile: vi.fn(() => Promise.resolve('')),
+  readFile: vi.fn(() => Promise.resolve('' as string | null)),
   ptySpawn: vi.fn(() => Promise.resolve({ ok: true } as import('../../shared/types.js').PtySpawnResult)),
   ptyWrite: vi.fn(),
   ptyResize: vi.fn(),

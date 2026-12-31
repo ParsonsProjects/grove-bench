@@ -763,42 +763,64 @@ function hunkOf(c: GhApiComment): string | undefined {
   return lines.slice(-Math.min(Math.max(covers, HUNK_LINES), MAX_HUNK_LINES)).join('\n') || undefined;
 }
 
-/** 100 threads a page, GitHub's most. */
-const MAX_THREAD_PAGES = 10;
-const THREADS_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+/** 100 of each kind a page, GitHub's most. */
+const MAX_STATE_PAGES = 10;
+const PAGE_AND_IDS = 'pageInfo { hasNextPage endCursor } nodes { fullDatabaseId isMinimized }';
+const COMMENT_STATES_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $threads: String, $reviews: String, $comments: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 1) { nodes { databaseId } } } }
+      reviewThreads(first: 100, after: $threads) { pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 100) { nodes { fullDatabaseId isMinimized } } } }
+      reviews(first: 100, after: $reviews) { ${PAGE_AND_IDS} }
+      comments(first: 100, after: $comments) { ${PAGE_AND_IDS} }
     }
   }
 }`;
 
-/** The first comment of each review thread marked resolved, by id. REST
- *  doesn't say which are. Those on a page GitHub doesn't answer for are left
- *  out: their comments show as open, which loses nothing. */
-async function resolvedThreads(repoPath: string, prNumber: number): Promise<Set<number>> {
-  const resolved = new Set<number>();
-  let after: string | null = null;
+const nodesOf = (list: unknown): unknown[] => {
+  const nodes = at(list, 'nodes');
+  return Array.isArray(nodes) ? (nodes as unknown[]) : [];
+};
+
+/** What REST doesn't say of a PR's comments: the first one of each review
+ *  thread marked resolved, and those hidden on GitHub (as spam, off-topic,
+ *  outdated, resolved and so on), by the ids PrReviewComment has. `read` is
+ *  false when GitHub didn't answer for all of them: what it left out shows as
+ *  open, as losing a comment would be worse. */
+async function commentStates(repoPath: string, prNumber: number): Promise<{ resolved: Set<string>; hidden: Set<string>; read: boolean }> {
+  const states = { resolved: new Set<string>(), hidden: new Set<string>(), read: false };
+  const noteHidden = (kind: string, nodes: unknown[]) => {
+    for (const n of nodes) if (at(n, 'isMinimized') === true) states.hidden.add(`${kind}-${String(at(n, 'fullDatabaseId'))}`);
+  };
+  const after: Record<string, string> = {};
   try {
-    for (let page = 0; page < MAX_THREAD_PAGES; page++) {
+    for (let page = 0; page < MAX_STATE_PAGES; page++) {
       const answer: unknown = JSON.parse(await ghOnline([
         'api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-F', `number=${prNumber}`,
-        ...(after ? ['-f', `after=${after}`] : []), '-f', `query=${THREADS_QUERY}`,
+        ...Object.entries(after).flatMap(([list, cursor]) => ['-f', `${list}=${cursor}`]), '-f', `query=${COMMENT_STATES_QUERY}`,
       ], repoPath));
-      const list = at(answer, 'data', 'repository', 'pullRequest', 'reviewThreads');
-      const threads = at(list, 'nodes');
-      if (!Array.isArray(threads)) break;
-      for (const thread of threads as unknown[]) {
-        const first = at(thread, 'comments', 'nodes');
-        const id = Array.isArray(first) ? at(first[0], 'databaseId') : undefined;
-        if (at(thread, 'isResolved') === true && typeof id === 'number') resolved.add(id);
+      const pr = at(answer, 'data', 'repository', 'pullRequest');
+      if (!isRecord(pr)) break;
+      for (const thread of nodesOf(pr.reviewThreads)) {
+        const comments = nodesOf(at(thread, 'comments'));
+        if (at(thread, 'isResolved') === true && comments.length > 0) states.resolved.add(`comment-${String(at(comments[0], 'fullDatabaseId'))}`);
+        noteHidden('comment', comments);
       }
-      const next = at(list, 'pageInfo', 'endCursor');
-      if (at(list, 'pageInfo', 'hasNextPage') !== true || typeof next !== 'string') break;
-      after = next;
+      noteHidden('review', nodesOf(pr.reviews));
+      noteHidden('discussion', nodesOf(pr.comments));
+      let next = false;
+      for (const [list, value] of [['threads', pr.reviewThreads], ['reviews', pr.reviews], ['comments', pr.comments]] as const) {
+        const cursor = at(value, 'pageInfo', 'endCursor');
+        // A list that has ended gives an empty page after its own end.
+        if (typeof cursor === 'string') after[list] = cursor;
+        if (at(value, 'pageInfo', 'hasNextPage') === true) next = true;
+      }
+      if (!next) {
+        states.read = true;
+        break;
+      }
     }
   } catch { /* what was read so far */ }
-  return resolved;
+  return states;
 }
 
 /** The most GitHub gives of each kind of comment at once. */
@@ -815,7 +837,8 @@ const MAX_COMMENT_PAGES = 10;
  *  whatever of it is left out here); the prompt tells the agent how to
  *  fetch the rest when more exist. `all` reads on, up to MAX_COMMENT_PAGES.
  *  Throws when a list can't be read, rather than pass off part of the
- *  feedback as all of it. selfLogin marks the gh account's own (`mine`).
+ *  feedback as all of it. Those hidden on GitHub are left out and counted.
+ *  selfLogin marks the gh account's own (`mine`).
  *  gh substitutes {owner}/{repo} from the repo's origin remote. */
 export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null, { all = false } = {}): Promise<PrReviewComments> {
   let more = false;
@@ -833,11 +856,11 @@ export async function prReviewComments(repoPath: string, prNumber: number, selfL
       }
     }
   };
-  const [inline, reviews, conversation, resolved] = await Promise.all([
+  const [inline, reviews, conversation, states] = await Promise.all([
     fetchList(`pulls/${prNumber}/comments`),
     fetchList(`pulls/${prNumber}/reviews`),
     fetchList(`issues/${prNumber}/comments`),
-    resolvedThreads(repoPath, prNumber),
+    commentStates(repoPath, prNumber),
   ]);
   const common = (c: GhApiComment) => ({
     author: c.user?.login ?? 'unknown',
@@ -869,7 +892,7 @@ export async function prReviewComments(repoPath: string, prNumber: number, selfL
         line: c.line ?? c.original_line ?? undefined,
         ...(hunk ? { hunk } : {}),
         ...(c.in_reply_to_id ? { replyTo: `comment-${c.in_reply_to_id}` } : {}),
-        ...(resolved.has(c.in_reply_to_id ?? c.id ?? 0) ? { resolved: true as const } : {}),
+        ...(states.resolved.has(`comment-${c.in_reply_to_id ?? c.id}`) ? { resolved: true as const } : {}),
         // GitHub drops the line once the code under it has changed.
         ...(c.line === null && c.original_line ? { outdated: true as const } : {}),
         body: c.body,
@@ -886,7 +909,8 @@ export async function prReviewComments(repoPath: string, prNumber: number, selfL
       });
     }
   }
-  return { list: result, more };
+  const list = result.filter((c) => !states.hidden.has(c.id));
+  return { list, more, hidden: states.read ? result.length - list.length : null };
 }
 
 /** Create a PR for an already-pushed branch and return its full status. */

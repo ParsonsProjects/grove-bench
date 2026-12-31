@@ -192,6 +192,8 @@ interface PrCommentsState {
   list: PrReviewComment[] | null;
   /** GitHub may have more than it gave. */
   more: boolean;
+  /** How many it left out as hidden on GitHub. */
+  hidden: number;
   /** The last read failed: list may be old. */
   failed: boolean;
 }
@@ -1178,19 +1180,19 @@ class PrStore {
     const had = this.getComments(sessionId);
     if (!force && had?.key === key && (had.loading || Date.now() - had.readAt < COMMENTS_FRESH_MS)) return;
     const readAt = Date.now();
-    const state = { prNumber: pr.number, key, readAt, list: had?.list ?? null, more: had?.more ?? false };
+    const state = { prNumber: pr.number, key, readAt, list: had?.list ?? null, more: had?.more ?? false, hidden: had?.hidden ?? 0 };
     this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, loading: true, failed: false } };
-    const settle = (next: Pick<PrCommentsState, 'list' | 'more' | 'failed'>) => {
+    const settle = (next: Pick<PrCommentsState, 'list' | 'more' | 'hidden' | 'failed'>) => {
       // A newer read, or another PR's, or the thread is gone.
       const now = this.commentsBySession[sessionId];
       if (now?.readAt !== readAt || now.key !== key) return;
       this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, ...next, loading: false } };
     };
     try {
-      const { list, more } = await window.groveBench.getPrReviewComments(sessionId, pr.number);
-      settle({ list: this.takeComments(sessionId, list), more, failed: false });
+      const { list, more, hidden } = await window.groveBench.getPrReviewComments(sessionId, pr.number);
+      settle({ list: this.takeComments(sessionId, list), more, hidden: hidden ?? 0, failed: false });
     } catch {
-      settle({ list: state.list, more: state.more, failed: true });
+      settle({ list: state.list, more: state.more, hidden: state.hidden, failed: true });
     }
   }
 

@@ -28,7 +28,7 @@ function commentLine(c: PrReviewComment): string {
 }
 
 /** The comments, the newest kept when there are too many to send. */
-function commentLines({ list, more }: PrReviewComments, url: string): string[] {
+function commentLines({ list, more, hidden }: PrReviewComments, url: string): string[] {
   const said = list.map((c) => ({ ...c, body: commentText(c.body) })).filter((c) => c.body !== '');
   const open = said.filter((c) => !c.resolved);
   const resolved = said.length - open.length;
@@ -46,6 +46,8 @@ function commentLines({ list, more }: PrReviewComments, url: string): string[] {
   const notes = [
     ...(left > 0 ? [`${left} older left out`] : []),
     ...(resolved > 0 ? [`${resolved} in resolved threads left out`] : []),
+    ...(hidden ? [`${hidden} hidden on GitHub left out`] : []),
+    ...(hidden === null && kept.length > 0 ? ["some may be hidden on GitHub, which couldn't be checked"] : []),
     ...(more ? [`the newest are missing, \`gh pr view ${url} --comments\` shows them`] : []),
   ];
   if (kept.length === 0 && notes.length === 0) return ['', 'Comments: none'];

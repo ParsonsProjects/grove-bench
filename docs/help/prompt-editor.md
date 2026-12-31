@@ -55,7 +55,7 @@ You can attach another thread or a pull request to a message, so the agent knows
 What you pick shows as a chip above the box. Click × to take it off again. In the sent message, click its chip to see exactly what the agent got:
 
 - **A thread** gives its name, project, branch, messages, and the names of the files it changed. It has no tool output. A long thread keeps its first message and its newest ones.
-- **A pull request** gives its title, state, description, list of changed files, and the comments that aren't resolved, as GitHub shows them: text hidden in them isn't sent, and comments from people outside the repository are marked. The agent can read the changes themselves with `gh pr diff`.
+- **A pull request** gives its title, state, description, list of changed files, and the comments that aren't resolved or hidden on GitHub, as GitHub shows them: text hidden in them isn't sent, and comments from people outside the repository are marked. The agent can read the changes themselves with `gh pr diff`.
 
 Both are as they were when you picked them. Pick one again to get a newer copy, which replaces the old one. If the other thread ran on a different agent, attaching it sends its messages to this thread's provider. `/` and `!` commands can't take attachments, so they can't take these either.
 
