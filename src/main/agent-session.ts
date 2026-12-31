@@ -792,6 +792,7 @@ class AgentSessionManager {
       return;
     }
     let handle: AgentQueryHandle;
+    const given = { model: session.model, permissionMode: session.permissionMode, controls: session.controls };
     try {
     const folders = agentFolders(session.worktreePath, currentSettings.workingDirectories, session.linked);
     handle = await session.adapter.start({
@@ -946,6 +947,7 @@ class AgentSessionManager {
     if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [] });
     // Only a resumed conversation can turn out to be missing.
     session.promptsBeforeInit = resumingProviderSession ? { handle, prompts: [] } : null;
+    this.applyPicksSince(session, handle, given);
     // Before resolving queryReady below, so they go ahead of sends waiting on it.
     for (const prompt of resend) {
       session.turnHandle = handle;
@@ -1015,6 +1017,11 @@ class AgentSessionManager {
           this.applyAgentControls(session, event.values);
           continue;
         }
+        if (event.type === 'agent_model') {
+          this.recordModel(session, event.model);
+          emit({ type: 'controls_sync', ...this.reconcileControls(session), model: event.model });
+          continue;
+        }
 
         // The agent's guess at the next prompt. Read at agent start, so the
         // setting may have been turned off since; none for a turn the user
@@ -1078,18 +1085,7 @@ class AgentSessionManager {
             const warning = missingSkillWarning(missing, session.adapter.displayName);
             if (!session.eventHistory.some((e) => e.type === 'status' && e.message === warning)) emit({ type: 'status', level: 'warning', message: warning });
           }
-          // Record the model the provider resolved, normalised back to a known
-          // picker id. The SDK reports a dated alias (e.g. "claude-opus-4-8-
-          // 20260101") which must not leak into session.model, or it would
-          // break picker highlighting and round-trip the wrong string on
-          // restart. Only overwrite when we recognise it.
-          const normalized = normalizeModelId(event.model, session.adapter);
-          if (normalized && normalized !== session.model) {
-            session.model = normalized;
-            worktreeManager.saveModel(session.id, normalized).catch((e) => {
-              logger.warn(`Failed to persist model for ${session.id}:`, e);
-            });
-          }
+          this.recordModel(session, event.model);
           // The resolved model decides which controls are valid — tell the
           // renderer what to render now that the query is up.
           emit({ type: 'controls_sync', ...this.reconcileControls(session) });
@@ -2046,8 +2042,11 @@ class AgentSessionManager {
       });
       return;
     }
+    const { adapter } = session;
     try {
       await session.queryHandle.setModel(model);
+      // Switched to another agent meanwhile, which has models of its own.
+      if (session.adapter !== adapter) return;
       // Persist only after the live switch succeeds so it survives
       // stop/restart and resume cycles without diverging from the SDK.
       session.model = model;
@@ -2099,6 +2098,35 @@ class AgentSessionManager {
     }
     session.controls = values;
     return { descriptors, values };
+  }
+
+  /** Record the model the provider resolved, normalised back to a known
+   *  picker id. The SDK reports a dated alias (e.g. "claude-opus-4-8-
+   *  20260101") which must not leak into session.model, or it would
+   *  break picker highlighting and round-trip the wrong string on
+   *  restart. Only overwrite when we recognise it. */
+  private recordModel(session: ManagedSession, model: string): void {
+    const normalized = normalizeModelId(model, session.adapter);
+    if (!normalized || normalized === session.model) return;
+    session.model = normalized;
+    worktreeManager.saveModel(session.id, normalized).catch((e) => {
+      logger.warn(`Failed to persist model for ${session.id}:`, e);
+    });
+  }
+
+  /** Give `handle` what the user picked after its start() was handed `given`:
+   *  with no agent yet to tell, a pick is only recorded. */
+  private applyPicksSince(session: ManagedSession, handle: AgentQueryHandle, given: Pick<ManagedSession, 'model' | 'permissionMode' | 'controls'>): void {
+    const tell = (what: string, telling: Promise<void> | void | undefined) => {
+      Promise.resolve(telling).catch((e) => logger.warn(`Failed to apply the ${what} picked while the agent of ${session.id} started:`, e));
+    };
+    const { model, permissionMode, controls } = session;
+    if (model && model !== given.model) tell('model', handle.setModel?.(model));
+    if (permissionMode !== given.permissionMode) tell('mode', handle.setPermissionMode?.(permissionMode));
+    for (const { id, default: unset } of session.adapter.getControls(model)) {
+      const value = controls[id] ?? unset;
+      if (id !== CONTROL_IDS.permissionMode && value !== (given.controls[id] ?? unset)) tell(id, handle.setControl?.(id, value));
+    }
   }
 
   /** Record control values the agent changed by itself. Only values its

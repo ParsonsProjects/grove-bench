@@ -487,8 +487,9 @@ export type AgentEvent =
   // respect user-explicit overrides ('sdk' may be stale, 'session' is authoritative)
   | { type: 'mode_sync'; mode: PermissionMode; source: 'sdk' | 'session' }
   // Adapter-declared session controls (descriptors depend on the model) and
-  // their current values — emitted on query start, model switch, and control change
-  | { type: 'controls_sync'; descriptors: ControlDescriptor[]; values: Record<string, string> }
+  // their current values: emitted on query start, model switch, and control change.
+  // `model`: the agent says it is on this one now (agent_model).
+  | { type: 'controls_sync'; descriptors: ControlDescriptor[]; values: Record<string, string>; model?: string }
   // The user switched the conversation to another agent. Kept in the log:
   // it marks who answered which turns, and `transcript` says whether the new
   // agent gets a short transcript with the next message (agent-handoff.ts).
@@ -502,6 +503,9 @@ export type AgentEvent =
   // itself). Main records the values and sends controls_sync instead, so this
   // never reaches the renderer or the event log.
   | { type: 'agent_controls'; values: Record<string, string> }
+  // The same for its model: one it took late, or what it stays on after it
+  // turned the user's choice down.
+  | { type: 'agent_model'; model: string }
   // Permission resolved (authoritative — emitted by main for all resolution paths)
   | {
       type: 'permission_resolved';

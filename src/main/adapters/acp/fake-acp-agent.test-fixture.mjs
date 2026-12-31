@@ -7,6 +7,9 @@
 //   othersignin - like Gemini CLI set to a sign-in that works: takes
 //              sessions, and the key once authenticate brings it
 //   nohttp   - no HTTP MCP support
+//   held     - answers no request to set its model, options or mode until
+//              the file FAKE_ACP_RELEASE is there. A session/new too, with
+//              FAKE_ACP_HOLD_NEW
 //   deaf     - never answers a request to set its model, options or mode
 //   mute     - never answers initialize
 //   media    - takes audio and embedded resources in prompts too
@@ -322,6 +325,16 @@ async function prompt(params) {
   return { stopReason: 'end_turn' };
 }
 
+/** Holds answers back while the scenario is 'held', in the order asked. */
+let held = Promise.resolve();
+function released() {
+  if (scenario !== 'held') return held;
+  held = held.then(async () => {
+    while (!fs.existsSync(process.env.FAKE_ACP_RELEASE)) await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+  return held;
+}
+
 async function handle(msg) {
   const { id, method, params } = msg;
   const reply = (result) => send({ id, result });
@@ -352,6 +365,7 @@ async function handle(msg) {
       keySignedIn = true;
       return reply({});
     case 'session/new':
+      if (process.env.FAKE_ACP_HOLD_NEW) await released();
       if (scenario === 'auth') return fail(-32000, 'Authentication required');
       if (scenario === 'keyauth' && !keySignedIn) return fail(-32000, 'This client is no longer supported');
       lastMcpServers = params.mcpServers ?? [];
@@ -377,12 +391,14 @@ async function handle(msg) {
       return reply({ modes, configOptions: configOptions() });
     case 'session/set_config_option':
       if (scenario === 'deaf') return;
+      await released();
       if (refuses) return fail(-32603, 'Not now');
       if (params.configId === 'model') model = params.value;
       if (params.configId === 'effort') effort = params.value;
       return reply({ configOptions: configOptions() });
     case 'session/set_mode':
       if (scenario === 'deaf') return;
+      await released();
       if (refuses) return fail(-32603, 'Not now');
       modes.currentModeId = params.modeId;
       return reply({});

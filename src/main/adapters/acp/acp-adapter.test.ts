@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { AcpAdapter, CHOICES_TIMEOUT_MS, EXIT_OUTPUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
+import { AcpAdapter, CHOICE_WAIT_MS, CHOICES_TIMEOUT_MS, EXIT_OUTPUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
 import { isRunning } from '../../__mocks__/process-trees.js';
 import { ACP_PRESETS } from './presets.js';
 import { HostedProcess } from '../../process-host-spawn.js';
@@ -202,6 +202,8 @@ describe('AcpAdapter', () => {
       await picked;
       handle.sendMessage({ text: 'state' });
       const next = await until(handle, 'result');
+      // Said again: the /clear named the model from before the pick.
+      expect(next).toContainEqual({ type: 'agent_model', model: 'm2' });
       handle.close();
 
       expect(state(next)).toEqual({ model: 'm2', effort: 'high', mode: 'yolo' });
@@ -1362,6 +1364,112 @@ describe('AcpAdapter', () => {
     ]);
   });
 
+  describe('choices the agent is slow to take', () => {
+    /** An agent that answers no choice before `release()`. */
+    function held(env: Record<string, string> = {}, args: string[] = def().args) {
+      const file = path.join(cwd, 'release');
+      return {
+        agent: { ...def('held'), args, env: { FAKE_ACP_SCENARIO: 'held', FAKE_ACP_RELEASE: file, ...env } },
+        release: () => { fs.writeFileSync(file, ''); },
+      };
+    }
+    const state = async (handle: AgentQueryHandle, seen: AdapterEvent[] = []) => {
+      handle.sendMessage({ text: 'state' });
+      const events = await until(handle, 'result', seen);
+      return JSON.parse((events.findLast((e) => e.type === 'assistant_text') as { text: string }).text) as unknown;
+    };
+    const reports = (events: AdapterEvent[]) => events.filter((e) => e.type === 'agent_model' || e.type === 'agent_controls');
+
+    /** Start with saved choices, and go past the wait for them. */
+    async function pastTheWait() {
+      const { agent, release } = held();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const handle = await new AcpAdapter(agent).start(config({ model: 'm2', controls: { 'acp:effort': 'high', 'acp:mode': 'yolo' } }));
+        const starting = until(handle, 'system_init');
+        while (handle.getSessionId() === null) await new Promise((resolve) => { setImmediate(resolve); });
+        await vi.advanceTimersByTimeAsync(CHOICES_TIMEOUT_MS);
+        // Each of the others still gets its own wait.
+        await vi.advanceTimersByTimeAsync(2 * CHOICE_WAIT_MS);
+        await vi.advanceTimersByTimeAsync(1_000);
+        return { handle, release, started: await starting };
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    it("says it hasn't heard, and reports each once the agent has taken it", async () => {
+      const { handle, release, started } = await pastTheWait();
+      expect(started.find((e) => e.type === 'status')).toMatchObject({
+        message: "Fake Agent hasn't answered about this thread's saved model (Model 2) or Effort (High) or Agent mode (YOLO), so it goes on with its own for now. The message box shows it if the agent still takes it.",
+      });
+      expect(started.at(-1)).toMatchObject({ model: 'm1' });
+
+      release();
+      const seen: AdapterEvent[] = [];
+      await until(handle, 'agent_model', seen);
+      await until(handle, 'agent_controls', seen);
+      await until(handle, 'agent_controls', seen);
+      expect(reports(seen)).toEqual([
+        { type: 'agent_model', model: 'm2' },
+        { type: 'agent_controls', values: { 'acp:effort': 'high' } },
+        { type: 'agent_controls', values: { 'acp:mode': 'yolo' } },
+      ]);
+      expect(await state(handle)).toEqual({ model: 'm2', effort: 'high', mode: 'yolo' });
+      handle.close();
+    }, SPAWNS_TIMEOUT_MS);
+
+    it("doesn't report one over what the user has picked since", async () => {
+      const { handle, release } = await pastTheWait();
+      const picked = Promise.all([handle.setModel!('m1'), handle.setControl!('acp:mode', 'default')]);
+      release();
+      await picked;
+      const seen: AdapterEvent[] = [];
+      expect(await state(handle, seen)).toEqual({ model: 'm1', effort: 'high', mode: 'default' });
+      expect(reports(seen).filter((e) => e.type === 'agent_model')).toEqual([{ type: 'agent_model', model: 'm1' }]);
+      expect(reports(seen)).not.toContainEqual({ type: 'agent_controls', values: { 'acp:mode': 'yolo' } });
+      handle.close();
+    }, SPAWNS_TIMEOUT_MS);
+
+    it.each([['before it has a session', { FAKE_ACP_HOLD_NEW: '1' }], ['while it takes the saved ones', {}]])('applies what the user picks as it starts, %s, after the saved ones', async (_when, env) => {
+      const { agent, release } = held(env);
+      const handle = await new AcpAdapter(agent).start(config({ model: 'm1', controls: { 'acp:effort': 'high', 'acp:mode': 'yolo' } }));
+      if (!('FAKE_ACP_HOLD_NEW' in env)) while (handle.getSessionId() === null) await new Promise((resolve) => { setImmediate(resolve); });
+      // The last of several counts, also one that is what the agent is still on.
+      const picked = Promise.all([
+        handle.setModel!('m2'), handle.setControl!('acp:mode', 'yolo'), handle.setControl!('acp:mode', 'default'),
+      ]);
+      release();
+      const started = await until(handle, 'system_init');
+      await picked;
+      expect(started.at(-1)).toMatchObject({ model: 'm2' });
+      expect(reports(started).at(-1)).toEqual({ type: 'agent_controls', values: { 'acp:mode': 'default' } });
+      expect(await state(handle)).toEqual({ model: 'm2', effort: 'high', mode: 'default' });
+      handle.close();
+    }, SPAWNS_TIMEOUT_MS);
+
+    it('lets a pick go when the start fails or the thread is closed first, for the next start', async () => {
+      const failing = await new AcpAdapter(def('auth')).start(config());
+      await expect(failing.setModel!('m2')).resolves.toBeUndefined();
+      const { agent } = held({ FAKE_ACP_HOLD_NEW: '1' });
+      const closed = await new AcpAdapter(agent).start(config());
+      const picked = closed.setControl!('acp:mode', 'yolo');
+      closed.close();
+      await expect(picked).resolves.toBeUndefined();
+    }, SPAWNS_TIMEOUT_MS);
+  });
+
+  it("says what the agent stays on when it turns the user's choice down, also as it starts", async () => {
+    const handle = await new AcpAdapter(def('unwilling')).start(config());
+    const early = handle.setControl!('acp:mode', 'yolo');
+    const starting = until(handle, 'system_init');
+    await expect(early).rejects.toThrow('Not now');
+    expect((await starting).filter((e) => e.type === 'agent_controls')).toEqual([{ type: 'agent_controls', values: { 'acp:mode': 'default' } }]);
+    await expect(handle.setModel!('m2')).rejects.toThrow('Not now');
+    expect((await until(handle, 'agent_model')).at(-1)).toEqual({ type: 'agent_model', model: 'm1' });
+    handle.close();
+  });
+
   it('goes on without a saved choice the agent never answers, and says which', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
@@ -1371,10 +1479,11 @@ describe('AcpAdapter', () => {
       // The fake agent opens the session in real time.
       while (handle.getSessionId() === null) await new Promise((resolve) => { setImmediate(resolve); });
       await vi.advanceTimersByTimeAsync(CHOICES_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(2 * CHOICE_WAIT_MS);
       await vi.advanceTimersByTimeAsync(1_000);
       const events = await starting;
       expect(events.find((e) => e.type === 'status' && e.level === 'warning')).toMatchObject({
-        message: "Fake Agent didn't take this thread's saved model (Model 2) or Effort (High) or Agent mode (YOLO), so it goes on with its own. Choose it again to retry.",
+        message: expect.stringContaining("hasn't answered about this thread's saved model (Model 2) or Effort (High) or Agent mode (YOLO)"),
       });
       expect(events.at(-1)).toMatchObject({ model: 'm1' });
       handle.close();

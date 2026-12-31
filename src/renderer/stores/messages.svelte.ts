@@ -2918,6 +2918,7 @@ class MessageStore {
 
       case 'controls_sync':
         this.controlsBySession[sessionId] = { descriptors: event.descriptors, values: event.values };
+        if (event.model) this.modelBySession[sessionId] = event.model;
         break;
       case 'mode_sync':
         this.onModeSync(sessionId, event);

@@ -88,7 +88,8 @@ Gemini CLI's subagents are turned off too: they start without asking and run too
 With ACP agents:
 
 - Grove Bench's memory and Preview browser tools are offered to every ACP agent. They are served on this computer only, with a key for each thread. Agents that can't connect to a server by address start a small bridge program that comes with Grove Bench. Clicking, typing, pressing keys and running JavaScript in the Preview ask you even when the agent itself doesn't. The thread's **MCP servers** list shows these servers as connected once the agent has reached them, and says so if it hasn't. It doesn't list the agent's other servers
-- If an agent doesn't take a thread's saved model or another of its settings within 20 seconds of starting, the thread says which and goes on with the agent's own, which the message box then shows. The same goes for `/clear`, which keeps the thread's model and settings
+- If an agent doesn't take a thread's saved model or another of its settings, or hasn't answered about it after about 20 seconds, the thread says which and goes on with the agent's own, which the message box then shows. If the agent takes it later after all, the message box follows. The same goes for `/clear`, which keeps the thread's model and settings
+- A model or setting you pick while an agent is starting, or while it clears the thread, is applied after the saved ones
 - The path rules, project memory and your own additions go with a thread's first message. If that message fails or is stopped, or it is a slash command, they go with the next one
 - An agent can go on writing after it has answered. That stays in the thread, which shows as working until the agent has been quiet for 3 seconds (up to 2 minutes while a tool is still running)
 - Rewinding a thread starts the agent on a new session from that point, since ACP agents can't forget part of one

@@ -79,6 +79,10 @@ Code: `src/main/adapters/acp/`.
   When the agent changes a control itself (`current_mode_update`,
   `config_option_update`), the adapter sends `agent_controls` and the session
   manager records it, so the badge follows.
+- **What the user picks** goes after the thread's saved choices and after a
+  `/clear` under way (`pick`). After the latest pick the adapter always reports
+  what the agent is on (`agent_controls`, `agent_model`), and so it does for a
+  saved choice the agent takes late, unless the user has picked since.
 - **Models**: from a config option in the `model` category, or Gemini's older
   `models` field with `session/set_model` (removed from the protocol, still
   used by Gemini CLI).

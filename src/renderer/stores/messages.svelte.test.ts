@@ -2107,6 +2107,14 @@ describe('session controls', () => {
     { id: 'thinking', label: 'Thinking', default: 'high', options: [{ value: 'off', label: 'Off' }, { value: 'low', label: 'Low' }, { value: 'high', label: 'High' }] },
   ];
 
+  it('controls_sync brings the model when the agent said it is on another', () => {
+    messageStore.setModelOverride(SID, 'm1');
+    messageStore.ingestEvent(SID, { type: 'controls_sync', descriptors, values: {} });
+    expect(messageStore.getModel(SID)).toBe('m1');
+    messageStore.ingestEvent(SID, { type: 'controls_sync', descriptors, values: {}, model: 'm2' });
+    expect(messageStore.getModel(SID)).toBe('m2');
+  });
+
   it('controls_sync installs the descriptors and values for the session', () => {
     messageStore.ingestEvent(SID, { type: 'controls_sync', descriptors, values: { thinking: 'low' } });
 
