@@ -1622,10 +1622,14 @@
     void followRow();
   }
 
-  // The Rename dialog gives the keyboard back to the row it opened from. If
-  // the thread has moved to another row meanwhile, it goes there.
+  /** What opens from a row or a heading: its menu, and the dialogs. */
+  let openedFromRow = $derived(!!(contextMenu || renamingSessionId || confirmDestroyId || confirmClose || confirmRemoveRepo
+    || snoozeStore.request || groupStore.nameRequest || linkedStore.linkDialogFor));
+  // Each gives the keyboard back to the row it opened from. If the thread has
+  // moved to another row meanwhile, it goes there, or to the next row if it
+  // has left the list.
   $effect(() => {
-    if (renamingSessionId === null && inList) void followRow();
+    if (!openedFromRow && inList) void followRow();
   });
 
   function navKeydown(e: KeyboardEvent) {

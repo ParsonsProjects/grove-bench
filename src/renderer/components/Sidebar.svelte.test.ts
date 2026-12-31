@@ -3988,6 +3988,65 @@ describe('Sidebar F2', () => {
     expect(row('Beta')).not.toBe(before);
   });
 
+  it('goes back to the thread from every dialog its menu opens, or to the next row once it has left the list', async () => {
+    snoozeStore.resetForTests({}, true);
+    groupStore.ready = true;
+    try {
+      await renderSidebar();
+      for (const [item, button] of [['Snooze…', 'Close'], ['New Group…', 'Cancel'], ['Delete Thread', 'Cancel'], ['Close Thread', 'Cancel']]) {
+        for (const leaves of [false, true]) {
+          store.needsAttention = {};
+          store.sessions = store.sessions.map((s) => (s.id === 'b' ? { ...s, status: 'running' } : s));
+          // Close asks first.
+          messageStore.isRunning = { b: true };
+          await tick();
+          const before = row('Beta');
+          before.focus();
+          await press('Shift');
+          await fireEvent.contextMenu(before);
+          await fireEvent.click(screen.getByRole('menuitem', { name: item }));
+          const answer = within(await screen.findByRole('dialog')).getByRole('button', { name: button });
+          answer.focus();
+          messageStore.isRunning = {};
+          if (leaves) store.sessions = store.sessions.map((s) => (s.id === 'b' ? { ...s, status: 'stopped' } : s));
+          else store.markNeedsAttention('b');
+          // The list, then what it does about the keyboard.
+          await tick();
+          await tick();
+          expect(before.isConnected, item).toBe(false);
+          await fireEvent.click(answer);
+          await waitFor(() => expect(row(leaves ? 'Alpha' : 'Beta'), item).toHaveFocus());
+        }
+      }
+    } finally {
+      messageStore.isRunning = {};
+      groupStore.ready = false;
+      groupStore.nameRequest = null;
+      snoozeStore.resetForTests();
+    }
+  });
+
+  it('goes back to the thread from Add a Project, which is drawn outside the sidebar', async () => {
+    await renderSidebar();
+    row('Beta').focus();
+    await press('Shift');
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.tabIndex = -1;
+    document.body.append(dialog);
+    linkedStore.openLinkDialog('b');
+    dialog.focus();
+    const before = row('Beta');
+    store.markNeedsAttention('b');
+    // The list, then what it does about the keyboard.
+    await tick();
+    await tick();
+    expect(before.isConnected).toBe(false);
+    dialog.remove();
+    linkedStore.linkDialogFor = null;
+    await waitFor(() => expect(row('Beta')).toHaveFocus());
+  });
+
   it('does nothing on a heading, the draft or with a modifier, and works on the rail', async () => {
     draftStore.open('/repo-a');
     try {
