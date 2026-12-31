@@ -65,7 +65,7 @@
     return getRepoColor(store.repos, repoPath, settingsStore.current.repoColors);
   }
 
-  /** An open thread's name, or null for one that is closed or deleted. */
+  /** A thread's name, or null for one that is deleted. */
   function threadName(sessionId: string | undefined): string | null {
     if (!sessionId) return null;
     const s = store.sessions.find((x) => x.id === sessionId);
@@ -74,11 +74,7 @@
 
   /** The newest open thread started from it. */
   function startedThread(f: FollowUp): string | null {
-    const ids = f.startedSessionIds ?? [];
-    for (let i = ids.length - 1; i >= 0; i--) {
-      if (threadName(ids[i])) return ids[i];
-    }
-    return null;
+    return f.startedSessionIds?.findLast((id) => store.sessions.some((s) => s.id === id && store.isOpenTab(s))) ?? null;
   }
 
   /** What a project's done and closed list is called, from what is in it. */
