@@ -440,6 +440,18 @@ describe('MemoryPanel', () => {
     await run.finish({ skippedReason: 'cancelled' });
   });
 
+  it('names the conventions too long to be loaded in full', async () => {
+    const stats = { promptBytes: 100, budgetBytes: 16_384, fileCount: 3, sessionNoteCount: 0, fullFiles: ['conventions/css.md'], unlistedFiles: [], lastCompactedAt: null };
+    mockGroveBench.memoryStats
+      .mockResolvedValueOnce({ ...stats, unloadedConventions: ['conventions/tests.md', 'conventions/git.md'] } as never)
+      .mockResolvedValueOnce({ ...stats, unloadedConventions: [] } as never);
+    render(MemoryPanel, { open: true, onclose: vi.fn() });
+    expect(await screen.findByText('2 conventions are too long to be loaded in full')).toBeInTheDocument();
+    expect(screen.getByText(/conventions\/tests\.md, conventions\/git\.md/)).toBeInTheDocument();
+    await memoryStore.loadForRepo('/repo-b');
+    await waitFor(() => expect(screen.queryByText(/too long to be loaded/)).toBeNull());
+  });
+
   describe('the filter over the files', () => {
     const NOTE = {
       relativePath: '_pruned-sessions/1-sessions__spike.md', originalPath: 'sessions/spike.md', title: 'Spike', description: 'Tried worker threads',

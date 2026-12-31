@@ -309,6 +309,8 @@
   }
 
   // ─── Budget meter ───
+  /** Files in conventions/ there was no room for in full. */
+  const unloadedConventions = $derived((memoryStore.stats as { unloadedConventions?: string[] } | null)?.unloadedConventions ?? []);
   const budgetPct = $derived(memoryStore.stats
     ? Math.min(100, Math.round((memoryStore.stats.promptBytes / memoryStore.stats.budgetBytes) * 100))
     : 0);
@@ -406,6 +408,17 @@
               style="width: {budgetPct}%"
             ></div>
           </div>
+          {#if unloadedConventions.length > 0}
+            {@const one = unloadedConventions.length === 1}
+            <details class="mt-1 text-xs">
+              <summary class="cursor-pointer select-none text-amber-500">
+                {unloadedConventions.length} {one ? 'convention is' : 'conventions are'} too long to be loaded in full
+              </summary>
+              <p class="mt-1 text-muted-foreground">
+                The agent doesn't get {one ? 'its' : 'their'} text when a thread starts, so it only follows {one ? 'it' : 'them'} if it opens {one ? 'it' : 'them'} itself. Shorten or split {one ? 'it' : 'them'}: {unloadedConventions.join(', ')}
+              </p>
+            </details>
+          {/if}
           {#if stats.unlistedFiles.length > 0}
             <details class="mt-1 text-xs">
               <summary class="cursor-pointer select-none text-amber-500">
