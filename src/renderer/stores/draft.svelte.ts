@@ -800,7 +800,7 @@ class DraftStore {
       // files has been opened since: that one is kept, this one waits in
       // refusedDrafts and the error goes in a toast. What else was written in
       // the thread is put aside.
-      let message = refusal;
+      let message: string;
       if (!this.draft || !hasMessage(this.draft)) {
         message = keepForNext(refusal, left, 'What else you wrote in it');
         this.draft = draft;
