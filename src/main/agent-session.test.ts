@@ -7892,6 +7892,21 @@ describe('AgentSessionManager.switchAgent', () => {
       await sessionManager.destroySession('sw-back');
     });
 
+    it('gets the transcript it never had the time before', async () => {
+      const id = 'sw-back-due';
+      const { other } = await thereAndBack(id);
+      await switchTo(id, 'other', other);
+      await sessionManager.sendMessage(id, '/review');
+      await says(other, id, { type: 'assistant_text', text: 'Reviewed.', uuid: 'o2' });
+      await says(other, id, { type: 'result', subtype: 'success', isError: false });
+      // Nothing is said on Mock Agent, so there is nothing new to tell.
+      await switchTo(id, 'mock', mockAdapter);
+      await switchTo(id, 'other', other);
+      await sessionManager.sendMessage(id, 'go on');
+      expect(sentTo(other)[0]).toMatch(/^Note from Grove Bench[\s\S]*User: \/review[\s\S]*\ngo on$/);
+      await sessionManager.destroySession(id);
+    });
+
     it('hears nothing, and can read nothing, when the user said no', async () => {
       await thereAndBack('sw-back-no', false);
       expect(mockAdapter.lastConfig).toMatchObject({ resumeSessionId: 'mock-1', threadOperations: null });

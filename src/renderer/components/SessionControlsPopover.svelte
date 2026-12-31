@@ -166,7 +166,7 @@
       <p id="{uid}-what" class="text-muted-foreground">
         The thread, its files and checkpoints stay.
         {#if returning}
-          {target.displayName} had this thread before and still remembers its own part. It can get a transcript of what was said since with your next message that isn't a slash command:
+          {target.displayName} had this thread before and still remembers its own part. It can get a transcript of what was said since, and of any earlier transcript it never got, with your next message that isn't a slash command:
         {:else}
           {target.displayName} can get a transcript with your next message that isn't a slash command, to carry on where {agentName} left off:
         {/if}

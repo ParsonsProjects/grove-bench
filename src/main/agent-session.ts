@@ -3467,7 +3467,7 @@ class AgentSessionManager {
         session.emit?.({
           type: 'status',
           message: opts.transcript
-            ? `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, and gets what was said since with your next message that isn't a slash command.`
+            ? `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, and gets what it missed with your next message that isn't a slash command.`
             : `Switched back from ${previous.displayName} to ${adapter.displayName}. It carries on from where it left off, without what was said since.`,
         });
         return;

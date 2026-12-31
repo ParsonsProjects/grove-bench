@@ -252,6 +252,54 @@ describe('handoffNote', () => {
       expect(text).not.toContain('claude did one');
     });
 
+    describe('and never got the transcript it was due the time before', () => {
+      const due = { ...away, tracked: true as const };
+      const backAgain = { ...due, returned: true as const };
+      const ended = (more = {}): AgentEvent => ({ type: 'result', subtype: 'success', isError: false, ...more });
+      const note = (visit: AgentEvent[], went: AgentEvent = due) => {
+        const history = [...own, went, fresh, ...visit, back, { type: 'user_message', text: 'three' } as const, backAgain];
+        return handoffNote(history, history.length - 1)!;
+      };
+
+      it('has all of it, though it answered a command meanwhile', () => {
+        expect(note([{ type: 'user_message', text: '/review' }, meanwhile[1], ended()])).toMatch(/User: one[\s\S]*User: \/review[\s\S]*User: three/);
+      });
+
+      it('has all of it when the turn that carried it may be forgotten', () => {
+        expect(note([...meanwhile, ended({ isError: true, promptDropped: true })])).toContain('claude did one');
+      });
+
+      it('has only what was said since once a turn took it', () => {
+        const text = note([...meanwhile, ended({ tookTranscript: true })]);
+        expect(text).toContain('User: three');
+        expect(text).not.toContain('claude did one');
+        expect(text).not.toContain('gemini did two');
+        expect(text).toContain('what was said since your last turn');
+      });
+
+      it('goes by its replies in a thread from before turns recorded that', () => {
+        expect(note([...meanwhile, ended()], away)).not.toContain('claude did one');
+      });
+
+      it('goes back to where it stood then, and says its own turns are in there', () => {
+        const visit: AgentEvent[] = [...own, due, fresh, ...meanwhile, ended({ tookTranscript: true }), back, { type: 'user_message', text: 'three' }, backAgain];
+        const history: AgentEvent[] = [...visit, { type: 'user_message', text: '/review' }, { type: 'assistant_text', text: 'reviewed', uuid: 'g2' }, ended(), back, backAgain];
+        const text = handoffNote(history, history.length - 1)!;
+        expect(text).toMatch(/User: three[\s\S]*User: \/review/);
+        expect(text).not.toContain('gemini did two');
+        expect(text).toContain('what you may have missed, with your own turns since then');
+      });
+    });
+
+    it('starts at a message it may have forgotten, though it had begun to answer', () => {
+      const dropped: AgentEvent = { type: 'result', subtype: 'success', isError: true, promptDropped: true };
+      const history: AgentEvent[] = [...own, { type: 'result', subtype: 'success', isError: false }, { type: 'user_message', text: 'use Postgres' },
+        { type: 'assistant_text', text: 'Right', uuid: 'a2' }, dropped, away, fresh, ...meanwhile, back];
+      const text = handoffNote(history, history.length - 1)!;
+      expect(text).toContain('User: use Postgres');
+      expect(text).not.toContain('claude did one');
+    });
+
     it('is the whole transcript when its session turned out to be gone', () => {
       const history: AgentEvent[] = [...own, away, fresh, ...meanwhile, back, { type: 'user_message', text: 'go on' }, fresh];
       const text = handoffNote(history, 7)!;
