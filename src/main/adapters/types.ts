@@ -63,6 +63,9 @@ export interface AgentCapabilities {
    *  AdapterConfig.additionalDirectoryInstructions asks. Other agents are
    *  told which files to read instead. */
   additionalDirectoryInstructions?: boolean;
+  /** Has no system prompt: gets AdapterConfig.appendSystemPrompt with the
+   *  first message of a conversation, and not again when it is resumed. */
+  instructionsByMessage?: boolean;
   /** The user can add other accounts with this provider, each run as its own
    *  agent (Settings > Agents, claude-accounts.ts). */
   accounts?: boolean;
@@ -162,7 +165,9 @@ export interface MessageFile {
 export interface MemoryOperations {
   list(): MemoryEntry[];
   read(path: string): string | null;
+  /** Throws, with the file's text, when it isn't as the agent last saw it. */
   write(path: string, content: string): void;
+  /** Throws as write does. False when there is no such file. */
   delete(path: string): boolean;
   /** Keyword search over the memory files and archived thread notes (memory-search.ts). */
   search(query: string, options: MemorySearchOptions): Promise<MemorySearchResult>;
@@ -268,6 +273,9 @@ export interface AdapterConfig {
   /** Model to start the session with. When unset, the provider's own default is used. */
   model?: string | null;
   appendSystemPrompt?: string | null;
+  /** appendSystemPrompt as it should be now, for an adapter that gives it
+   *  again when the running agent starts a new conversation (/clear). */
+  freshInstructions?: () => string | null;
   customSystemPrompt?: string | null;
   allowedTools?: Set<string> | null;
   /** Skills the user turned off, by name: hidden from the model and from

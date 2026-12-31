@@ -64,6 +64,10 @@ export interface ManagedSession {
   /** Tools the user has chosen to always allow for this session. Never one
    *  that edits files: "Allow all edits" is Edit mode (respondToPermission). */
   alwaysAllowedTools: Set<string>;
+  /** Memory files as the agent last read or wrote them, by memoryPathKey, so
+   *  it can't write over what changed since (memory-operations.ts). Emptied
+   *  when the agent forgets the conversation. */
+  memorySeen: Map<string, string>;
   /** The query that was sent the transcript after an agent switch, until the
    *  turn that has it ends, so a second message in that turn doesn't carry it
    *  again (agent-handoff.ts). `behindTurn`: the agent was still in a turn
@@ -109,10 +113,18 @@ export interface ManagedSession {
   /** The user's own part of it (the thread's, or the setting's), kept so
    *  the prompt can be built again when the linked projects change. */
   userAppendPrompt: string | null;
+  /** Which conventions (memory.conventionsDigest) appendSystemPrompt holds,
+   *  and which the agent was last given, there or in a note. Null: not read
+   *  from the manifest yet. */
+  promptConventions: string;
+  agentConventions: string | null;
+  /** Said ahead of the next message, once: the project's conventions, which
+   *  aren't the ones the agent was given any more. */
+  conventionsNote?: { text: string; digest: string } | null;
   /** Said ahead of the next message, once: a project linked or unlinked
    *  since the last one (linkChangeNote). */
   linkNote?: string | null;
-  /** The linkNote the last prompt carried, to say again if a Stop drops that
+  /** The notes the last prompt carried, to say again if a Stop drops that
    *  prompt before the agent has it. */
   turnLinkNote?: string | null;
   /** The linked projects, or the project's own agent settings, changed

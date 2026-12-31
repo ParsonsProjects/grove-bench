@@ -126,6 +126,9 @@ interface ManifestEntry {
   /** How full the context was at the thread's latest reply, for its context
    *  meter when it is opened again (session-context-usage.ts). */
   contextUsage?: ThreadContextUsage;
+  /** Which of the project's conventions its agent was last told
+   *  (memory.conventionsDigest), for one that is told them only once. */
+  toldConventions?: string;
   /** One-line goal pinned at the top of the Thread tab (see session-goal). */
   goal?: string;
   /** Who wrote the goal. Absent until one is generated or typed, which is
@@ -1004,6 +1007,21 @@ export class WorktreeManager {
     return parseContextUsage((await this.loadManifest())[worktreeId]?.contextUsage);
   }
 
+  /** Record which conventions a thread's agent was told
+   *  (ManifestEntry.toldConventions). */
+  async saveToldConventions(worktreeId: string, digest: string): Promise<void> {
+    await this.withManifest((manifest) => {
+      const entry = manifest[worktreeId];
+      if (!entry || entry.toldConventions === digest) return false;
+      entry.toldConventions = digest;
+      return true;
+    }, (written) => written);
+  }
+
+  async getToldConventions(worktreeId: string): Promise<string | undefined> {
+    return (await this.loadManifest())[worktreeId]?.toldConventions;
+  }
+
   /** The agent a session runs, or undefined for an unknown session. */
   async getAdapterType(worktreeId: string): Promise<string | undefined> {
     const manifest = await this.loadManifest();
@@ -1531,6 +1549,13 @@ export class WorktreeManager {
   async threadIds(): Promise<string[]> {
     const manifest = await this.loadManifest();
     return Object.keys(manifest).filter((id) => !manifest[id].pendingRemoval);
+  }
+
+  /** threadIds, for who can't wait. Null when the manifest hasn't been read
+   *  yet, so that is never taken for no threads. */
+  threadIdsNow(): string[] | null {
+    const { manifest } = this;
+    return manifest && Object.keys(manifest).filter((id) => !manifest[id].pendingRemoval);
   }
 
   /** Drop the direct threads of a project being removed. With its folder not

@@ -418,6 +418,8 @@ const api: Record<string, unknown> = {
     archivedNotes = archivedNotes.filter(n => n.relativePath !== p);
     return archivedNotes.length < before;
   },
+  // Only this window changes the demo's memory, and it knows when it does.
+  onMemoryChanged: () => () => {},
   memoryWrite: async (_repo: string, p: string, content: string, before?: string | null) => {
     const existing = memoryFiles.find(f => f.relativePath === p);
     if (before !== undefined && (existing?.content ?? null) !== before) return false;
@@ -537,6 +539,7 @@ const api: Record<string, unknown> = {
       fileCount: nonSession.length,
       sessionNoteCount: memoryFiles.length - nonSession.length,
       fullFiles: conventions.map(f => f.relativePath),
+      unloadedConventions: [],
       unlistedFiles: ['sessions/spike-notes.md', 'sessions/perf-audit.md'],
       lastCompactedAt: new Date(now - 7 * 60 * min).toISOString(),
       lastFilesChanged: 2,
@@ -627,6 +630,9 @@ const api: Record<string, unknown> = {
   // Adding a project picks a folder without git.
   addRepo: async () => ({ kind: 'folder', path: 'C:\\Users\\sam\\notes' }),
   repoKind: async (p: string) => (p.endsWith('notes') ? 'folder' : 'git'),
+  // The added one was elsewhere before, so the question shows.
+  leftBehind: async () => ({ from: 'C:\\Users\\sam\\Documents\\old laptop\\notes', notes: 12, followUps: 3 }),
+  bringOver: async () => {},
   hasGitIdentity: async () => true,
   listSessions: async () => [],
   hasThread: async () => true,

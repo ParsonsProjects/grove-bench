@@ -110,6 +110,20 @@ const gitListing = (paths: string[], fail?: string) => async (args: string[]) =>
 /** How the app has git forget one worktree whose folder is gone. */
 const forget = (wtPath: string) => ['worktree', 'remove', '--force', '--force', wtPath];
 
+describe('saveToldConventions / getToldConventions', () => {
+  it('keeps which conventions an agent was last told, writing only when that changes', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
+    expect(await manager.getToldConventions('wt-1')).toBeUndefined();
+    await manager.saveToldConventions('wt-1', 'abc');
+    expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000, toldConventions: 'abc' } });
+    expect(await manager.getToldConventions('wt-1')).toBe('abc');
+    mockFs.writeFile.mockClear();
+    await manager.saveToldConventions('wt-1', 'abc');
+    await manager.saveToldConventions('gone', 'abc');
+    expect(mockFs.writeFile).not.toHaveBeenCalled();
+  });
+});
+
 describe('saveContextUsage / getContextUsage', () => {
   it('records how full a thread\'s context is, reads it back, and forgets it', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
@@ -1647,7 +1661,9 @@ describe('manifest safety', () => {
       b: { repoPath: '/b', branch: 'main', createdAt: 1, direct: true },
       going: { repoPath: '/b', branch: 'x', createdAt: 1, pendingRemoval: true },
     }));
+    expect(manager.threadIdsNow()).toBeNull();
     expect(await manager.threadIds()).toEqual(['a', 'b']);
+    expect(manager.threadIdsNow()).toEqual(['a', 'b']);
     expect(mockGit).not.toHaveBeenCalled();
   });
 

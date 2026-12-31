@@ -30,6 +30,14 @@ export type PickedProject =
   | { kind: 'git'; path: string }
   | { kind: 'folder'; path: string };
 
+/** What a project just added can bring over: the memory files and follow-ups
+ *  of one with the same folder name, whose folder (`from`) is gone. */
+export interface LeftBehind {
+  from: string;
+  notes: number;
+  followUps: number;
+}
+
 /** What a project path is now: a git repository, a plain folder (projects
  *  without git), or gone. */
 export type ProjectKind = 'git' | 'folder' | 'missing';
@@ -2009,6 +2017,10 @@ export interface GroveBenchAPI {
   addRepo(): Promise<PickedProject | null>;
   /** Whether a project path is a git repository, a plain folder, or gone. */
   repoKind(path: string): Promise<ProjectKind>;
+  /** What a project just added can bring over from where it was, or null. */
+  leftBehind(repoPath: string): Promise<LeftBehind | null>;
+  /** Move the memory and follow-ups of the project at `from` to `repoPath`. */
+  bringOver(from: string, repoPath: string): Promise<void>;
   /** Keep a project in the remembered list (one found some other way than
    *  the folder picker, such as the old localStorage list). */
   rememberRepo(path: string): Promise<void>;
@@ -2527,6 +2539,9 @@ export interface GroveBenchAPI {
   /** Archived thread notes, most recently archived first. Read one with memoryRead. */
   memoryListArchived(repoPath: string): Promise<ArchivedMemoryNote[]>;
   memoryDeleteArchived(repoPath: string, relativePath: string): Promise<boolean>;
+  /** A project's memory files changed, whoever did it: an agent, auto-save,
+   *  a compaction or this window. Once for changes close together. */
+  onMemoryChanged(callback: (repoPath: string) => void): () => void;
 
   // PTY Terminal (per-session persistent shell)
   /** Waits for a new thread's worktree if it's still being made. */
@@ -3237,6 +3252,7 @@ export interface MemoryStatsResult {
   fileCount: number;         // non-session files
   sessionNoteCount: number;
   fullFiles: string[];       // conventions/ files loaded in full
+  unloadedConventions: string[]; // conventions/ files past the 6 KB that loads in full: agents only see their index line
   unlistedFiles: string[];   // files past the budget, left out of the index
   lastCompactedAt: string | null;
   lastFilesChanged?: number;
@@ -3381,6 +3397,8 @@ export const IPC = {
   REPO_REMOVE: 'repo:remove',
   REPO_VALIDATE: 'repo:validate',
   REPO_KIND: 'repo:kind',
+  REPO_LEFT_BEHIND: 'repo:leftBehind',
+  REPO_BRING_OVER: 'repo:bringOver',
   REPO_REMEMBER: 'repo:remember',
   GIT_HAS_IDENTITY: 'git:hasIdentity',
   SESSION_CREATE: 'session:create',
@@ -3658,6 +3676,7 @@ export const IPC = {
   MEMORY_BACKUP_READ_FILE: 'memory:backupReadFile',
   MEMORY_LIST_ARCHIVED: 'memory:listArchived',
   MEMORY_DELETE_ARCHIVED: 'memory:deleteArchived',
+  MEMORY_CHANGED: 'memory:changed',
   // PTY channels (per-session persistent terminal)
   PTY_SPAWN: 'pty:spawn',
   PTY_WRITE: 'pty:write',

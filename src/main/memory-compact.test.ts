@@ -28,6 +28,10 @@ vi.mock('./logger.js', () => ({
 
 vi.mock('./perf-log.js', () => ({ perfLine: vi.fn() }));
 
+/** The threads there are; null while that isn't known. */
+const threads = vi.hoisted(() => ({ ids: [] as string[] | null }));
+vi.mock('./worktree-manager.js', () => ({ worktreeManager: { threadIdsNow: () => threads.ids } }));
+
 /** Make listing all memory files throw, as a disk gone mid-run would. */
 const listing = vi.hoisted(() => ({ throws: false }));
 vi.mock('./memory.js', async (importOriginal) => {
@@ -113,6 +117,7 @@ afterEach(() => {
   cancelCompaction(REPO);
   vi.useRealTimers();
   listing.throws = false;
+  threads.ids = [];
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -154,6 +159,39 @@ describe('memory prompt', () => {
     expect(plan.indexed.map(i => i.entry.relativePath)).toEqual(['conventions/b.md']);
   });
 
+  it('names conventions past the cap as not loaded, first in the index', () => {
+    writeMemory('repo/overview.md', 'Overview', 'x');
+    writeMemory('conventions/a.md', 'A', 'a'.repeat(4 * 1024), '2026-02-01T00:00:00Z');
+    writeWithDescription('conventions/b.md', 'B', 'How errors are shown', 'b'.repeat(4 * 1024), '2026-01-01T00:00:00Z');
+
+    const prompt = memory.getMemoryForSystemPrompt(REPO);
+
+    const heading = prompt.indexOf('Conventions NOT loaded above');
+    const rule = prompt.indexOf('- conventions/b.md: B. How errors are shown');
+    expect(heading).toBeGreaterThan(-1);
+    expect(rule).toBeGreaterThan(heading);
+    expect(prompt.indexOf('- repo/overview.md: Overview')).toBeGreaterThan(rule);
+    expect(prompt).not.toContain('only conventions/ is loaded in full above');
+    expect(memory.getMemoryStats(REPO).unloadedConventions).toEqual(['conventions/b.md']);
+  });
+
+  it('lists a convention past the cap even when the index outgrows the budget', () => {
+    for (let i = 0; i < 200; i++) {
+      writeWithDescription(`repo/note-${String(i).padStart(3, '0')}.md`, 'A long note title '.repeat(5), 'd'.repeat(100), 'x');
+    }
+    writeMemory('conventions/big.md', 'Big', 'b'.repeat(7 * 1024));
+
+    expect(memory.getMemoryForSystemPrompt(REPO)).toContain('- conventions/big.md: Big');
+  });
+
+  it('says nothing about conventions left out when all of them are loaded', () => {
+    writeMemory('conventions/a.md', 'A', 'rule');
+    writeWithDescription('conventions/empty.md', 'Empty', 'All it says', '');
+
+    expect(memory.getMemoryForSystemPrompt(REPO)).not.toContain('NOT loaded');
+    expect(memory.getMemoryStats(REPO).unloadedConventions).toEqual([]);
+  });
+
   it('orders the index by folder, then newest first, with thread notes last', () => {
     writeMemory('sessions/s.md', 'S', 'x');
     writeMemory('architecture/old.md', 'Old', 'x', '2025-01-01T00:00:00Z');
@@ -185,6 +223,19 @@ describe('memory prompt', () => {
     for (const p of stats.unlistedFiles) expect(prompt).not.toContain(`- ${p}:`);
   });
 
+  it('lists the 20 newest thread notes, and says how many more there are', () => {
+    for (let i = 0; i < 23; i++) writeMemory(`sessions/n-${i}.md`, `N${i}`, 'x', new Date(Date.parse('2026-01-01') + i * 60_000).toISOString());
+
+    const prompt = memory.getMemoryForSystemPrompt(REPO);
+
+    expect(prompt).toContain('- sessions/n-22.md: N22');
+    expect(prompt).toContain('- sessions/n-3.md: N3');
+    expect(prompt).not.toContain('- sessions/n-2.md: N2');
+    expect(prompt).toContain('(3 older ones not listed; memory_search finds them)');
+    // Not for want of room, which is what the panel's warning is about
+    expect(memory.getMemoryStats(REPO).unlistedFiles).toEqual([]);
+  });
+
   it('counts files and what the prompt holds', () => {
     writeMemory('repo/overview.md', 'Overview', 'x'.repeat(100));
     writeMemory('conventions/naming.md', 'Naming', 'y'.repeat(50));
@@ -203,8 +254,25 @@ describe('memory prompt', () => {
     expect(stats.promptBytes).toBe(50 + 29 + 46);
   });
 
-  it('adds nothing to the prompt for a project without memory files', () => {
-    expect(memory.getMemoryForSystemPrompt(REPO)).toBe('');
+  it('has the first thread of a project without memory files start them, as part of its work', () => {
+    const prompt = memory.getMemoryForSystemPrompt(REPO, 'ab12cd34');
+
+    expect(prompt).toContain('memory_write');
+    expect(prompt).toContain('This project has no memory files yet.');
+    expect(prompt).toContain('repo/overview.md');
+    expect(prompt).toContain("Don't explore the project only for this");
+    expect(prompt).toContain('sessions/plan-ab12cd34.md');
+    // Nothing to list, and nothing to read
+    expect(prompt).not.toContain('<project_memory>');
+    expect(prompt).not.toContain('READING:');
+  });
+
+  it('asks for the overview until the project has a file that lasts', () => {
+    writeMemory('sessions/note.md', 'Note', 'x');
+    expect(memory.getMemoryForSystemPrompt(REPO)).toContain('save them to repo/overview.md');
+
+    writeMemory('conventions/naming.md', 'Naming', 'x');
+    expect(memory.getMemoryForSystemPrompt(REPO)).not.toContain('save them to repo/overview.md');
   });
 
   it('loads conventions in subfolders in full too', () => {
@@ -323,6 +391,18 @@ describe('expireSessionNotes', () => {
     expect(archived.some(name => name.endsWith('old.md'))).toBe(true);
   });
 
+  it('says the memory changed when it archived a note, and only then', () => {
+    writeMemory('sessions/old.md', 'Old', 'old work', new Date(NOW - 31 * DAY).toISOString());
+    age('sessions/old.md', 31);
+    const changed: string[] = [];
+    const stop = memory.onMemoryChanged((repo) => changed.push(repo));
+    expireSessionNotes(REPO, NOW);
+    expect(changed).toEqual([REPO]);
+    expireSessionNotes(REPO, NOW);
+    expect(changed).toEqual([REPO]);
+    stop();
+  });
+
   it('keeps a note just written with an old updatedAt', () => {
     writeMemory('sessions/fresh.md', 'Fresh', 'just saved', new Date(NOW - 90 * DAY).toISOString());
     age('sessions/fresh.md', 0);
@@ -346,6 +426,38 @@ describe('expireSessionNotes', () => {
     const archived = fs.readdirSync(path.join(memoryDir(), '_pruned-sessions'));
     expect(archived).toHaveLength(57);
     expect(archived.filter(n => n.endsWith('plan.md'))).toHaveLength(2);
+  });
+
+  /** A note last written `days` ago. */
+  function noteFrom(relPath: string, days: number): void {
+    writeMemory(relPath, relPath, 'note', new Date(NOW - days * DAY).toISOString());
+    age(relPath, days);
+  }
+
+  it('keeps the plan and the note of a thread that still exists, however old', () => {
+    threads.ids = ['ab12cd34'];
+    for (const id of ['ab12cd34', 'ffff0000']) {
+      noteFrom(`sessions/plan-${id}.md`, 90);
+      noteFrom(`sessions/${id}.md`, 90);
+      noteFrom(`sessions/${id}-fix-login.md`, 90);
+    }
+    expect(expireSessionNotes(REPO, NOW).sort()).toEqual([
+      'sessions/ffff0000-fix-login.md', 'sessions/ffff0000.md', 'sessions/plan-ffff0000.md',
+    ]);
+  });
+
+  it("keeps a live thread's plan past 20 newer notes, which don't make room for it either", () => {
+    threads.ids = ['ab12cd34'];
+    noteFrom('sessions/plan-ab12cd34.md', 2);
+    for (let i = 0; i < 20; i++) noteFrom(`sessions/s-${i}.md`, 1);
+    expect(expireSessionNotes(REPO, NOW)).toEqual([]);
+  });
+
+  it("keeps every thread's own notes while it isn't known which threads there are", () => {
+    threads.ids = null;
+    noteFrom('sessions/plan-ab12cd34.md', 90);
+    noteFrom('sessions/release.md', 90);
+    expect(expireSessionNotes(REPO, NOW)).toEqual(['sessions/release.md']);
   });
 
   it('then keeps at most 20 notes', () => {

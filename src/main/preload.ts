@@ -8,6 +8,8 @@ const api: GroveBenchAPI = {
   removeRepo: (repoPath: string) => ipcRenderer.invoke(IPC.REPO_REMOVE, repoPath),
   validateRepo: (path: string) => ipcRenderer.invoke(IPC.REPO_VALIDATE, path),
   repoKind: (path: string) => ipcRenderer.invoke(IPC.REPO_KIND, path),
+  leftBehind: (repoPath: string) => ipcRenderer.invoke(IPC.REPO_LEFT_BEHIND, repoPath),
+  bringOver: (from: string, repoPath: string) => ipcRenderer.invoke(IPC.REPO_BRING_OVER, from, repoPath),
   rememberRepo: (path: string) => ipcRenderer.invoke(IPC.REPO_REMEMBER, path),
   hasGitIdentity: (path: string) => ipcRenderer.invoke(IPC.GIT_HAS_IDENTITY, path),
 
@@ -495,6 +497,13 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.MEMORY_LIST_ARCHIVED, repoPath),
   memoryDeleteArchived: (repoPath: string, relativePath: string) =>
     ipcRenderer.invoke(IPC.MEMORY_DELETE_ARCHIVED, repoPath, relativePath),
+  onMemoryChanged: (callback: (repoPath: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, repoPath: string) => callback(repoPath);
+    ipcRenderer.on(IPC.MEMORY_CHANGED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.MEMORY_CHANGED, handler);
+    };
+  },
 
   // PTY Terminal (per-session persistent shell)
   ptySpawn: (sessionId: string) =>

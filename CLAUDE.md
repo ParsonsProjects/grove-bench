@@ -42,8 +42,10 @@ src/
     window-state.ts    # Window position/size persistence
     close-to-tray.ts   # Closing the window hides it in the tray (setting), with the tray icon and menu, and a one-time offer
     memory.ts          # Project memory system
+    memory-operations.ts # Memory as a thread's agent works on it: it can't write over what changed since it read a file
     memory-autosave.ts # Saves what a thread taught to memory, after its turns (at most every 3 minutes)
     project-trust.ts   # Asks once per project before a thread uses the project's own agent settings, when those run something without asking; then only about something new or changed. Trust given in Claude Code itself counts
+    moved-project.ts   # Offers a project just added the memory and follow-ups it had where its folder was before
     follow-ups.ts      # Work agents leave for later threads (follow-ups.json), for the grove-followups tools, the Follow-ups drawer and the board's Follow-ups column
     skill-schedules.ts # Skills run in a new thread on a schedule (docs/skill-schedules-plan.md)
     skill-sharing.ts   # Skills every agent can use: .agents/skills, with links in .claude/skills for Claude Code

@@ -2,20 +2,28 @@
 
 Open the Memory panel from **Memory** in the sidebar (the brain icon when it's folded). Project memory stores persistent notes about your project that the agent can read and write across threads.
 
+All of a project's threads share these files, and so do you. An agent can only write over or delete a file as it last saw it. If you or another thread changed it since, or the agent never read it, nothing is written: the agent gets the text as it is now, to bring together with its own.
+
 ## How It Works
 
 Memory files are markdown documents organized into folders. They are stored per project, so each project has its own set of notes.
 
+Memory is kept by the project's folder. If you moved or renamed a folder further up, add the project again from its new place: when it has no memory or follow-ups yet, and a project with the same folder name is gone from where it was, Grove Bench asks whether to **Bring over** that one's memory and follow-ups. They move, so the old path no longer has them. **Not now** leaves them where they are, and you are asked again the next time you add the project. A project whose own folder got a new name isn't recognised, nor is one that still exists in its old place. Removing a project from Grove Bench keeps its memory and follow-ups.
+
 When a thread starts, the agent gets:
 
 - **conventions/ in full**, up to 6 KB, newest first (by `updatedAt`, or when the file was last changed if it has none). These are the rules it should always follow.
-- **An index** of every other file, conventions past those 6 KB included: one line each with its path, title and description. The agent reads a file with `memory_read` when its topic matters to the task.
+- **An index** of every other file: one line each with its path, title and description. The agent reads a file with `memory_read` when its topic matters to the task. Conventions past those 6 KB come first in it, under a heading that says they weren't loaded and are rules too. Whether the agent reads one is still up to it, so keep conventions short.
 
-The index is taken when the thread starts. Notes saved during the thread don't appear in it, but the agent can see them with `memory_list`. Each file's one-line `description` (in its frontmatter) is what the agent sees before it decides to read the file, so keep it accurate.
+A project with no notes yet starts with its first thread: the agent is told how to save notes, and to write down the project's basics (tech stack, how to build and test it) once its work has shown it them. It isn't told to explore the project only for that.
+
+Conventions changed while a thread is open, in the panel or by another thread, reach it after its next `/clear`, or when its agent is started again (it wakes from sleep, or you open the thread again). Its next message then tells the agent what they are now. That adds their length to the message, once, and nothing when they are the same. An agent already at work isn't told, so use `/clear`, or say it yourself, when a new rule can't wait.
+
+The index is taken when the thread starts. Notes saved during the thread don't appear in it, but the agent can see them with `memory_list`. Each file's one-line `description` (in its frontmatter) is what the agent sees before it decides to read the file, so keep it accurate. The date beside it (`updatedAt`) is set by Grove whenever an agent writes the file, and a date still to come counts as none.
 
 ## Search
 
-The agent can also search memory with `memory_search`. It gives a few words and gets back the files that match best, each with its title, description and the line that matches. It then reads the ones it wants. Search looks at each file's title, description, path, text and anything else in its frontmatter except dates (the four standard folder names don't count, and only the first 256 KB of a file is searched), so it finds a fact even when the file's description doesn't mention it, and it finds files left out of the index. A word also matches longer words that start with it: "compact" finds "compaction". A plural also finds the singular, and accents don't matter. A name written in mixed case is found by the whole name or a part of it: "GitHub" by "github", "git" or "hub". Notes in other languages work too. Chinese, Japanese and Korean are also searched by pairs of characters, so a word inside a sentence is found. Other languages written without spaces, such as Thai, only match a whole run of text or its start.
+The agent can also search memory with `memory_search`. It gives a few words and gets back the files that match best, each with its title, description and the line that matches. It then reads the ones it wants. Search looks at each file's title, description, path, text and anything else in its frontmatter except dates (the four standard folder names don't count, and only the first 256 KB of a file is searched), so it finds a fact even when the file's description doesn't mention it, and it finds files left out of the index. A word also matches longer words that start with it: "compact" finds "compaction". A plural also finds the singular, and accents don't matter, nor do letters such as ß (ss) or ł (l). When no file has a word, search looks for other forms of it: "queries" finds "query". A name written in mixed case is found by the whole name or a part of it: "GitHub" by "github", "git" or "hub". Notes in other languages work too. Chinese, Japanese and Korean are also searched by pairs of characters, so a word inside a sentence is found. Other languages written without spaces, such as Thai, only match a whole run of text or its start.
 
 Search also covers archived thread notes (see below), unless the agent asks it not to. They rank a little below current files, and the agent is told they may be out of date.
 
@@ -44,9 +52,9 @@ Each thread has its own note, `sessions/<thread id>-<branch>.md`, and agents are
 
 ## Thread Note Expiry
 
-Thread notes are archived when they haven't been updated for 30 days, and only the 20 updated most recently are kept. This happens after every memory auto-save, when a thread starts and when you compact. A note's age is the later of its `updatedAt` frontmatter and the file's modification time, so a note that was just written is never archived by mistake. A note that can't be moved to the archive stays where it is. Archived notes go to a hidden folder inside the memory directory (`_pruned-sessions`), where they stay until you delete them.
+Thread notes are archived when they haven't been updated for 30 days, and only the 20 updated most recently are kept. A thread's own plan and note stay as long as the thread is in Grove Bench, however old they are, and don't count towards the 20. The index a new thread gets lists the 20 newest notes and says how many more there are. Archiving happens after every memory auto-save, when a thread starts and when you compact. A note's age is the later of its `updatedAt` frontmatter and the file's modification time, so a note that was just written is never archived by mistake. A note that can't be moved to the archive stays where it is. Archived notes go to a hidden folder inside the memory directory (`_pruned-sessions`), where they stay until you delete them.
 
-The panel lists them under **archived/**, closed until you open it. Archived notes are read-only, and Delete is the only thing you can do with one. Agents find them with `memory_search` and may take them as current, so delete any that are wrong. The archive holds the only copy (backups don't include thread notes), so deleting one is permanent. To delete many at once, use **Clean up notes** (below). Agents can read archived notes but can't change or delete them, or any other of Grove's own files in the memory folder.
+The panel lists them under **archived/**, closed until you open it. Archived notes are read-only, and Delete is the only thing you can do with one. Agents find them with `memory_search` and may take them as current, so delete any that are wrong. The archive holds the only copy (backups don't include thread notes), so deleting one is permanent. To delete many at once, use **Clean up notes** (below). An agent that asks for a note by its old name gets the archived copy, and is told so. Agents can read archived notes but can't change or delete them, or any other of Grove's own files in the memory folder.
 
 ## Compaction
 

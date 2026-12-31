@@ -193,6 +193,23 @@ describe('AcpAdapter', () => {
       expect(state(next)).toEqual({ model: 'm2', effort: 'high', mode: 'yolo' });
     });
 
+    it("gives Grove's instructions as they are by then", async () => {
+      let rules = 'Use tabs.';
+      const handle = await new AcpAdapter(def()).start(config({ appendSystemPrompt: rules, freshInstructions: () => rules }));
+      await until(handle, 'system_init');
+      const echoed = async () => {
+        handle.sendMessage({ text: 'echo' });
+        return (await until(handle, 'result')).find((e) => e.type === 'assistant_text');
+      };
+      expect(await echoed()).toMatchObject({ text: expect.stringContaining('Use tabs.') });
+      rules = 'Use spaces.';
+      expect(await echoed()).toMatchObject({ text: 'echo' });
+      handle.sendMessage({ text: '/clear' });
+      await until(handle, 'result');
+      expect(await echoed()).toMatchObject({ text: expect.stringContaining('Use spaces.') });
+      handle.close();
+    });
+
     it('keeps what the agent switched to by itself, and what is picked while it clears', async () => {
       const handle = await new AcpAdapter(def()).start(config());
       await until(handle, 'system_init');
@@ -996,6 +1013,21 @@ describe('AcpAdapter', () => {
       no.close();
     }
     expect(warnings).toEqual([expect.objectContaining({ level: 'warning', message: expect.stringContaining('Not trusted.') })]);
+  });
+
+  it("says in the instructions that Grove's tools are off when the agent starts no MCP server", async () => {
+    const start = (_env: object, _cwd: string, skip: boolean) => (skip ? { env: {}, mcpOff: 'Not trusted.' } : { env: {} });
+    const adapter = new AcpAdapter({ ...def(), projectTrust: { runs: async () => null, start } });
+    const told = async (skipProjectSettings: boolean) => {
+      const handle = await adapter.start(config({ memoryOperations: memoryOperations(), skipProjectSettings, appendSystemPrompt: 'Save with memory_write.' }));
+      await until(handle, 'system_init');
+      handle.sendMessage({ text: 'echo' });
+      const reply = (await until(handle, 'result')).find((e) => e.type === 'assistant_text');
+      handle.close();
+      return reply?.type === 'assistant_text' ? reply.text : '';
+    };
+    expect(await told(true)).toMatch(/you can't use.*grove-memory[\s\S]*Save with memory_write\./);
+    expect(await told(false)).not.toContain("you can't use");
   });
 
   it("doesn't clear a thread onto project settings the user hasn't answered about", async () => {
