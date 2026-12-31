@@ -3,7 +3,7 @@
  * (yours and the agent's), which one the tab shows, and local URLs spotted in the
  * conversation's output so they can be opened with one click.
  */
-import type { PreviewCommand, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../../shared/types.js';
+import type { PreviewCommand, PreviewFound, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../../shared/types.js';
 import { findLocalUrls } from '../../shared/preview-url.js';
 
 export type PreviewMode = PreviewPageKind;
@@ -21,8 +21,12 @@ class PreviewStore {
   /** The agent did something on its page that the user hasn't looked at yet. */
   agentUnseenBySession = $state<Record<string, boolean>>({});
 
+  /** What find (Ctrl+F) has in your page. */
+  foundBySession = $state<Record<string, PreviewFound | null>>({});
+
   private streamTails = new Map<string, string>();
   private focusAddressHandlers = new Map<string, () => void>();
+  private findHandlers = new Map<string, () => void>();
   private leavePageHandlers = new Map<string, () => void>();
   private started = false;
   /** Whether the user is looking at the agent's page right now (set by the panel). */
@@ -34,6 +38,7 @@ class PreviewStore {
     this.started = true;
     window.groveBench.onPreviewState((sessionId, page, state) => this.applyState(sessionId, page, state));
     window.groveBench.onPreviewKey((sessionId, key) => this.handleKey(sessionId, key));
+    window.groveBench.onPreviewFound((sessionId, found) => { this.foundBySession[sessionId] = found; });
     // Pages outlive a reload of Grove's UI; pick up the ones already open.
     // State pushed since subscribing is newer, so it wins.
     window.groveBench.previewGetStates().then((all) => {
@@ -140,6 +145,14 @@ class PreviewStore {
     };
   }
 
+  /** The panel registers how to open its find bar (Ctrl+F in the page). */
+  onFind(sessionId: string, handler: () => void): () => void {
+    this.findHandlers.set(sessionId, handler);
+    return () => {
+      if (this.findHandlers.get(sessionId) === handler) this.findHandlers.delete(sessionId);
+    };
+  }
+
   /** The panel registers how to take the keyboard as it leaves your page. */
   onLeavePage(sessionId: string, handler: () => void): () => void {
     this.leavePageHandlers.set(sessionId, handler);
@@ -151,6 +164,10 @@ class PreviewStore {
   private handleKey(sessionId: string, key: PreviewKeyForward): void {
     if (key.action === 'focusAddress') {
       this.focusAddressHandlers.get(sessionId)?.();
+      return;
+    }
+    if (key.action === 'find') {
+      this.findHandlers.get(sessionId)?.();
       return;
     }
     // Grove still has the keyboard where it was before you clicked into the
@@ -172,8 +189,10 @@ class PreviewStore {
     delete this.modeBySession[sessionId];
     delete this.detectedBySession[sessionId];
     delete this.agentUnseenBySession[sessionId];
+    delete this.foundBySession[sessionId];
     this.streamTails.delete(sessionId);
     this.focusAddressHandlers.delete(sessionId);
+    this.findHandlers.delete(sessionId);
     this.leavePageHandlers.delete(sessionId);
     this.watchingAgent.delete(sessionId);
   }

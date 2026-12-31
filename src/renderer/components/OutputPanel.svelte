@@ -32,7 +32,7 @@
   import { usageStore } from '../stores/usage.svelte.js';
   import { dayDividers, dayStart } from '$lib/message-dates.js';
   import { whileShown } from '$lib/while-shown.js';
-  import { matchesKey, modalOpen } from '$lib/keyboard-shortcuts.js';
+  import { findPanel, isFindKey, modalOpen } from '$lib/keyboard-shortcuts.js';
   import { provideMessageActions } from '$lib/message-actions.js';
   import { keepFocus } from '$lib/return-focus.js';
   import { focusAfterAnswer, isWaiting, requestLosesKeyboard, waitingText } from '$lib/waiting-request.js';
@@ -999,7 +999,8 @@
     if (!threadOpen) return;
     if (!messageStore.isThreadShown(sessionId)) return;
     // Behind a dialog it would take the keyboard from it.
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && matchesKey(e, 'f') && !modalOpen()) {
+    // A diff or a Preview page has its own find while the keyboard is there.
+    if (isFindKey(e) && !modalOpen() && !findPanel()) {
       e.preventDefault();
       if (searchOpen) closeSearch();
       else openSearch();

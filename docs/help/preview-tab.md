@@ -30,6 +30,10 @@ The toolbar has back, forward, reload, **Go to page**, **Open in system browser*
 
 When a page can't load, the tab says why. For example, a refused connection usually means the dev server isn't running.
 
+## Finding text
+
+`Ctrl+F` finds text in your page: `Enter` goes to the next match, `Shift+Enter` to the previous one, and `Esc` closes it and leaves the match selected. It looks again when the page reloads or you go to another one. If a page is slow to show its content, press `Enter` once it's there. An app that has its own `Ctrl+F` doesn't get the key here. The agent's page is a picture, so it has no find.
+
 ## Using it from the keyboard
 
 Your page is a view of its own, so `Tab` doesn't go from the toolbar into it. Press `Enter` on **Go to page** (the keyboard button after the address), or press `Alt+5` until it has the focus. Opening an address with `Enter` goes into the page too, once it shows. `F6` leaves the page for the next part of the window, `Shift+F6` for the previous one, and `Ctrl+L` goes to the address bar.
@@ -43,6 +47,7 @@ Your page is a view of its own, so `Tab` doesn't go from the toolbar into it. Pr
 | `F12` or `Ctrl+Shift+I` | Developer tools |
 | `Alt+Left` / `Alt+Right` | Back / forward |
 | `Ctrl+L` or `Alt+D` | Go to the address bar |
+| `Ctrl+F` | Find text in the page |
 | `F6` / `Shift+F6` | Leave the page |
 | `Alt+1` to `Alt+7`, `Ctrl+1` to `Ctrl+9`, `Alt+M`, `Alt+T`, `Alt+E`, `Ctrl+B`, `Ctrl+G`, `Ctrl+K`, `Ctrl+N`, `Ctrl+Shift+A`, `Ctrl+Shift+T`, `Ctrl+,`, `F1` | Grove Bench shortcuts, as usual |
 

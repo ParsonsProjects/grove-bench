@@ -371,6 +371,7 @@ const api: GroveBenchAPI = {
     ipcRenderer.send(IPC.PREVIEW_SET_VIEWPORT, sessionId, bounds),
   previewSnapshot: (sessionId: string) => ipcRenderer.invoke(IPC.PREVIEW_SNAPSHOT, sessionId),
   previewFocus: (sessionId: string) => ipcRenderer.invoke(IPC.PREVIEW_FOCUS, sessionId),
+  previewFind: (sessionId: string, text: string | null, step?: 'next' | 'previous') => ipcRenderer.invoke(IPC.PREVIEW_FIND, sessionId, text, step),
   previewAgentFrame: (sessionId: string, sinceVersion: number) =>
     ipcRenderer.invoke(IPC.PREVIEW_AGENT_FRAME, sessionId, sinceVersion),
   previewGetStates: () => ipcRenderer.invoke(IPC.PREVIEW_GET_STATES),
@@ -389,6 +390,15 @@ const api: GroveBenchAPI = {
     ipcRenderer.on(IPC.PREVIEW_KEY, handler);
     return () => {
       ipcRenderer.removeListener(IPC.PREVIEW_KEY, handler);
+    };
+  },
+
+  onPreviewFound: (callback: (sessionId: string, found: import('../shared/types.js').PreviewFound | null) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, sessionId: string, found: import('../shared/types.js').PreviewFound | null) =>
+      callback(sessionId, found);
+    ipcRenderer.on(IPC.PREVIEW_FOUND, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.PREVIEW_FOUND, handler);
     };
   },
 

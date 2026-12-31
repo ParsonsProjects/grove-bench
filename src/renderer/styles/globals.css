@@ -96,6 +96,8 @@
   --mark-bookmark: color-mix(in oklab, var(--link) 22%, transparent);
   --mark-comment: color-mix(in oklab, var(--status-attention) 22%, transparent);
   --mark-comment-open: color-mix(in oklab, var(--status-attention) 40%, transparent);
+  --mark-find: color-mix(in oklab, var(--highlight) 35%, transparent);
+  --mark-find-current: var(--highlight);
 
   /* Rendered markdown and tool output (MarkdownBlock, BashBlock) */
   --code-inline: #2b2825;              /* NIGHT.muted */
@@ -189,6 +191,8 @@
     --body-foreground: #393530;
 
     --highlight: oklch(94.5% 0.129 101.54);  /* yellow-200 */
+    --mark-find: var(--highlight);
+    --mark-find-current: oklch(85.2% 0.199 91.936);  /* yellow-400 */
 
     --code-inline: #0000001a;
     --code-block: #f9f8f4;               /* PAPER.card */
@@ -431,6 +435,15 @@
 ::highlight(grove-comment-open) {
   background-color: var(--mark-comment-open);
   text-decoration: underline 2px var(--status-attention);
+}
+
+/* Find in a diff: every match, and the one it's on. */
+::highlight(grove-find) {
+  background-color: var(--mark-find);
+}
+::highlight(grove-find-current) {
+  background-color: var(--mark-find-current);
+  color: var(--highlight-foreground);
 }
 
 /* Pixel-textured empty state background */

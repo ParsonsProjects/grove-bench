@@ -144,6 +144,116 @@ describe('PreviewManager: the keyboard and your page', () => {
   });
 });
 
+describe('PreviewManager: find in your page', () => {
+  function setUp() {
+    const m = new PreviewManager();
+    const send = vi.fn();
+    let request = -1;
+    const findInPage = vi.fn((_text: string, _opts: object) => ++request);
+    const wc = Object.assign(new EventEmitter(), { isDestroyed: () => false, findInPage, stopFindInPage: vi.fn() });
+    const page = { view: { webContents: wc }, state: { crashed: false, loading: false }, visible: true, find: null };
+    const entry = { sessionId: 's1', agent: null, user: page };
+    const internals = m as unknown as { entries: Map<string, unknown>; window: unknown; wireUserExtras: (entry: unknown, wc: unknown) => void };
+    internals.window = { isDestroyed: () => false, webContents: { send, focus: vi.fn() } };
+    internals.entries.set('s1', entry);
+    internals.wireUserExtras(entry, wc);
+    const answer = (requestId: number, over = {}) =>
+      wc.emit('found-in-page', {}, { requestId, activeMatchOrdinal: 1, matches: 3, finalUpdate: true, ...over });
+    return { m, wc, page, send, answer };
+  }
+
+  it('looks once for a text, then steps through its matches', () => {
+    const { m, wc } = setUp();
+    m.find('s1', 'user');
+    // Chromium would go on to the next match.
+    m.find('s1', 'user');
+    m.find('s1', 'user', 'next');
+    m.find('s1', 'user', 'previous');
+    m.find('s1', 'users', 'next');
+    expect(wc.findInPage.mock.calls).toEqual([
+      ['user', { findNext: true, forward: true }],
+      ['user', { findNext: false, forward: true }],
+      ['user', { findNext: false, forward: false }],
+      ['users', { findNext: true, forward: true }],
+    ]);
+  });
+
+  it('sends the count of the latest search once it is complete', () => {
+    const { m, send, answer } = setUp();
+    m.find('s1', 'use');
+    m.find('s1', 'user');
+    answer(0);
+    answer(1, { finalUpdate: false });
+    expect(send).not.toHaveBeenCalled();
+    answer(1);
+    expect(send).toHaveBeenCalledExactlyOnceWith('preview:found', 's1', { at: 1, of: 3 });
+  });
+
+  it('looks again once another page has loaded, unless it was closed', () => {
+    const { m, wc, send, answer } = setUp();
+    m.find('s1', 'user');
+    wc.emit('did-navigate', {}, 'http://localhost/2');
+    expect(send).toHaveBeenLastCalledWith('preview:found', 's1', null);
+    answer(0);
+    expect(send).toHaveBeenCalledOnce();
+    wc.emit('did-stop-loading');
+    wc.emit('did-stop-loading');
+    expect(wc.findInPage).toHaveBeenCalledTimes(2);
+
+    m.find('s1', null);
+    expect(wc.stopFindInPage).toHaveBeenLastCalledWith('keepSelection');
+    wc.emit('did-navigate', {}, 'http://localhost/3');
+    wc.emit('did-stop-loading');
+    expect(wc.findInPage).toHaveBeenCalledTimes(2);
+  });
+
+  it('looks again when the app itself goes to another page, once that is drawn', () => {
+    vi.useFakeTimers();
+    try {
+      const { m, wc, send } = setUp();
+      const goTo = (url: string, mainFrame = true) => {
+        wc.emit('did-navigate-in-page', {}, url, mainFrame);
+        wc.emit('did-stop-loading');
+      };
+      wc.emit('did-navigate', {}, 'http://localhost/');
+      m.find('s1', 'user');
+      goTo('http://localhost/#top');
+      goTo('http://localhost/frame', false);
+      vi.runAllTimers();
+      expect(wc.findInPage).toHaveBeenCalledOnce();
+      expect(send).not.toHaveBeenCalled();
+
+      goTo('http://localhost/users');
+      expect(send).toHaveBeenLastCalledWith('preview:found', 's1', null);
+      expect(wc.findInPage).toHaveBeenCalledOnce();
+      vi.runAllTimers();
+      expect(wc.stopFindInPage).toHaveBeenLastCalledWith('clearSelection');
+      expect(wc.findInPage).toHaveBeenCalledTimes(2);
+      expect(wc.findInPage).toHaveBeenLastCalledWith('user', { findNext: true, forward: true });
+      goTo('http://localhost/users#/new');
+      vi.runAllTimers();
+      expect(wc.findInPage).toHaveBeenCalledTimes(3);
+
+      goTo('http://localhost/');
+      m.find('s1', null);
+      vi.runAllTimers();
+      expect(wc.findInPage).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops on an empty box, which Chromium refuses to look for, and leaves a crashed page alone', () => {
+    const { m, wc, page } = setUp();
+    m.find('s1', '');
+    expect(wc.stopFindInPage).toHaveBeenLastCalledWith('clearSelection');
+    page.state.crashed = true;
+    m.find('s1', 'user');
+    m.find('unknown', 'user');
+    expect(wc.findInPage).not.toHaveBeenCalled();
+  });
+});
+
 describe('PreviewManager: pop-ups', () => {
   beforeEach(() => {
     vi.useFakeTimers();
