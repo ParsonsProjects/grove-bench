@@ -131,6 +131,12 @@ describe('SettingsPanel background models', () => {
     await openSection('Background work');
     expect(await screen.findByText(/for another agent, pick one under Grovekeepers \(Agents\) first/)).toBeInTheDocument();
   });
+
+  it('says which background jobs a model API can do, and which stay on the agent', async () => {
+    await renderPanel();
+    await openSection('Background work');
+    expect(await screen.findByText(/Compaction and skill suggestions always stay on the agent/)).toHaveTextContent(/Memory notes and thread goals can go to a model API instead/);
+  });
 });
 
 describe('SettingsPanel usage', () => {

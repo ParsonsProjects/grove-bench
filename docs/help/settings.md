@@ -162,7 +162,7 @@ What every thread has used, removed threads included, over **Today**, **7 days**
 
 ## Tending (Background work)
 
-Memory, skill suggestions and thread goals run on each thread's own agent, using its background model (see [Grovekeepers (Agents)](#grovekeepers-agents)), unless you give them to a [model API](#model-api).
+Memory notes, compaction, skill suggestions and thread goals run on each thread's own agent, using its background model (see [Grovekeepers (Agents)](#grovekeepers-agents)). Memory notes and thread goals can go to a [model API](#model-api) instead. Compaction and skill suggestions always stay on the agent.
 
 - **Auto-save project memory**: see [Project memory](memory.md)
 - **Compaction timeout**: Stop a compaction step (planning, or merging one group) that runs longer than this many seconds, from 30 to 3600 (an hour). A value saved outside that range is moved into it. Default 300 (5 minutes)

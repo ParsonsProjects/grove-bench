@@ -12,9 +12,9 @@
 </script>
 
 <p class="text-xs text-muted-foreground leading-relaxed">
-  Memory, skill suggestions and thread goals run on each thread's own agent, using its background model, set under
-  <Button variant="link" size="inline" onclick={() => ongoto('agents')}>Grovekeepers (Agents)</Button>,
-  unless you give them to a model API below.
+  Memory notes, compaction, skill suggestions and thread goals run on each thread's own agent, using its background model, set under
+  <Button variant="link" size="inline" onclick={() => ongoto('agents')}>Grovekeepers (Agents)</Button>.
+  Memory notes and thread goals can go to a model API instead (below). Compaction and skill suggestions always stay on the agent.
 </p>
 
 <SettingsGroup title="Project memory">
