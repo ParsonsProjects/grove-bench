@@ -325,6 +325,36 @@ describe('ThreadSkills', () => {
     await waitFor(() => expect(screen.queryByText(/may not find every shared skill/)).toBeNull());
   });
 
+  it("says it is reading the skills, or that it couldn't, rather than that there are none", async () => {
+    thread('gemini-cli');
+    let fail!: (err: Error) => void;
+    mockGroveBench.listSkills.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    render(ThreadSkills, { sessionId: 't1' });
+    expect(await screen.findByText("Reading Gemini CLI's skills…")).toBeInTheDocument();
+    expect(screen.queryByText(/has no skills/)).toBeNull();
+
+    fail(new Error("Error invoking remote method 'skills:list': Error: /repo/.gemini/skills can't be read just now (EBUSY)"));
+    expect(await screen.findByText("Couldn't read all of Gemini CLI's skills: /repo/.gemini/skills can't be read just now (EBUSY)")).toBeInTheDocument();
+    expect(screen.queryByText(/has no skills|Reading/)).toBeNull();
+
+    mockGroveBench.listSkills.mockResolvedValue([]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Gemini CLI has no skills in this project yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it("marks a skill whose file can't be read, and doesn't guess who can use the skills when that can't be read", async () => {
+    thread('claude-code');
+    mockGroveBench.listSkills.mockResolvedValue([{ ...many[0], description: '', unreadable: true }, many[1]]);
+    mockGroveBench.getSkillSharing.mockRejectedValue(new Error('EBUSY'));
+    render(ThreadSkills, { sessionId: 't1' });
+    expect(await screen.findByText('These skills may be out of date: EBUSY')).toBeInTheDocument();
+    expect(await card('release-notes')).toHaveTextContent("Its SKILL.md couldn't be read just now");
+    expect(await card('triage')).not.toHaveTextContent('All agents');
+    await openMenu('triage');
+    expect(screen.getByRole('menuitem', { name: 'Who can use it…' })).toHaveAttribute('aria-disabled', 'true');
+  });
+
   it('lets every agent use a Claude-only skill from "Who can use it", saying first what that does', async () => {
     thread('claude-code');
     mockGroveBench.listSkills.mockResolvedValue(many);

@@ -21,6 +21,9 @@ const LOAD_ATTEMPTS = 5;
  */
 class SchedulesStore {
   list = $state<SkillSchedule[]>([]);
+  /** Whether `list` is what main has: not until it has loaded, or when it
+   *  couldn't be read, so an empty one isn't taken for "none". */
+  listState = $state<'loading' | 'loaded' | 'failed'>('loading');
   /** Schedules whose run is starting, and who started it: Run now, or the
    *  schedule. Run now can't start two at once. */
   starting = $state<Record<string, 'hand' | 'schedule'>>({});
@@ -32,17 +35,23 @@ class SchedulesStore {
   init(): void {
     if (this.started) return;
     this.started = true;
-    window.groveBench.onSkillSchedulesChanged((list) => { this.list = list; });
+    window.groveBench.onSkillSchedulesChanged((list) => this.setList(list));
     window.groveBench.onSkillScheduleDue((id) => void this.runDue(id));
     void this.load();
   }
 
+  private setList(list: SkillSchedule[]): void {
+    this.list = list;
+    this.listState = 'loaded';
+  }
+
   async load(retryMs = LOAD_RETRY_MS): Promise<void> {
+    if (this.listState === 'failed') this.listState = 'loading';
     for (let attempt = 1; attempt <= LOAD_ATTEMPTS; attempt++) {
       try {
         const list = await window.groveBench.listSkillSchedules();
         if (list) {
-          this.list = list;
+          this.setList(list);
           return;
         }
       } catch (err) {
@@ -50,7 +59,8 @@ class SchedulesStore {
       }
       if (attempt < LOAD_ATTEMPTS) await new Promise((r) => setTimeout(r, retryMs));
     }
-    console.warn('[schedules] app-state.json stayed unreadable; schedules show once one runs');
+    console.warn('[schedules] app-state.json stayed unreadable');
+    if (this.listState === 'loading') this.listState = 'failed';
   }
 
   forRepo(repoPath: string): SkillSchedule[] {
@@ -215,6 +225,8 @@ class SchedulesStore {
   }
 
   private put(schedule: SkillSchedule): void {
+    // It can be read again: the rest of the list, too.
+    if (this.listState === 'failed') void this.load();
     const i = this.list.findIndex((s) => s.id === schedule.id);
     this.list = i === -1 ? [...this.list, schedule] : this.list.map((s) => (s.id === schedule.id ? schedule : s));
   }

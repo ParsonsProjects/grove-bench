@@ -373,6 +373,39 @@ describe('a skills folder that is a link to the shared one', () => {
   });
 });
 
+describe('skills that can\'t be read just now', () => {
+  /** Reading `file` or folder fails as it does while another program holds it. */
+  function lock(...files: string[]) {
+    const locked = new Set(files.map((f) => path.resolve(f)));
+    for (const fn of ['readFile', 'readdir'] as const) {
+      const real = fs.promises[fn].bind(fs.promises) as (...args: unknown[]) => Promise<unknown>;
+      vi.spyOn(fs.promises, fn).mockImplementation((async (file: string, ...rest: unknown[]) => {
+        if (locked.has(path.resolve(file))) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return real(file, ...rest);
+      }) as never);
+    }
+  }
+
+  it("keeps the link to a shared skill whose file can't be read, and lists the skill by its folder", async () => {
+    writeSkill(worktree, { name: 'team', description: 'd', instructions: 'i', scope: 'project' });
+    const link = fs.readFileSync(claudeFile(worktree, 'team'), 'utf-8');
+    put(claudeFile(worktree, 'own'), skill('own'));
+    lock(sharedFile(worktree, 'team'), claudeFile(worktree, 'own'));
+    expect(await linkSkills(worktree, CLAUDE_SKILL_DIRS)).toEqual({ done: [], skipped: [] });
+    expect(fs.readFileSync(claudeFile(worktree, 'team'), 'utf-8')).toBe(link);
+    expect(await skillSharing(worktree, CLAUDE_SKILL_DIRS)).toEqual({ toShare: [] });
+    expect((await listSkills(worktree)).find((s) => s.name === 'own')).toMatchObject({ unreadable: true, path: claudeFile(worktree, 'own') });
+  });
+
+  it("says a skills folder can't be read rather than list none, and removes no links", async () => {
+    writeSkill(worktree, { name: 'team', description: 'd', instructions: 'i', scope: 'project' });
+    lock(path.join(worktree, agentsSkills));
+    await expect(linkSkills(worktree, CLAUDE_SKILL_DIRS)).rejects.toThrow("can't be read just now");
+    await expect(listSkills(worktree, SHARED_SKILL_DIRS)).rejects.toThrow(`${path.join(worktree, agentsSkills)} can't be read just now (EBUSY)`);
+    expect(fs.existsSync(claudeFile(worktree, 'team'))).toBe(true);
+  });
+});
+
 it("says what to do about a skills folder that Git checked out as a text file", async () => {
   put(path.join(worktree, claudeSkills), '../.agents/skills');
   put(sharedFile(worktree, 'team'), skill('team'));

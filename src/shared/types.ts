@@ -1506,6 +1506,9 @@ export interface SkillInfo {
    *  doesn't have yet (skills.ts markWorktreeOnly): a new thread won't find
    *  it until it is committed and merged. */
   worktreeOnly?: boolean;
+  /** Its SKILL.md is there but couldn't be read (a passing lock, say), so
+   *  `name` is its folder's. */
+  unreadable?: boolean;
 }
 
 /** A skill's SKILL.md as the Skills drawer edits it (skills.ts readSkillFile). */

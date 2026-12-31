@@ -73,6 +73,7 @@
     if (!editing.agentId) return 'Pick an agent';
     if (!editing.skill) {
       if (!skillsLoaded) return "Loading the agent's skills…";
+      if (skills.failed) return "Couldn't read the agent's skills";
       // The picker says why the list is empty.
       return offered.length === 0 ? 'No skill to schedule' : 'Pick a skill above';
     }
@@ -128,10 +129,7 @@
   $effect(() => {
     const agentId = editing.agentId;
     if (!agentId || skills.agentId === agentId) return;
-    skills = { agentId, list: null, failed: false };
-    window.groveBench.listAgentSkills(agentId, repoPath)
-      .then((list) => { if (skills.agentId === agentId) skills = { agentId, list, failed: false }; })
-      .catch(() => { if (skills.agentId === agentId) skills = { agentId, list: [], failed: true }; });
+    loadSkills(agentId);
     window.groveBench.getAdapterControls(agentId)
       .then((controls) => {
         if (editing.agentId !== agentId) return;
@@ -141,6 +139,13 @@
       })
       .catch(() => { modeOptions = []; });
   });
+
+  function loadSkills(agentId: string) {
+    skills = { agentId, list: null, failed: false };
+    window.groveBench.listAgentSkills(agentId, repoPath)
+      .then((list) => { if (skills.agentId === agentId) skills = { agentId, list, failed: false }; })
+      .catch(() => { if (skills.agentId === agentId) skills = { agentId, list: [], failed: true }; });
+  }
 
   function setAgent(agentId: string) {
     if (agentId === editing.agentId) return;
@@ -202,7 +207,7 @@
       <Label for="schedule-skill">Skill</Label>
       <Select.Root type="single" value={editing.skill} onValueChange={(v) => { if (v) editing.skill = v; }}>
         <Select.Trigger id="schedule-skill" class="w-full font-mono" disabled={skillChoices.length === 0}>
-          {editing.skill || (!skillsLoaded ? 'Loading…' : skillChoices.length ? 'Pick a skill' : 'No skills found')}
+          {editing.skill || (!skillsLoaded ? 'Loading…' : skillChoices.length ? 'Pick a skill' : skills.failed ? "Couldn't read them" : 'No skills found')}
         </Select.Trigger>
         <Select.Content>
           {#each skillChoices as skill (skill.name)}
@@ -213,7 +218,12 @@
     </div>
   </div>
   {#if skillsLoaded && skills.failed}
-    <Notice tone="warning"><p>Couldn't read {agentName(editing.agentId)}'s skills in this project.</p></Notice>
+    <Notice tone="warning">
+      {#snippet actions()}
+        <Button variant="subtle" size="2xs" onclick={() => loadSkills(editing.agentId)}>Try again</Button>
+      {/snippet}
+      <p>Couldn't read {agentName(editing.agentId)}'s skills in this project.</p>
+    </Notice>
   {:else if skillsLoaded && skillChoices.length === 0}
     <Notice tone="info">
       <p>{agentName(editing.agentId)} has no skills in this project{managed ? ' that are turned on' : ''}. Add a <code>SKILL.md</code> to one of its skills folders, then open this again.</p>

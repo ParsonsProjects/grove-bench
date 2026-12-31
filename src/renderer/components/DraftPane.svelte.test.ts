@@ -248,6 +248,19 @@ describe('DraftPane skills', () => {
     expect(screen.queryByText('Looking for skills…')).toBeNull();
   });
 
+  it("says it couldn't read the skills, with Try again, rather than that there are none", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockGroveBench.listAgentSkills.mockRejectedValue(new Error('EBUSY'));
+    render(DraftPane);
+    await fireEvent.input(screen.getByLabelText('First message'), { target: { value: '/' } });
+    expect(await screen.findByText("Couldn't read Claude Agent's skills in this project.")).toBeInTheDocument();
+    expect(screen.queryByText(/has no skills/)).toBeNull();
+    mockGroveBench.listAgentSkills.mockResolvedValue(skills);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('/triage')).toBeInTheDocument();
+    warn.mockRestore();
+  });
+
   it('says it is looking until the skills are in', async () => {
     let answer!: (list: typeof skills) => void;
     mockGroveBench.listAgentSkills.mockReturnValue(new Promise((r) => { answer = r; }));

@@ -138,7 +138,10 @@ describe('ScheduleForm', () => {
     mockGroveBench.listAgentSkills.mockRejectedValue(new Error('EACCES'));
     render(ScheduleForm, { repoPath: '/repo', initial: { agentId: 'gemini-cli' }, onclose: () => {} });
     expect(await screen.findByText(/Couldn't read Gemini CLI's skills/)).toBeInTheDocument();
-    expect(screen.queryByText(/has no skills/)).toBeNull();
+    expect(screen.queryByText(/has no skills|No skill to schedule|No skills found/)).toBeNull();
+    mockGroveBench.listAgentSkills.mockResolvedValue(skills);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Pick a skill above')).toBeInTheDocument();
   });
 
   it("doesn't offer a Claude Code skill that is turned off", async () => {

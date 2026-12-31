@@ -242,6 +242,28 @@ describe('schedulesStore.load', () => {
   });
 });
 
+describe('a list that could not be read', () => {
+  it('says so once it stops asking, and until it can be read', async () => {
+    schedulesStore.listState = 'loading';
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockGroveBench.listSkillSchedules.mockResolvedValue(null);
+    const loading = schedulesStore.load(0);
+    expect(schedulesStore.listState).toBe('loading');
+    await loading;
+    expect(schedulesStore.listState).toBe('failed');
+    mockGroveBench.listSkillSchedules.mockResolvedValue([schedule()]);
+    await schedulesStore.load(0);
+    expect(schedulesStore.listState).toBe('loaded');
+    // Read once, a later failure leaves the list as it was.
+    mockGroveBench.listSkillSchedules.mockResolvedValue(null);
+    await schedulesStore.load(0);
+    expect(schedulesStore.listState).toBe('loaded');
+    expect(schedulesStore.list).toHaveLength(1);
+    warn.mockRestore();
+    mockGroveBench.listSkillSchedules.mockResolvedValue([]);
+  });
+});
+
 describe('a due run', () => {
   // init() subscribes once for the whole file (hooks aren't shuffled).
   let due: (id: string) => void = () => {};

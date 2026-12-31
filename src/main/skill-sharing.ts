@@ -78,13 +78,14 @@ async function plan(worktreePath: string, dirs: SkillDirs): Promise<LevelPlan[]>
       for (const m of own.values()) {
         if (isSkillLink(m.content)) {
           if (!shared.has(m.dir)) level.broken.push(m);
-        } else if (root === ownRoot && !shared.has(m.dir)) {
+        } else if (root === ownRoot && !shared.has(m.dir) && !m.unreadable) {
           // One in both folders under the same name stays as it is: Claude
           // Code uses its own, the others the shared one.
           level.toShare.push(m);
         }
       }
       for (const m of shared.values()) {
+        if (m.unreadable) continue; // its links stay as they are
         const current = own.get(m.dir);
         if (current && !isSkillLink(current.content)) continue;
         const link = skillLinkContent(m.content, m.dir, skillLinkTarget(scope, m.dir));

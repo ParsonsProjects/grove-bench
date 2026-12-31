@@ -200,14 +200,20 @@ class DraftStore {
   /** Whether a fresh list of `skills` is on its way. */
   skillsLoading = $state(false);
   /** Where `skills` came from: nothing yet, the list the agent had last
-   *  time (not checked in this draft yet), or a load for this draft. */
-  private skillsFrom = $state<'none' | 'remembered' | 'loaded'>('none');
+   *  time (not checked in this draft yet), a load for this draft, or
+   *  nothing, as they couldn't be read. */
+  private skillsFrom = $state<'none' | 'remembered' | 'loaded' | 'failed'>('none');
 
   /** Looking for the agent's skills with no list to show yet, not even an
    *  empty one, so the Skills button and the / menu say they're looking.
    *  Looking again, they keep showing the list they have. */
   get lookingForSkills(): boolean {
-    return this.skillsLoading && this.skillsFrom === 'none';
+    return this.skillsLoading && (this.skillsFrom === 'none' || this.skillsFrom === 'failed');
+  }
+
+  /** The agent's skills couldn't be read, which isn't having none. */
+  get skillsFailed(): boolean {
+    return !this.skillsLoading && this.skillsFrom === 'failed';
   }
 
   /** The draft the Discard button dropped, kept until DraftUndoToast lets
@@ -529,10 +535,10 @@ class DraftStore {
       console.warn('[draft] could not list the agent\'s skills:', err);
       // A remembered list this draft couldn't check may name skills that
       // are gone: drop it rather than offer them.
-      if (request === this.skillsRequest && this.skillsFrom === 'remembered') {
+      if (request === this.skillsRequest && this.skillsFrom !== 'loaded') {
         this.skillsSeen.delete(key);
         this.skills = [];
-        this.skillsFrom = 'none';
+        this.skillsFrom = 'failed';
       }
     } finally {
       if (request === this.skillsRequest) this.skillsLoading = false;

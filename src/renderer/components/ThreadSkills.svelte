@@ -33,6 +33,7 @@
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { menuItem, menuPanel, menuSeparator } from '$lib/components/ui/menu/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
+  import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import XIcon from '@lucide/svelte/icons/x';
   import PlusIcon from '@lucide/svelte/icons/plus';
@@ -61,6 +62,11 @@
 
   let addSkillOpen = $state(false);
   let diskSkills = $state<SkillInfo[]>([]);
+  /** Whether the skills folders have been read yet, so an empty list isn't
+   *  taken for no skills. */
+  let skillsRead = $state(false);
+  /** Why the last look at them, or at who can use them, failed. */
+  let readError = $state('');
   let skillsBusy = $state<Record<string, boolean>>({});
   /** On-disk scan merged with the session's init report (plugin skills). */
   let allSkills = $derived(mergeSkills(diskSkills, systemInfo.skills));
@@ -83,7 +89,12 @@
   async function refreshSkills() {
     try {
       diskSkills = await window.groveBench.listSkills(sessionId, repoPath) ?? [];
-    } catch { /* keep the last snapshot */ }
+      skillsRead = true;
+      readError = '';
+    } catch (err) {
+      // Keeps the last snapshot.
+      readError = stripIpcErrorPrefix(errorMessage(err));
+    }
   }
 
   // ─── Where the keyboard goes when the control it was on goes ───
@@ -103,14 +114,14 @@
   // ─── Who can use a skill ───
 
   /** Claude Code's own skills other agents can't see (skill-sharing.ts).
-   *  Only asked for in a Claude Code thread. */
-  let sharing = $state<SkillSharing>({ toShare: [] });
+   *  Only asked for in a Claude Code thread. Null until read. */
+  let sharing = $state<SkillSharing | null>(null);
 
   /** The thread's agent, as the drawer names it. */
   const agentName = $derived(agentsStore.get(agentId)?.displayName ?? 'this agent');
   /** Claude Code's own skills, which agents that read only `.agents/skills`
    *  can't see until shared. Only in a Claude Code thread. */
-  const claudeOnly = $derived(managed ? new Set(sharing.toShare.map((s) => s.path)) : new Set<string | undefined>());
+  const claudeOnly = $derived(managed ? new Set((sharing?.toShare ?? []).map((s) => s.path)) : new Set<string | undefined>());
 
   /** The skills folder a SKILL.md is in, as its last two folder names
    *  (`.claude/skills`, `.gemini/skills`): which agents read it isn't Grove's
@@ -133,17 +144,22 @@
   /** Who can use a skill, in a few words, e.g. "In .claude/skills · This
    *  project" or "All agents · All my projects". */
   function reachLabel(skill: SkillInfo): string {
+    const projects = skill.source === 'user' ? 'All my projects' : 'This project';
+    if (managed && !sharing) return projects;
     const shared = managed
       ? reachOf(skill).agents === 'all'
       : /[\\/]\.agents[\\/]skills[\\/]/.test(skill.path ?? '');
-    return `${shared ? 'All agents' : `In ${folderOf(skill.path)}`} · ${skill.source === 'user' ? 'All my projects' : 'This project'}`;
+    return `${shared ? 'All agents' : `In ${folderOf(skill.path)}`} · ${projects}`;
   }
 
   async function refreshSharing() {
     if (!managed) return;
     try {
-      sharing = await window.groveBench.getSkillSharing(sessionId, repoPath) ?? { toShare: [], toLink: [], broken: [] };
-    } catch { /* keep the last snapshot */ }
+      sharing = await window.groveBench.getSkillSharing(sessionId, repoPath) ?? { toShare: [] };
+    } catch (err) {
+      // Keeps the last snapshot.
+      readError = stripIpcErrorPrefix(errorMessage(err));
+    }
   }
 
   /** Claude Code's links, kept in line with the shared folders without
@@ -169,7 +185,8 @@
 
   async function refresh() {
     await keepLinks();
-    await Promise.all([refreshSkills(), refreshSharing()]);
+    await refreshSkills();
+    await refreshSharing();
   }
 
   // Links are kept once the agent list says this is a Claude Code thread.
@@ -276,7 +293,7 @@
           openReach(skill);
           afterMenu = () => reachEl?.querySelector('[role="radio"][aria-checked="true"]:not(:disabled)');
         },
-        disabled: reachBusy,
+        disabled: reachBusy || (managed && !sharing),
       });
     }
     if (managed && !disabledSkills.includes(skill.name)) {
@@ -496,6 +513,15 @@
   </Notice>
 {/if}
 
+{#if readError}
+  <Notice tone="danger" class="mb-3 break-words">
+    {#snippet actions()}
+      <Button variant="subtle" size="2xs" onclick={refresh}>Try again</Button>
+    {/snippet}
+    {skillsRead ? 'These skills may be out of date' : `Couldn't read all of ${agentName}'s skills`}: {readError}
+  </Notice>
+{/if}
+
 {#if allSkills.length > 0}
   <Input
     type="search"
@@ -536,6 +562,9 @@
             {/if}
             {#if skill.path && skill.source !== 'session'}
               <div class="mt-0.5 text-micro">{reachLabel(skill)}</div>
+            {/if}
+            {#if skill.unreadable}
+              <div class="mt-0.5 text-micro text-amber-400">Its SKILL.md couldn't be read just now. Another program may have it open.</div>
             {/if}
             {#if skill.worktreeOnly}
               <div class="mt-0.5 text-micro text-amber-400">Only in this thread's branch so far: a new thread won't have it until it's committed and merged.</div>
@@ -616,13 +645,13 @@
     {/if}
   </section>
 {:else}
-  <p class="text-xs text-muted-foreground mt-4 text-center">
-    {#if searching}
-      No skills match "{skillsPanelStore.query.trim()}".
-    {:else}
-      {agentsStore.get(agentId)?.displayName ?? 'This agent'} has no skills in this project yet.
-    {/if}
-  </p>
+  {#if searching && allSkills.length > 0}
+    <p class="text-xs text-muted-foreground mt-4 text-center">No skills match "{skillsPanelStore.query.trim()}".</p>
+  {:else if skillsRead}
+    <p class="text-xs text-muted-foreground mt-4 text-center">{agentsStore.get(agentId)?.displayName ?? 'This agent'} has no skills in this project yet.</p>
+  {:else if !readError}
+    <p class="flex items-center justify-center gap-2 mt-4 text-xs text-muted-foreground" role="status"><Pulse size="xs" /> Reading {agentName}'s skills…</p>
+  {/if}
 {/each}
 
 {#if managed && suggestions.length > 0}

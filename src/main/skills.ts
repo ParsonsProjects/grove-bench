@@ -249,27 +249,39 @@ export interface SkillFolder {
   /** The skill's folder name, which links and moves go by. */
   dir: string;
   path: string;
+  /** Empty when `unreadable`. */
   content: string;
+  /** The manifest is there but couldn't be read: not the same as gone. */
+  unreadable?: boolean;
+}
+
+/** Whether a failed read means there is nothing there, rather than that it
+ *  can't be read just now (a lock, no rights). */
+function isAbsent(err: unknown): boolean {
+  return ['ENOENT', 'ENOTDIR', 'EISDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
 }
 
 /** The `<dir>/SKILL.md` manifests in a skills folder, in directory order.
  *  A folder may be a symlink (or a Windows junction) to one elsewhere, as
  *  Claude Code allows. Reads without blocking: it runs on the main process
  *  each time a thread's Skills count shows, across up to five folders per
- *  agent. */
+ *  agent. Throws when the folder is there but can't be read, so its skills
+ *  are never taken for gone. */
 export async function readSkillFolders(root: string): Promise<SkillFolder[]> {
   let entries: fs.Dirent[];
   try {
     entries = await fs.promises.readdir(root, { withFileTypes: true });
-  } catch {
-    return []; // directory absent: no skills at this level
+  } catch (err) {
+    if (isAbsent(err)) return []; // no skills at this level
+    throw new Error(`${root} can't be read just now (${(err as NodeJS.ErrnoException).code ?? String(err)})`, { cause: err });
   }
   const found = await Promise.all(entries.filter((e) => e.isDirectory() || e.isSymbolicLink()).map(async (e): Promise<SkillFolder | null> => {
     const manifestPath = path.join(root, e.name, 'SKILL.md');
     try {
       return { dir: e.name, path: manifestPath, content: await fs.promises.readFile(manifestPath, 'utf-8') };
-    } catch {
-      return null; // no manifest (or a link to a file): not a skill
+    } catch (err) {
+      // No manifest (or a link to a file): not a skill.
+      return isAbsent(err) ? null : { dir: e.name, path: manifestPath, content: '', unreadable: true };
     }
   }));
   return found.filter((m) => m !== null);
@@ -287,6 +299,7 @@ export async function scanSkillsDir(dir: string, source: SkillInfo['source']): P
       description: meta.description ?? '',
       source,
       path: folder.path,
+      ...(folder.unreadable ? { unreadable: true } : {}),
     };
   });
 }
