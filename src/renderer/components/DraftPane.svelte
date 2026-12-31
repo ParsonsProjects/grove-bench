@@ -510,6 +510,8 @@
     if (e.key === 'Tab') closeLists();
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      // Not while it is held: it may have picked from a list just now.
+      if (e.repeat) return;
       if (canStart) void draftStore.start();
       else if (startBlocker) nudged = true;
     }

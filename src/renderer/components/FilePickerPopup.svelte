@@ -22,7 +22,7 @@
 </script>
 
 <script lang="ts">
-  import { searchFiles, initialItems, moveSelection, type PickerResults } from '$lib/file-picker.js';
+  import { searchFiles, initialItems, moveSelection, PICKER_KEYS, type PickerResults } from '$lib/file-picker.js';
   import { ListSelection } from '$lib/list-selection.svelte.js';
   import { threadChoices } from '$lib/prompt-references.js';
   import ThreadChoiceRow from './ThreadChoiceRow.svelte';
@@ -148,6 +148,11 @@
     // With Shift the keys are the box's own: a new line, back a control,
     // selecting text.
     if (e.shiftKey && e.key !== 'Escape') return false;
+    // Nothing to pick yet: Enter would send the half-typed name.
+    if (loading && PICKER_KEYS.has(e.key)) {
+      e.preventDefault();
+      return true;
+    }
     const next = moveSelection(e.key, selectedIndex, count);
     if (next !== null) {
       e.preventDefault();

@@ -401,6 +401,33 @@ describe('the lists over a thread\'s box', () => {
     await press('Enter');
     expect(messageBox().value).toBe('@src/app.ts ');
   });
+
+  it("don't send a half-typed name while the files are listed", async () => {
+    let arrive!: (paths: string[]) => void;
+    mockGroveBench.listFiles.mockReturnValueOnce(new Promise((r) => { arrive = r; }));
+    render(PromptEditor, { sessionId: SID });
+    await type('see @app');
+    await screen.findByText('Loading files...');
+    for (const key of ['Enter', 'Tab', 'ArrowUp']) expect(await press(key)).toBe(false);
+    expect(messageBox().value).toBe('see @app');
+    arrive(['src/app.ts']);
+    await waitFor(() => expect(chosen()).toEqual(['app.ts src/']));
+    await press('Enter');
+    expect(messageBox().value).toBe('see @src/app.ts ');
+    expect(sentTexts()).toEqual([]);
+  });
+
+  it("don't send with the Enter that picked, still held", async () => {
+    render(PromptEditor, { sessionId: SID });
+    await type('see @app');
+    await waitFor(() => expect(chosen()).toEqual(['app.ts src/']));
+    await press('Enter');
+    await press('Enter', { repeat: true });
+    expect(messageBox().value).toBe('see @src/app.ts ');
+    expect(sentTexts()).toEqual([]);
+    await press('Enter');
+    await waitFor(() => expect(sentTexts()).toHaveLength(1));
+  });
 });
 
 describe("the lists over a new thread's box", () => {
@@ -447,5 +474,13 @@ describe("the lists over a new thread's box", () => {
     box.blur();
     await tick();
     expect(listed()).toEqual([]);
+  });
+
+  it("don't start the thread with an Enter still held", async () => {
+    const start = vi.spyOn(draftStore, 'start').mockResolvedValue(undefined as never);
+    onTestFinished(() => start.mockRestore());
+    await type('Fix it');
+    await press('Enter', { repeat: true });
+    expect(start).not.toHaveBeenCalled();
   });
 });

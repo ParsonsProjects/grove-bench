@@ -678,7 +678,8 @@
 
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSubmit({ steer: steersWith(e.altKey) });
+      // Not while it is held: it may have picked from a list just now.
+      if (!e.repeat) handleSubmit({ steer: steersWith(e.altKey) });
     }
   }
 
