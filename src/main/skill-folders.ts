@@ -49,3 +49,18 @@ export function leadsOutOf(folder: string, file: string): boolean {
   const rel = path.relative(realPath(folder), realPath(file));
   return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 }
+
+/** The nearest thing on the way to `dir` that is there and isn't a folder:
+ *  a link git checked out as a text file, say. Null when nothing is. */
+export function fileInTheWay(dir: string): string | null {
+  let at = path.resolve(dir);
+  for (;;) {
+    try {
+      return fs.statSync(at).isDirectory() ? null : at;
+    } catch {
+      const parent = path.dirname(at);
+      if (parent === at) return null;
+      at = parent;
+    }
+  }
+}

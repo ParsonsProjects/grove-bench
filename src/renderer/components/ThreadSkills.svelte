@@ -153,9 +153,19 @@
   async function keepLinks() {
     if (!managed) return;
     try {
-      await window.groveBench.linkSkills(sessionId, repoPath);
-    } catch { /* left as they are; the next opening tries again */ }
+      const { skipped } = await window.groveBench.linkSkills(sessionId, repoPath);
+      linkProblems = [...new Set(skipped.map((s) => s.reason))]
+        .map((reason) => ({ reason, skills: skipped.filter((s) => s.reason === reason).map((s) => s.name) }));
+    } catch (err) {
+      linkProblems = [{ reason: stripIpcErrorPrefix(errorMessage(err)), skills: [] }];
+    }
   }
+
+  /** The links the last look couldn't add, update or remove, by why: Claude
+   *  Code can't see those skills, or sees them as they were. */
+  let linkProblems = $state<{ reason: string; skills: string[] }[]>([]);
+  /** "a, b, c and 4 more". */
+  const someOf = (names: string[]) => (names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '));
 
   async function refresh() {
     await keepLinks();
@@ -462,6 +472,17 @@
       <Button variant="quiet" size="icon-2xs" onclick={() => { suggestNote = null; void moveFocus(() => suggestButton); }} title="Dismiss" aria-label="Dismiss"><XIcon /></Button>
     {/snippet}
     {suggestNote.text}
+  </Notice>
+{/if}
+
+{#if linkProblems.length > 0}
+  <Notice tone="warning" title="{agentName} may not find every shared skill" class="mb-3 break-words">
+    {#snippet actions()}
+      <Button variant="subtle" size="2xs" onclick={refresh}>Try again</Button>
+    {/snippet}
+    {#each linkProblems as problem (problem.reason)}
+      <p>{problem.skills.length > 0 ? `Couldn't update the link to ${someOf(problem.skills)}` : "Couldn't update the links"}: {problem.reason}</p>
+    {/each}
   </Notice>
 {/if}
 

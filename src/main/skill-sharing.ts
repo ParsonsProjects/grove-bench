@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SkillChanges, SkillReach, SkillSharing } from '../shared/types.js';
+import { fileInTheWay } from './skill-folders.js';
 import {
   checkInProject,
   copySkillToUser,
@@ -141,9 +142,17 @@ async function moveFolder(from: string, to: string): Promise<void> {
   }
 }
 
-function reasonOf(err: unknown): string {
+/** Why a skill's file or folder at `file` couldn't be written, in words, and
+ *  what to do about it. */
+function reasonOf(err: unknown, file: string): string {
+  // Told apart by looking: Windows and Linux give it different codes.
+  const inTheWay = fileInTheWay(path.dirname(file));
+  if (inTheWay) {
+    return `${inTheWay} is a file, not a folder. It may be a link that Git checked out as text: delete it, and Grove makes the folder.`;
+  }
   const code = (err as NodeJS.ErrnoException).code;
   if (code === 'EPERM' || code === 'EBUSY') return 'a file in it is open in another program';
+  if (code === 'EACCES' || code === 'EROFS') return `Grove isn't allowed to write in ${path.dirname(file)}. Check the folder's permissions.`;
   return err instanceof Error ? err.message : String(err);
 }
 
@@ -171,7 +180,7 @@ export async function shareSkills(worktreePath: string, dirs: SkillDirs, onlyPat
         writeLinks(worktreePath, level.linkRoots, level.scope, m.dir, m.content);
         result.done.push(name);
       } catch (err) {
-        result.skipped.push({ name, reason: reasonOf(err) });
+        result.skipped.push({ name, reason: reasonOf(err, to) });
       }
     }
   }
@@ -191,7 +200,7 @@ export async function linkSkills(worktreePath: string, dirs: SkillDirs): Promise
         await fs.promises.writeFile(linkPath, link);
         result.done.push(name);
       } catch (err) {
-        result.skipped.push({ name, reason: reasonOf(err) });
+        result.skipped.push({ name, reason: reasonOf(err, linkPath) });
       }
     }
     for (const m of level.broken) {
@@ -203,7 +212,7 @@ export async function linkSkills(worktreePath: string, dirs: SkillDirs): Promise
         await fs.promises.rmdir(path.dirname(m.path)).catch(() => {});
         result.done.push(name);
       } catch (err) {
-        result.skipped.push({ name, reason: reasonOf(err) });
+        result.skipped.push({ name, reason: reasonOf(err, m.path) });
       }
     }
   }
@@ -244,7 +253,7 @@ export async function unshareSkill(worktreePath: string, dirs: SkillDirs, skillP
       await fs.promises.mkdir(own, { recursive: true }).catch(() => {});
       await fs.promises.writeFile(link.path, link.raw).catch(() => {});
     }
-    throw new Error(`Couldn't move "${skill.name}" into ${own}: ${reasonOf(err)}`, { cause: err });
+    throw new Error(`Couldn't move "${skill.name}" into ${own}: ${reasonOf(err, link.path)}`, { cause: err });
   }
   for (const root of linkRoots(worktreePath, dirs, skill.source)) {
     const other = path.join(root, dirName, 'SKILL.md');

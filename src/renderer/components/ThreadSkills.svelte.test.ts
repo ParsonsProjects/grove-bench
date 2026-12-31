@@ -305,6 +305,26 @@ describe('ThreadSkills', () => {
     expect(screen.queryByRole('button', { name: /^(Share|Link)/ })).toBeNull();
   });
 
+  it("says which links couldn't be made and why, once for each reason, until they can", async () => {
+    thread('claude-code');
+    const inTheWay = '/repo/.claude/skills is a file, not a folder. Delete it, and Grove makes the folder.';
+    mockGroveBench.linkSkills.mockResolvedValueOnce({
+      done: [],
+      skipped: [...['a', 'b', 'c', 'd', 'e'].map((name) => ({ name, reason: inTheWay })), { name: 'mine', reason: 'a file in it is open in another program' }],
+    });
+    render(ThreadSkills, { sessionId: 't1' });
+    const notice = (await screen.findByText('Claude Code may not find every shared skill')).closest('[data-slot="notice"]') as HTMLElement;
+    expect(notice).toHaveTextContent(`Couldn't update the link to a, b, c and 2 more: ${inTheWay}`);
+    expect(notice).toHaveTextContent("Couldn't update the link to mine: a file in it is open in another program");
+    expect(within(notice).getAllByText(/Couldn't update/)).toHaveLength(2);
+
+    mockGroveBench.linkSkills.mockRejectedValueOnce(new Error("Error invoking remote method 'skills:link': Error: disk full"));
+    await fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText("Couldn't update the links: disk full")).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText(/may not find every shared skill/)).toBeNull());
+  });
+
   it('lets every agent use a Claude-only skill from "Who can use it", saying first what that does', async () => {
     thread('claude-code');
     mockGroveBench.listSkills.mockResolvedValue(many);

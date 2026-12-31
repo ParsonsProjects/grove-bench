@@ -373,6 +373,16 @@ describe('a skills folder that is a link to the shared one', () => {
   });
 });
 
+it("says what to do about a skills folder that Git checked out as a text file", async () => {
+  put(path.join(worktree, claudeSkills), '../.agents/skills');
+  put(sharedFile(worktree, 'team'), skill('team'));
+  expect(await linkSkills(worktree, CLAUDE_SKILL_DIRS)).toEqual({
+    done: [],
+    skipped: [{ name: 'team', reason: `${path.join(worktree, claudeSkills)} is a file, not a folder. It may be a link that Git checked out as text: delete it, and Grove makes the folder.` }],
+  });
+  expect(fs.readFileSync(path.join(worktree, claudeSkills), 'utf-8')).toBe('../.agents/skills');
+});
+
 describe('a project skills folder that is a link out of the project', () => {
   let outside: string;
   const inside = () => fs.readdirSync(outside, { recursive: true }).map(String).sort();
