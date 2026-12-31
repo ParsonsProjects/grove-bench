@@ -139,8 +139,6 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.AGENT_HISTORY_SEARCH_ALL, sessionIds, query, limitPerSession, maxHits),
   getSessionPreviews: (sessionIds: string[]) =>
     ipcRenderer.invoke(IPC.SESSION_PREVIEWS, sessionIds),
-  clearEventHistory: (sessionId: string) =>
-    ipcRenderer.invoke(IPC.AGENT_CLEAR_HISTORY, sessionId),
   findEventIndexByUuid: (sessionId: string, uuid: string) =>
     ipcRenderer.invoke(IPC.FIND_EVENT_INDEX_BY_UUID, sessionId, uuid),
 
@@ -210,6 +208,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.AGENT_MCP_LIST, sessionId),
   getMcpContextCost: (sessionId: string) =>
     ipcRenderer.invoke(IPC.AGENT_MCP_CONTEXT_COST, sessionId),
+  askProjectSettingsAgain: (sessionId: string) =>
+    ipcRenderer.invoke(IPC.AGENT_ASK_PROJECT_SETTINGS, sessionId),
   reconnectMcpServer: (sessionId: string, serverName: string) =>
     ipcRenderer.invoke(IPC.AGENT_MCP_RECONNECT, sessionId, serverName),
   setMcpServerEnabled: (sessionId: string, serverName: string, enabled: boolean) =>
@@ -522,6 +522,9 @@ const api: GroveBenchAPI = {
       ipcRenderer.removeListener(IPC.SETTINGS_CHANGED, handler);
     };
   },
+  getSettingsLeftOut: () => ipcRenderer.invoke(IPC.SETTINGS_LEFT_OUT),
+  dismissSettingsLeftOut: () => ipcRenderer.invoke(IPC.SETTINGS_LEFT_OUT_DISMISS),
+  openSettingsCopy: () => ipcRenderer.invoke(IPC.SETTINGS_LEFT_OUT_OPEN),
 
   // App state persistence
   getOpenTabs: () => ipcRenderer.invoke(IPC.APP_STATE_GET_OPEN_TABS) as Promise<string[]>,

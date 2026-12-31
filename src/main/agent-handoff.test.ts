@@ -1,11 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
-import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, canReadThread, eventsSinceAgentChange, handoffChars, handoffNote, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { HANDOFF_DEFAULT_CHARS, HANDOFF_MAX_CHARS, THREAD_READ_CHARS, answering, canReadThread, clearedHistory, eventsAgentMaySee, eventsSinceAgentChange, handoffChars, handoffNote, instructionsDue, isSlashCommand, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
+import { buildContentBlock } from '../shared/prompt-text.js';
 import { goalInputFromEvents } from './session-goal.js';
 
 const switched = (transcript: boolean, fromName = 'Claude Agent', toName = 'Gemini CLI'): Extract<AgentEvent, { type: 'agent_changed' }> =>
   ({ type: 'agent_changed', from: 'claude-code', to: 'gemini-cli', fromName, toName, transcript });
+
+/** Half of a character that takes two. */
+const HALF = /\p{Surrogate}/u;
 
 describe('pendingHandoff', () => {
   it('is the last switch that asked for a transcript, until the new agent replies', () => {
@@ -19,6 +23,36 @@ describe('pendingHandoff', () => {
     expect(pendingHandoff([])).toBeNull();
   });
 
+  it('is due until a turn took it, whatever the agent said, once the thread records that', () => {
+    const result = (more = {}): AgentEvent => ({ type: 'result', subtype: 'success', isError: false, ...more });
+    const events: AgentEvent[] = [
+      { type: 'user_message', text: 'hi' }, result({ tookTranscript: true }), { ...switched(true), tracked: true },
+      { type: 'user_message', text: '/review' }, { type: 'assistant_text', text: 'Reviewed', uuid: 'a1' }, result(),
+    ];
+    expect(pendingHandoff(events)?.index).toBe(2);
+    expect(pendingHandoff([...events, { type: 'user_message', text: 'next' }, result({ tookTranscript: true })])).toBeNull();
+    expect(pendingHandoff([{ ...switched(false), tracked: true }])).toBeNull();
+  });
+
+  it('knows when the latest message is being answered', () => {
+    const asked: AgentEvent = { type: 'user_message', text: 'x' };
+    const said: AgentEvent = { type: 'assistant_text', text: 'y', uuid: 'a1' };
+    const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+    expect(answering([asked, said])).toBe(true);
+    expect(answering([asked, said, { ...asked, steer: true }])).toBe(true);
+    expect(answering([asked, said, ended])).toBe(false);
+    expect(answering([asked, said, asked])).toBe(false);
+    expect(answering([asked, { ...said, parentToolUseId: 't1' }])).toBe(false);
+  });
+
+  it("takes only the agent's own commands for one, or what looks like one until it has listed them", () => {
+    expect(isSlashCommand('/review the change', ['review'])).toBe(true);
+    expect(isSlashCommand('/review the change', ['compact'])).toBe(false);
+    expect(isSlashCommand('/clear', ['compact'])).toBe(true);
+    expect(isSlashCommand('/review the change')).toBe(true);
+    expect(isSlashCommand('/src/app.ts fails')).toBe(false);
+  });
+
   it('knows slash commands and the last switch', () => {
     expect(isSlashCommand('/clear')).toBe(true);
     expect(isSlashCommand('  /compact now')).toBe(true);
@@ -26,6 +60,36 @@ describe('pendingHandoff', () => {
     expect(isSlashCommand('/ not a command')).toBe(false);
     expect(lastAgentChange([switched(true), { type: 'user_message', text: 'x' }, switched(false)])?.transcript).toBe(false);
     expect(lastAgentChange([])).toBeNull();
+  });
+});
+
+describe('instructionsDue', () => {
+  const said = (text: string): AgentEvent => ({ type: 'user_message', text });
+  const ended = (more: { promptDropped?: true; isError?: boolean } = {}): AgentEvent => ({ type: 'result', subtype: 'success', isError: false, ...more });
+  const dropped = ended({ promptDropped: true });
+  const gone: AgentEvent = { type: 'process_exit' };
+
+  it('is over once the agent has kept a message that carried them', () => {
+    expect(instructionsDue([])).toBe(true);
+    expect(instructionsDue([said('a')])).toBe(true);
+    expect(instructionsDue([said('a'), dropped])).toBe(true);
+    expect(instructionsDue([said('a'), dropped, said('b'), ended()])).toBe(false);
+    expect(instructionsDue([said('a'), ended(), gone, said('b'), dropped])).toBe(false);
+    // Older threads don't say whether a failed message was kept.
+    expect(instructionsDue([said('a'), ended({ isError: true })])).toBe(false);
+  });
+
+  it("isn't over for a command, or a turn cut off, with a good turn after it", () => {
+    expect(instructionsDue([said('/review'), ended()])).toBe(true);
+    expect(instructionsDue([said('a'), gone, said('/review'), ended()])).toBe(true);
+    expect(instructionsDue([said('a'), dropped, said('/review'), ended()])).toBe(true);
+  });
+
+  it('starts again with a new conversation, and when the thread comes to the agent', () => {
+    const before = [said('a'), ended()];
+    expect(instructionsDue([...before, { type: 'status', message: 'afresh', newConversation: true }])).toBe(true);
+    expect(instructionsDue([...before, { ...switched(false), returned: true }, said('b'), dropped])).toBe(true);
+    expect(instructionsDue([...before, { ...switched(false), returned: true }, said('b'), ended()])).toBe(false);
   });
 });
 
@@ -54,6 +118,13 @@ describe('handoffNote', () => {
     expect(text).not.toContain('tool output here');
     expect(text).not.toContain('secret tool content');
     expect(text).not.toContain('subagent chatter');
+  });
+
+  it('leaves out the message it leads, sent just before the switch', () => {
+    const events: AgentEvent[] = [{ type: 'user_message', text: 'one', uuid: 'u1' }, { type: 'user_message', text: 'two', uuid: 'u2' }, switched(true)];
+    const text = handoffNote(events, 2, { sending: 'u2' })!;
+    expect(text).toContain('User: one');
+    expect(text).not.toContain('two');
   });
 
   it('names what was attached for a message sent with nothing typed', () => {
@@ -121,6 +192,23 @@ describe('handoffNote', () => {
     expect(text.length).toBeLessThan(HANDOFF_DEFAULT_CHARS);
   });
 
+  it('cuts between whole characters', () => {
+    for (const lead of ['', 'a']) {
+      expect(handoffTranscript([{ type: 'user_message', text: `${lead}${'😀'.repeat(40_000)}` }], switched(true))).not.toMatch(HALF);
+    }
+  });
+
+  it('cuts the files attached to a message before what was typed, the longest first', () => {
+    const typed = `Find out why it fails. ${'Mind the retries. '.repeat(100)}Then fix it.`;
+    const sent = [buildContentBlock('file', 'app.log', 'log '.repeat(25_000)), buildContentBlock('file', 'notes.md', 'short notes'), typed].join('\n\n');
+    const text = handoffTranscript([{ type: 'user_message', text: 'the plan' }, { type: 'user_message', text: sent }], switched(true));
+    expect(text).toContain(typed);
+    expect(text).toContain('[app.log is cut here: thread_read with from: 2 gives all of it]');
+    expect(text).toContain('short notes\n</file>');
+    expect(text).toContain('[1] User: the plan');
+    expect(text.length).toBeLessThan(HANDOFF_DEFAULT_CHARS);
+  });
+
   it('is sized to the context of the model that gets it', () => {
     expect(handoffChars(undefined)).toBe(HANDOFF_DEFAULT_CHARS);
     expect(handoffChars(32_000)).toBe(12_800);
@@ -173,6 +261,54 @@ describe('handoffNote', () => {
       expect(text).not.toContain('claude did one');
     });
 
+    describe('and never got the transcript it was due the time before', () => {
+      const due = { ...away, tracked: true as const };
+      const backAgain = { ...due, returned: true as const };
+      const ended = (more = {}): AgentEvent => ({ type: 'result', subtype: 'success', isError: false, ...more });
+      const note = (visit: AgentEvent[], went: AgentEvent = due) => {
+        const history = [...own, went, fresh, ...visit, back, { type: 'user_message', text: 'three' } as const, backAgain];
+        return handoffNote(history, history.length - 1)!;
+      };
+
+      it('has all of it, though it answered a command meanwhile', () => {
+        expect(note([{ type: 'user_message', text: '/review' }, meanwhile[1], ended()])).toMatch(/User: one[\s\S]*User: \/review[\s\S]*User: three/);
+      });
+
+      it('has all of it when the turn that carried it may be forgotten', () => {
+        expect(note([...meanwhile, ended({ isError: true, promptDropped: true })])).toContain('claude did one');
+      });
+
+      it('has only what was said since once a turn took it', () => {
+        const text = note([...meanwhile, ended({ tookTranscript: true })]);
+        expect(text).toContain('User: three');
+        expect(text).not.toContain('claude did one');
+        expect(text).not.toContain('gemini did two');
+        expect(text).toContain('what was said since your last turn');
+      });
+
+      it('goes by its replies in a thread from before turns recorded that', () => {
+        expect(note([...meanwhile, ended()], away)).not.toContain('claude did one');
+      });
+
+      it('goes back to where it stood then, and says its own turns are in there', () => {
+        const visit: AgentEvent[] = [...own, due, fresh, ...meanwhile, ended({ tookTranscript: true }), back, { type: 'user_message', text: 'three' }, backAgain];
+        const history: AgentEvent[] = [...visit, { type: 'user_message', text: '/review' }, { type: 'assistant_text', text: 'reviewed', uuid: 'g2' }, ended(), back, backAgain];
+        const text = handoffNote(history, history.length - 1)!;
+        expect(text).toMatch(/User: three[\s\S]*User: \/review/);
+        expect(text).not.toContain('gemini did two');
+        expect(text).toContain('what you may have missed, with your own turns since then');
+      });
+    });
+
+    it('starts at a message it may have forgotten, though it had begun to answer', () => {
+      const dropped: AgentEvent = { type: 'result', subtype: 'success', isError: true, promptDropped: true };
+      const history: AgentEvent[] = [...own, { type: 'result', subtype: 'success', isError: false }, { type: 'user_message', text: 'use Postgres' },
+        { type: 'assistant_text', text: 'Right', uuid: 'a2' }, dropped, away, fresh, ...meanwhile, back];
+      const text = handoffNote(history, history.length - 1)!;
+      expect(text).toContain('User: use Postgres');
+      expect(text).not.toContain('claude did one');
+    });
+
     it('is the whole transcript when its session turned out to be gone', () => {
       const history: AgentEvent[] = [...own, away, fresh, ...meanwhile, back, { type: 'user_message', text: 'go on' }, fresh];
       const text = handoffNote(history, 7)!;
@@ -212,6 +348,16 @@ describe('readThread', () => {
     expect(got).toBe(long);
   });
 
+  it('gives a long read in parts of whole characters', () => {
+    const long = `a${'😀'.repeat(THREAD_READ_CHARS)}`;
+    const history: AgentEvent[] = [{ type: 'user_message', text: long }, switched(true)];
+    const first = readThread(history, {});
+    expect(first).not.toMatch(HALF);
+    const next = Number(/offset: (\d+)\]$/.exec(first)![1]);
+    expect(readThread(history, { offset: next })).not.toMatch(HALF);
+    expect(next).toBe(THREAD_READ_CHARS - 1);
+  });
+
   it('is only for an agent the user agreed to send the transcript to', () => {
     expect(canReadThread(said)).toBe(true);
     expect(canReadThread([...said, switched(false)])).toBe(false);
@@ -235,10 +381,46 @@ describe('what the user kept from an agent', () => {
     expect(readThread(history, { from: 3, to: 3 })).toBe('[3] y: y replied');
   });
 
+  it('even when it comes back without its session', () => {
+    const afresh = [...history.slice(0, 6), move('x', 'y', true)];
+    const text = handoffNote(afresh, 6)!;
+    expect(text).toContain('asked y');
+    expect(text).toContain('the part of it the user chose to send you');
+    expect(text).not.toContain('private to x');
+    expect(readThread(afresh, {})).not.toContain('private to x');
+  });
+
   it('even when its session turned out to be gone', () => {
     const text = handoffNote([...history, { type: 'status', message: 'afresh', newConversation: true }], 6)!;
     expect(text).toContain('asked y');
     expect(text).not.toContain('private to x');
+  });
+});
+
+describe('what background work may see', () => {
+  const turn = (text: string): AgentEvent => ({ type: 'user_message', text });
+  const move = (from: string, to: string, transcript: boolean, returned?: true): AgentEvent =>
+    ({ type: 'agent_changed', from, to, fromName: from, toName: to, transcript, ...(returned && { returned }) });
+  const texts = (events: AgentEvent[]) => events.flatMap((e) => (e.type === 'user_message' ? [e.text] : []));
+
+  it('is what the agent had, and what the user agreed to send it', () => {
+    const kept = [turn('for x'), move('x', 'y', false), turn('for y')];
+    expect(texts(eventsAgentMaySee([turn('for x')]))).toEqual(['for x']);
+    expect(texts(eventsAgentMaySee(kept))).toEqual(['for y']);
+    expect(texts(eventsAgentMaySee([...kept, move('y', 'z', true)]))).toEqual(['for x', 'for y']);
+    const back = [...kept, move('y', 'x', false, true), turn('x again')];
+    expect(texts(eventsAgentMaySee(back))).toEqual(['for x', 'x again']);
+    // Back on y with the transcript: still not what was kept from it.
+    expect(texts(eventsAgentMaySee([...back, move('x', 'y', true, true)]))).toEqual(['for y', 'x again']);
+  });
+
+  it('stays marked after a /clear when some was kept from it', () => {
+    const kept = [turn('for x'), move('x', 'y', false), turn('for y')];
+    const cleared = clearedHistory(kept);
+    expect(cleared).toEqual([expect.objectContaining({ type: 'agent_changed', to: 'y', transcript: false })]);
+    expect(clearedHistory([...cleared, turn('more')])).toHaveLength(1);
+    expect(clearedHistory([turn('for x'), move('x', 'y', true), turn('for y')])).toEqual([]);
+    expect(clearedHistory([turn('for x')])).toEqual([]);
   });
 });
 

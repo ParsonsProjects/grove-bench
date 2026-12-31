@@ -24,6 +24,7 @@ describe('signInKind()', () => {
   it('lets a saved key win over the CLI sign-in, refused or not', () => {
     expect(signInKind({ available: true, authenticated: false, cliSignIn, apiKey: { ...apiKey, saved: true } })).toBe('key');
     expect(signInKind({ available: true, authenticated: true, cliSignIn, apiKey: { ...apiKey, saved: true, rejected: true } })).toBe('key-refused');
+    expect(signInKind({ available: true, authenticated: true, cliSignIn, apiKey: { ...apiKey, saved: true, unverified: true } })).toBe('key-unchecked');
   });
 
   it("doesn't claim a sign-in it couldn't check", () => {
@@ -47,6 +48,7 @@ describe('signInBadge()', () => {
     expect(signInBadge('signed-out')).toEqual({ label: 'Not signed in', tone: 'warning' });
     expect(signInBadge('not-installed')).toEqual({ label: 'Not installed', tone: 'warning' });
     expect(signInBadge('key-refused')).toEqual({ label: 'Key refused', tone: 'danger' });
+    expect(signInBadge('key-unchecked')).toEqual({ label: 'Key not checked', tone: 'muted' });
     expect(signInBadge('unchecked')).toEqual({ label: 'Not checked', tone: 'muted' });
   });
 });

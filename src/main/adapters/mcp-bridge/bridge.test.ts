@@ -48,6 +48,26 @@ async function exchange(opts: { url: string; authorization: string; fetchImpl?: 
 }
 
 describe('runBridge', () => {
+  it('passes on what a waiting call says before its result comes', async () => {
+    let allow!: (answer: null) => void;
+    server = await startGroveMcpHttp([memoryServer(fakeMemory())], { keepAliveMs: 5, gate: () => new Promise((resolve) => { allow = resolve; }) });
+    const { url, headers } = server.endpoints[0];
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const replies: any[] = [];
+    output.on('data', (b: Buffer) => b.toString().split('\n').filter(Boolean).forEach((l) => {
+      const reply = JSON.parse(l);
+      replies.push(reply);
+      // Answered only once the agent has heard of it.
+      if (reply.method === 'notifications/progress') allow(null);
+    }));
+    const done = runBridge({ input, output, url, authorization: headers[0].value });
+    input.end(`${JSON.stringify({ ...READ, params: { ...READ.params, _meta: { progressToken: 'p' } } })}\n`);
+    await done;
+    expect(replies[0]).toMatchObject({ method: 'notifications/progress', params: { progressToken: 'p' } });
+    expect(replies.at(-1)).toMatchObject({ id: 3, result: { content: [{ text: '# Overview' }] } });
+  });
+
   it('carries an MCP session to Grove\'s server and back', async () => {
     server = await startGroveMcpHttp([memoryServer(fakeMemory())]);
     const { url, headers } = server.endpoints[0];

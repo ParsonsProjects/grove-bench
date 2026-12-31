@@ -8,7 +8,7 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { loadProjectTrust, saveProjectTrust } from './app-state.js';
+import { forgetProjectTrust, loadProjectTrust, saveProjectTrust } from './app-state.js';
 import { logger } from './logger.js';
 import type { AgentAdapter, LinkedFolder, PermissionRequest, ProjectRun, ProjectRuns } from './adapters/types.js';
 
@@ -114,10 +114,10 @@ export async function mayUseProjectSettings(agent: Agent, cwd: string): Promise<
 
 /** The question about what checkProjectSettings says to ask, as the thread
  *  shows it. */
-export function projectSettingsQuestion({ ask, added }: Pick<ProjectCheck, 'ask' | 'added'>, agentName: string): PermissionRequest {
+export function projectSettingsQuestion({ ask, added, runs }: Pick<ProjectCheck, 'ask' | 'added'> & { runs?: ProjectRuns | null }, agentName: string): PermissionRequest {
   const intro = added
     ? `This project's settings for ${agentName} have more that can run things on your computer without asking. It is new or changed, or Grove Bench didn't look for it before:`
-    : `This project's files have settings for ${agentName} that can run things on your computer without asking:`;
+    : runs?.words?.intro ?? `This project's files have settings for ${agentName} that can run things on your computer without asking:`;
   const question = (lines: string[]) => [
     intro,
     ...lines.map((line) => `• ${line}`),
@@ -150,16 +150,30 @@ export function projectSettingsQuestion({ ask, added }: Pick<ProjectCheck, 'ask'
         ...(cut ? { full: question(whole) } : {}),
         options: [
           { label: USE_THEM, description: 'for every thread in this project' },
-          { label: START_WITHOUT, description: "all the project's hooks, MCP servers, skills, agents and allow rules stay off. Its CLAUDE.md is still read" },
+          { label: START_WITHOUT, description: runs?.words?.without ?? "all the project's hooks, MCP servers, skills, agents and allow rules stay off. Its CLAUDE.md is still read" },
         ],
       }],
     },
   };
 }
 
+/** Forget the user's answers about what the project at `dir` runs, so the next
+ *  start asks again. False when there is nothing to ask about. */
+export async function forgetProjectAnswers(agent: Agent, dir: string, linked: readonly LinkedFolder[] = []): Promise<boolean> {
+  const { runs } = await checkProjectSettings(agent, dir, linked);
+  const byProject = new Map<string, string[]>();
+  for (const { folder, id } of runs?.entries ?? []) {
+    const key = await projectKey(folder);
+    byProject.set(key, [...byProject.get(key) ?? [], id]);
+  }
+  for (const [key, ids] of byProject) forgetProjectTrust(key, ids);
+  return byProject.size > 0;
+}
+
 /** Save the answer to projectSettingsQuestion. Null when it isn't one of the
- *  choices: nobody answered, or the thread was stopped. */
-export async function saveProjectAnswer(asked: readonly ProjectRun[], response: string): Promise<Answer | null> {
+ *  choices: nobody answered, or the thread was stopped. `ownTrust`: the agent
+ *  has trust of its own to look at (trustsProject). */
+export async function saveProjectAnswer(asked: readonly ProjectRun[], response: string, ownTrust = true): Promise<Answer | null> {
   const answer = response === USE_THEM ? 'use' : response === START_WITHOUT ? 'without' : null;
   if (!answer) return null;
   const byProject = new Map<string, Record<string, Answer>>();
@@ -168,6 +182,8 @@ export async function saveProjectAnswer(asked: readonly ProjectRun[], response: 
     byProject.set(key, { ...byProject.get(key), [id]: answer });
   }
   // Asked by Grove now, so trust given to the agent later says nothing new.
-  for (const [key, answers] of byProject) saveProjectTrust(key, { ...answers, [LOOKED]: 'use' });
+  // Agents share a project's answers: one without trust of its own to look
+  // at leaves that for the one that has.
+  for (const [key, answers] of byProject) saveProjectTrust(key, { ...answers, ...(ownTrust ? { [LOOKED]: 'use' } : {}) });
   return answer;
 }

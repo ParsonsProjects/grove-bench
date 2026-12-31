@@ -10,6 +10,12 @@
  * other local processes and web pages (DNS rebinding) can't reach the
  * user's memory or Preview browser. Stateless: each request gets its own
  * MCP server and transport, so an agent that reconnects just works.
+ *
+ * An agent may call a tool without asking first, so the server itself asks
+ * `gate` about each call. That can wait on the user for a long time, and
+ * MCP clients give up on a quiet call (OpenCode after 30 seconds, Node's
+ * fetch after five minutes): replies are event streams, kept going by
+ * progress notes and empty lines.
  */
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -31,7 +37,28 @@ export interface GroveMcpHttp {
   close(): Promise<void>;
 }
 
-function mcpServerFor(def: GroveServer): McpServer {
+/** A call an agent sent to one of Grove's tools. */
+export interface GroveCall {
+  server: GroveServerName;
+  tool: string;
+  /** Checked against the tool's shape, unknown fields left out. */
+  args: Record<string, unknown>;
+  /** Aborts when the agent stops waiting for it. */
+  signal: AbortSignal;
+}
+
+export interface GroveMcpOptions {
+  /** Whether a call may run: null, or what to tell the agent if not. */
+  gate?: (call: GroveCall) => Promise<string | null>;
+  /** An agent reached this server. */
+  onContact?: (server: GroveServerName) => void;
+  /** How often a waiting call tells the agent it still is. */
+  keepAliveMs?: number;
+}
+
+const KEEP_ALIVE_MS = 10_000;
+
+function mcpServerFor(def: GroveServer, { gate, keepAliveMs = KEEP_ALIVE_MS }: GroveMcpOptions, givenUp: (requestId: unknown) => AbortSignal): McpServer {
   const server = new McpServer(
     { name: def.name, version: '1.0.0' },
     def.instructions ? { instructions: def.instructions } : undefined,
@@ -41,17 +68,42 @@ function mcpServerFor(def: GroveServer): McpServer {
       tool.name,
       { description: tool.description, inputSchema: tool.shape, annotations: tool.annotations },
       // The MCP layer has validated args against the shape.
-      async (args: unknown) => tool.run(args ?? {}),
+      async (args: unknown, extra) => {
+        const input = (args ?? {}) as Record<string, unknown>;
+        if (!gate) return tool.run(input);
+        const progressToken = extra._meta?.progressToken;
+        let progress = 0;
+        const waiting = setInterval(() => {
+          if (progressToken === undefined) return;
+          extra.sendNotification({
+            method: 'notifications/progress',
+            params: { progressToken, progress: ++progress, message: 'Waiting for an answer in Grove Bench' },
+          }).catch(() => { /* gone: its signal says so */ });
+        }, keepAliveMs);
+        const signal = AbortSignal.any([extra.signal, givenUp(extra.requestId)]);
+        try {
+          const refusal = await gate({ server: def.name, tool: tool.name, args: input, signal });
+          // Nobody would hear of what it did.
+          const why = refusal ?? (signal.aborted ? 'The agent stopped waiting for this call, so it did not run.' : null);
+          if (why !== null) return { content: [{ type: 'text' as const, text: why }], isError: true };
+        } finally {
+          clearInterval(waiting);
+        }
+        return tool.run(input);
+      },
     );
   }
   return server;
 }
 
 /** Start serving `servers`. Resolves once the port is open. */
-export async function startGroveMcpHttp(servers: GroveServer[]): Promise<GroveMcpHttp> {
+export async function startGroveMcpHttp(servers: GroveServer[], options: GroveMcpOptions = {}): Promise<GroveMcpHttp> {
   const token = crypto.randomBytes(32).toString('base64url');
   const byName = new Map(servers.map((s) => [s.name, s]));
   let port = 0;
+  /** Calls being answered, by server and request id: a client that gives up
+   *  on one says so in a request of its own (notifications/cancelled). */
+  const answering = new Map<string, AbortController>();
 
   const httpServer = http.createServer((req, res) => {
     void handle(req, res).catch((e) => {
@@ -71,19 +123,45 @@ export async function startGroveMcpHttp(servers: GroveServer[]): Promise<GroveMc
       res.writeHead(404).end();
       return;
     }
-    const server = mcpServerFor(def);
+    options.onContact?.(def.name);
+    let body: unknown;
+    if (req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        res.writeHead(400).end();
+        return;
+      }
+      const note = body as { method?: unknown; params?: { requestId?: unknown } } | null;
+      if (note?.method === 'notifications/cancelled') answering.get(`${def.name} ${String(note.params?.requestId)}`)?.abort();
+    }
+    const calls: string[] = [];
+    const server = mcpServerFor(def, options, (requestId) => {
+      const key = `${def.name} ${String(requestId)}`;
+      const controller = new AbortController();
+      answering.set(key, controller);
+      calls.push(key);
+      return controller.signal;
+    });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
-      enableJsonResponse: true,
       enableDnsRebindingProtection: true,
       allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`],
     });
+    // A comment line, which clients skip: bytes that keep the connection open.
+    const alive = setInterval(() => {
+      if (res.headersSent && String(res.getHeader('content-type')).includes('text/event-stream')) res.write(': waiting\n\n');
+    }, options.keepAliveMs ?? KEEP_ALIVE_MS);
     res.on('close', () => {
+      clearInterval(alive);
+      for (const key of calls) answering.delete(key);
       void transport.close();
       void server.close();
     });
     await server.connect(transport);
-    await transport.handleRequest(req, res);
+    await transport.handleRequest(req, res, body);
   }
 
   await new Promise<void>((resolve, reject) => {

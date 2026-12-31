@@ -1247,7 +1247,8 @@ describe('transformMessage()', () => {
       )[0] as Extract<AgentEvent, { type: 'result' }>;
 
       result(0.1, 30_000, 500);
-      transformMessage(sdk({ type: 'conversation_reset', trigger: 'clear', new_conversation_id: 'c2', uuid: 'u', session_id: 's2' }), ctx);
+      expect(transformMessage(sdk({ type: 'conversation_reset', trigger: 'clear', new_conversation_id: 'c2', uuid: 'u', session_id: 's2' }), ctx))
+        .toEqual([{ type: 'conversation_cleared' }]);
       expect(result(0.4, 175_000, 3000)).toMatchObject({
         totalCostUsd: 0.4, sessionCostUsd: 0.4,
         turnTokens: { input: 175_000, output: 3000 }, sessionTokens: { input: 175_000, output: 3000 },
@@ -1262,7 +1263,7 @@ describe('transformMessage()', () => {
       )[0] as Extract<AgentEvent, { type: 'result' }>;
 
       result(0.1);
-      transformMessage(sdk({ type: 'conversation_reset', trigger: 'plan_mode_exit', new_conversation_id: 'c2', uuid: 'u', session_id: 's2' }), ctx);
+      expect(transformMessage(sdk({ type: 'conversation_reset', trigger: 'plan_mode_exit', new_conversation_id: 'c2', uuid: 'u', session_id: 's2' }), ctx)).toEqual([]);
       expect(result(0.3).totalCostUsd).toBeCloseTo(0.2);
     });
 

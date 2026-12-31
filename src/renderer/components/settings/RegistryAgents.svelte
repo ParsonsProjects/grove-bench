@@ -6,14 +6,14 @@
    * form; nothing is installed or added until the user does it.
    */
   import { onMount } from 'svelte';
-  import type { RegistryAgentSummary } from '../../../shared/types.js';
+  import type { RegistryAgentSummary, RegistryLaunch } from '../../../shared/types.js';
   import { settingsStore } from '../../stores/settings.svelte.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import CommandLine from '../CommandLine.svelte';
 
-  let { onUse }: { onUse: (agent: { name: string; command: string; args: string[] }) => void } = $props();
+  let { onUse }: { onUse: (agent: RegistryLaunch & { name: string }) => void } = $props();
 
   let agents = $state<RegistryAgentSummary[]>([]);
   let loaded = $state(false);
@@ -113,10 +113,22 @@
                   <span class="text-muted-foreground">Already in Grove Bench under its own name. Its group above says how to install it.</span>
                 {:else if agent.launch}
                   {@const launch = agent.launch}
-                  <Button variant="link" size="inline" onclick={() => onUse({ name: agent.name, command: launch.command, args: launch.args })}>Use</Button>
-                  <span class="text-muted-foreground">Fills in the form above with <code>{[launch.command, ...launch.args].join(' ')}</code>, which downloads the package the first time it starts.</span>
+                  <Button variant="link" size="inline" onclick={() => onUse({ ...launch, name: agent.name })}>Use</Button>
+                  <span class="text-muted-foreground">
+                    {#if launch.command}
+                      Fills in the form above with <code>{[launch.command, ...launch.args].join(' ')}</code>, which downloads the package the first time it starts.
+                    {:else}
+                      Fills in the form above. After downloading, type the path to <code>{launch.program}</code> there.
+                    {/if}
+                    {#if launch.env}
+                      It starts with <code>{Object.entries(launch.env).map(([name, value]) => `${name}=${value}`).join(' ')}</code>.
+                    {/if}
+                    {#if launch.envLeftOut}
+                      The registry also sets {launch.envLeftOut.join(', ')}, which Grove Bench leaves out, as it could change how other programs run.
+                    {/if}
+                  </span>
                 {:else}
-                  <span class="text-muted-foreground">After downloading, add it above with the path to the program.</span>
+                  <span class="text-muted-foreground">There is no download for this computer in the registry.</span>
                 {/if}
                 {#if agent.website}
                   {@const site = agent.website}

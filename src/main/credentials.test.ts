@@ -16,6 +16,7 @@ import {
   isApiKeyRejected,
   isApiKeyUnverified,
   markApiKeyRejected,
+  noteKeyCheck,
   openSecret,
   parseApiKey,
   resetCredentialsCache,
@@ -193,6 +194,20 @@ describe('credentials', () => {
       markApiKeyRejected('claude-code');
       expect(isApiKeyRejected('other')).toBe(false);
     });
+  });
+
+  it('remembers what the provider last said about a saved key', () => {
+    const state = () => [isApiKeyRejected('gemini-cli'), isApiKeyUnverified('gemini-cli')];
+    saveApiKey('gemini-cli', 'k');
+    noteKeyCheck('gemini-cli', null);
+    expect(state()).toEqual([false, true]);
+    noteKeyCheck('gemini-cli', false);
+    expect(state()).toEqual([true, false]);
+    // Not being able to ask doesn't take back a refusal.
+    noteKeyCheck('gemini-cli', null);
+    expect(state()).toEqual([true, false]);
+    noteKeyCheck('gemini-cli', true);
+    expect(state()).toEqual([false, false]);
   });
 
   it('remembers a key saved without a check until it is replaced, refused or removed', () => {

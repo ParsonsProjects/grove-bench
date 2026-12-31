@@ -26,18 +26,19 @@ import { app } from 'electron';
 import type {
   AdapterConfig, AdapterEvent, AdapterPrerequisiteStatus, AgentAdapter, AgentCapabilities, AgentQueryHandle,
   ApiKeyDescriptor, CliSignInDescriptor, GenerateTextOptions, ModelInfo, PermissionResponse, PreparedText, PrepareTextOptions,
-  SignInCheck, TextCallUsage, UserMessage,
+  ProjectRuns, SignInCheck, TextCallUsage, UserMessage,
 } from '../types.js';
 import { PromptUnsentError } from '../types.js';
-import type { AgentStage, ControlDescriptor, ControlOption, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
+import type { AgentStage, ControlDescriptor, ControlOption, McpServerInfo, McpSupport, PermissionMode, ImageMediaType, SkillDefinition, TokenCounts } from '../../../shared/types.js';
 import { CONTROL_IDS, isImageMediaType } from '../../../shared/types.js';
 import { commandFor, type ShellCommand } from '../../../shared/shell-command.js';
 import { cleanEnv, withEnv } from '../../agent-utils.js';
 import { decideToolCall, groveServersOf } from '../../tool-policy.js';
 import { RunningCost } from '../running-cost.js';
 import { runProcess, spawnProcess } from '../../process-host.js';
+import { runInAgentHost } from '../../process-host-run.js';
 import type { HostedProcess } from '../../process-host-spawn.js';
-import { getApiKey, openSecret } from '../../credentials.js';
+import { getApiKey, noteKeyCheck, openSecret } from '../../credentials.js';
 import { refreshWindowsPath } from '../../windows-path.js';
 import { logger } from '../../logger.js';
 import { textCallUsageLine } from '../../token-usage-log.js';
@@ -45,11 +46,14 @@ import { isReadOnlyToolCall } from '../../read-only-tools.js';
 import { loadAgentSignIn, loadModelCatalog, saveAgentSignIn, saveModelCatalog } from '../../app-state.js';
 import { catalogs, installFor } from '../../catalogs.js';
 import { AUDIO_INLINE_BUDGET_BYTES, inlineAudioType } from '../file-attachments.js';
-import { followUpsServer, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
-import { startGroveMcpHttp, type GroveMcpHttp } from '../grove-mcp-http.js';
+import { groveToolOf, type GroveServerName } from '../../../shared/grove-tools.js';
+import { followUpsServer, isAutoAllowedGroveTool, memoryServer, previewServer, threadServer, type GroveServer } from '../grove-tools.js';
+import { isSlashCommand } from '../../agent-handoff.js';
+import { startGroveMcpHttp, type GroveCall, type GroveMcpHttp } from '../grove-mcp-http.js';
 import { stdioBridgeLaunch } from '../mcp-bridge/launch.js';
 import { listSkills as listSkillsIn, writeSkill, SHARED_SKILL_DIRS, type SkillDirs } from '../../skills.js';
-import { JsonRpcConnection, JsonRpcError, RPC_ERRORS } from './rpc.js';
+import { GroveApprovals, type TitleShowsArguments } from './grove-approvals.js';
+import { JsonRpcConnection, JsonRpcError, RPC_ERRORS, errorText } from './rpc.js';
 import {
   ACP_PROTOCOL_VERSION,
   type AcpConfigOption, type AcpInitializeResponse, type AcpMcpServer, type AcpModeState, type AcpModelState,
@@ -57,7 +61,7 @@ import {
   type AcpPromptResponse, type AcpStopReason, type AcpToolCall,
 } from './protocol.js';
 import {
-  AGENT_MODE_CONTROL, agentControls, categoryForKind, configIdForControl, contentImages, contentText, firstText,
+  AGENT_MODE_CONTROL, agentControls, categoryForKind, commandOf, configIdForControl, contentImages, contentText, firstText, folderOf,
   mergeToolCall, modelList, pickPermissionOption, planSummary, planText, specifierFor, toolNameFor, toolViewFor,
   type AcpModelList,
 } from './mapping.js';
@@ -77,17 +81,61 @@ export interface AcpAgentDefinition {
   /** An API key the user can save in Grove; the agent gets it in
    *  `apiKey.envVar`, over any value inherited from Grove's environment. */
   apiKey?: ApiKeyDescriptor;
+  /** The sign-in method the agent itself is set to, for one that keeps to it
+   *  over a key in its environment. Null when there is none or it can't be
+   *  told. */
+  signInMethod?(env: Readonly<Record<string, string | undefined>>): string | null;
   /** Checks a key before it is saved (AgentAdapter.verifyApiKey). */
   verifyApiKey?(key: string): Promise<boolean | null>;
+  /** Whether a turn on `model` that failed with `e` may have failed because
+   *  its provider refused the key, for an agent that reports that like any
+   *  other failure. The key is then checked with verifyApiKey. */
+  keyMayBeRefused?(e: JsonRpcError, model: string): boolean;
+  /** Whether a turn failed with `e` for a reason that passes (a busy or
+   *  unreachable service), for an agent whose errors say so by more than
+   *  their text (PASSING_ERROR). The same prompt may do next time. */
+  passingError?(e: JsonRpcError): boolean;
   /** Variables computed for each process from the environment it is about to
    *  start with (a fresh secret, config merged over the user's). `savedKey`
-   *  says whether `apiKey` came from Grove's saved key. */
-  spawnEnv?(env: Readonly<Record<string, string>>, info: { savedKey: boolean }): Record<string, string>;
+   *  says whether `apiKey` came from Grove's saved key; `groveServers` are
+   *  the tool servers Grove gives the thread, none in the background. */
+  spawnEnv?(env: Readonly<Record<string, string>>, info: { savedKey: boolean; groveServers?: ReadonlySet<GroveServerName> }): Record<string, string>;
+  /** Arguments worked out for each process, after `args`. */
+  spawnArgs?(env: Readonly<Record<string, string>>): string[];
+  /** For an agent that uses a project's files, and any MCP server, only in
+   *  a folder the user trusts: what to ask the user about first
+   *  (AgentAdapter.projectRuns), and the variables that tell it their answer.
+   *  `mcpOff` is why it will start no MCP server. */
+  projectTrust?: {
+    runs(cwd: string): Promise<ProjectRuns | null>;
+    start(env: Readonly<Record<string, string>>, cwd: string, skipSettings: boolean): { env: Record<string, string>; mcpOff?: string };
+  };
+  /** What the thread says when it goes to a mode of the agent's that may
+   *  act without asking though Grove set the agent to ask, or null. */
+  modeNote?(mode: { id: string; name: string }): string | null;
+  /** A call as the protocol has fields for it, from an agent that says what
+   *  it is in a way of its own. `version` is what the agent calls itself,
+   *  `cwd` the thread's folder. */
+  readCall?(call: AcpToolCall, version: string | undefined, cwd: string): AcpToolCall;
+  /** Its request for a command leaves out the folder, which only the tool
+   *  call names. That can come after the request. */
+  requestOmitsFolder?: true;
+  /** The file a permission request is about when the agent itself asks to
+   *  read one the prompt links, before the model gets the prompt; null for a
+   *  request about anything else. */
+  promptFile?(call: AcpToolCall): string | null;
+  /** For an agent that asks about MCP calls with a title only: whether it
+   *  shows all of a call's arguments, so a yes to it can count for the call. */
+  titleShowsArguments?: TitleShowsArguments;
   /** How the user signs in with the agent's own CLI, when it has one. */
   cliSignIn?: CliSignInDescriptor;
   /** The command that installs the program, shown with a copy button when
    *  it isn't found. The ACP Registry's, when it has one, comes first. */
   installCommand?: ShellCommand;
+  /** The version Grove was last run with, for an agent whose next major
+   *  version may work differently. The installed one is then looked up
+   *  (`<command> --version`), and Settings says when it is newer. */
+  testedVersion?: string;
   /** The agent's id in the ACP Registry (catalogs.ts), for its current
    *  install command and version. */
   registryId?: string;
@@ -100,6 +148,19 @@ export interface AcpAgentDefinition {
    *  them to run or schedule. Without it, the shared `.agents/skills`. The
    *  agent runs its skills itself; Grove only reads the list. */
   skillDirs?: SkillDirs;
+  /** It takes what follows `file://` in a link as the path itself, so a link
+   *  has to carry the path as Windows writes it, not as a URL does. */
+  plainFileLinks?: true;
+  /** What leads the text it sends, in place of the protocol's
+   *  current_mode_update, when its mode changes: the mode's id follows. */
+  modeTextPrefix?: string;
+  /** Its `inputTokens` leave out the cached tokens it read and wrote, which
+   *  the protocol's usage reports beside them. */
+  cacheOutsideInput?: true;
+  /** A prompt it has begun to answer stays in its conversation when the turn
+   *  fails or is stopped. Without it, such a prompt counts as forgotten
+   *  (promptDropped). */
+  keepsUnfinishedPrompts?: true;
 }
 
 /** How long the agent gets to answer `initialize` and set up a session. */
@@ -107,8 +168,21 @@ const STARTUP_TIMEOUT_MS = 60_000;
 /** How long the agent gets to take the thread's saved model and controls,
  *  all of them together, before it goes on without the rest. */
 export const CHOICES_TIMEOUT_MS = 20_000;
+/** What each of them gets at least, also after a slow one took all of that. */
+export const CHOICE_WAIT_MS = 5_000;
+/** How long the agent gets to say its version. */
+const VERSION_TIMEOUT_MS = 5_000;
+/** How long before one that didn't say is asked again: Settings and the
+ *  window's focus can check often, and it may hang each time. */
+export const VERSION_RETRY_MS = 60_000;
+/** How long the agent gets to connect to Grove's servers before the MCP list
+ *  says it hasn't. */
+const MCP_CONNECT_MS = 20_000;
 /** How long a turn gets to end after a cancel. */
 const INTERRUPT_TIMEOUT_MS = 10_000;
+/** How long an agent that has exited gets to finish its output, which
+ *  something it started can hold open for good. */
+export const EXIT_OUTPUT_MS = 1_000;
 /** A turn the agent went on with outside a prompt (AcpQuery.late) ends after
  *  this long with nothing more from it. */
 export const LATE_QUIET_MS = 3_000;
@@ -117,6 +191,9 @@ export const LATE_TOOL_QUIET_MS = 120_000;
 /** How long to wait for the agent's slash commands, which agents send just
  *  after the session starts, before telling Grove the session is ready. */
 const COMMANDS_WAIT_MS = 300;
+/** How long a request waits for the call that names its folder
+ *  (requestOmitsFolder), before it counts as not said. */
+const FOLDER_WAIT_MS = 500;
 /** How long a background request (generateText) may take to answer. */
 const GENERATE_TIMEOUT_MS = 180_000;
 /** How much of the agent's stderr is kept for error messages. */
@@ -187,6 +264,13 @@ class EventQueue<T> implements AsyncIterable<T> {
   }
 }
 
+/** `usage` with everything the agent read in its input tokens, as
+ *  TokenCounts has it. */
+function withCachedInput(def: AcpAgentDefinition, usage: AcpPromptResponse['usage']): AcpPromptResponse['usage'] {
+  if (!def.cacheOutsideInput || typeof usage?.inputTokens !== 'number') return usage;
+  return { ...usage, inputTokens: usage.inputTokens + (usage.cachedReadTokens ?? 0) + (usage.cachedWriteTokens ?? 0) };
+}
+
 /** What a background request used, from session/prompt's usage (null when
  *  the agent reported none). The usage read here (AcpPromptResponse) has
  *  no cache split or cost. */
@@ -205,12 +289,14 @@ export function acpTextCallUsage(usage: AcpPromptResponse['usage'], model: strin
   };
 }
 
+class TimedOut extends Error {}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`)), ms);
+      timer = setTimeout(() => reject(new TimedOut(`${what} timed out after ${Math.round(ms / 1000)}s`)), ms);
     }),
   ]).finally(() => clearTimeout(timer));
 }
@@ -223,6 +309,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<
 /** The folders each thread (by its cwd) was last warned its agent can't be
  *  given (warnUnusedRoots), so a restart or wake doesn't say it again. */
 const unusedRootsWarned = new Map<string, string>();
+/** What sayOnce has said, by thread. */
+const saidOnce = new Set<string>();
 
 /** The user's own variables for an agent, decrypted. One that can't be read
  *  stops the start: without its key the agent would only fail less clearly. */
@@ -241,11 +329,7 @@ function openEnv(def: AcpAgentDefinition): Record<string, string> {
  *  like git, so the lookup never holds up the window. It only reads, so it
  *  runs again if the host dies under it. */
 async function findProgram(def: AcpAgentDefinition): Promise<string | null> {
-  const own = Object.entries(def.sealedEnv ?? {}).flatMap(([name, sealed]) => {
-    const value = /^path(ext)?$/i.test(name) ? openSecret(sealed) : null;
-    return value === null ? [] : [[name, value]];
-  });
-  const env = withEnv(cleanEnv(process.env) as Record<string, string>, Object.fromEntries(own) as Record<string, string>);
+  const env = lookupEnv(def);
   // By its full path: the user's PATH may not have Windows' own folders.
   const lookup = process.platform !== 'win32' ? 'which'
     : process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32', 'where.exe') : 'where.exe';
@@ -257,7 +341,16 @@ async function findProgram(def: AcpAgentDefinition): Promise<string | null> {
   }
 }
 
-function spawnAgent(def: AcpAgentDefinition, cwd: string, extraEnv?: Record<string, string> | null): HostedProcess {
+/** Grove's environment, with the PATH the user gave the agent, if any. */
+function lookupEnv(def: AcpAgentDefinition): Record<string, string> {
+  const own = Object.entries(def.sealedEnv ?? {}).flatMap(([name, sealed]) => {
+    const value = /^path(ext)?$/i.test(name) ? openSecret(sealed) : null;
+    return value === null ? [] : [[name, value]];
+  });
+  return withEnv(cleanEnv(process.env) as Record<string, string>, Object.fromEntries(own) as Record<string, string>);
+}
+
+function spawnAgent(def: AcpAgentDefinition, cwd: string, { extraEnv, groveServers, trust }: { extraEnv?: Record<string, string> | null; groveServers?: ReadonlySet<GroveServerName>; trust?: (env: Record<string, string>) => Record<string, string> } = {}): HostedProcess {
   const savedKey = def.apiKey ? getApiKey(def.id) : null;
   const env = withEnv({
     ...cleanEnv(process.env),
@@ -265,18 +358,29 @@ function spawnAgent(def: AcpAgentDefinition, cwd: string, extraEnv?: Record<stri
     ...(extraEnv ?? {}),
     ...(savedKey && def.apiKey ? { [def.apiKey.envVar]: savedKey } : {}),
   } as Record<string, string>, openEnv(def));
-  Object.assign(env, def.spawnEnv?.(env, { savedKey: savedKey !== null }));
-  return spawnProcess(def.command, def.args, { cwd, env, findCommand: true });
+  Object.assign(env, def.spawnEnv?.(env, { savedKey: savedKey !== null, groveServers }), trust?.(env));
+  return spawnProcess(def.command, [...def.args, ...def.spawnArgs?.(env) ?? []], { cwd, env, findCommand: true });
 }
 
 /** Call `onEnd` once the agent program has gone, with its exit code and, when
- *  it never started or was stopped by a signal, why. */
+ *  it never started or was stopped by a signal, why. It waits for the last of
+ *  the output ('close'), but not for long: a program the agent left running
+ *  keeps that open, and the turn would never end. */
 export function onAgentEnd(proc: HostedProcess, onEnd: (exitCode: number | undefined, failure?: string) => void): void {
   let failure: string | undefined;
   proc.on('error', (e: Error) => { failure ??= e.message; });
-  proc.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
+  let ended = false;
+  let waiting: ReturnType<typeof setTimeout> | undefined;
+  const end = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (ended) return;
+    ended = true;
+    clearTimeout(waiting);
     onEnd(code ?? undefined, failure ?? (code === null && signal ? `was stopped (${signal})` : undefined));
+  };
+  proc.once('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+    waiting = setTimeout(() => end(code, signal), EXIT_OUTPUT_MS);
   });
+  proc.once('close', end);
 }
 
 /** End an agent program with everything it started. On Windows it runs under
@@ -317,26 +421,58 @@ async function initializeAgent(rpc: JsonRpcConnection, displayName: string): Pro
   return init;
 }
 
+/** Errors about the connection to the model or a limit on use, not about
+ *  what was sent. The codes are Node's. */
+const PASSING_ERROR = /\b(fetch failed|unable to connect|network error|socket hang up|connection (error|reset|refused|closed|timed out)|rate limit|quota|overloaded|ECONN[A-Z]+|ENOTFOUND|EAI_AGAIN|ETIMEDOUT)\b/i;
+
 function isAuthRequired(e: unknown): e is JsonRpcError {
   return e instanceof JsonRpcError && e.code === RPC_ERRORS.authRequired;
 }
 
+/** The provider refused the saved key when Grove asked. The message says all
+ *  there is to say. */
+class SavedKeyRefused extends JsonRpcError {
+  constructor(def: AcpAgentDefinition) {
+    super(RPC_ERRORS.authRequired, `The saved ${def.apiKey!.label} was refused, so ${def.displayName} keeps its own sign-in. Save another key in Settings > Agents, or remove this one to use that sign-in, then try again.`);
+  }
+}
+
 /**
- * Run a session request (new, resume, load), and when the agent turns it
- * down for sign-in, sign in once with the key saved in Grove, if the agent
- * offers the key's sign-in method (Gemini CLI's 'gemini-api-key'), and try
- * again. The key also reaches the agent in its environment variable, which
- * is enough unless the agent was set to sign in some other way.
+ * Run a session request (new, resume, load), signed in with the key saved in
+ * Grove. The key reaches the agent in its environment variable, which is
+ * enough unless the agent was set to sign in some other way. Then it is
+ * asked to sign in with the key, if it offers that method (Gemini CLI's
+ * 'gemini-api-key'): first when it says it is set to another one, which it
+ * would use without a word, else once it turns the request down.
+ *
+ * Switching can take away the sign-in it has, so the key is checked first
+ * when that can be done. One that couldn't be checked isn't used:
+ * `onOwnSignIn` hears that the request goes ahead on the agent's own.
  */
-async function withKeySignIn<T>(rpc: JsonRpcConnection, def: AcpAgentDefinition, init: AcpInitializeResponse | null, request: () => Promise<T>): Promise<T> {
+async function withKeySignIn<T>(rpc: JsonRpcConnection, def: AcpAgentDefinition, init: AcpInitializeResponse | null, request: () => Promise<T>, onOwnSignIn?: () => void): Promise<T> {
+  const methodId = def.apiKey?.authMethodId;
+  const key = methodId && init?.authMethods?.some((m) => m?.id === methodId) ? getApiKey(def.id) : null;
+  if (!key) return request();
+  const signIn = () => rpc.request('authenticate', { methodId, _meta: { 'api-key': key } });
+  const setTo = def.signInMethod?.(process.env);
+  if (setTo && setTo !== methodId) {
+    if (def.verifyApiKey) {
+      const accepted = await def.verifyApiKey(key);
+      noteKeyCheck(def.id, accepted);
+      if (accepted === false) throw new SavedKeyRefused(def);
+      if (accepted === null) {
+        onOwnSignIn?.();
+        return request();
+      }
+    }
+    await signIn();
+    return request();
+  }
   try {
     return await request();
   } catch (e) {
-    const methodId = def.apiKey?.authMethodId;
-    if (!isAuthRequired(e) || !methodId || !init?.authMethods?.some((m) => m?.id === methodId)) throw e;
-    const key = getApiKey(def.id);
-    if (!key) throw e;
-    await rpc.request('authenticate', { methodId, _meta: { 'api-key': key } });
+    if (!isAuthRequired(e)) throw e;
+    await signIn();
     return request();
   }
 }
@@ -389,6 +525,13 @@ export class AcpAdapter implements AgentAdapter {
     sandbox: false,
   };
 
+  /** Grove's own servers only: the agent has no list of its others. */
+  readonly mcp: McpSupport = {
+    controls: { list: true, reconnect: false, toggle: false, signIn: false, contextCost: false },
+    disconnectHint: '',
+  };
+  readonly projectRuns?: (cwd: string) => Promise<ProjectRuns | null>;
+
   private learned: LearnedAgent | null | undefined;
   private modelListeners = new Set<() => void>();
   /** Titles the agent gave its sessions (session_info_update). */
@@ -402,6 +545,7 @@ export class AcpAdapter implements AgentAdapter {
     this.stage = def.stage;
     if (def.verifyApiKey) this.verifyApiKey = (key) => def.verifyApiKey!(key);
     this.authErrorMessage = this.signInHelp();
+    if (def.projectTrust) this.projectRuns = (cwd) => def.projectTrust!.runs(cwd);
     if (def.cliSignIn) this.checkSignIn = () => this.probeSignIn();
     // New model details from models.dev reach the pickers like a new list.
     catalogs.onChange(() => { for (const l of this.modelListeners) l(); });
@@ -446,7 +590,7 @@ export class AcpAdapter implements AgentAdapter {
 
   /** The sign-in message for a refusal from the agent. */
   authFailure(e: JsonRpcError): string {
-    return this.signInHelp(e.message);
+    return e instanceof SavedKeyRefused ? e.message : this.signInHelp(e.message);
   }
 
   /** Remember what a session start (or a check) found out about sign-in,
@@ -607,7 +751,7 @@ export class AcpAdapter implements AgentAdapter {
     // Signing in happens in the agent's own CLI and is only reported when a
     // session starts (an auth_required error), so it isn't checked here: the
     // answer is what the last start (or Check sign-in) found.
-    if (found) return { available: true, path: found, installRequired: true, ...this.knownSignIn() };
+    if (found) return { available: true, path: found, installRequired: true, ...this.knownSignIn(), ...await this.versions(found) };
     return {
       available: false,
       installRequired: true,
@@ -615,6 +759,39 @@ export class AcpAdapter implements AgentAdapter {
       errorMessage: `${this.displayName} not found (looked for "${this.def.command}")`,
       ...(this.installCommand() ? { installCommand: this.installCommand() } : {}),
     };
+  }
+
+  /** The installed version, asked once for each program file found, or
+   *  again after VERSION_RETRY_MS (`until`) when it didn't say. */
+  private installed: { file: string; version: Promise<string | null>; until: number } | null = null;
+
+  /** The version Grove is tested with and the one installed, for an agent
+   *  where that matters (testedVersion). */
+  private async versions(program: string): Promise<Pick<AdapterPrerequisiteStatus, 'testedVersion' | 'version'>> {
+    const { testedVersion } = this.def;
+    if (!testedVersion) return {};
+    // An update writes the file again.
+    const file = `${program} ${fs.statSync(program, { throwIfNoEntry: false })?.mtimeMs ?? ''}`;
+    if (this.installed?.file !== file || Date.now() >= this.installed.until) {
+      const asked = { file, version: this.askVersion(), until: Infinity };
+      this.installed = asked;
+      void asked.version.then((version) => { if (!version) asked.until = Date.now() + VERSION_RETRY_MS; });
+    }
+    const version = await this.installed.version;
+    return { testedVersion, ...(version ? { version } : {}) };
+  }
+
+  /** What the program says its version is, or null. */
+  private async askVersion(): Promise<string | null> {
+    try {
+      const { stdout } = await runInAgentHost(this.def.command, ['--version'], {
+        env: lookupEnv(this.def), extendEnv: false, timeout: VERSION_TIMEOUT_MS, idempotent: true, findCommand: true,
+      });
+      return /\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? null;
+    } catch (e) {
+      logger.debug(`[${this.id}] could not read its version:`, e);
+      return null;
+    }
   }
 
   /** Sign-in as last found out: turned down, let in by the last check, or
@@ -724,11 +901,11 @@ export class AcpAdapter implements AgentAdapter {
             sendOptions?.timeoutMs ?? GENERATE_TIMEOUT_MS,
             `${this.displayName} background request`,
           );
-          usage = res?.usage ?? null;
+          usage = withCachedInput(this.def, res?.usage) ?? null;
           note = undefined;
           return text.trim();
         } catch (e) {
-          const message = e instanceof Error ? e.message : String(e);
+          const message = errorText(e);
           throw new Error(stderr.trim() ? `${message}\n${stderr.trim().slice(-800)}` : message, { cause: e });
         } finally {
           sendOptions?.abortSignal?.removeEventListener('abort', abort);
@@ -768,12 +945,34 @@ interface AdapterHooks {
   currentModels(): AcpModelList['models'];
 }
 
+/** The model, among the user's choices (AcpQuery.picks). Controls start with 'acp:'. */
+const MODEL = 'model';
+
+/** Choices the agent turned down, and those it hasn't answered about. */
+interface NotTaken {
+  refused: string[];
+  late: string[];
+}
+
 /** One running agent process and its session. */
 class AcpQuery {
   private readonly events = new EventQueue<AdapterEvent>();
   private proc: HostedProcess | null = null;
   private rpc: JsonRpcConnection | null = null;
   private mcp: GroveMcpHttp | null = null;
+  private groveServers: GroveServer[] = [];
+  /** Grove's servers the agent has come to, and when it was told of them. */
+  private readonly mcpReached = new Set<GroveServerName>();
+  private mcpGivenAt = 0;
+  /** Why the agent will start no MCP server (projectTrust). */
+  private mcpOff: string | null = null;
+  /** The user's yeses to Grove's tools, until the calls they were for come. */
+  private readonly approvals: GroveApprovals;
+  /** The agent runs on its own sign-in though a key is saved, as that
+   *  couldn't be checked (withKeySignIn): a refusal isn't about the key. */
+  private ownSignIn = false;
+  /** The user stopped the turn: until the next, nothing more is allowed. */
+  private stopped = false;
   /** Grove's tool servers as the agent is told about them (also for /clear). */
   private mcpServers: AcpMcpServer[] = [];
   private init: AcpInitializeResponse | null = null;
@@ -791,7 +990,9 @@ class AcpQuery {
   private groveMode: PermissionMode;
   /** Grove's instructions (path rules, project memory, the user's own),
    *  sent ahead of the first prompt of a new session: ACP has no system
-   *  prompt. A resumed session already has them (but see repeatInstructions). */
+   *  prompt. Pending until a turn that carried them ends with the agent
+   *  keeping its prompt (promptDropped). A resumed session already has them
+   *  (but see repeatInstructions). */
   private pendingInstructions: string | null = null;
   /** The session it was to resume couldn't be reopened, so it began a new one. */
   private startedAfresh = false;
@@ -801,6 +1002,20 @@ class AcpQuery {
   private started = false;
   private queue: UserMessage[] = [];
   private promptInFlight: Promise<void> | null = null;
+  /** A /clear under way: a model or control the user picks meanwhile waits
+   *  for it, as it is for the new session. */
+  private clearing: Promise<void> | null = null;
+  /** The thread's saved choices have been applied, or the start failed: one
+   *  the user makes before that goes after them. */
+  private savedApplied!: () => void;
+  private readonly afterSaved = new Promise<void>((resolve) => { this.savedApplied = resolve; });
+  /** How often the user has chosen each thing: the model (MODEL) or a control,
+   *  by id. What the agent says about an earlier choice no longer counts. */
+  private readonly picks = new Map<string, number>();
+  /** The user's choices the agent hasn't answered yet. */
+  private readonly picking = new Set<Promise<void>>();
+  /** The value each control was last asked to take, until it is answered. */
+  private readonly asked = new Map<string, string>();
   /** A turn no prompt of Grove's started: text or tool calls the agent sent
    *  after it answered the last one, or by itself. The protocol gives such a
    *  turn no end, so it ends once the agent has gone quiet (LATE_QUIET_MS):
@@ -814,6 +1029,10 @@ class AcpQuery {
   private openTools = new Set<string>();
   private text = { kind: null as 'text' | 'thinking' | null, buffer: '', messageId: null as string | null };
   private planCallId: string | null = null;
+  /** The agent has sent some of its answer to the prompt. */
+  private replied = false;
+  /** The paths of the files the prompt links. */
+  private linked = new Set<string>();
   private contextSize: number | undefined;
   /** The session's running cost in USD (usage_update), or undefined while
    *  unknown: a new session starts at 0, a resumed one only knows it once
@@ -828,6 +1047,8 @@ class AcpQuery {
   private pendingPermissions = new Set<(outcome: AcpPermissionOutcome) => void>();
   /** Calls this turn the agent asked Grove about. */
   private askedCalls = new Set<string>();
+  /** Requests waiting for their call's folder (folderSaid), by call. */
+  private folderWaits = new Map<string, () => void>();
   /** Whether this process was already caught acting without asking. */
   private warnedUnasked = false;
 
@@ -838,6 +1059,7 @@ class AcpQuery {
     private readonly hooks: AdapterHooks,
   ) {
     this.groveMode = config.permissionMode;
+    this.approvals = new GroveApprovals(def.titleShowsArguments);
     this.ready = this.setUp().then(
       () => {
         this.started = true;
@@ -845,6 +1067,7 @@ class AcpQuery {
       },
       (e) => {
         this.fail(e);
+        this.savedApplied();
         return false;
       },
     );
@@ -868,9 +1091,13 @@ class AcpQuery {
         const proc = this.proc;
         return proc && (await proc.killTree()) ? proc.pid : undefined;
       },
-      setModel: (model) => this.setModel(model),
+      listMcpServers: async () => (await this.ready ? this.mcpStatus() : []),
+      setModel: (model) => this.pick(MODEL, () => this.setModel(model)),
       setPermissionMode: (mode) => { this.groveMode = mode; },
-      setControl: (id, value) => this.setControl(id, value),
+      setControl: (id, value) => this.pick(id, async () => {
+        await this.setControl(id, value);
+        this.noteMode();
+      }),
     };
   }
 
@@ -882,7 +1109,12 @@ class AcpQuery {
 
   private async setUp(): Promise<void> {
     const { config, def } = this;
-    const proc = spawnAgent(def, config.cwd, config.extraEnv);
+    const trust = (env: Record<string, string>) => {
+      const start = def.projectTrust?.start(env, config.cwd, config.skipProjectSettings === true);
+      this.mcpOff = start?.mcpOff ?? null;
+      return start?.env ?? {};
+    };
+    const proc = spawnAgent(def, config.cwd, { extraEnv: config.extraEnv, groveServers: groveServersOf(config), trust });
     this.proc = proc;
     collectStderr(proc, (tail) => { this.stderrTail = tail; });
     onAgentEnd(proc, (exitCode, failure) => this.onExit(exitCode, failure));
@@ -899,6 +1131,10 @@ class AcpQuery {
     const mcpServers = await this.groveMcpServers();
     await withTimeout(this.openSession(mcpServers), STARTUP_TIMEOUT_MS, `${def.displayName} session start`);
     await this.applyStartingChoices();
+    this.savedApplied();
+    // What the user picked meanwhile, for system_init to say. One that takes
+    // longer is reported once the agent has it (pick).
+    await withTimeout(Promise.allSettled([...this.picking]), CHOICE_WAIT_MS, 'Setting what was picked').catch(() => { /* reported later */ });
     await Promise.race([this.commandsArrived, new Promise((resolve) => setTimeout(resolve, COMMANDS_WAIT_MS))]);
 
     this.emit({
@@ -907,8 +1143,11 @@ class AcpQuery {
       model: this.models?.current ?? config.model ?? '',
       tools: [],
       slashCommands: this.commands,
-      ...(this.mcp ? { mcpServers: this.mcp.endpoints.map((e) => ({ name: e.name, status: 'connected' })) } : {}),
+      ...(this.mcp ? { mcpServers: this.mcpStatus().map(({ name, status }) => ({ name, status })) } : {}),
     });
+    if (this.ownSignIn) this.sayOnce(this.ownSignInNote());
+    if (this.mcp && this.mcpOff) this.sayOnce(`${this.mcpOff} Grove Bench's tools are off in this thread.`);
+    this.noteMode();
   }
 
   /** Grove's memory, Preview, follow-up and thread tools. They are served over HTTP on this
@@ -922,7 +1161,12 @@ class AcpQuery {
     if (this.config.followUpOperations) servers.push(followUpsServer(this.config.followUpOperations));
     if (this.config.threadOperations) servers.push(threadServer(this.config.threadOperations));
     if (servers.length === 0) return [];
-    this.mcp = await startGroveMcpHttp(servers);
+    this.groveServers = servers;
+    this.mcp = await startGroveMcpHttp(servers, {
+      gate: (call) => this.groveToolGate(call),
+      onContact: (name) => { this.mcpReached.add(name); },
+    });
+    this.mcpGivenAt = Date.now();
     // Closed while it started: shutdown() had nothing to close yet.
     if (this.closing) {
       await this.mcp.close();
@@ -987,9 +1231,20 @@ class AcpQuery {
   /** A session request, signing in with the saved key if the agent asks.
    *  An answer means the agent is signed in, which the adapter remembers. */
   private async signedIn<T>(request: () => Promise<T>): Promise<T> {
-    const result = await withKeySignIn(this.rpc!, this.def, this.init, request);
+    this.ownSignIn = false;
+    const result = await withKeySignIn(this.rpc!, this.def, this.init, request, () => { this.ownSignIn = true; });
     this.adapter.recordSignIn(true);
     return result;
+  }
+
+  private ownSignInNote(): string {
+    const { displayName, apiKey } = this.def;
+    return `Grove Bench couldn't check the saved ${apiKey!.label}, so ${displayName} uses its own sign-in for now. The key is tried again the next time ${displayName} starts.`;
+  }
+
+  /** Whether a sign-in failure is the saved key's. */
+  private keyRejected(): boolean {
+    return !!this.def.apiKey && !this.ownSignIn && getApiKey(this.def.id) !== null;
   }
 
   /** The folders outside cwd a session request carries
@@ -1047,46 +1302,69 @@ class AcpQuery {
    *  from what the agent started with. One it refuses, or doesn't answer in
    *  time, is named in the thread, which goes on without it. */
   private async applyStartingChoices(): Promise<void> {
-    const { model, controls } = this.config;
+    const notTaken = await this.applyChoices(this.config.model, this.config.controls, new Map());
+    if (this.closing) return;
+    this.sayNotTaken(notTaken);
+    // The badge shows what the agent is on, not what was asked of it: one in
+    // Plan that can edit is worse than having to pick Plan again.
+    const saved = this.config.controls ?? {};
+    const now = this.controlValues();
+    const other = Object.keys(saved).filter((id) => now[id] !== undefined && now[id] !== saved[id] && !this.picks.has(id));
+    if (other.length > 0) this.emit({ type: 'agent_controls', values: Object.fromEntries(other.map((id) => [id, now[id]])) });
+  }
+
+  /** Returns what the agent didn't take, by name. `picks`: the user's choices
+   *  these come after. */
+  private async applyChoices(model: string | null | undefined, controls: Record<string, string> | null | undefined, picks: ReadonlyMap<string, number>): Promise<NotTaken> {
     const until = Date.now() + CHOICES_TIMEOUT_MS;
-    const notTaken: string[] = [];
-    const apply = async (set: Promise<void>, name: string, value: string) => {
+    const notTaken: NotTaken = { refused: [], late: [] };
+    const { sessionId } = this;
+    const apply = async (set: Promise<void>, name: string, value: string, id: string) => {
       try {
-        await withTimeout(set, Math.max(0, until - Date.now()), `Setting ${name}`);
+        await withTimeout(set, Math.max(CHOICE_WAIT_MS, until - Date.now()), `Setting ${name}`);
       } catch (e) {
         logger.warn(`[${this.def.id}] could not set ${name} to ${value}:`, e);
-        notTaken.push(`${name} (${value})`);
+        notTaken[e instanceof TimedOut ? 'late' : 'refused'].push(`${name} (${value})`);
+        // One it was only slow to take still counts: the message box follows,
+        // unless the user has picked another since.
+        set.then(() => {
+          if (this.sessionId === sessionId && this.picks.get(id) === picks.get(id)) this.reportChoice(id);
+        }, () => { /* refused, as logged */ });
       }
     };
     const wanted = model && model !== this.models?.current ? this.models?.models.find((m) => m.id === model) : undefined;
-    if (wanted) await apply(this.setModel(wanted.id), 'model', wanted.label);
+    if (wanted) await apply(this.setModel(wanted.id), 'model', wanted.label, MODEL);
     for (const [id, value] of Object.entries(controls ?? {})) {
       if (id === CONTROL_IDS.permissionMode) continue;
       const control = agentControls(this.configOptions, this.modes).find((c) => c.id === id);
-      await apply(this.setControl(id, value), control?.label ?? id, control?.options.find((o) => o.value === value)?.label ?? value);
+      await apply(this.setControl(id, value), control?.label ?? id, control?.options.find((o) => o.value === value)?.label ?? value, id);
     }
-    if (notTaken.length === 0 || this.closing) return;
-    this.emit({
-      type: 'status',
-      level: 'warning',
-      message: `${this.def.displayName} didn't take this thread's saved ${notTaken.join(' or ')}, so it goes on with its own. Choose it again to retry.`,
-    });
+    return notTaken;
+  }
+
+  private sayNotTaken({ refused, late }: NotTaken): void {
+    const warn = (message: string) => this.emit({ type: 'status', level: 'warning', message });
+    if (refused.length > 0) {
+      warn(`${this.def.displayName} didn't take this thread's saved ${refused.join(' or ')}, so it goes on with its own. Choose it again to retry.`);
+    }
+    if (late.length > 0) {
+      warn(`${this.def.displayName} hasn't answered about this thread's saved ${late.join(' or ')}, so it goes on with its own for now. The message box shows it if the agent still takes it.`);
+    }
   }
 
   private fail(e: unknown): void {
     if (this.closing) return;
     if (isAuthRequired(e)) {
       this.adapter.recordSignIn(false, e.message);
-      const message = this.adapter.authFailure(e);
+      const message = `${this.adapter.authFailure(e)}${this.ownSignIn ? ` ${this.ownSignInNote()}` : ''}`;
       logger.error(`[${this.def.id}] ${message}`);
       // A saved key is used over any other sign-in, so it is the one turned
       // down: flag it so new conversations ask for another.
-      const keyRejected = !!this.def.apiKey && getApiKey(this.def.id) !== null;
-      this.events.push({ type: 'error', message, auth: true, ...(keyRejected ? { keyRejected: true } : {}) });
+      this.events.push({ type: 'error', message, auth: true, ...(this.keyRejected() ? { keyRejected: true } : {}) });
       void this.shutdown();
       return;
     }
-    const message = `${e instanceof Error ? e.message : String(e)}${this.stderrTail.trim() ? `\n${this.stderrTail.trim().slice(-800)}` : ''}`;
+    const message = `${errorText(e)}${this.stderrTail.trim() ? `\n${this.stderrTail.trim().slice(-800)}` : ''}`;
     logger.error(`[${this.def.id}] ${message}`);
     this.events.push({ type: 'error', message });
     void this.shutdown();
@@ -1138,7 +1416,8 @@ class AcpQuery {
     this.endLateTurn('', false);
     this.resetTurn();
     if (message.text.trim() === '/clear' && !message.images?.length && !message.files?.length) {
-      await this.clear();
+      this.clearing = this.clear().finally(() => { this.clearing = null; });
+      await this.clearing;
       return;
     }
     const started = Date.now();
@@ -1147,6 +1426,8 @@ class AcpQuery {
     let error: string | null = null;
     /** The error was already shown, as an error the UI offers a fix for. */
     let shown = false;
+    /** It failed for a reason that isn't the prompt. */
+    let passing = false;
     /** The tokens this turn used, when the agent reports them with its reply. */
     let turnTokens: TokenCounts | null = null;
     try {
@@ -1161,29 +1442,41 @@ class AcpQuery {
       const out = res?.usage?.outputTokens;
       const turnInput = res?.usage?.inputTokens;
       if (typeof out === 'number' || typeof turnInput === 'number') {
-        turnTokens = { input: typeof turnInput === 'number' ? turnInput : 0, output: typeof out === 'number' ? out : 0 };
+        turnTokens = { input: withCachedInput(this.def, res.usage)?.inputTokens ?? 0, output: typeof out === 'number' ? out : 0 };
       }
       const input = this.contextUsed || (typeof turnInput === 'number' ? turnInput : 0);
       if (typeof out === 'number' && out > 0 && input > 0) this.emit({ type: 'usage', inputTokens: input, outputTokens: out });
     } catch (e) {
       if (this.closing) return;
-      if (isAuthRequired(e)) {
+      const refusal = isAuthRequired(e) ? e : await this.keyRefusal(e);
+      if (this.closing) return;
+      passing = !!refusal || !(e instanceof JsonRpcError) || PASSING_ERROR.test(errorText(e)) || !!this.def.passingError?.(e);
+      if (refusal) {
         // Signed out mid-conversation: say so where the UI offers a fix.
-        this.adapter.recordSignIn(false, e.message);
-        error = this.adapter.authFailure(e);
-        const keyRejected = !!this.def.apiKey && getApiKey(this.def.id) !== null;
-        this.emit({ type: 'error', message: error, auth: true, ...(keyRejected ? { keyRejected: true } : {}) });
+        this.adapter.recordSignIn(false, refusal.message);
+        error = this.adapter.authFailure(refusal);
+        this.emit({ type: 'error', message: error, auth: true, ...(this.keyRejected() ? { keyRejected: true } : {}) });
         shown = true;
       } else {
-        error = e instanceof Error ? e.message : String(e);
+        error = errorText(e);
       }
     }
+    // An agent that refuses takes the prompt out of its conversation (the
+    // protocol says so). One that ran into a limit has read it if it began to
+    // answer. Without that the prompt may never have reached the model: Gemini
+    // CLI 0.74.1 leaves one out that is too big for the context.
+    const unread = (stopReason === 'max_tokens' || stopReason === 'max_turn_requests') && !this.replied;
+    const dropped = stopReason === 'refusal' || unread
+      || ((error !== null || stopReason === 'cancelled') && !(this.def.keepsUnfinishedPrompts && this.replied));
+    if (!dropped && !isSlashCommand(message.text, this.commands)) this.pendingInstructions = null;
     this.flushText();
     this.finishOpenTools(stopReason === 'cancelled' ? 'Cancelled' : error ? 'The turn ended with an error' : '');
     const failed = error !== null || stopReason === 'refusal' || stopReason === 'max_tokens' || stopReason === 'max_turn_requests';
     const reason = error
       ?? (stopReason === 'refusal' ? `${this.def.displayName} refused to continue.`
-        : stopReason === 'max_tokens' ? `${this.def.displayName} hit its output token limit.`
+        : stopReason === 'max_tokens' ? unread
+          ? `${this.def.displayName} hit a token limit before it answered. The message, or the thread so far, may be too big for the model. Send a shorter message, or /clear to start over.`
+          : `${this.def.displayName} hit its output token limit.`
           : stopReason === 'max_turn_requests' ? `${this.def.displayName} hit its limit of model requests for one turn.`
             : null);
     this.emit({
@@ -1191,9 +1484,20 @@ class AcpQuery {
       subtype: stopReason === 'max_turn_requests' ? 'error_max_turns' : failed ? 'error_during_execution' : 'success',
       isError: failed,
       ...(reason && !shown ? { errors: [reason] } : {}),
+      ...(dropped ? { promptDropped: true } : {}),
+      ...(dropped && !passing && stopReason !== 'cancelled' ? { promptRefused: true } : {}),
       durationMs: Date.now() - started,
       ...this.turnFigures(turnTokens, failed),
     });
+  }
+
+  /** `e`, when it ended a turn because the key saved in Grove was refused:
+   *  only its provider saying so counts. */
+  private async keyRefusal(e: unknown): Promise<JsonRpcError | null> {
+    const { def } = this;
+    if (this.ownSignIn || !(e instanceof JsonRpcError) || !def.keyMayBeRefused?.(e, this.models?.current ?? '')) return null;
+    const key = def.apiKey ? getApiKey(def.id) : null;
+    return key && await def.verifyApiKey?.(key) === false ? e : null;
   }
 
   /** What a turn that ends now used, for its result. */
@@ -1246,9 +1550,9 @@ class AcpQuery {
   }
 
   /** The prompt for `message`, Grove's instructions first while they are
-   *  pending. Null when nothing of the message is left to send (nothing
-   *  typed, and an image the agent can't take); the instructions then wait
-   *  for the next prompt. */
+   *  pending. Not ahead of a slash command, which must lead: they wait for
+   *  the next message. Null when nothing of the message is left to send
+   *  (nothing typed, and an image the agent can't take). */
   private promptBlocks(message: UserMessage): unknown[] | null {
     const blocks: unknown[] = [];
     // Nothing typed (an image sent on its own): no empty text block.
@@ -1256,8 +1560,10 @@ class AcpQuery {
     // Every agent takes a link to a file (the protocol's baseline); images
     // and audio go inline only when it says it takes them.
     const caps = this.init?.agentCapabilities?.promptCapabilities;
-    const link = (filePath: string, name: string, mimeType: string, size: number) =>
-      ({ type: 'resource_link', uri: pathToFileURL(filePath).href, name, ...(mimeType ? { mimeType } : {}), size });
+    const link = (filePath: string, name: string, mimeType: string, size: number) => {
+      this.linked.add(filePath);
+      return { type: 'resource_link', uri: this.def.plainFileLinks ? `file://${filePath}` : pathToFileURL(filePath).href, name, ...(mimeType ? { mimeType } : {}), size };
+    };
     let leftOut = 0;
     for (const img of message.images ?? []) {
       if (caps?.image === true && isImageMediaType(img.mediaType)) blocks.push({ type: 'image', data: img.data, mimeType: img.mediaType });
@@ -1278,21 +1584,25 @@ class AcpQuery {
       }
     }
     if (blocks.length === 0) return null;
-    if (this.pendingInstructions) {
-      blocks.unshift({ type: 'text', text: this.pendingInstructions });
-      this.pendingInstructions = null;
-    }
+    if (this.pendingInstructions && !isSlashCommand(message.text, this.commands)) blocks.unshift({ type: 'text', text: this.pendingInstructions });
     return blocks;
   }
 
   /** /clear: a new session in the same process. What the agent still wrote in
-   *  the old one while it started stays with that. */
+   *  the old one while it started stays with that. The agent starts it with
+   *  its own defaults, so the thread's model and controls are set again before
+   *  anything can be sent to it. */
   private async clear(): Promise<void> {
+    const picks = new Map(this.picks);
     const endOld = () => {
       this.flushText();
       this.finishOpenTools('');
     };
     try {
+      // The agent reads the project's settings again for a new session.
+      if (this.def.projectTrust && await this.config.onProjectSettingsChange?.() === false) {
+        throw new Error("The project's settings changed, so the thread wasn't cleared. Clear it again once you have answered about them.");
+      }
       const setup = await this.rpc!.request<AcpSessionSetup>('session/new', {
         cwd: this.config.cwd,
         mcpServers: this.mcpServers,
@@ -1301,14 +1611,21 @@ class AcpQuery {
       if (!setup?.sessionId) throw new Error(`${this.def.displayName} did not start a session`);
       this.sessionId = setup.sessionId;
       endOld();
+      this.emit({ type: 'conversation_cleared' });
+      const model = this.models?.current;
+      const controls = this.controlValues();
       this.takeSetup(setup, true);
       this.pendingInstructions = this.instructions();
       this.turns = 0;
+      const notTaken = await this.applyChoices(model, controls, picks);
+      if (this.closing) return;
       this.emit({ type: 'system_init', sessionId: this.sessionId, model: this.models?.current ?? this.config.model ?? '', tools: [], slashCommands: this.commands });
+      this.sayNotTaken(notTaken);
+      this.reportControlChanges(controls);
       this.emit({ type: 'result', subtype: 'success', isError: false, numTurns: 0 });
     } catch (e) {
       endOld();
-      this.emit({ type: 'result', subtype: 'error_during_execution', isError: true, errors: [e instanceof Error ? e.message : String(e)] });
+      this.emit({ type: 'result', subtype: 'error_during_execution', isError: true, errors: [errorText(e)] });
     }
   }
 
@@ -1324,6 +1641,7 @@ class AcpQuery {
     }
     if (dropped && !this.promptInFlight) return 'unsent';
     if (!this.sessionId || !this.rpc) return;
+    this.stopped = true;
     // The protocol asks clients to answer waiting permission requests first.
     for (const answer of this.pendingPermissions) answer({ outcome: { outcome: 'cancelled' } });
     this.pendingPermissions.clear();
@@ -1337,30 +1655,75 @@ class AcpQuery {
 
   // ─── Model and controls ───
 
+  /** Something the user picked, the model (MODEL) or a control by its id. It
+   *  goes after the saved choices and after a /clear under way. What the agent
+   *  is on after the latest pick is always reported: it may have turned it
+   *  down, and an earlier report may have named what it was on before. */
+  private pick(id: string, set: () => Promise<void>): Promise<void> {
+    const count = (this.picks.get(id) ?? 0) + 1;
+    this.picks.set(id, count);
+    const picked = (async () => {
+      await this.afterSaved;
+      await this.clearing;
+      // The start failed. The next one goes by what the thread has saved.
+      if (this.closing && !this.started) return;
+      try {
+        await set();
+      } finally {
+        if (this.picks.get(id) === count) this.reportChoice(id);
+      }
+    })();
+    this.picking.add(picked);
+    const settled = () => { this.picking.delete(picked); };
+    picked.then(settled, settled);
+    return picked;
+  }
+
+  private reportChoice(id: string): void {
+    if (id === MODEL) {
+      if (this.models?.current) this.emit({ type: 'agent_model', model: this.models.current });
+      return;
+    }
+    const now = this.controlValues()[id];
+    if (now !== undefined) this.emit({ type: 'agent_controls', values: { [id]: now } });
+  }
+
   private async setModel(model: string): Promise<void> {
-    if (!this.rpc || !this.sessionId) return;
+    const { sessionId } = this;
+    if (!this.rpc || !sessionId) return;
     if (!this.models) throw new Error(`${this.def.displayName} has no models to choose from`);
-    const options = await requestModel(this.rpc, this.sessionId, this.models, model);
+    const options = await requestModel(this.rpc, sessionId, this.models, model);
+    // Cleared since: that was the old session's.
+    if (this.sessionId !== sessionId) return;
     if (options) this.takeConfigOptions(options);
     else this.models = { ...this.models, current: model };
   }
 
   private async setControl(controlId: string, value: string): Promise<void> {
-    if (!this.rpc || !this.sessionId || !controlId.startsWith('acp:')) return;
+    const { rpc, sessionId } = this;
+    if (!rpc || !sessionId || !controlId.startsWith('acp:')) return;
+    // It is on this already, and isn't about to take another.
+    const isOn = (current: unknown) => current === value && (this.asked.get(controlId) ?? value) === value;
+    /** False when the thread was cleared since: that was the old session's. */
+    const ask = async <T>(method: string, params: object): Promise<{ res: T } | false> => {
+      this.asked.set(controlId, value);
+      try {
+        const res = await rpc.request<T>(method, { sessionId, ...params });
+        return this.sessionId === sessionId && { res };
+      } finally {
+        if (this.asked.get(controlId) === value) this.asked.delete(controlId);
+      }
+    };
     const configId = configIdForControl(controlId, this.configOptions);
     if (configId) {
-      const current = this.configOptions.find((o) => o.id === configId)?.currentValue;
-      if (current === value) return;
-      const res = await this.rpc.request<{ configOptions?: AcpConfigOption[] }>('session/set_config_option', {
-        sessionId: this.sessionId, configId, value,
-      });
-      this.takeConfigOptions(res?.configOptions);
+      if (isOn(this.configOptions.find((o) => o.id === configId)?.currentValue)) return;
+      const answer = await ask<{ configOptions?: AcpConfigOption[] } | null>('session/set_config_option', { configId, value });
+      if (answer) this.takeConfigOptions(answer.res?.configOptions);
       return;
     }
     if (controlId === AGENT_MODE_CONTROL && this.modes) {
-      if (this.modes.currentModeId === value) return;
-      await this.rpc.request('session/set_mode', { sessionId: this.sessionId, modeId: value });
-      this.modes = { ...this.modes, currentModeId: value };
+      if (isOn(this.modes.currentModeId)) return;
+      if (await ask('session/set_mode', { modeId: value })) this.modes = { ...this.modes, currentModeId: value };
     }
   }
 
@@ -1382,6 +1745,34 @@ class AcpQuery {
     const after = this.controlValues();
     const changed = Object.fromEntries(Object.entries(after).filter(([id, v]) => before[id] !== v));
     if (Object.keys(changed).length > 0) this.emit({ type: 'agent_controls', values: changed });
+    if (this.started) this.noteMode();
+  }
+
+  /** Say what the agent's own mode means for asking (modeNote), once for the
+   *  thread (its cwd). */
+  private noteMode(): void {
+    const control = agentControls(this.configOptions, this.modes).find((c) => c.id === AGENT_MODE_CONTROL);
+    const name = control?.options.find((o) => o.value === control.default)?.label ?? control?.default;
+    const message = control && this.def.modeNote?.({ id: control.default, name: name ?? '' });
+    if (message) this.sayOnce(message);
+  }
+
+  /** A warning the thread (its cwd) gets once, however often its agent starts. */
+  private sayOnce(message: string): void {
+    const key = `${this.config.cwd}\n${message}`;
+    if (saidOnce.has(key)) return;
+    saidOnce.add(key);
+    this.emit({ type: 'status', level: 'warning', message });
+  }
+
+  /** Grove's servers, connected once the agent has come to them. */
+  private mcpStatus(): McpServerInfo[] {
+    return (this.mcp?.endpoints ?? []).map(({ name }) => {
+      if (this.mcpReached.has(name)) return { name, status: 'connected' };
+      if (this.mcpOff) return { name, status: 'disabled', error: this.mcpOff };
+      if (Date.now() - this.mcpGivenAt < MCP_CONNECT_MS) return { name, status: 'pending' };
+      return { name, status: 'failed', error: `${this.def.displayName} hasn't connected to this server, so it doesn't have these tools.` };
+    });
   }
 
   // ─── Agent → Grove ───
@@ -1409,6 +1800,12 @@ class AcpQuery {
       case 'agent_thought_chunk': {
         if (update.content?.type !== 'text' || !update.content.text) return;
         const kind = update.sessionUpdate === 'agent_message_chunk' ? 'text' : 'thinking';
+        const mode = kind === 'text' ? this.modeInText(update.content.text) : null;
+        if (mode !== null) {
+          this.takeMode(mode);
+          return;
+        }
+        this.replied = true;
         const messageId = update.messageId ?? null;
         this.noteLate();
         if (this.text.kind !== kind || (messageId && this.text.messageId && messageId !== this.text.messageId)) {
@@ -1431,13 +1828,9 @@ class AcpQuery {
         this.commands = (update.availableCommands ?? []).map((c) => c?.name).filter((n): n is string => typeof n === 'string');
         this.commandsSeen();
         return;
-      case 'current_mode_update': {
-        if (!this.modes) return;
-        const before = this.controlValues();
-        this.modes = { ...this.modes, currentModeId: update.currentModeId };
-        this.reportControlChanges(before);
+      case 'current_mode_update':
+        this.takeMode(update.currentModeId);
         return;
-      }
       case 'config_option_update': {
         const before = this.controlValues();
         this.takeConfigOptions(update.configOptions);
@@ -1461,6 +1854,23 @@ class AcpQuery {
     }
   }
 
+  /** The agent switched its mode by itself. */
+  private takeMode(modeId: string): void {
+    if (!this.modes) return;
+    const before = this.controlValues();
+    this.modes = { ...this.modes, currentModeId: modeId };
+    this.reportControlChanges(before);
+  }
+
+  /** The mode a piece of the agent's text says it switched to
+   *  (modeTextPrefix), or null for any other text. */
+  private modeInText(text: string): string | null {
+    const prefix = this.def.modeTextPrefix;
+    if (!prefix || !text.startsWith(prefix)) return null;
+    const mode = text.slice(prefix.length);
+    return this.modes?.availableModes?.some((m) => m.id === mode) ? mode : null;
+  }
+
   private flushText(): void {
     const { kind, buffer, messageId } = this.text;
     if (kind && buffer) {
@@ -1474,8 +1884,12 @@ class AcpQuery {
     this.tools.clear();
     this.openTools.clear();
     this.askedCalls.clear();
+    this.approvals.clear();
+    this.stopped = false;
     this.text = { kind: null, buffer: '', messageId: null };
     this.planCallId = null;
+    this.replied = false;
+    this.linked.clear();
   }
 
   /** The Grove event fields for a call as known so far. */
@@ -1492,10 +1906,14 @@ class AcpQuery {
     if (!update?.toolCallId) return;
     const id = update.toolCallId;
     const prev = this.tools.get(id);
-    const call = mergeToolCall(prev, update);
+    const { cwd } = this.config;
+    const read = this.def.readCall?.(update, this.init?.agentInfo?.version ?? undefined, cwd) ?? update;
+    const call = mergeToolCall(prev, { ...read, otherFolder: read.otherFolder ?? folderOf(read.rawInput, cwd) });
     this.tools.set(id, call);
+    if (call.otherFolder !== '') this.folderWaits.get(id)?.();
     // A late update to a call that already ended changes nothing shown.
     if (prev && !this.openTools.has(id)) return;
+    this.replied = true;
     this.noteLate();
     if (!prev) {
       this.reportToolStart(call);
@@ -1579,6 +1997,7 @@ class AcpQuery {
   private onPlan(entries: AcpPlanEntry[]): void {
     const input = { entries };
     const toolView = { kind: 'other' as const, summary: planSummary(entries) };
+    this.replied = true;
     this.noteLate();
     // A plan sent after the turn that had one ended is a new turn's.
     if (this.planCallId && !this.openTools.has(this.planCallId)) this.planCallId = null;
@@ -1602,20 +2021,43 @@ class AcpQuery {
 
   private async onPermission(req: AcpPermissionRequest): Promise<AcpPermissionOutcome> {
     const cancelled: AcpPermissionOutcome = { outcome: { outcome: 'cancelled' } };
-    if (!req?.toolCall?.toolCallId || (this.sessionId && req.sessionId !== this.sessionId) || this.closing) return cancelled;
+    if (!req?.toolCall?.toolCallId || (this.sessionId && req.sessionId !== this.sessionId) || this.closing || this.stopped) return cancelled;
     this.askedCalls.add(req.toolCall.toolCallId);
     const options = Array.isArray(req.options) ? req.options : [];
-    const answer = (decision: 'allow' | 'allowAlways' | 'deny'): AcpPermissionOutcome => {
+    const answer = (decision: 'allow' | 'deny'): AcpPermissionOutcome => {
       const option = pickPermissionOption(options, decision);
+      if (option && decision === 'allow') this.approvals.add(d.toolName, call, this.groveServers);
+      // The agent says no more about it.
+      if (file) this.reportToolEnd({ ...call, status: 'completed', content: [] }, decision === 'deny' ? 'Not allowed to read this file.' : undefined);
       return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : cancelled;
     };
 
     // The request carries the call; show it first if the agent hadn't yet.
-    this.onToolCall(req.toolCall);
-    const call = this.tools.get(req.toolCall.toolCallId)!;
-    const d = this.describe(call);
+    const id = req.toolCall.toolCallId;
+    const command = this.def.requestOmitsFolder && commandOf(req.toolCall.rawInput);
+    // Without the call it is for, nobody has said where this command runs.
+    const unsaid = command && command !== commandOf(this.tools.get(id)?.rawInput);
+    const file = this.promptFileOf(req.toolCall);
+    this.onToolCall({
+      ...req.toolCall,
+      ...(unsaid ? { otherFolder: folderOf(req.toolCall.rawInput, this.config.cwd) ?? '' } : {}),
+      ...(file ? { locations: [{ path: file }] } : {}),
+    });
+    if (file) this.replied = false;
+    let call = this.tools.get(id)!;
+    let d = this.describe(call);
+    if (command && d.toolView.otherFolder === '') {
+      const ended = await this.unlessTurnEnds(this.folderSaid(id));
+      if (ended) return ended;
+      // Only the folder, and only for this command: the request is what runs.
+      const now = this.tools.get(id);
+      if (commandOf(now?.rawInput) === command) call = { ...call, otherFolder: now?.otherFolder };
+      d = this.describe(call);
+    }
     const decision = this.autoDecision(d);
     if (decision === 'deny') return answer(decision);
+    // A yes would hold for good with this agent, so it has to be the user's.
+    const standing = pickPermissionOption(options, 'allow')?.kind === 'allow_always';
 
     const { toolName, toolInput, toolCategory, toolView } = d;
     const { config } = this;
@@ -1625,7 +2067,7 @@ class AcpQuery {
       const go = await this.unlessTurnEnds(config.beforeToolUse({ toolName, toolUseId: call.toolCallId }));
       if (go !== 'continue') return go === 'stop' ? answer('deny') : go;
     }
-    if (decision === 'allow') return answer(decision);
+    if (decision === 'allow' && !standing) return answer(decision);
 
     const isPlan = call.kind === 'switch_mode';
     const asked = config.onPermissionRequest({
@@ -1635,9 +2077,67 @@ class AcpQuery {
       toolInput: (toolInput && typeof toolInput === 'object' ? toolInput : { value: toolInput }) as Record<string, unknown>,
       toolCategory,
       toolView,
+      ...(standing ? {
+        mustAsk: true,
+        decisionReason: `${this.def.displayName} offers no way to allow this once. If you allow it, ${this.def.displayName} may stop asking about calls like it.`,
+      } : {}),
       ...(isPlan ? { isPlanExecution: true, planText: firstText(call.content) ?? call.title ?? '' } : {}),
     });
     return this.unlessTurnEnds(asked.then((res: PermissionResponse) => answer(res.behavior === 'allow' ? 'allow' : 'deny')));
+  }
+
+  /** The file, when the agent asks to read one this prompt links and the
+   *  model hasn't had the prompt yet: nothing of an answer came, nor the call
+   *  before the request. */
+  private promptFileOf(call: AcpToolCall): string | null {
+    if (this.replied || this.tools.has(call.toolCallId)) return null;
+    const file = this.def.promptFile?.(call);
+    return file && this.linked.has(file) ? file : null;
+  }
+
+  /** Waits, not for long, until a call says which folder it runs in. */
+  private async folderSaid(id: string): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    await new Promise<void>((resolve) => {
+      this.folderWaits.set(id, resolve);
+      timer = setTimeout(resolve, FOLDER_WAIT_MS);
+    });
+    clearTimeout(timer);
+    this.folderWaits.delete(id);
+  }
+
+  /**
+   * Whether a call to one of Grove's own tools may run, asked by the server
+   * the agent calls (null: yes). Agents may call without asking first, and
+   * custom ones do as they like, so a call no yes covers is decided here as
+   * a request of the agent's would be.
+   */
+  private async groveToolGate({ server, tool, args, signal }: GroveCall): Promise<string | null> {
+    const stopped = 'The turn was stopped, so this call did not run.';
+    if (this.closing || this.stopped) return stopped;
+    if (this.approvals.use(server, tool, args)) return null;
+    const toolName = `mcp__${server}__${tool}`;
+    const isThis = (id: string) => {
+      const of = groveToolOf(toolNameFor(this.tools.get(id)!));
+      return of?.server === server && of.tool === tool;
+    };
+    const toolUseId = [...this.openTools].reverse().find(isThis) ?? crypto.randomUUID();
+    const d = this.describe({ toolCallId: toolUseId, kind: 'other', name: toolName, rawInput: args });
+    const decision = this.autoDecision(d);
+    if (decision === 'deny') return 'The user\'s settings in Grove Bench don\'t allow this tool.';
+    if (isAutoAllowedGroveTool(toolName, new Set([server]))) return null;
+
+    const { config } = this;
+    if (config.beforeToolUse) {
+      const go = await this.unlessTurnEnds(config.beforeToolUse({ toolName, toolUseId }, signal));
+      if (go !== 'continue') return stopped;
+    }
+    if (decision === 'allow') return null;
+    const res = await this.unlessTurnEnds(config.onPermissionRequest({
+      requestId: '', toolName, toolUseId, toolInput: args, toolCategory: d.toolCategory, toolView: d.toolView,
+    }, signal));
+    if ('outcome' in res) return stopped;
+    return res.behavior === 'allow' ? null : res.message || 'The user said no to this call.';
   }
 
   /** `pending`, unless the turn ends first: an interrupt or shutdown
@@ -1661,8 +2161,26 @@ class AcpQuery {
    *  files, Grove's own tools, always-allow, then the Edit and Read-safe
    *  modes, which approve edits inside the worktree. Shell commands are
    *  matched as both bash and PowerShell, since Grove can't tell which shell
-   *  the agent uses: a deny in either denies, an allow needs both. */
-  private autoDecision({ toolName, toolCategory, toolView }: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
+   *  the agent uses: a deny in either denies, an allow needs both. Grove's
+   *  own tools have a name of the agent's and one of Grove's
+   *  (groveToolGate), and what the user said of either counts. */
+  private autoDecision(call: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
+    const { config } = this;
+    const grove = groveToolOf(call.toolName);
+    if (!grove || !groveServersOf(config).has(grove.server)) return this.decide(call);
+    const same = (name: string) => {
+      const other = groveToolOf(name);
+      return other?.server === grove.server && other.tool === grove.tool;
+    };
+    const names = new Set([call.toolName, `mcp__${grove.server}__${grove.tool}`, `${grove.server}_${grove.tool}`,
+      ...[...config.alwaysAllowedTools, ...config.allowedTools ?? []].filter(same)]);
+    const decisions = [...names].filter((name) => !config.allowedTools || config.allowedTools.has(name))
+      .map((toolName) => this.decide({ ...call, toolName }));
+    if (decisions.length === 0 || decisions.includes('deny')) return 'deny';
+    return decisions.includes('allow') ? 'allow' : 'ask';
+  }
+
+  private decide({ toolName, toolCategory, toolView }: ReturnType<AcpQuery['describe']>): 'allow' | 'deny' | 'ask' {
     const { config } = this;
     // Without a command (an agent that sends only a title) the specifier is
     // empty: rules with a glob can't match it, tool-wide ones still apply.

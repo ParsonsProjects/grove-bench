@@ -98,7 +98,8 @@ export interface PermissionRequest {
   /** Plan text extracted by the adapter for plan execution permissions. */
   planText?: string;
   /** The user's or the project's own settings ask for a prompt here (an
-   *  `ask` rule or a hook), so Read-safe mode doesn't answer for the user. */
+   *  `ask` rule or a hook), or a yes would hold beyond this call, so
+   *  Read-safe mode doesn't answer for the user. */
   mustAsk?: boolean;
 }
 
@@ -294,9 +295,11 @@ export interface AdapterConfig {
   /** Set when the user switched the thread to this agent and agreed to send
    *  it the transcript (grove-thread). */
   threadOperations?: ThreadOperations | null;
-  /** The agent goes back to a session the thread left for another agent, so
-   *  appendSystemPrompt may have changed since (linked projects). An adapter
-   *  that gives it only to new sessions gives it to this one too. */
+  /** The agent may not have appendSystemPrompt in the session it resumes: no
+   *  turn there kept a message that carried it (promptDropped), or the thread
+   *  left that session for another agent and it may have changed since (linked
+   *  projects). An adapter that gives it only to new sessions gives it to this
+   *  one too. */
   repeatInstructions?: boolean;
   /** Browser operations on the conversation's Preview page. Unset when the
    *  user turned the agent's browser tools off. */
@@ -505,6 +508,10 @@ export interface AdapterPrerequisiteStatus {
   authMessage?: string;
   /** Conversations need the installed program even with a saved key. */
   installRequired?: boolean;
+  /** The version Grove is tested with, for an agent whose next major version
+   *  may work differently, and the one installed, when it says. */
+  testedVersion?: string;
+  version?: string;
 }
 
 /** What a sign-in check found: signed in, turned down (with the agent's
@@ -525,10 +532,12 @@ export interface ApiKeyDescriptor {
   /** Page where the user can create a key. */
   helpUrl: string;
   /** How using a key is paid for, shown under the field, e.g. that it is
-   *  billed separately from a subscription. */
+   *  billed separately from a subscription, and what it does to the sign-in
+   *  the agent has. */
   billingNote?: string;
   /** ACP agents: the sign-in method to ask for with the saved key when the
-   *  agent turns a session down (Gemini CLI's 'gemini-api-key'). The key
+   *  agent turns a session down or is set to another method, once the key is
+   *  known to work (Gemini CLI's 'gemini-api-key'). The key
    *  goes in the request's `_meta['api-key']`. */
   authMethodId?: string;
 }
@@ -636,6 +645,14 @@ export interface ProjectRuns {
   entries: ProjectRun[];
   /** Changes whenever what they run does. */
   fingerprint: string;
+  /** The question's own words, for an agent whose settings work in another
+   *  way than Claude Code's (projectSettingsQuestion). */
+  words?: {
+    /** Before the list. */
+    intro: string;
+    /** What starting without them means. */
+    without: string;
+  };
 }
 
 export interface ProjectRun {

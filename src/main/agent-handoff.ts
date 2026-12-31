@@ -9,15 +9,17 @@
  *
  * This sends a conversation's content from one provider to another, so it
  * only happens when the user picked it in the switch dialog, which says so.
- * The only other place is a thread the user attaches (thread-reference.ts). Background tasks read only what came after the last switch
- * (eventsSinceAgentChange).
+ * The only other place is a thread the user attaches (thread-reference.ts).
+ * Background tasks read only what came after the last switch
+ * (eventsSinceAgentChange), but for the branch's name, which is made from the
+ * first message the agent may see (eventsAgentMaySee).
  */
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
 import { subagentParent } from '../shared/types.js';
 import { changesFiles, toolViewOf } from '../shared/tool-view.js';
-import { userEventText } from '../shared/prompt-text.js';
-import { ownEventIndexes } from './agent-conversation.js';
+import { cutSentBlocks, cutWhole, userEventText } from '../shared/prompt-text.js';
+import { ownEventIndexes, withoutSession } from './agent-conversation.js';
 import { toolCalls } from './tool-calls.js';
 
 /** The longest transcript for a model whose context size isn't known, in
@@ -51,6 +53,28 @@ export function eventsSinceAgentChange<T extends { type: string }>(events: reado
   return [...events];
 }
 
+/**
+ * The part of a thread the agent it runs on now may see: all of it, until the
+ * user switched agents. Then what was said since, with the transcript they
+ * agreed to send, or for an agent that came back without one, what it could
+ * see when it left.
+ */
+export function eventsAgentMaySee(history: readonly AgentEvent[]): AgentEvent[] {
+  const index = history.findLastIndex((e) => e.type === 'agent_changed');
+  if (index === -1) return [...history];
+  const { to, transcript, returned } = history[index] as AgentChanged;
+  if (transcript) return history.slice(agreedFrom(history, index));
+  const left = returned ? history.slice(0, index).findLastIndex((e) => e.type === 'agent_changed' && e.from === to) : -1;
+  return [...(left === -1 ? [] : eventsAgentMaySee(history.slice(0, left))), ...history.slice(index + 1)];
+}
+
+/** What a /clear leaves of `history`: nothing, but for a mark that the thread
+ *  has a part its agent may not see. Its title and goal can still sum it up. */
+export function clearedHistory(history: readonly AgentEvent[]): AgentEvent[] {
+  const last = lastAgentChange(history);
+  return last && eventsAgentMaySee(history).length < history.length ? [{ ...withoutSession(last), transcript: false }] : [];
+}
+
 /** The last switch in `events`, or null. */
 export function lastAgentChange(events: readonly AgentEvent[]): AgentChanged | null {
   for (let i = events.length - 1; i >= 0; i--) {
@@ -60,25 +84,77 @@ export function lastAgentChange(events: readonly AgentEvent[]): AgentChanged | n
   return null;
 }
 
-/** A message the agent reads as a command, which must lead the text. */
-export function isSlashCommand(text: string): boolean {
-  return /^\s*\/[A-Za-z]/.test(text);
+/** A message the agent reads as a command, which must lead the text.
+ *  `commands`: the ones it has, by name. Without them (an agent reports them
+ *  as it starts) anything that looks like one is, but not a path. Grove Bench
+ *  sees to /clear itself, whatever the agent has. */
+export function isSlashCommand(text: string, commands: readonly string[] = []): boolean {
+  const name = /^\s*\/([A-Za-z]\S*)/.exec(text)?.[1];
+  if (!name) return false;
+  return name === 'clear' || (commands.length > 0 ? commands.includes(name) : !name.includes('/'));
 }
 
 /** Events that show the new agent got a message and answered it. */
 const REPLIES: ReadonlySet<AgentEvent['type']> = new Set(['assistant_text', 'assistant_tool_use', 'thinking']);
 
-/** The switch whose transcript the agent hasn't had yet: the last
- *  agent_changed, when it asked for one and the new agent hasn't replied
- *  since. A first message lost to a failed start leaves it pending. */
+/** The switch whose transcript the agent is still due: the last agent_changed,
+ *  when it asked for one, until a turn shows that the agent got it and kept it
+ *  (`tookTranscript`), whatever was sent or lost meanwhile. Not once it has
+ *  turned it down too often. */
 export function pendingHandoff(history: readonly AgentEvent[]): { index: number; event: AgentChanged } | null {
-  const last = unansweredSwitch(history);
-  return last?.event.transcript ? last : null;
+  const index = history.findLastIndex((e) => e.type === 'agent_changed');
+  const event = history[index] as AgentChanged | undefined;
+  if (!event?.transcript || gaveUpTranscript(history)) return null;
+  if (!event.tracked) return unansweredSwitch(history);
+  return neverTook(history, index) ? { index, event } : null;
 }
 
-/** Whether the agent has come back to its own session and not replied yet. */
-export function justReturned(history: readonly AgentEvent[]): boolean {
-  return unansweredSwitch(history)?.event.returned === true;
+/** How often an agent may turn down the message with the transcript. More
+ *  tries would keep it from hearing anything the user says. */
+const TRANSCRIPT_TRIES = 2;
+
+/** Whether the agent has turned down the transcript it was due as often as it
+ *  may since the last switch. It is due again after the next one. */
+export function gaveUpTranscript(history: readonly AgentEvent[]): boolean {
+  const index = history.findLastIndex((e) => e.type === 'agent_changed');
+  return index !== -1 && history.slice(index).filter((e) => e.type === 'result' && e.refusedTranscript).length >= TRANSCRIPT_TRIES;
+}
+
+/** Whether the agent the switch at `index` brought was to get the transcript,
+ *  and no turn it had until the next switch shows that it did. */
+function neverTook(history: readonly AgentEvent[], index: number): boolean {
+  const { transcript, tracked } = history[index] as AgentChanged;
+  if (!transcript || !tracked) return false;
+  for (const e of history.slice(index + 1)) {
+    if (e.type === 'agent_changed') break;
+    if (e.type === 'result' && e.tookTranscript) return false;
+  }
+  return true;
+}
+
+/** Whether the agent has begun to answer the latest message, in a turn that
+ *  hasn't ended in `history` yet. */
+export function answering(history: readonly AgentEvent[]): boolean {
+  const i = history.findLastIndex((e) => REPLIES.has(e.type) && !subagentParent(e));
+  return i !== -1 && !history.slice(i).some((e) => e.type === 'result' || (e.type === 'user_message' && !e.steer));
+}
+
+/** Whether Grove's instructions are due, for an agent that only gets them
+ *  with a message (AdapterConfig.repeatInstructions): no turn since the
+ *  thread came to it, or its conversation began, shows that it kept a message
+ *  that carried them. One back in its own session is told them again, as they
+ *  may have changed. */
+export function instructionsDue(history: readonly AgentEvent[]): boolean {
+  let kept = false;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const e = history[i];
+    if (e.type === 'agent_changed' || (e.type === 'status' && e.newConversation)) return true;
+    if (e.type === 'result') kept = !e.promptDropped;
+    // The agent went: a message before this with no result was cut off.
+    else if (e.type === 'process_exit') kept = false;
+    else if (e.type === 'user_message' && kept && !isSlashCommand(e.text)) return false;
+  }
+  return true;
 }
 
 function unansweredSwitch(history: readonly AgentEvent[]): { index: number; event: AgentChanged } | null {
@@ -153,27 +229,54 @@ export function changedPaths(events: readonly AgentEvent[]): string[] {
 
 const line = (m: ThreadMessage, text = m.text) => `[${m.n}] ${m.who}: ${text}`;
 
+/** The text of `m`, cut to about `max` characters when it's longer: the files
+ *  attached to it first, as what the user typed says what to do with them. */
+function cutTo(m: ThreadMessage, max: number): string {
+  if (m.text.length <= max) return m.text;
+  const how = `thread_read with from: ${m.n} gives all of it`;
+  const { blocks, typed } = cutSentBlocks(m.text, max, how);
+  return blocks + (typed.length > max ? `${cutWhole(typed, max)} [cut here: ${how}]` : typed);
+}
+
 /** Where in `history` the agent the switch at `index` brought back stopped
  *  knowing what was said: the first message after its last reply, which it may
  *  never have had (stopped or failed before it was sent), or else the switch
- *  away. 0 when it starts afresh, or its session turned out to be gone. */
+ *  away. A reply in a turn whose prompt it may have forgotten doesn't count,
+ *  and when it never got the transcript it was due the time before, it knows
+ *  no more than it did then. 0 when it starts afresh, or its session turned
+ *  out to be gone. */
 function knownUpTo(history: readonly AgentEvent[], index: number): number {
-  if (history.slice(index).some((e) => e.type === 'status' && e.newConversation)) return 0;
+  const { to, returned } = history[index] as AgentChanged;
+  if (!returned || history.slice(index).some((e) => e.type === 'status' && e.newConversation)) return 0;
+  const reply = lastKeptReply(history, index);
+  if (reply === -1) return 0;
+  const known = history.findIndex((e, at) => at > reply && (e.type === 'user_message' || e.type === 'agent_changed'));
+  const before = lastSwitchTo(history, to, index);
+  return before !== -1 && neverTook(history, before) ? Math.min(known, knownUpTo(history, before)) : known;
+}
+
+/** The last thing the agent the switch at `index` brought back said, in a
+ *  turn it remembers. -1 when there is none. */
+function lastKeptReply(history: readonly AgentEvent[], index: number): number {
+  let dropped = false;
   for (const i of ownEventIndexes(history.slice(0, index + 1))) {
-    if (REPLIES.has(history[i].type) && !subagentParent(history[i])) {
-      return history.findIndex((e, at) => at > i && (e.type === 'user_message' || e.type === 'agent_changed'));
-    }
+    const e = history[i];
+    if (e.type === 'result') dropped = !!e.promptDropped;
+    else if (!dropped && REPLIES.has(e.type) && !subagentParent(e)) return i;
   }
-  return 0;
+  return -1;
+}
+
+/** The switch that brought the agent `to` before the one at `index`, or -1. */
+function lastSwitchTo(history: readonly AgentEvent[], to: string, index: number): number {
+  return history.slice(0, index).findLastIndex((e) => e.type === 'agent_changed' && e.to === to);
 }
 
 /** Where in `history` what the user agreed to send the agent the switch at
  *  `index` brought starts. For one that had the thread before, not the part
- *  they kept from it then: they were asked about what was said since. */
+ *  they kept from it then, whether or not it still has its session. */
 function agreedFrom(history: readonly AgentEvent[], index: number): number {
-  const e = history[index] as AgentChanged;
-  if (!e.returned) return 0;
-  const before = history.slice(0, index).findLastIndex((x) => x.type === 'agent_changed' && x.to === e.to);
+  const before = lastSwitchTo(history, (history[index] as AgentChanged).to, index);
   if (before === -1) return 0;
   return (history[before] as AgentChanged).transcript ? agreedFrom(history, before) : before + 1;
 }
@@ -185,20 +288,23 @@ function agreedFrom(history: readonly AgentEvent[], index: number): number {
  * and which files changed. Null when nothing was said while a returning
  * agent was away. `attachmentsDir` is where attached files are saved, so the
  * note can give their paths. `afresh`: write it for a returning agent whose
- * session is gone.
+ * session is gone. `sending`: the message it leads (its uuid), which is in
+ * the history before the switch when the user switched as it was sent.
  */
 export function handoffNote(
-  history: readonly AgentEvent[], index: number, opts: { attachmentsDir?: string | null; contextWindow?: number; afresh?: boolean } = {},
+  history: readonly AgentEvent[], index: number, opts: { attachmentsDir?: string | null; contextWindow?: number; afresh?: boolean; sending?: string } = {},
 ): string | null {
   const switched = history[index] as AgentChanged;
   const before = history.slice(0, index);
+  const isSending = (e: AgentEvent) => e.type === 'user_message' && !!e.uuid && e.uuid === opts.sending;
   const known = opts.afresh ? 0 : knownUpTo(history, index);
   const since = Math.max(known, agreedFrom(history, index));
-  const messages = threadMessages(before, firstAgentName(history)).filter((m) => m.index >= since);
+  const messages = threadMessages(before, firstAgentName(history)).filter((m) => m.index >= since && !isSending(history[m.index]));
   const fileList = changedPaths(before.slice(since));
   /** Attached files and images, as "name: path", in the order sent. */
   const attached: string[] = [];
   for (const e of before.slice(since)) {
+    if (isSending(e)) continue;
     if (e.type === 'user_message' && opts.attachmentsDir) {
       for (const a of [...(e.images ?? []), ...(e.files ?? [])]) {
         if (a.name) attached.push(`${a.name}: ${path.join(opts.attachmentsDir, a.file)}`);
@@ -213,9 +319,7 @@ export function handoffNote(
   const kept: string[] = [];
   let size = 0;
   for (const m of messages.toReversed()) {
-    const text = m.text.length > max / 2
-      ? line(m, `${m.text.slice(0, max / 2)} [cut here: thread_read with from: ${m.n} gives all of it]`)
-      : line(m);
+    const text = line(m, cutTo(m, max / 2));
     if (size + text.length > max && kept.length > 0) {
       const first = messages[0].n;
       kept.unshift(`[${first === m.n ? `message ${m.n}` : `messages ${first} to ${m.n}`} left out: read what you need of them with the thread_read tool (grove-thread)]`);
@@ -225,9 +329,11 @@ export function handoffNote(
     size += text.length + 2;
   }
 
+  // Some of its own turns are in there, when it missed something before them.
+  const ownToo = known > 0 && messages.some((m) => m.who === switched.toName);
   const intro = known > 0
-    ? `Note from Grove Bench, the app running this conversation: while you were away the user ran it on ${switched.fromName}, and has now switched it back to you in the same folder. Below is a transcript of what was said since your last turn (messages only, no tool output). Files may have changed, so read them again for their current state.`
-    : `Note from Grove Bench, the app running this conversation: it started with ${firstAgentName(history)}, and the user has switched it to you in the same folder. Below is a transcript of it so far (messages only, no tool output). The files may have changed since, so read them for their current state.`;
+    ? `Note from Grove Bench, the app running this conversation: while you were away the user ran it on ${switched.fromName}, and has now switched it back to you in the same folder. Below is a transcript of ${ownToo ? 'what you may have missed, with your own turns since then' : 'what was said since your last turn'} (messages only, no tool output). Files may have changed, so read them again for their current state.`
+    : `Note from Grove Bench, the app running this conversation: it started with ${firstAgentName(history)}, and the user has switched it to you in the same folder. Below is a transcript of ${since > 0 ? 'the part of it the user chose to send you' : 'it so far'} (messages only, no tool output). The files may have changed since, so read them for their current state.`;
   return [
     intro,
     '',
@@ -275,8 +381,9 @@ export function readThread(history: readonly AgentEvent[], { from = 1, to = Infi
     }
     // One too long for a call of its own is given in parts.
     if (out.length === 0) {
-      out.push(line(m, text.slice(0, THREAD_READ_CHARS)));
-      out.push(`[Message ${m.n} goes on: call thread_read with from: ${m.n}, offset: ${(m.n === from ? offset : 0) + THREAD_READ_CHARS}]`);
+      const part = cutWhole(text, THREAD_READ_CHARS);
+      out.push(line(m, part));
+      out.push(`[Message ${m.n} goes on: call thread_read with from: ${m.n}, offset: ${(m.n === from ? offset : 0) + part.length}]`);
     } else {
       out.push(`[More: call thread_read with from: ${m.n}]`);
     }

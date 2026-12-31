@@ -46,21 +46,22 @@ export interface SentBlock {
 }
 
 /** The leading content block of `text`, and where it ends. */
-function leadingBlock(text: string): (SentBlock & { end: number }) | null {
+function leadingBlock(text: string): (SentBlock & { tag: 'file' | 'folder'; end: number }) | null {
   const open = BLOCK_OPEN_RE.exec(text);
   if (!open) return null;
+  const tag = open[1] as 'file' | 'folder';
   if (open[3] !== undefined) {
     const close = `\n</${open[1]}>`;
     const contentEnd = open[0].length + Number(open[3]);
     if (text.startsWith(close, contentEnd)) {
       let end = contentEnd + close.length;
       while (text[end] === '\n') end++;
-      return { path: open[2], content: text.slice(open[0].length, contentEnd), end };
+      return { tag, path: open[2], content: text.slice(open[0].length, contentEnd), end };
     }
   }
   // No length, or it doesn't line up: end at the first closing tag
   const block = FIRST_CLOSE_BLOCK_RE.exec(text);
-  return block ? { path: block[2], content: block[3], end: block[0].length } : null;
+  return block ? { tag, path: block[2], content: block[3], end: block[0].length } : null;
 }
 
 /** Split a sent message into its leading content blocks (in order) and the
@@ -73,6 +74,43 @@ function splitSentPrompt(sent: string): { blocks: SentBlock[]; typed: string } {
     typed = typed.slice(b.end);
   }
   return { blocks, typed };
+}
+
+/** The first `max` characters of `text`, one less rather than half of an
+ *  emoji or another character that takes two. */
+export function cutWhole(text: string, max: number): string {
+  const split = max < text.length && /[\uD800-\uDBFF]/.test(text[max - 1] ?? '') && /[\uDC00-\uDFFF]/.test(text[max]);
+  return text.slice(0, split ? max - 1 : max);
+}
+
+/**
+ * A sent message with its content blocks cut so that it fits in about `max`
+ * characters, the longest cut first, each saying so with `how` to read it.
+ * What was typed is left as it is, and returned apart.
+ */
+export function cutSentBlocks(sent: string, max: number, how: string): { blocks: string; typed: string } {
+  const blocks: (SentBlock & { tag: 'file' | 'folder' })[] = [];
+  let typed = sent;
+  for (let b = leadingBlock(typed); b; b = leadingBlock(typed)) {
+    blocks.push(b);
+    typed = typed.slice(b.end);
+  }
+  // Shared out from the shortest, so what one doesn't need goes to the rest.
+  let room = Math.max(0, max - typed.length);
+  const shares = new Map<SentBlock, number>();
+  blocks.toSorted((a, b) => a.content.length - b.content.length).forEach((b, i) => {
+    const share = Math.min(b.content.length, Math.floor(room / (blocks.length - i)));
+    shares.set(b, share);
+    room -= share;
+  });
+  return {
+    typed,
+    blocks: blocks.map((b) => {
+      const share = shares.get(b)!;
+      const content = share < b.content.length ? `${cutWhole(b.content, share)}\n[${b.path} is cut here: ${how}]` : b.content;
+      return `${buildContentBlock(b.tag, b.path, content)}\n\n`;
+    }).join(''),
+  };
 }
 
 /** Split a sent message into the paths of its leading content blocks (in

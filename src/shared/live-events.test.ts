@@ -34,6 +34,13 @@ describe('liveEventsMissingFrom()', () => {
     const held: AgentEvent[] = [{ type: 'activity', activity: 'thinking' }, { type: 'partial_text', text: 'He' }, user('hi', 'u1')];
     expect(liveEventsMissingFrom([user('hi', 'u1')], held)).toEqual([]);
   });
+
+  it('starts at a /clear, which empties what the page shows, whether the page is from before it or after', () => {
+    const clear: AgentEvent = { type: 'conversation_cleared' };
+    const held: AgentEvent[] = [user('old', 'u1'), clear, { type: 'activity', activity: 'idle' }, status('Connected')];
+    expect(liveEventsMissingFrom([user('old', 'u1')], held)).toEqual([clear, status('Connected')]);
+    expect(liveEventsMissingFrom([status('Connected')], held)).toEqual([clear, status('Connected')]);
+  });
 });
 
 describe('lastSystemInit() and systemInfoOf()', () => {

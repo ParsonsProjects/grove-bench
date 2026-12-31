@@ -544,6 +544,7 @@ const api: Record<string, unknown> = {
     memoryFiles.find(f => f.relativePath === p)?.content
       ?? `---\ntitle: "Tech Stack"\n---\n\nArchived copy from before the last compaction.\n`,
   getSettings: async () => SETTINGS,
+  getSettingsLeftOut: async () => null,
   saveSettings: async (next: typeof SETTINGS) => {
     Object.assign(SETTINGS, next);
   },

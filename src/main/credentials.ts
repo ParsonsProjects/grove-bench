@@ -66,7 +66,7 @@ function writeCredentials(data: CredentialsFile): void {
  *  decrypt per launch. */
 const cache = new Map<string, string | null>();
 
-/** Saved keys the provider refused, and ones saved without a check, by
+/** Saved keys the provider refused, and ones it couldn't be asked about, by
  *  adapter id. Kept for this run only: after a restart the next conversation
  *  finds a bad key again. */
 const rejected = new Set<string>();
@@ -158,6 +158,16 @@ export function markApiKeyRejected(adapterId: string): void {
   if (!hasApiKey(adapterId)) return;
   rejected.add(adapterId);
   unverified.delete(adapterId);
+}
+
+/** Remember what the provider said about the saved key: that it works, that
+ *  it doesn't, or (null) nothing, as it couldn't be asked. */
+export function noteKeyCheck(adapterId: string, accepted: boolean | null): void {
+  if (accepted === false) markApiKeyRejected(adapterId);
+  else if (accepted) {
+    rejected.delete(adapterId);
+    unverified.delete(adapterId);
+  } else if (!rejected.has(adapterId)) unverified.add(adapterId);
 }
 
 export function isApiKeyRejected(adapterId: string): boolean {

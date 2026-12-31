@@ -59,6 +59,10 @@
   binaries (`npm view opencode-ai`). The spike pins 1.18.32, the newest
   release at least 7 days old under the repo's npm rule; 1.18.33 passed the
   same checks.
+- OpenCode 2 is another package, `@opencode/cli`, with the same `opencode`
+  command. Grove hasn't been run with it: the preset names the version it was
+  tested with (`testedVersion`), and Settings says so when a newer major
+  version is installed. Moving to it is a job of its own.
 - `opencode acp` runs OpenCode as an ACP agent over stdio [10].
 - OpenRouter is a built-in provider; model ids are written
   `openrouter/<slug>` [11].
@@ -78,7 +82,7 @@ problems below; each is a separate commit with tests.
 | A new worktree conversation names its agent | The create handler returned no `agentType` for new and existing-branch worktrees, so a Gemini CLI or Copilot CLI conversation showed Claude Code's models and controls until restart. |
 | A sleeping or closed conversation shows its own agent's controls | `getControls` fell back to the default agent for any conversation that wasn't running. It now reads the agent and model from the manifest. |
 | Warning when an agent acts without asking | Grove's modes and tool rules act on permission requests. An agent that doesn't send them (OpenCode's defaults, a YOLO mode) edits and runs commands while Grove shows Ask, and deny rules never fire. The thread now says so once, naming the mode or the rule it went past. |
-| OpenCode preset (`adapters/acp/opencode.ts`, `presets.ts`) | Runs `opencode acp` with four settings merged over the user's: edits, commands and fetches **ask** (OpenCode's default is to just do them), set at the top level and on the `build` and `plan` agents, after the user's own rules; **no subagents** (`task: deny`); the plan agent **can't edit** (OpenCode's plan mode otherwise lets edits through after a prompt); and a random **`OPENCODE_SERVER_PASSWORD`** per process (the local API otherwise lets any program on the computer use it and read saved provider keys). An OpenRouter key saved in Grove is checked against `GET /api/v1/key` [17], passed in `OPENROUTER_API_KEY`, and makes new conversations start on DeepSeek V4.1 Flash. |
+| OpenCode preset (`adapters/acp/opencode.ts`, `presets.ts`) | Runs `opencode acp` with these settings merged over the user's: edits, commands, fetches, web searches and MCP tools **ask** (OpenCode's default is to just do them), set at the top level and on the `build` and `plan` agents, after the user's own rules; threads **start on `build`** whatever a project's `default_agent` says; **no subagents** (`task: deny`); the plan agent **can't edit** (OpenCode's plan mode otherwise lets edits through after a prompt); and a random **`OPENCODE_SERVER_PASSWORD`** per process (the local API otherwise lets any program on the computer use it and read saved provider keys). An OpenRouter key saved in Grove is checked against `GET /api/v1/key` [17], passed in `OPENROUTER_API_KEY`, and makes new conversations start on DeepSeek V4.1 Flash. |
 
 Checked against real OpenCode 1.18.33 with a fake OpenRouter, through the
 real preset and adapter: it starts on DeepSeek V4.1 Flash with the saved key,
@@ -104,7 +108,7 @@ the spike pins.
 | Model per session? | Yes. `session/set_config_option` switches live; an unknown id returns `-32602`. | Model picker works; effort options follow the model. |
 | Effort per model? | Yes: Flash offers low / high / max, V4 Pro offers high / xhigh. | Shown as a control. |
 | Permission prompts? | With `ask`, write, edit and every command ask; options `once` / `always` / `reject`; a write's request carries a full diff. **By default nothing asks.** | Preset sets `ask`; warning for agents that don't. |
-| A project's own `opencode.json`? | Its agent-level permissions win over the top level, so `agent.build.permission.edit: "allow"` undoes a top-level `ask`. When several rules match, the last one wins, and a key merged from two configs keeps the project's position. With Grove's rules on the `build` and `plan` agents, a project that allows everything still gets asked. **One gap:** a project `agent.build.permission` of `{ "bash": "allow", "*": "allow" }` still runs commands without asking. | Preset sets the agent-level rules; the "without asking" warning covers the gap. |
+| A project's own `opencode.json`? | Its agent-level permissions win over the top level, so `agent.build.permission.edit: "allow"` undoes a top-level `ask`. When several rules match, the last one wins, and a key merged from two configs keeps the project's position. With Grove's rules on the `build` and `plan` agents, a project that allows everything still gets asked. A project `agent.build.permission` of `{ "bash": "allow", "*": "allow" }` would undo the rules by its order, so each comes a second time under a pattern (`?ash`) that keeps its place at the end. Version 1 also puts every config's older `mode` key over every `agent`, so Grove's rules for the two agents go under `mode`. Another agent the project or the user adds follows its own permissions. | Preset sets the agent-level rules and the starting agent; the thread says so when another one is picked. |
 | Subagents? | The `task` tool runs a subagent in a child session. Its permission requests are **not sent over ACP**, so a subagent that asks hangs the turn. `task: "deny"` removes the tool, even against a project's `allow`. | Preset denies `task`. |
 | What does rejecting do? | The tool call fails and **the turn ends**. | Known; a deny can't carry a message to the agent. |
 | Plan mode? | `mode: plan` alone still lets edits through. With `agent.plan.permission.edit: "deny"` the edit tools are removed. | Preset sets the deny. |
@@ -114,7 +118,7 @@ the spike pins.
 | Error mid-stream? | OpenRouter reports it as a final chunk with `finish_reason: "error"` [16]. OpenCode retries with a doubling wait and fails after about **65 s**, with **no signal to the client**, and streams the retry into the **same message** after the failed text. | Not fixable in Grove; see Left to do. |
 | Tool call shape? | `tool_call` arrives with an empty `rawInput`; the input comes in the first `in_progress` update. | The adapter's `tool_update` fills it in. |
 | To-do lists? | No ACP `plan` update. To-dos are a `todowrite` tool call. | Shown as a plain tool call in the thread; the status bar's Tasks list reads its `todos`. |
-| Usage? | `usage_update` gives tokens used, context size and running cost in USD; `session/prompt`'s answer gives the turn's input and output tokens. | Context, output tokens and each turn's cost (the rise in the running cost) shown. |
+| Usage? | `usage_update` gives tokens used, context size and running cost in USD; `session/prompt`'s answer gives the input and output tokens of the turn's last request, with cached tokens beside the input. | Context, output tokens and each turn's cost (the rise in the running cost) shown. The cached tokens are added to the input (`cacheOutsideInput`). |
 | Restart? | `session/load` replays the conversation; `session/resume` doesn't. `fork` takes no message id. | Adapter prefers `session/resume`; no conversation rewind. |
 | Memory tools? | An `http` MCP server with a bearer header works; the model sees `grove-memory_memory_read`; MCP calls don't ask. | Served by main's `grove-mcp-http.ts`. |
 | Where does it write? | Its data folder: a SQLite database, a log, and for git projects its own snapshot repo. Nothing in the worktree. | The user's normal OpenCode data folder. |

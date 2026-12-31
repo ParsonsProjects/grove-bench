@@ -471,7 +471,8 @@ const NON_BASH_EXEC_CHARS = /[(){}@$%^,\x00-\x1f\x7f\u2010-\u201f]/;
  * names is inside the worktree (no path named means no way to check, so it
  * prompts), and commands run in a shell Grove doesn't know, so anything one
  * of the common Windows shells could execute is refused before the bash
- * allowlist runs.
+ * allowlist runs. So is a command in another folder: a repository there can
+ * have settings that make git's reads run something.
  */
 function isReadOnlyView(view: ToolView, cwd: string | undefined, extraRoots: readonly string[]): boolean {
   if (view.kind === 'read' || view.kind === 'search') {
@@ -481,7 +482,7 @@ function isReadOnlyView(view: ToolView, cwd: string | undefined, extraRoots: rea
   }
   if (view.kind === 'shell') {
     const command = view.command;
-    if (typeof command !== 'string' || NON_BASH_EXEC_CHARS.test(command)) return false;
+    if (typeof command !== 'string' || view.otherFolder !== undefined || NON_BASH_EXEC_CHARS.test(command)) return false;
     return isReadOnlyBashCommand(command, cwd, extraRoots, false);
   }
   return false;

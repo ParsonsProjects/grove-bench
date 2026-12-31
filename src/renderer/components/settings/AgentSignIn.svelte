@@ -36,6 +36,8 @@
         return 'The saved API key was refused.';
       case 'key':
         return 'Using the saved API key.';
+      case 'key-unchecked':
+        return "An API key is saved, but Grove Bench couldn't check it yet.";
       case 'unchecked':
         return `${status.apiKey ? 'No key saved. ' : ''}${displayName} uses its own sign-in if you set one up in a terminal. Grove Bench finds out when a thread starts${cli ? ', or when you check here' : ''}.`;
       case 'signed-in':

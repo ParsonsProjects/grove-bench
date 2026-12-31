@@ -4,6 +4,7 @@
   import { gitStatusStore } from './stores/gitStatus.svelte.js';
   import { messageStore } from './stores/messages.svelte.js';
   import { settingsStore } from './stores/settings.svelte.js';
+  import { agentsStore } from './stores/agents.svelte.js';
   import { prStore } from './stores/pr.svelte.js';
   import { reviewRequestsStore } from './stores/reviewRequests.svelte.js';
   import { setAnalyticsEnabled, setCrashReportsEnabled, trackEvent, reportCrash } from './lib/analytics.js';
@@ -28,6 +29,7 @@
   import CleanupToast from './components/CleanupToast.svelte';
   import TrashedThreadsToast from './components/TrashedThreadsToast.svelte';
   import BackgroundStartToast from './components/BackgroundStartToast.svelte';
+  import SettingsLeftOutToast from './components/SettingsLeftOutToast.svelte';
   import DoneToast from './components/DoneToast.svelte';
   import CutOffToast from './components/CutOffToast.svelte';
   import { sessionPreviewStore } from './stores/sessionPreviews.svelte.js';
@@ -491,6 +493,10 @@
   // once while its status catches up.
   let wakingIds = new Set<string>();
   let prevActiveResumeId: string | null = null;
+  // Open threads whose agent is gone from Settings, with that agent. They
+  // show as failed, with the chat and the message box, where another agent
+  // can be picked.
+  let goneAgents = new Map<string, string>();
 
   /** Resume a stopped session, deduped against in-flight and recently-failed
    *  resumes. Used by the active-session auto-resume effect and the
@@ -513,6 +519,13 @@
     }).catch((e: unknown) => {
       store.setError(errorMessage(e));
       failedResumeIds.add(sessionId);
+      void agentsStore.load().then(() => {
+        const thread = store.sessions.find((s) => s.id === sessionId);
+        if (!thread?.agentType || thread.status !== 'stopped' || !agentsStore.loaded || agentsStore.get(thread.agentType)) return;
+        goneAgents.set(sessionId, thread.agentType);
+        downIds.add(sessionId);
+        store.updateStatus(sessionId, 'error');
+      });
     }).finally(() => {
       resumingIds.delete(sessionId);
     });
@@ -566,6 +579,18 @@
           return;
         }
       }
+    }
+
+    // Another agent was picked for it: start that one.
+    if (activeId && goneAgents.has(activeId) && goneAgents.get(activeId) !== session?.agentType) {
+      goneAgents.delete(activeId);
+      failedResumeIds.delete(activeId);
+      downIds.delete(activeId);
+      untrack(() => {
+        store.deferResume(activeId);
+        store.updateStatus(activeId, 'stopped');
+      });
+      return;
     }
 
     resumeStoppedSession(session);
@@ -962,6 +987,7 @@
   <MemoryToast />
   <CleanupToast />
   <TrashedThreadsToast />
+  <SettingsLeftOutToast />
   <DoneToast />
   <BackgroundStartToast />
   <CutOffToast
