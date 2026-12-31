@@ -941,7 +941,13 @@ class DraftStore {
       arrivalScene.begin(id);
       messageStore.addSentMessage(id, sent);
       // Main has it in the history only once the thread is set up.
-      saveFirstMessage(id, sent);
+      const saved = saveFirstMessage(id, sent);
+      // Out of sight, it would be said once it no longer holds.
+      if (saved !== 'all' && focus) {
+        unsentStore.say(id, saved === 'text'
+          ? "Some files of your message are too big to save, so they will be lost if Grove Bench closes before this thread is set up. The text won't be."
+          : "There isn't room to save your message, so it will be lost if Grove Bench closes before this thread is set up.", saved === 'none');
+      }
       sessionStore.updateLastActive(id);
     }
     try {

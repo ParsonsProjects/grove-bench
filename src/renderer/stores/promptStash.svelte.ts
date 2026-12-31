@@ -1,4 +1,5 @@
 import { isAttachedFile, type AttachedFile } from '../lib/file-attachments.js';
+import { saveFiles, saveText } from '../lib/saved-messages.js';
 
 /**
  * Messages put aside in a thread (Alt+S in the message box), to bring back
@@ -64,12 +65,7 @@ function persist(sessionId: string, items: StashedPrompt[]): Saved {
     const write = (list: StashedPrompt[], max: number): boolean => {
       const json = JSON.stringify(list);
       if (elsewhere + json.length > max) return false;
-      try {
-        localStorage.setItem(key, json);
-        return true;
-      } catch {
-        return false;
-      }
+      return list.some((p) => p.attachments.length > 0) ? saveFiles(key, json) : saveText(key, json);
     };
     const keeping = (keep: (a: AttachedFile) => boolean) => items
       .map((p) => ({ ...p, attachments: p.attachments.filter(keep) }))

@@ -130,18 +130,18 @@ describe("PromptEditor: a message that can't all be saved for a restart", () => 
   beforeEach(() => messageStore.destroyAllSessions());
   afterEach(() => {
     cleanup();
-    unsentStore.notice = null;
+    unsentStore.notices = {};
     sessionStore.activeSessionId = null;
   });
 
   it('says so in the thread it is typed in, once that is on screen', async () => {
     render(PromptEditor, { sessionId: SID });
-    unsentStore.notice = { id: SID, text: 'Too big to save.', isError: false };
+    unsentStore.notices = { [SID]: { text: 'Too big to save.', isError: false }, other: { text: 'Its own.', isError: false } };
     await tick();
     expect(screen.queryByText('Too big to save.')).toBeNull();
     sessionStore.activeSessionId = SID;
     expect(await screen.findByText('Too big to save.')).toBeInTheDocument();
-    expect(unsentStore.notice).toBeNull();
+    expect(Object.keys(unsentStore.notices)).toEqual(['other']);
   });
 });
 

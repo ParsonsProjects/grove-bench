@@ -309,10 +309,12 @@
 
   // Part of the message couldn't be saved for a restart.
   $effect(() => {
-    const unsaved = unsentStore.notice;
-    if (!unsaved || !isNewThread(unsaved.id)) return;
-    unsentStore.notice = null;
-    untrack(() => showDropMessage(unsaved.text, unsaved.isError, 12_000));
+    const id = Object.keys(unsentStore.notices).find(isNewThread);
+    if (!id) return;
+    untrack(() => {
+      const unsaved = unsentStore.takeNotice(id);
+      if (unsaved) showDropMessage(unsaved.text, unsaved.isError, 12_000);
+    });
   });
 
   function removeAttachment(index: number) {

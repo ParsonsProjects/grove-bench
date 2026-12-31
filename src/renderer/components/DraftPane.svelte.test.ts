@@ -894,9 +894,9 @@ describe('DraftPane: threads and pull requests', () => {
 
   it("says when the message can't all be saved for a restart", async () => {
     render(DraftPane);
-    unsentStore.notice = { id: NEW_THREAD, text: 'Too big to save.', isError: false };
+    unsentStore.notices = { [NEW_THREAD]: { text: 'Too big to save.', isError: false } };
     expect(await screen.findByText('Too big to save.')).toBeInTheDocument();
-    expect(unsentStore.notice).toBeNull();
+    expect(unsentStore.notices).toEqual({});
   });
 
   describe('when another thread is opened while a pull request is read', () => {

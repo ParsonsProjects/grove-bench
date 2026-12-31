@@ -10,6 +10,7 @@ import { settingsStore } from './settings.svelte.js';
 import { groupStore } from './groups.svelte.js';
 import { todoStore } from './todo.svelte.js';
 import { NEXT_THREAD, promptStash } from './promptStash.svelte.js';
+import { unsentStore } from './unsent.svelte.js';
 import { boardStore } from './board.svelte.js';
 import type { ControlDescriptor } from '../../shared/types.js';
 
@@ -975,6 +976,24 @@ describe('draftStore.start', () => {
     expect(await draftStore.start()).toBe(true);
     expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', '', [{ name: 'shot.png', data: 'AAAA', mediaType: 'image/png' }], undefined);
     arrivalScene.end('new1');
+  });
+
+  it("says in the thread when its first message's files won't outlast a restart, unless it started out of sight", async () => {
+    const shot = { name: 'shot.png', dataUrl: `data:image/png;base64,${'A'.repeat(5_300_000)}`, type: 'image' as const };
+    for (const background of [false, true]) {
+      createSessionMock().mockReturnValueOnce(new Promise(() => {}));
+      draftStore.open('/repo/one');
+      await settle();
+      draftStore.setText('look at this');
+      draftStore.addAttachments([shot]);
+      void draftStore.start({ background });
+      expect(loadQueues().new1).toMatchObject([{ typed: { text: 'look at this', attachments: [] }, lost: ['shot.png'] }]);
+      expect(unsentStore.takeNotice('new1')?.text).toEqual(background ? undefined : expect.stringContaining('too big to save'));
+      messageStore.destroySession('new1');
+      arrivalScene.end('new1');
+      draftStore.discard();
+      store.sessions = [];
+    }
   });
 
   it('will not start with files and a slash command', async () => {

@@ -109,18 +109,19 @@ describe('unsentStore', () => {
     expect(localStorage.getItem(FILES_KEY)).toBeNull();
   });
 
-  it('keeps the text, and the text files, of a message whose files are too big, and says so once', async () => {
+  it('keeps the text, and the text files, of a message whose files are too big, and says so once in each box', async () => {
     const { unsentStore } = await start();
     unsentStore.save(SID, () => message('look', [image(1_100_000), notes]));
     unsentStore.flush();
     expect(unsentStore.load(SID)).toEqual(message('look', [notes]));
-    expect(unsentStore.notice).toMatchObject({ id: SID, isError: false });
+    expect(unsentStore.takeNotice(SID)).toMatchObject({ isError: false });
 
-    unsentStore.notice = null;
     unsentStore.save('s2', () => message('and', [image(1_100_000)]));
+    unsentStore.save(SID, () => message('look again', [image(1_100_000)]));
     unsentStore.flush();
     expect(unsentStore.load('s2')).toEqual(message('and'));
-    expect(unsentStore.notice).toBeNull();
+    expect(unsentStore.takeNotice('s2')).toMatchObject({ isError: false });
+    expect(unsentStore.notices).toEqual({});
   });
 
   it('gives text the room files take when storage is full, and says when there is none for it either', async () => {
@@ -135,15 +136,85 @@ describe('unsentStore', () => {
       unsentStore.flush();
       expect(unsentStore.load(SID)?.text).toHaveLength(3000);
       expect(unsentStore.load('s2')).toEqual(message('with a file'));
-      expect(unsentStore.notice).toMatchObject({ isError: false });
+      // Said where the file is, not where the text is typed.
+      expect(unsentStore.notices).toEqual({ s2: { text: expect.stringContaining("isn't room any more"), isError: false } });
 
       unsentStore.save(SID, () => message('x'.repeat(6000)));
       unsentStore.flush();
-      expect(unsentStore.notice).toMatchObject({ id: SID, isError: true });
+      expect(unsentStore.notices[SID]).toMatchObject({ isError: true });
       // Better what was saved a moment ago than nothing.
       expect(unsentStore.load(SID)?.text).toHaveLength(3000);
     } finally {
       restore();
+    }
+  });
+
+  it('saves files again that went to make room, once there is some, and takes the note back', async () => {
+    const { unsentStore } = await start();
+    const files = [image(4000)];
+    const restore = room(5000);
+    try {
+      unsentStore.save('s2', () => message('with a file', files));
+      unsentStore.flush();
+      unsentStore.save(SID, () => message('x'.repeat(3000)));
+      unsentStore.flush();
+
+      // Still none.
+      unsentStore.save('s2', () => message('with a file, still', files));
+      unsentStore.flush();
+      expect(unsentStore.load('s2')).toEqual(message('with a file, still'));
+      expect(unsentStore.notices.s2).toBeDefined();
+
+      unsentStore.forget(SID);
+      unsentStore.save('s2', () => message('with a file, again', files));
+      unsentStore.flush();
+      expect(unsentStore.load('s2')).toEqual(message('with a file, again', files));
+      expect(unsentStore.notices).toEqual({});
+    } finally {
+      restore();
+    }
+  });
+
+  it('lets go of the largest files first, and only as many as it takes', async () => {
+    const { unsentStore } = await start();
+    const restore = room(5000);
+    try {
+      unsentStore.save('s2', () => message('small', [image(500)]));
+      unsentStore.save('s3', () => message('large', [image(3500)]));
+      unsentStore.flush();
+      unsentStore.save(SID, () => message('x'.repeat(3000)));
+      unsentStore.flush();
+      expect(unsentStore.load('s2')?.attachments).toHaveLength(1);
+      expect(unsentStore.load('s3')?.attachments).toEqual([]);
+      expect(Object.keys(unsentStore.notices)).toEqual(['s3']);
+    } finally {
+      restore();
+    }
+  });
+
+  it("gives the text of queues, first messages and messages put aside the boxes' room too", async () => {
+    const { unsentStore } = await start();
+    const { saveQueue, saveFirstMessage, loadQueues } = await import('../lib/queue-storage.js');
+    const { promptStash } = await import('./promptStash.svelte.js');
+    const text = 'q'.repeat(1000);
+    const item = { displayText: text, outgoing: text };
+    const saves: Array<[string, () => void, () => unknown]> = [
+      ['queue', () => saveQueue('q', [{ ...item, id: '1' }]), () => loadQueues().q?.length],
+      ['first message', () => saveFirstMessage('f', item), () => loadQueues().f?.length],
+      ['put aside', () => promptStash.add('p', text, []), () => (JSON.parse(localStorage.getItem('grove-bench:prompt-stash:p') ?? '[]') as unknown[]).length],
+    ];
+    for (const [name, save, saved] of saves) {
+      localStorage.clear();
+      const restore = room(5000);
+      try {
+        unsentStore.save('s2', () => message('with a file', [image(4000)]));
+        unsentStore.flush();
+        save();
+        expect(saved(), name).toBe(1);
+        expect(unsentStore.load('s2'), name).toEqual(message('with a file'));
+      } finally {
+        restore();
+      }
     }
   });
 

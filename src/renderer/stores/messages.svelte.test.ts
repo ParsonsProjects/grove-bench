@@ -4172,6 +4172,36 @@ describe('outgoing message queue', () => {
     });
   });
 
+  it("doesn't send a message whose files a restart lost until the user says so, or attaches them again", () => {
+    const queued = (id: string, lost?: string[]) => ({ id, displayText: id, outgoing: id, ...(lost ? { lost } : {}) });
+    const sent = () => mockGroveBench.sendMessage.mock.calls.map(([, text]) => text);
+    const done: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+    messageStore.queuedBySession = { [SID]: [queued('one'), queued('two', ['a.png']), queued('three', ['b.png']), queued('four')] };
+    messageStore.pauseQueue(SID);
+
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, done);
+    expect(sent()).toEqual(['one']);
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, done);
+    expect(sent()).toEqual(['one', 'two']);
+
+    messageStore.editQueuedMessage(SID, 'three');
+    messageStore.submitMessage(SID, { displayText: 'three', outgoing: 'three', typed: { text: 'three', attachments: [] } });
+    messageStore.resumeQueue(SID);
+    messageStore.ingestEvent(SID, done);
+    expect(sent()).toEqual(['one', 'two', 'three', 'four']);
+  });
+
+  it('merging keeps which files a restart lost', () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.queuedBySession = { [SID]: [{ id: '1', displayText: 'one', outgoing: 'one', lost: ['a.png'] }, { id: '2', displayText: 'two', outgoing: 'two' }] };
+    messageStore.mergeQueue(SID);
+    expect(messageStore.getQueue(SID)).toMatchObject([{ lost: ['a.png'] }]);
+  });
+
   it('destroySession drops the queue and pause state', () => {
     messageStore.setIsRunning(SID, true);
     messageStore.submitMessage(SID, { displayText: 'a', outgoing: 'a' });

@@ -17,7 +17,7 @@ import { previewStore } from './preview.svelte.js';
 import { prerequisitesStore } from './prerequisites.svelte.js';
 import { base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
 import { unsentStore, type Unsent } from './unsent.svelte.js';
-import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue } from '../lib/queue-storage.js';
+import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue, type QueueSaved } from '../lib/queue-storage.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
 import { liveEventsMissingFrom } from '../../shared/live-events.js';
@@ -343,6 +343,9 @@ export interface QueuedMessage {
    *  it (queue-storage.ts). It leaves the queue should the history have one
    *  after all. */
   first?: boolean;
+  /** Attachments there wasn't room to save, by name: they were gone after a
+   *  restart (queue-storage.ts). It doesn't go by itself without them. */
+  lost?: string[];
 }
 
 /** Whether two messages were typed and attached the same. */
@@ -614,6 +617,10 @@ class MessageStore {
    *  session is connected and idle. See submitMessage / flushQueue. Kept in
    *  localStorage too (queue-storage.ts), so a restart doesn't lose them. */
   queuedBySession = $state<Record<string, QueuedMessage[]>>(loadQueues());
+
+  /** Whether each queue will outlast a restart, as it was last saved, for the
+   *  queue to say what won't (MessageQueue). */
+  queueSavedBySession = $state<Record<string, QueueSaved>>({});
 
   /** Set when the user intervened (Stop, rewind). Queued prompts stay put until
    *  the user clicks Resume, so a stale follow-up doesn't fire right after a stop.
@@ -1408,7 +1415,7 @@ class MessageStore {
   /** Save the queue, behind any steer still in its hold: it hasn't gone. */
   private saveWaiting(sessionId: string) {
     const held = this.getSteers(sessionId).filter((s) => s.phase === 'holding').map((s) => queuedSteer(s));
-    saveQueue(sessionId, $state.snapshot<QueuedMessage[]>([...held, ...this.getQueue(sessionId)]));
+    this.queueSavedBySession[sessionId] = saveQueue(sessionId, $state.snapshot<QueuedMessage[]>([...held, ...this.getQueue(sessionId)]));
   }
 
   isQueuePaused(sessionId: string): boolean {
@@ -1674,6 +1681,7 @@ class MessageStore {
     const files = queue.flatMap((m) => m.files ?? []);
     const about = [...new Set(queue.flatMap((m) => m.about ?? []))];
     const turnedAway = queue.flatMap((m) => m.turnedAway ?? []);
+    const lost = queue.flatMap((m) => m.lost ?? []);
     const merged: QueuedMessage = {
       id: nextId(),
       displayText: join(queue.map((m) => m.displayText)),
@@ -1687,6 +1695,7 @@ class MessageStore {
       ...(queue.some((m) => m.notRead) ? { notRead: true } : {}),
       ...(about.length > 0 ? { about } : {}),
       ...(turnedAway.length > 0 ? { turnedAway } : {}),
+      ...(lost.length > 0 ? { lost } : {}),
     };
     this.offerQueueUndo(sessionId, `${queue.length} messages merged into one.`, [merged.id]);
     this.closeQueuedEdit(sessionId);
@@ -2079,6 +2088,12 @@ class MessageStore {
     if (this.queuedEditBySession[sessionId]?.id === next.id) return;
     // So does one just saved, until the files it names are read.
     if (this.queuedReading.has(next.id)) return;
+    // Its attachments were lost in a restart: the user says whether it goes
+    // without them.
+    if (next.lost && !opts?.resumed) {
+      this.pauseQueue(sessionId);
+      return;
+    }
     this.setQueue(sessionId, rest);
     this.forgetInQueueUndo(sessionId, next.id);
     this.dispatch(sessionId, next);
@@ -4096,7 +4111,7 @@ class MessageStore {
       this.activeTabBySession, this.viewModeBySession,
       this.draftBySession, this.attachmentsBySession, this.preservedEditHistory, this.paginationBySession,
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
-      this.queuedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
+      this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
       this.messageAfterClear, this.unanswered, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];

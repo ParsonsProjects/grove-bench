@@ -878,10 +878,11 @@
 
   // Part of the message couldn't be saved for a restart.
   $effect(() => {
-    const unsaved = unsentStore.notice;
-    if (unsaved?.id !== sessionId || !onScreen) return;
-    unsentStore.notice = null;
-    untrack(() => showDropMessage(unsaved.text, unsaved.isError, 12_000));
+    if (!onScreen || !unsentStore.notices[sessionId]) return;
+    untrack(() => {
+      const unsaved = unsentStore.takeNotice(sessionId);
+      if (unsaved) showDropMessage(unsaved.text, unsaved.isError, 12_000);
+    });
   });
 
   function handleDrop(e: DragEvent) {
