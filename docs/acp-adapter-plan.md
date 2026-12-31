@@ -104,6 +104,8 @@ Code: `src/main/adapters/acp/`.
   and over ACP it doesn't ask. Grove reads its own answer when it has one,
   and otherwise asks through `project-trust.ts` before the thread starts it
   with `GEMINI_CLI_TRUST_WORKSPACE`. It never writes Gemini CLI's files.
+  A `.env` file is read as Gemini CLI's dotenv reads it, and any change to
+  the file asks again, since most values aren't shown.
 - **Sign-in**: done in the agent's own CLI, or with an API key saved in
   Grove. An `auth_required` error keeps the agent's own reason, says which
   command to run, and is remembered (`agentSignIn` in app state) so the next
