@@ -2577,9 +2577,9 @@ class MessageStore {
    * The message a search hit, bookmark or task points at, or null when the
    * thread has none for it. Most events made a message, which carries their
    * index. For one that didn't (a tool's result, say) the event is read and
-   * matched by its tool use id or uuid, paging back to a call in an older
-   * page. One with neither is where the message before it is. Throws when
-   * the history can't be read.
+   * matched by its tool use id or uuid (see rowOfCall). A subagent's leads to
+   * the call that started it. One with neither is where the message before
+   * it is. Throws when the history can't be read.
    */
   async findMessageForEvent(sessionId: string, eventIndex: number): Promise<string | null> {
     const idx = this.sourceIndexBySession.get(sessionId);
@@ -2588,30 +2588,39 @@ class MessageStore {
     const page = await window.groveBench.getEventHistoryPage(sessionId, 1, eventIndex + 1);
     const event = page.startIndex === eventIndex ? page.events[0] : undefined;
     if (!event) return null;
+    const call = subagentParent(event) ?? ('toolUseId' in event ? event.toolUseId : undefined);
+    if (call) return this.rowOfCall(sessionId, call, eventIndex);
     const uuid = 'uuid' in event ? event.uuid : undefined;
-    const toolUseId = 'toolUseId' in event ? event.toolUseId : undefined;
-    if (!toolUseId) {
-      if (!uuid) return this.findMessageIdForEventIndex(sessionId, eventIndex);
-      return this.getMessages(sessionId).findLast((m) => 'uuid' in m && m.uuid === uuid && !subagentOf(m))?.id ?? null;
-    }
-    // The rows of the call, newest first: what is drawn for it, a question
-    // or its prompt while it waits. Not of a later call: an agent that
-    // restarts can use an id again.
-    const rows = () => {
-      const made = this.sourceIndexBySession.get(sessionId);
-      return this.getMessages(sessionId)
-        .filter((m) => 'toolUseId' in m && m.toolUseId === toolUseId && !subagentOf(m) && (made?.get(m.id) ?? Infinity) < eventIndex)
-        .reverse();
-    };
+    if (!uuid) return this.findMessageIdForEventIndex(sessionId, eventIndex);
+    return this.getMessages(sessionId).findLast((m) => 'uuid' in m && m.uuid === uuid && !subagentOf(m))?.id ?? null;
+  }
+
+  /**
+   * The row that shows a call made before the event at `before`, paging back
+   * to one in an older page. Not a later call: an agent that restarts can use
+   * an id again. A subagent's calls aren't in the thread, so for one of those
+   * it is the row of the call that started the subagent.
+   */
+  private async rowOfCall(sessionId: string, toolUseId: string, before: number): Promise<string | null> {
+    const madeAt = (m: ChatMessage) => this.sourceIndexBySession.get(sessionId)?.get(m.id) ?? Infinity;
+    // Newest first: what is drawn for the call, a question or its prompt
+    // while it waits.
+    const rows = () => this.getMessages(sessionId)
+      .filter((m) => 'toolUseId' in m && m.toolUseId === toolUseId && madeAt(m) < before)
+      .reverse();
     while (rows().length === 0 && this.hasOlderEvents(sessionId)) {
-      const before = this.olderEventCount(sessionId);
+      const unloaded = this.olderEventCount(sessionId);
       await this.loadOlderEvents(sessionId);
-      if (this.olderEventCount(sessionId) >= before) break; // no progress: stop
+      if (this.olderEventCount(sessionId) >= unloaded) break; // no progress: stop
     }
-    const row = rows().find((m) => m.kind === 'question')
-      ?? rows().find((m) => m.kind === 'tool_call' && !m.awaitingPermission)
-      ?? rows()[0];
-    return row?.id ?? null;
+    const found = rows();
+    const own = found.filter((m) => !subagentOf(m));
+    const row = own.find((m) => m.kind === 'question')
+      ?? own.find((m) => m.kind === 'tool_call' && !m.awaitingPermission)
+      ?? own[0];
+    if (row) return row.id;
+    const parent = found[0] && subagentOf(found[0]);
+    return parent ? this.rowOfCall(sessionId, parent, madeAt(found[0])) : null;
   }
 
   /** Inverse of findMessageIdForEventIndex: the stable source event index a

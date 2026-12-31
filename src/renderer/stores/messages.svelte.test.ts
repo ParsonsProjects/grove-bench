@@ -4434,6 +4434,29 @@ describe('findMessageForEvent', () => {
     expect(await target(302)).toBe('tool_call long');
   });
 
+  it("goes to the call that started a subagent for what the subagent did, reading back no further", async () => {
+    const by = (parentToolUseId: string, event: AgentEvent) => ({ ...event, parentToolUseId }) as AgentEvent;
+    log = [
+      ...Array.from({ length: 500 }, (_, i) => answer(`n${i}`)),
+      call('agent'), by('agent', call('nested')), by('nested', call('task')),
+      ...Array.from({ length: 300 }, (_, i) => answer(`m${i}`)),
+      by('nested', returned('task')), by('agent', returned('nested')),
+    ];
+    open(2);
+
+    expect(await target(803)).toBe('tool_call agent');
+    expect(messageStore.olderEventCount(id)).toBeGreaterThan(200);
+    expect(await target(804)).toBe('tool_call agent');
+  });
+
+  it("goes to a subagent's question, which the thread shows, for its answer", async () => {
+    const question = { toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Which?', options: [] }] }, toolUseId: 'q', toolCategory: 'question' as const };
+    live(call('agent'), { type: 'assistant_tool_use', ...question, uuid: 'cq', parentToolUseId: 'agent' }, { type: 'permission_request', ...question, requestId: 'r' },
+      { type: 'permission_resolved', requestId: 'r', toolUseId: 'q', decision: 'deny', message: 'This one' });
+
+    expect(await target(3)).toBe('question q');
+  });
+
   it("goes to the question for a question's answer", async () => {
     const question = { toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Which?', options: [] }] }, toolUseId: 'q', toolCategory: 'question' as const };
     live(ask('1'), { type: 'assistant_tool_use', ...question, uuid: 'cq' }, { type: 'permission_request', ...question, requestId: 'r' }, returned('q'));
