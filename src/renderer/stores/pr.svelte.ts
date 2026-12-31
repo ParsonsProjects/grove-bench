@@ -192,8 +192,9 @@ interface PrCommentsState {
   list: PrReviewComment[] | null;
   /** GitHub may have more than it gave. */
   more: boolean;
-  /** How many it left out as hidden on GitHub. */
-  hidden: number;
+  /** How many it left out as hidden on GitHub. Null when it couldn't say, so
+   *  some in the list may be. */
+  hidden: number | null;
   /** The last read failed: list may be old. */
   failed: boolean;
 }
@@ -1180,7 +1181,7 @@ class PrStore {
     const had = this.getComments(sessionId);
     if (!force && had?.key === key && (had.loading || Date.now() - had.readAt < COMMENTS_FRESH_MS)) return;
     const readAt = Date.now();
-    const state = { prNumber: pr.number, key, readAt, list: had?.list ?? null, more: had?.more ?? false, hidden: had?.hidden ?? 0 };
+    const state = { prNumber: pr.number, key, readAt, list: had?.list ?? null, more: had?.more ?? false, hidden: had ? had.hidden : 0 };
     this.commentsBySession = { ...this.commentsBySession, [sessionId]: { ...state, loading: true, failed: false } };
     const settle = (next: Pick<PrCommentsState, 'list' | 'more' | 'hidden' | 'failed'>) => {
       // A newer read, or another PR's, or the thread is gone.
@@ -1190,7 +1191,7 @@ class PrStore {
     };
     try {
       const { list, more, hidden } = await window.groveBench.getPrReviewComments(sessionId, pr.number);
-      settle({ list: this.takeComments(sessionId, list), more, hidden: hidden ?? 0, failed: false });
+      settle({ list: this.takeComments(sessionId, list), more, hidden: hidden === undefined ? 0 : hidden, failed: false });
     } catch {
       settle({ list: state.list, more: state.more, hidden: state.hidden, failed: true });
     }
@@ -1253,10 +1254,13 @@ class PrStore {
     this.setMarks(id, { ...marks, dismissed: dismissed ? [...others, ...commentIds] : others, versions: this.versionsWith(id, now) });
   }
 
-  /** Ask the agent to address these comments. */
-  sendComments(sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId)): 'sent' | 'queued' | false {
+  /** Ask the agent to address these comments. `someHidden`: some may be
+   *  hidden on GitHub, as when the tab's own couldn't be checked. */
+  sendComments(
+    sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId), someHidden = this.getComments(sessionId)?.hidden === null,
+  ): 'sent' | 'queued' | false {
     if (!pr || comments.length === 0) return false;
-    const went = this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments), comments.map((c) => `comment:${c.id}` as const));
+    const went = this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments, { someHidden }), comments.map((c) => `comment:${c.id}` as const));
     // Marked as sent once the agent has them (onAsked), as they are here.
     if (went) this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, comments) });
     return went;
@@ -1275,8 +1279,11 @@ class PrStore {
     if (!pr || !canGo()) return 'busy';
     this.reviewFetches.set(sessionId, (this.reviewFetches.get(sessionId) ?? 0) + 1);
     let all: PrReviewComment[];
+    let someHidden: boolean;
     try {
-      all = this.takeComments(sessionId, (await window.groveBench.getPrReviewComments(sessionId, pr.number)).list);
+      const read = await window.groveBench.getPrReviewComments(sessionId, pr.number);
+      all = this.takeComments(sessionId, read.list);
+      someHidden = read.hidden === null;
     } finally {
       const left = (this.reviewFetches.get(sessionId) ?? 0) - 1;
       if (left > 0) this.reviewFetches.set(sessionId, left);
@@ -1292,7 +1299,7 @@ class PrStore {
       if (comments.every((c) => c.mine || sent.includes(c.id) || c.id in versions)) return 'empty';
     }
     // May have changed during the fetch.
-    const went = canGo() && this.sendComments(sessionId, comments, pr);
+    const went = canGo() && this.sendComments(sessionId, comments, pr, someHidden);
     if (!went) return 'busy';
     this.clearAlerts(sessionId, 'new_comments');
     this.dropPending(sessionId, 'comments');

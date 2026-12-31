@@ -5,6 +5,7 @@ import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrDetail
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
 import { ownPrs } from './pr-heads.js';
+import { HIDDEN_MARK } from '../shared/comment-signature.js';
 import { isTrustedAssociation } from '../shared/author-association.js';
 import { CI_RERUN_UNANSWERED, tailCiLog, type CiLogTail } from '../shared/ci-log.js';
 
@@ -399,7 +400,9 @@ function editMark(comment: unknown): string {
 }
 
 /** Ids for conversation comments + submitted reviews, for new-feedback
- *  detection, each with its editMark after a `#`.
+ *  detection, each with its editMark after a `#`, or HIDDEN_MARK for a comment
+ *  hidden on GitHub, which the PR tab doesn't show. gh doesn't say it of a
+ *  review.
  *  ignoreLogin drops entries authored by that user (the gh-authenticated account):
  *  the agent replying on the PR must not read as new feedback, or auto
  *  address-reviews mode would answer its own replies in a loop. */
@@ -409,7 +412,7 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
     for (const c of comments as unknown[]) {
       const author = at(c, 'author', 'login');
       if (ignoreLogin && author === ignoreLogin) continue;
-      sig.push(`c:${String(at(c, 'id') ?? `${author}@${at(c, 'createdAt')}`)}${editMark(c)}`);
+      sig.push(`c:${String(at(c, 'id') ?? `${author}@${at(c, 'createdAt')}`)}${at(c, 'isMinimized') === true ? HIDDEN_MARK : editMark(c)}`);
     }
   }
   if (Array.isArray(reviews)) {

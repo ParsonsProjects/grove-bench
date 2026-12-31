@@ -606,6 +606,11 @@ describe('commentSignature()', () => {
     expect([comment, review].map((entry) => entry.split('#')[0])).toEqual(['c:C1', 'r:R1']);
   });
 
+  it('marks a comment hidden on GitHub, whatever it says', () => {
+    const comments = [{ id: 'C1', isMinimized: true, authorAssociation: 'MEMBER', body: 'a' }, { id: 'C2', isMinimized: false }];
+    expect(commentSignature(comments, [])).toEqual(['c:C1#hidden', 'c:C2']);
+  });
+
   it('excludes the ignored user\'s own comments and reviews', () => {
     const comments = [
       { id: 'C1', author: { login: 'alan' } },

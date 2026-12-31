@@ -1009,7 +1009,8 @@ export interface PrInfo {
    *  Absent when none, and without failingRuns (then every failing check is
    *  one of these). */
   otherFailingChecks?: string[];
-  /** Opaque ids of conversation comments + submitted reviews — diffed to detect new feedback. */
+  /** Opaque ids of conversation comments + submitted reviews, diffed to detect
+   *  new feedback. One hidden on GitHub ends in HIDDEN_MARK. */
   commentSignature?: string[];
   /** Branch the PR merges from. Not always the session's recorded branch: the
    *  agent may open a PR from another branch it checked out in the session. */
