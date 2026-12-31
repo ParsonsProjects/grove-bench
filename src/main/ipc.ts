@@ -1972,6 +1972,12 @@ export function registerHandlers() {
     return previewManager.focusPage(sessionId);
   });
 
+  ipcMain.handle(IPC.PREVIEW_FIND, (_event, sessionId: unknown, text: unknown, step: unknown) => {
+    const valid = (text === null || typeof text === 'string') && (step === undefined || step === 'next' || step === 'previous');
+    if (typeof sessionId !== 'string' || !valid) throw new Error('Invalid preview request');
+    previewManager.find(sessionId, text, step);
+  });
+
   ipcMain.handle(IPC.PREVIEW_AGENT_FRAME, (_event, sessionId: string, sinceVersion: number) =>
     previewManager.agentFrame(sessionId, Number(sinceVersion) || 0));
 

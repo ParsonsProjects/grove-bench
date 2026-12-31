@@ -292,3 +292,55 @@ describe('PreviewPanel with grove characters', () => {
     expect(screen.queryByRole('img', { name: 'Ready' })).toBeNull();
   });
 });
+
+describe('PreviewPanel: find (Ctrl+F)', () => {
+  const bar = () => screen.queryByRole('textbox', { name: 'Find in this page' });
+  const type = (value: string) => fireEvent.input(bar()!, { target: { value } });
+
+  it('finds in your page from the toolbar, says how many, and goes back there', async () => {
+    previewStore.applyState('s1', 'user', page());
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    const reload = screen.getByRole('button', { name: 'Reload' });
+    reload.focus();
+    await fireEvent.keyDown(reload, { key: 'f', ctrlKey: true });
+    await waitFor(() => expect(bar()).toHaveFocus());
+    await type('user');
+    expect(mockGroveBench.previewFind).toHaveBeenLastCalledWith('s1', 'user', undefined);
+    previewStore.foundBySession.s1 = { at: 2, of: 5 };
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('2 of 5'));
+    await fireEvent.keyDown(bar()!, { key: 'Enter' });
+    expect(mockGroveBench.previewFind).toHaveBeenLastCalledWith('s1', 'user', 'next');
+    await fireEvent.keyDown(bar()!, { key: 'Enter', shiftKey: true });
+    expect(mockGroveBench.previewFind).toHaveBeenLastCalledWith('s1', 'user', 'previous');
+    // Pressed again in the box: still from the toolbar.
+    await fireEvent.keyDown(bar()!, { key: 'f', ctrlKey: true });
+    await fireEvent.keyDown(bar()!, { key: 'Escape' });
+    expect(mockGroveBench.previewFind).toHaveBeenLastCalledWith('s1', null, undefined);
+    expect(bar()).toBeNull();
+    await waitFor(() => expect(reload).toHaveFocus());
+    expect(mockGroveBench.previewFocus).not.toHaveBeenCalled();
+  });
+
+  it('opens from the page and gives it the keyboard back', async () => {
+    previewStore.init();
+    previewStore.applyState('s1', 'user', page());
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    (previewStore as unknown as { handleKey(id: string, key: object): void }).handleKey('s1', { action: 'find' });
+    await waitFor(() => expect(bar()).toHaveFocus());
+    await fireEvent.keyDown(bar()!, { key: 'Escape' });
+    expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1');
+  });
+
+  it("isn't there for the agent's page", async () => {
+    previewStore.applyState('s1', 'user', page());
+    previewStore.applyState('s1', 'agent', page());
+    previewStore.setMode('s1', 'agent');
+    const { container } = render(PreviewPanel, { sessionId: 's1', active: true });
+    const reload = screen.getByRole('button', { name: 'Reload' });
+    reload.focus();
+    await fireEvent.keyDown(reload, { key: 'f', ctrlKey: true });
+    await tick();
+    expect(bar()).toBeNull();
+    expect(container.querySelector('[data-find]')).toBeNull();
+  });
+});

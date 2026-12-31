@@ -49,6 +49,12 @@ Characters that don't show, or that change the order text shows in, are written 
 
 **open in Changes** on an edit in the [thread](thread-tab.md) opens this tab at that file, in the project it's in: the thread's own, or a linked one. It shows the tab that has the file: **Uncommitted** when both do, or **Committed** when you came from a comment on the pull request. If neither has it (the edit was undone, or git ignores the file), the line above the list says so, and nothing switches. **Back to the thread**, at the right of that line, closes the panel and takes you back to the thread; it goes once you leave the tab another way.
 
+## Finding text
+
+Click in the Changes tab, or go there with `Alt+2`, and press `Ctrl+F` to find text in the file you're looking at. When the tab covers the thread, `Ctrl+F` works from anywhere. `Enter` goes to the next match and `Shift+Enter` to the previous one. `Esc` closes it and leaves you on the match's line, where `Enter` comments on it.
+
+It looks in the lines shown, in any case, so not in lines still hidden between the changes. The bar stays open as you go to other files. **By turn** has it too.
+
 ## Reviewing from the keyboard
 
 `Alt+2` opens the tab, and pressing it again puts you on the selected file. In the file list, `Up` and `Down` move from file to file.

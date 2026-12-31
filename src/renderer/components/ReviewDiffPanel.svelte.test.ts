@@ -417,3 +417,66 @@ describe('A change that the lines as drawn hide', () => {
     expect(reviewStore.getComments(SID)[0].snippet).toBe(code);
   });
 });
+
+describe('Find (Ctrl+F)', () => {
+  const diff = patchOf('@@ -1,2 +1,2 @@', ' user();', '-const user = 1;', '+const person = user;');
+  const ctrlF = (on: Element | Window = document.activeElement ?? window) => fireEvent.keyDown(on, { key: 'f', ctrlKey: true });
+  afterEach(() => messageStore.setActiveTab(SID, 'activity'));
+
+  async function find(over: Record<string, unknown> = {}) {
+    const view = open([entry('a.ts'), entry('b.ts')], { 'a.ts:false': diff }, over);
+    await view.shows('const person');
+    const bar = () => view.queryByRole('textbox', { name: 'Find in this file' });
+    const says = (text: string) => waitFor(() => expect(within(view.getByRole('search')).getByRole('status')).toHaveTextContent(text));
+    return { ...view, bar, says };
+  }
+
+  it('finds in the file shown, goes through the matches, and leaves you on the line', async () => {
+    const { row, bar, says, plus } = await find();
+    row('a.ts:false').focus();
+    await ctrlF();
+    await waitFor(() => expect(bar()).toHaveFocus());
+    await fireEvent.input(bar()!, { target: { value: 'USER' } });
+    await says('1 of 3');
+    await fireEvent.keyDown(bar()!, { key: 'Enter' });
+    await says('2 of 3');
+    await fireEvent.keyDown(bar()!, { key: 'Enter', shiftKey: true });
+    await fireEvent.keyDown(bar()!, { key: 'Enter', shiftKey: true });
+    await says('3 of 3');
+    await fireEvent.keyDown(bar()!, { key: 'Escape' });
+    expect(bar()).toBeNull();
+    await waitFor(() => expect(plus('new', 2)).toHaveFocus());
+  });
+
+  it("counts a line both sides have once side by side, and looks in the next file you go to", async () => {
+    const { row, bar, says, getByRole } = await find();
+    await fireEvent.click(getByRole('button', { name: 'side-by-side' }));
+    row('a.ts:false').focus();
+    await ctrlF();
+    await waitFor(() => expect(bar()).toHaveFocus());
+    await fireEvent.input(bar()!, { target: { value: 'user' } });
+    await says('1 of 3');
+    await fireEvent.click(row('b.ts:false'));
+    await says('No matches in the lines shown');
+    await fireEvent.input(bar()!, { target: { value: 'new b' } });
+    await says('1 of 1');
+  });
+
+  it('is for the thread while the keyboard is outside it, unless it covers the thread', async () => {
+    const { bar } = await find();
+    (document.activeElement as HTMLElement).blur();
+    await ctrlF(window);
+    expect(bar()).toBeNull();
+    messageStore.setActiveTab(SID, 'changes');
+    await ctrlF(window);
+    await waitFor(() => expect(bar()).toHaveFocus());
+  });
+
+  it("doesn't open in a panel that isn't on screen", async () => {
+    const { bar, rerender } = await find();
+    messageStore.setActiveTab(SID, 'changes');
+    await rerender({ active: false });
+    await ctrlF(window);
+    expect(bar()).toBeNull();
+  });
+});

@@ -27,7 +27,7 @@ import path from 'node:path';
 import { BrowserWindow, Menu, WebContentsView, app, clipboard, session as electronSession, shell } from 'electron';
 import type { MenuItemConstructorOptions, NativeImage, Session, WebContents, WebFrameMain } from 'electron';
 import { IPC } from '../shared/types.js';
-import type { PreviewBounds, PreviewCommand, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../shared/types.js';
+import type { PreviewBounds, PreviewCommand, PreviewFound, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../shared/types.js';
 import { isLocalHostname, isLocalHttpUrl, normalizeTypedUrl } from '../shared/preview-url.js';
 import { checkFileRequest, checkNavigation } from './preview-policy.js';
 import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
@@ -150,6 +150,9 @@ interface UserPage {
   view: WebContentsView;
   state: PreviewPageState;
   visible: boolean;
+  /** What find is looking for: its latest request, whose answer counts, and
+   *  whether to look again once the page that came since has loaded. */
+  find: { text: string; request: number; again: boolean } | null;
 }
 
 interface AgentPage {
@@ -438,7 +441,7 @@ export class PreviewManager {
     view.setBackgroundColor('#ffffff');
     view.setVisible(false);
     win.contentView.addChildView(view);
-    const page: UserPage = { view, state: blankState(), visible: false };
+    const page: UserPage = { view, state: blankState(), visible: false, find: null };
     entry.user = page;
     this.wirePage(entry, 'user', view.webContents);
     this.wireUserExtras(entry, view.webContents);
@@ -681,11 +684,23 @@ export class PreviewManager {
       const win = this.window;
       if (!win || win.isDestroyed()) return;
       win.webContents.focus();
-      const forward: PreviewKeyForward = action.kind === 'focusAddress'
-        ? { action: 'focusAddress' }
+      const forward: PreviewKeyForward = action.kind === 'focusAddress' || action.kind === 'find'
+        ? { action: action.kind }
         : { action: 'key', key: input.key, code: input.code, ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt, metaKey: input.meta };
       win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, forward);
     });
+
+    const page = entry.user;
+    wc.on('found-in-page', (_event, { requestId, activeMatchOrdinal, matches, finalUpdate }) => {
+      if (!finalUpdate || page?.find?.request !== requestId) return;
+      this.sendFound(entry.sessionId, { at: activeMatchOrdinal, of: matches });
+    });
+    wc.on('did-navigate', () => {
+      if (!page?.find) return;
+      page.find = { ...page.find, request: -1, again: true };
+      this.sendFound(entry.sessionId, null);
+    });
+    wc.on('did-stop-loading', () => { if (page?.find?.again) this.find(entry.sessionId, page.find.text); });
 
     wc.on('context-menu', (_event, params) => {
       const items: MenuItemConstructorOptions[] = [];
@@ -836,6 +851,30 @@ export class PreviewManager {
     if (!page?.visible || page.view.webContents.isDestroyed()) return false;
     page.view.webContents.focus();
     return true;
+  }
+
+  /** Find text in your page: null closes the search and leaves the match
+   *  selected. Chromium takes the same text asked for again as a step, so
+   *  that is only passed on for one, or for a page that is new. */
+  find(sessionId: string, text: string | null, step?: 'next' | 'previous'): void {
+    const page = this.entries.get(sessionId)?.user;
+    const wc = page?.view.webContents;
+    if (!page || !wc || wc.isDestroyed()) return;
+    if (!text) {
+      page.find = null;
+      wc.stopFindInPage(text === null ? 'keepSelection' : 'clearSelection');
+      this.sendFound(sessionId, null);
+      return;
+    }
+    const again = page.find?.again ?? false;
+    const going = page.find?.text === text && !again;
+    if (page.state.crashed || (going && !step)) return;
+    page.find = { text, request: wc.findInPage(text, { findNext: !going, forward: step !== 'previous' }), again: again && page.state.loading };
+  }
+
+  private sendFound(sessionId: string, found: PreviewFound | null): void {
+    const win = this.window;
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.PREVIEW_FOUND, sessionId, found);
   }
 
   /** A picture of your page while it's on screen, for the renderer to show

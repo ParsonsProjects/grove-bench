@@ -29,6 +29,14 @@ describe('previewKeyAction', () => {
     expect(previewKeyAction(key('d', { alt: true }))).toEqual({ kind: 'focusAddress' });
   });
 
+  it('finds in the page with Ctrl+F', () => {
+    expect(previewKeyAction(key('f', { control: true }))).toEqual({ kind: 'find' });
+    expect(previewKeyAction(key('F', { control: true }))).toEqual({ kind: 'find' });
+    expect(previewKeyAction(key('а', { control: true, code: 'KeyF' }))).toEqual({ kind: 'find' });
+    expect(previewKeyAction(key('f'))).toBeNull();
+    expect(previewKeyAction(key('F', { control: true, shift: true }))).toBeNull();
+  });
+
   it("hands Grove's shortcuts back to Grove", () => {
     for (const n of ['1', '2', '3', '4', '5', '6', '7']) expect(previewKeyAction(key(n, { alt: true }))).toEqual({ kind: 'grove' });
     // The threads in the sidebar.
@@ -61,9 +69,8 @@ describe('previewKeyAction', () => {
     expect(previewKeyAction(key('2', { control: true, code: 'Numpad2' }))).toBeNull();
   });
 
-  it('keeps Ctrl+R and Ctrl+F in the page', () => {
+  it('keeps Ctrl+R in the page', () => {
     expect(previewKeyAction(key('r', { control: true }))).toEqual({ kind: 'page', command: 'reload' });
-    expect(previewKeyAction(key('f', { control: true }))).toBeNull();
   });
 
   it('leaves normal typing and editing keys to the page', () => {

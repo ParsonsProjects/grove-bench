@@ -307,6 +307,24 @@ describe('OutputPanel — Ctrl+F search gating (fix C)', () => {
     expect(queryByPlaceholderText('Search full history...')).toBeNull();
   });
 
+  it('leaves Ctrl+F to a diff or a page beside it while the keyboard is there', async () => {
+    store.activeSessionId = SID;
+    const panel = document.createElement('div');
+    panel.dataset.find = '';
+    panel.innerHTML = '<button></button>';
+    document.body.append(panel);
+    const { queryByPlaceholderText } = render(OutputPanel, { sessionId: SID });
+    try {
+      panel.querySelector('button')!.focus();
+      await pressCtrlF();
+      expect(queryByPlaceholderText('Search full history...')).toBeNull();
+    } finally {
+      panel.remove();
+    }
+    await pressCtrlF();
+    expect(queryByPlaceholderText('Search full history...')).toBeInTheDocument();
+  });
+
   it('ignores Ctrl+F while another tab of this conversation is showing', async () => {
     store.activeSessionId = SID;
     messageStore.setActiveTab(SID, 'changes');

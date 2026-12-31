@@ -1909,9 +1909,16 @@ export interface PreviewPageState {
 
 export type PreviewCommand = 'back' | 'forward' | 'reload' | 'hardReload' | 'stop' | 'devtools';
 
+/** What find has in your page: the match shown, from 1, and how many. */
+export interface PreviewFound {
+  at: number;
+  of: number;
+}
+
 /** A key pressed in your page that Grove should handle. */
 export type PreviewKeyForward =
   | { action: 'focusAddress' }
+  | { action: 'find' }
   | { action: 'key'; key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
 
 /** What starting a thread's terminal did; `error` says why it didn't.
@@ -2364,6 +2371,9 @@ export interface GroveBenchAPI {
   previewSnapshot(sessionId: string): Promise<string | null>;
   /** Put the keyboard in your page. False when it isn't on screen. */
   previewFocus(sessionId: string): Promise<boolean>;
+  /** Find text in your page, or go on to the next or previous match of the
+   *  same text. Null closes the search and leaves the match selected. */
+  previewFind(sessionId: string, text: string | null, step?: 'next' | 'previous'): Promise<void>;
   /** The agent's page as a JPEG data URL, or null when it hasn't changed since
    *  `sinceVersion` (or doesn't exist). */
   previewAgentFrame(sessionId: string, sinceVersion: number): Promise<{ version: number; dataUrl: string } | null>;
@@ -2375,6 +2385,8 @@ export interface GroveBenchAPI {
   /** A page's state changed; null means the page was closed. */
   onPreviewState(callback: (sessionId: string, page: PreviewPageKind, state: PreviewPageState | null) => void): () => void;
   onPreviewKey(callback: (sessionId: string, key: PreviewKeyForward) => void): () => void;
+  /** What previewFind found; null while it has nothing to say. */
+  onPreviewFound(callback: (sessionId: string, found: PreviewFound | null) => void): () => void;
 
   // MCP server configuration (agent CLI config, not per-session). `adapterType`
   // picks the agent; the default agent when omitted.
@@ -3580,6 +3592,7 @@ export const IPC = {
   PREVIEW_SET_VIEWPORT: 'preview:setViewport',
   PREVIEW_SNAPSHOT: 'preview:snapshot',
   PREVIEW_FOCUS: 'preview:focus',
+  PREVIEW_FIND: 'preview:find',
   PREVIEW_AGENT_FRAME: 'preview:agentFrame',
   PREVIEW_GET_STATES: 'preview:getStates',
   PREVIEW_CLEAR_SIGN_INS: 'preview:clearSignIns',
@@ -3587,5 +3600,7 @@ export const IPC = {
   PREVIEW_STATE: 'preview:state',
   /** Main → renderer: (sessionId, PreviewKeyForward). */
   PREVIEW_KEY: 'preview:key',
+  /** Main → renderer: (sessionId, PreviewFound | null). */
+  PREVIEW_FOUND: 'preview:found',
 } as const;
 
