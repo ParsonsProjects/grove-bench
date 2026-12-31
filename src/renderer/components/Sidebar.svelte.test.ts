@@ -1660,6 +1660,8 @@ describe('Sidebar clean-up dialog', () => {
   const longAgo = Date.now() - 30 * DAY;
 
   beforeEach(() => {
+    pinStore.ready = true;
+    todoStore.ready = true;
     store.repos = ['/repo-a'];
     store.sessions = [
       { id: 'live', branch: 'feat-live', repoPath: '/repo-a', status: 'running', displayName: 'Live one' },
@@ -1682,6 +1684,8 @@ describe('Sidebar clean-up dialog', () => {
   });
 
   afterEach(() => {
+    pinStore.ready = false;
+    todoStore.ready = false;
     store.prerequisites = null;
     mockGroveBench.getPrs.mockReset();
     mockGroveBench.getPrs.mockResolvedValue([]);
@@ -1703,6 +1707,25 @@ describe('Sidebar clean-up dialog', () => {
     expect(await screen.findByTestId('cleanup-pr-nopr')).toHaveTextContent('no PR');
     // Running sessions are not candidates, so no gh call is spent on them.
     expect(mockGroveBench.getPrs).not.toHaveBeenCalledWith('live');
+  });
+
+  it('is off while what you keep is not read, so nothing you kept is offered', async () => {
+    render(Sidebar);
+    const broom = screen.getByTitle(/^Clean up old threads/);
+    expect(broom).toBeEnabled();
+    store.openUnknown = true;
+    try {
+      await tick();
+      expect(broom).toBeDisabled();
+      expect(broom).toHaveAttribute('title', expect.stringContaining("couldn't read which threads are open"));
+    } finally {
+      store.openUnknown = false;
+    }
+    await tick();
+    expect(broom).toBeEnabled();
+    pinStore.ready = false;
+    await tick();
+    expect(broom).toBeDisabled();
   });
 
   it('leaves pinned threads unticked, and says why', async () => {
@@ -3215,6 +3238,24 @@ describe('Sidebar views', () => {
     await waitFor(() => expect(document.activeElement).toBe(picker()));
   });
 
+  it('doesn\'t save the order of the starter views while they stand in for ones that can\'t be read', async () => {
+    const views = starterViews();
+    views[0] = { ...views[0], order: 'name', dir: 'asc' };
+    sidebarViewsStore.views = views;
+    const load = vi.spyOn(sidebarViewsStore, 'load').mockImplementation(async () => {
+      sidebarViewsStore.readFailed = true;
+      sidebarViewsStore.ready = true;
+    });
+    try {
+      await renderSidebar();
+      await waitFor(() => expect(store.sessionSort).toEqual({ key: 'name', dir: 'asc' }));
+      expect(mockGroveBench.setSessionSort).not.toHaveBeenCalled();
+    } finally {
+      load.mockRestore();
+      sidebarViewsStore.readFailed = false;
+    }
+  });
+
   it('lists open threads on the rail in the view\'s order, where it has one, and saves it', async () => {
     const views = starterViews();
     views[0] = { ...views[0], order: 'name', dir: 'asc' };
@@ -3238,24 +3279,6 @@ describe('Sidebar views', () => {
   });
 
   it('makes a new view under the name given, and uses it', async () => {
-  it('doesn\'t save the order of the starter views while they stand in for ones that can\'t be read', async () => {
-    const views = starterViews();
-    views[0] = { ...views[0], order: 'name', dir: 'asc' };
-    sidebarViewsStore.views = views;
-    const load = vi.spyOn(sidebarViewsStore, 'load').mockImplementation(async () => {
-      sidebarViewsStore.readFailed = true;
-      sidebarViewsStore.ready = true;
-    });
-    try {
-      await renderSidebar();
-      await waitFor(() => expect(store.sessionSort).toEqual({ key: 'name', dir: 'asc' }));
-      expect(mockGroveBench.setSessionSort).not.toHaveBeenCalled();
-    } finally {
-      load.mockRestore();
-      sidebarViewsStore.readFailed = false;
-    }
-  });
-
     await renderSidebar();
     await openMenu();
     await fireEvent.click(screen.getByRole('button', { name: 'New view' }));
@@ -3675,8 +3698,16 @@ describe('Sidebar from the keyboard', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Rename Thread' });
     expect(within(dialog).getByRole('textbox', { name: 'Thread name' })).toHaveValue('Beta');
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
-    await fireEvent.click(screen.getByTitle('Clean up old threads'));
-    expect(await screen.findByRole('spinbutton', { name: 'Inactive for' })).toBeInTheDocument();
+    pinStore.ready = true;
+    todoStore.ready = true;
+    try {
+      await tick();
+      await fireEvent.click(screen.getByTitle('Clean up old threads'));
+      expect(await screen.findByRole('spinbutton', { name: 'Inactive for' })).toBeInTheDocument();
+    } finally {
+      pinStore.ready = false;
+      todoStore.ready = false;
+    }
   });
 });
 

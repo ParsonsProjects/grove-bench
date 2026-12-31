@@ -448,6 +448,10 @@
     return pr && pr !== 'unknown' ? pr : null;
   }
 
+  /** Which threads are open, pinned or to do isn't read, so an old one can't
+   *  be told from one you keep. */
+  const cleanupOff = $derived(store.openUnknown || !pinStore.ready || !todoStore.ready);
+
   function openCleanup() {
     // A run under way: show its progress, with the choices it was started with.
     if (cleaningUp) {
@@ -1708,7 +1712,9 @@
       variant="quiet"
       size="sm"
       class="px-2 shrink-0"
-      title={cleaningUp ? `Removing old threads: ${cleanupStore.settled} of ${cleanupStore.total} done` : 'Clean up old threads'}
+      disabled={cleanupOff}
+      title={cleanupOff ? "Clean up old threads: Grove Bench couldn't read which threads are open, pinned or to do. Restart it to try again."
+        : cleaningUp ? `Removing old threads: ${cleanupStore.settled} of ${cleanupStore.total} done` : 'Clean up old threads'}
       aria-busy={cleaningUp}
     >
       {#if cleaningUp}
