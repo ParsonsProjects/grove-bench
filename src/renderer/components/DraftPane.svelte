@@ -7,9 +7,10 @@
    * the agent in, a missing git) and the project's follow-ups to start from.
    * Sending the first message starts the thread.
    */
-  import { onMount, tick, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { store } from '../stores/sessions.svelte.js';
-  import { draftStore } from '../stores/draft.svelte.js';
+  import { draftStore, type Draft } from '../stores/draft.svelte.js';
+  import { NEW_THREAD, unsentStore } from '../stores/unsent.svelte.js';
   import { followUpsStore } from '../stores/followUps.svelte.js';
   import { byFollowUpPriority, isFollowUpOpen } from '../../shared/follow-ups.js';
   import { agentsStore } from '../stores/agents.svelte.js';
@@ -141,7 +142,7 @@
     if (credentials === 'checking') return 'Checking credentials…';
     if (credentials === 'no-agent') return 'No agent is available to start this thread.';
     if (start?.kind === 'existing' && !start.branch) return 'Pick a branch or pull request first.';
-    if (reading > 0) return 'Reading the attached files…';
+    if (draftStore.reading) return 'Reading the attached files…';
     return draftStore.attachmentProblem;
   });
   const canStart = $derived(!!draft && !startBlocker);
@@ -174,8 +175,11 @@
   });
 
   onMount(() => {
+    void draftStore.checkRestored();
     void agentsStore.load().finally(() => { agentsTried = true; });
     textEl?.focus();
+    if (draftStore.attachFailed) showDropMessage(draftStore.attachFailed, true, 12_000);
+    draftStore.attachFailed = '';
   });
 
   // Focus the message box once credentials are sorted.
@@ -198,11 +202,13 @@
   const allowImages = $derived(agentsStore.supports(agentId, 'imageAttachments'));
   let paneEl = $state<HTMLDivElement | null>(null);
   let dragOver = $state<'files' | 'thread' | null>(null);
-  /** Files still being read. Start waits for them, and each lot is read
-   *  after the one before, so it is checked against those files too. */
-  let reading = $state(0);
-  let lastRead: Promise<void> = Promise.resolve();
   let dropMessage = $state<{ text: string; isError: boolean } | null>(null);
+  /** Something was still being read when this pane opened: the note about it
+   *  went with the pane before. */
+  const wasReading = untrack(() => draftStore.reading);
+  const note = $derived(dropMessage ?? (wasReading && draftStore.reading ? { text: 'Reading the attached files…', isError: false } : null));
+  let gone = false;
+  onDestroy(() => { gone = true; });
   let dropMessageTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Only files and threads: dragged text still drops into the box as usual.
@@ -253,41 +259,34 @@
 
   function attachAll(added: File[], pasted = false) {
     if (added.length === 0) return;
-    reading++;
-    lastRead = lastRead
-      .then(() => attach(added, pasted))
-      .catch((err) => console.warn('[draft] could not attach the files:', err))
-      .finally(() => { reading--; });
+    draftStore.attachRead((to) => attach(to, added, pasted));
   }
 
-  async function attach(added: File[], pasted: boolean) {
+  async function attach(to: Draft, added: File[], pasted: boolean) {
     // Pasting the same thing twice attaches it twice.
-    const { files, skipped } = await processFiles(added, draftStore.draft?.attachments ?? [], { allowImages, renameDuplicates: pasted });
-    draftStore.addAttachments(files);
+    const { files, skipped } = await processFiles(added, to.attachments, { allowImages, renameDuplicates: pasted });
+    draftStore.addAttachments(files, to);
     if (skipped.length > 0) showDropMessage(`Skipped: ${skipped.join(', ')}`, true, 3000);
     else if (pasted && added[0].type === 'text/plain') showDropMessage(longPasteNote(files[0].name), false, 6000);
     refocus();
   }
 
   /** Attach a thread or pull request once it is read, to the draft it was
-   *  picked for, which may have been discarded since. Start waits for it, as
-   *  for a file. */
+   *  picked for, which may have been discarded since. */
   function attachReference(read: () => Promise<AttachedFile>, note: string) {
-    const picking = draftStore.draft;
-    if (!picking) return;
     showDropMessage(note, false, 60_000);
-    reading++;
-    lastRead = lastRead
-      .then(read)
-      .then(
-        (added) => {
-          picking.attachments = withReference(picking.attachments, added);
-          clearTimeout(dropMessageTimer);
-          dropMessage = null;
-        },
-        (e: unknown) => showDropMessage(`Couldn't attach it: ${errorMessage(e)}`, true, 6000),
-      )
-      .finally(() => { reading--; });
+    draftStore.attachRead(async (to) => {
+      try {
+        const added = await read();
+        to.attachments = withReference(to.attachments, added);
+        clearTimeout(dropMessageTimer);
+        dropMessage = null;
+      } catch (e) {
+        const problem = errorMessage(e);
+        if (!gone) showDropMessage(`Couldn't attach it: ${problem}`, true, 6000);
+        else if (draftStore.draft === to) draftStore.attachFailed = `Couldn't attach the thread or pull request you picked: ${problem}`;
+      }
+    });
   }
 
   function showDropMessage(text: string, isError: boolean, ms: number) {
@@ -295,6 +294,14 @@
     dropMessage = { text, isError };
     dropMessageTimer = setTimeout(() => { dropMessage = null; }, ms);
   }
+
+  // Part of the message couldn't be saved for a restart.
+  $effect(() => {
+    const unsaved = unsentStore.notice;
+    if (unsaved?.id !== NEW_THREAD) return;
+    unsentStore.notice = null;
+    untrack(() => showDropMessage(unsaved.text, unsaved.isError, 12_000));
+  });
 
   function removeAttachment(index: number) {
     draftStore.removeAttachment(index);
@@ -677,7 +684,7 @@
     {#if settingsStore.current.groveCharacters}
       <ContextGrove seed={draft.repoPath} percent={0} animate={false} class="absolute inset-x-0 top-0" />
     {/if}
-    {#if dropMessage}{@render dropNote(dropMessage, 'px-4 pt-2')}{/if}
+    {#if note}{@render dropNote(note, 'px-4 pt-2')}{/if}
     {#if (nudged && startBlocker) || draftStore.error}
       <div class="flex flex-col gap-2 px-4 pt-2">
         {#if nudged && startBlocker}<p class="text-xs text-amber-500" role="status">{startBlocker}</p>{/if}
@@ -796,7 +803,7 @@
       returnFocus={backToBox}
     >
       {#snippet above()}
-        {#if dropMessage}{@render dropNote(dropMessage)}{/if}
+        {#if note}{@render dropNote(note)}{/if}
         {#if draft.attachments.length > 0}
           <AttachmentChips files={draft.attachments} onremove={removeAttachment} />
         {/if}

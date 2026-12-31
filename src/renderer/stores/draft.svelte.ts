@@ -10,11 +10,12 @@ import { store as sessionStore } from './sessions.svelte.js';
 import { pickedProjectStore } from './pickedProject.svelte.js';
 import { boardStore } from './board.svelte.js';
 import { groupStore } from './groups.svelte.js';
-import { promptStash, type StashedPrompt } from './promptStash.svelte.js';
+import { NEXT_THREAD, promptStash } from './promptStash.svelte.js';
 import { todoStore } from './todo.svelte.js';
 import { pinStore } from './pins.svelte.js';
 import { snoozeStore } from './snooze.svelte.js';
 import { messageStore } from './messages.svelte.js';
+import { NEW_THREAD, unsentStore, type Unsent } from './unsent.svelte.js';
 import { arrivalScene } from './arrivalScene.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
@@ -137,8 +138,36 @@ const defaultStart = (repo: string, groupId?: string): DraftStart =>
     ? { kind: 'folder' }
     : newBranchStart(groupId ? groupStore.sharedBranch(groupId, repo) : '');
 
+/** The draft with a message left from the last run, or null. What it names
+ *  (its project, agent, branch) may be gone since: see checkRestored, and
+ *  start(), which says so. */
+function savedDraft(): Draft | null {
+  const saved = unsentStore.load(NEW_THREAD);
+  if (!saved) return null;
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
+  const texts = (v: unknown) => Object.entries(v && typeof v === 'object' ? v : {}).filter((e): e is [string, string] => typeof e[1] === 'string');
+  const s = saved.start as Record<string, unknown> | null | undefined;
+  const pr = s?.pr as Record<string, unknown> | undefined;
+  const start: DraftStart = s?.kind === 'folder' ? { kind: 'folder' }
+    : s?.kind === 'existing' ? {
+      kind: 'existing', branch: text(s.branch),
+      ...(typeof pr?.number === 'number' ? { pr: { number: pr.number, title: text(pr.title) } } : {}),
+    }
+    : { kind: 'new', branchName: text(s?.branchName), baseBranch: text(s?.baseBranch) };
+  const linked = texts(saved.linkedRepos).map(([, repo]) => repo);
+  return {
+    repoPath: text(saved.repoPath), agentId: text(saved.agentId), model: text(saved.model),
+    controls: Object.fromEntries(texts(saved.controls)), start, text: saved.text, attachments: saved.attachments,
+    ...(text(saved.groupId) ? { groupId: text(saved.groupId) } : {}),
+    ...(text(saved.newGroupName) ? { newGroupName: text(saved.newGroupName) } : {}),
+    ...(linked.length > 0 ? { linkedRepos: linked } : {}),
+    ...(text(saved.followUpId) ? { followUpId: text(saved.followUpId) } : {}),
+  };
+}
+
 class DraftStore {
-  draft = $state<Draft | null>(null);
+  /** Saved as it changes, so a restart brings back one with a message. */
+  draft = $state<Draft | null>(savedDraft());
   error = $state('');
   /** Models and controls the draft's agent offers (controls for the model
    *  the draft would start on). */
@@ -166,18 +195,52 @@ class DraftStore {
   discarded = $state<Draft | null>(null);
 
   /** Set aside for the landing (the title bar logo, Ctrl+G): kept, but not
-   *  shown until its sidebar row opens it again or a thread opens. */
-  aside = $state(false);
+   *  shown until its sidebar row opens it again or a thread opens. So is
+   *  one brought back from the last run. */
+  aside = $state(!!this.draft);
+  /** The draft is from the last run, and not checked yet (checkRestored). */
+  private restored = !!this.draft;
+
+  constructor() {
+    $effect.root(() => {
+      $effect(() => {
+        // Anything in it.
+        void $state.snapshot(this.draft);
+        unsentStore.save(NEW_THREAD, () => ({ text: '', attachments: [], ...(this.draft && hasMessage(this.draft) ? this.draft : {}) }));
+      });
+    });
+  }
+
+  /** Look up what a draft from the last run needs, once it is on screen. */
+  async checkRestored(): Promise<void> {
+    if (!this.restored) return;
+    this.restored = false;
+    await agentsStore.load();
+    const d = this.draft;
+    if (!d) return;
+    const gone = d.agentId;
+    if (agentsStore.loaded && gone && !agentsStore.get(gone)) {
+      this.setAgent(agentsStore.defaultId ?? '');
+      if (d.agentId !== gone) this.error = `The agent you picked for this message (${gone}) was removed, so it starts on ${agentsStore.get(d.agentId)?.displayName ?? d.agentId}. You can pick another at the bottom of the message box.`;
+    }
+    void this.loadAgentInfo();
+    void this.prefillBaseBranch(d.repoPath);
+    void this.refreshKind(d.repoPath);
+  }
 
   /** Counts the times the draft was asked for, so one already on screen
    *  puts the keyboard back in its message box (DraftPane). */
   focusRequest = $state(0);
 
+  /** The drafts something is being read to attach to, once for each. */
+  private readingFor = $state.raw<Draft[]>([]);
+  private lastRead: Promise<void> = Promise.resolve();
+  /** Why one of them couldn't be, while the draft wasn't on screen to say
+   *  so: it does once it is (DraftPane). */
+  attachFailed = '';
+
   /** Guards against an older agent-info load landing after a newer one. */
   private infoRequest = 0;
-  /** Messages put aside (Alt+S) in threads main then refused: the next one
-   *  the user starts gets them. Not on the draft, which may not come back. */
-  private leftAside: StashedPrompt[] = [];
   /** The agent and project `skills` is being loaded for. */
   private skillsFor = '';
   /** The newest skills load: an older one's answer is dropped. */
@@ -259,6 +322,7 @@ class DraftStore {
   discard(): void {
     this.draft = null;
     this.error = '';
+    this.attachFailed = '';
     this.models = [];
     this.descriptors = [];
     this.skills = [];
@@ -391,8 +455,27 @@ class DraftStore {
     if (this.draft) this.draft.text = withSkill(this.draft.text, skill);
   }
 
-  addAttachments(files: AttachedFile[]): void {
-    if (this.draft) this.draft.attachments = [...this.draft.attachments, ...files];
+  addAttachments(files: AttachedFile[], to = this.draft): void {
+    if (to) to.attachments = [...to.attachments, ...files];
+  }
+
+  /** Whether something is still being read to attach to the draft. */
+  get reading(): boolean {
+    return !!this.draft && this.readingFor.includes(this.draft);
+  }
+
+  /** Read something to attach to the draft open now. Start waits for it,
+   *  also when the pane that asked has gone (another thread was opened).
+   *  Each is read after the one before, so it is checked against its files
+   *  too. `attach` gets the draft, which may be discarded meanwhile. */
+  attachRead(attach: (draft: Draft) => Promise<void>): void {
+    const draft = this.draft;
+    if (!draft) return;
+    this.readingFor = [...this.readingFor, draft];
+    this.lastRead = this.lastRead
+      .then(() => attach(draft))
+      .catch((err) => console.warn('[draft] could not attach:', err))
+      .finally(() => { this.readingFor = this.readingFor.toSpliced(this.readingFor.indexOf(draft), 1); });
   }
 
   removeAttachment(index: number): void {
@@ -646,7 +729,7 @@ class DraftStore {
     // conversation being created.
     const d = $state.snapshot(draft);
     if (d.start.kind === 'existing' && !d.start.branch) return false;
-    if (this.attachmentProblem) return false;
+    if (this.attachmentProblem || this.reading) return false;
     if (!sessionStore.repos.includes(d.repoPath)) {
       this.error = 'This project was removed. Pick another project at the bottom of the message box.';
       return false;
@@ -658,11 +741,15 @@ class DraftStore {
       return false;
     }
     this.discard();
-    const started = await this.launch(d, (message, onScreen) => {
+    const started = await this.launch(d, (refusal, onScreen, left) => {
       // Back to the draft, message and all, unless one with a message or
-      // files has been opened since: that one is kept and the error goes in
-      // a toast.
-      if (!this.draft || !hasMessage(this.draft)) {
+      // files has been opened since: that one is kept, the error goes in a
+      // toast, and this message is put aside with the rest.
+      const back = !this.draft || !hasMessage(this.draft);
+      const message = back
+        ? keepForNext(refusal, left, 'What else you wrote in it')
+        : keepForNext(refusal, hasMessage(d) ? [{ text: d.text, attachments: d.attachments }, ...left] : left);
+      if (back) {
         this.draft = draft;
         this.error = message;
         void this.loadAgentInfo();
@@ -718,7 +805,8 @@ class DraftStore {
     const shown = sessionStore.activeSessionId;
     // Kept when the thread is closed while it starts, which launch() doesn't report.
     let error = 'it was closed while it started';
-    const id = await this.launch(d, (message, onScreen) => {
+    const id = await this.launch(d, (refusal, onScreen, left) => {
+      const message = keepForNext(refusal, left);
       if (onScreen && shown && sessionStore.sessions.some((s) => s.id === shown)) {
         sessionStore.activeSessionId = shown;
       }
@@ -731,8 +819,9 @@ class DraftStore {
   /** Add the thread's row, create it in main and send `d.text` (with its
    *  attachments) as its first message once main has it. `refused` runs when
    *  main refuses a thread that is still open, with whether its row was on
-   *  screen. The new thread's id, or null when it didn't start. */
-  private async launch(d: Draft, refused: (message: string, onScreen: boolean) => void, focus = true): Promise<string | null> {
+   *  screen and what else the user wrote in it, oldest first. The new
+   *  thread's id, or null when it didn't start. */
+  private async launch(d: Draft, refused: (message: string, onScreen: boolean, left: Unsent[]) => void, focus = true): Promise<string | null> {
     const text = d.text.trim();
     // Text files go in the message text; images and other files alongside it.
     const { tags, images, files } = attachmentPayload(d.attachments);
@@ -765,10 +854,7 @@ class DraftStore {
       ...(!direct && linkedOf(d).length > 0 ? { linkedRepos: linkedOf(d) } : {}),
     }, focus);
     // One started out of sight (a scheduled skill) leaves them for the user's.
-    if (focus && this.leftAside.length > 0) {
-      promptStash.adopt(id, this.leftAside);
-      this.leftAside = [];
-    }
+    if (focus) promptStash.adoptNext(id);
     // The draft's box goes, so the keyboard waits for the thread's.
     if (focus) sessionStore.messageBoxFocus = id;
     const stopsBefore = messageStore.userStopCount(id);
@@ -828,19 +914,14 @@ class DraftStore {
       }
       return id;
     } catch (e) {
-      let message = stripIpcErrorPrefix(errorMessage(e));
       const onScreen = sessionStore.activeSessionId === id;
       // Closed or deleted while main was checking: the user is done with it,
       // so the draft stays gone and nothing is reported.
       const dropped = !this.stillOpen(id);
-      const putAside = promptStash.list(id);
+      const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
       dropRow(id);
       if (dropped) return null;
-      if (putAside.length > 0) {
-        this.leftAside = [...putAside, ...this.leftAside];
-        message = `${message.replace(/\.$/, '')}. What you put aside in it will be in the next thread you start.`;
-      }
-      refused(message, onScreen);
+      refused(stripIpcErrorPrefix(errorMessage(e)), onScreen, left);
       return null;
     }
   }
@@ -851,6 +932,14 @@ class DraftStore {
     const row = sessionStore.sessions.find((s) => s.id === id);
     return !!row && row.status !== 'stopped';
   }
+}
+
+/** Put aside what the user wrote in a thread main refused, oldest first, for
+ *  the next one they start. The refusal, saying so. */
+function keepForNext(refusal: string, left: Unsent[], what = 'What you wrote in it'): string {
+  if (left.length === 0) return refusal;
+  for (const { text, attachments } of left) promptStash.add(NEXT_THREAD, text, attachments);
+  return `${refusal.replace(/\.$/, '')}. ${what} is put aside for the next thread you start. Click the note button in its message box to see it.`;
 }
 
 /** Take away the row start() added, and what the thread showed. */

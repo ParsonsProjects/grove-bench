@@ -15,6 +15,7 @@ import { settingsStore } from './settings.svelte.js';
 import { previewStore } from './preview.svelte.js';
 import { prerequisitesStore } from './prerequisites.svelte.js';
 import { base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
+import { unsentStore, type Unsent } from './unsent.svelte.js';
 import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue } from '../lib/queue-storage.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
@@ -276,6 +277,10 @@ export type ChatMessage =
 // ─── Store ───
 
 let msgCounter = 0;
+/** What the message boxes held when Grove Bench last closed. */
+const SAVED_UNSENT = unsentStore.loadThreads();
+const NO_FILES: AttachedFile[] = [];
+
 /** A prompt the user submitted while the agent was busy (connecting or mid-turn).
  *  Held in the renderer until the session is idle so it can still be removed. */
 const NOTHING_PENDING = Object.freeze({ permission: false, question: false });
@@ -556,11 +561,16 @@ class MessageStore {
    *  (settings.defaultActivityView). Not persisted across restarts. */
   viewModeBySession = $state<Record<string, import('../lib/message-view.js').MessageViewMode>>({});
 
-  /** Draft input text per session (survives tab switches and component remounts) */
-  draftBySession = $state<Record<string, string>>({});
+  /** Draft input text per session (survives tab switches and component
+   *  remounts, and restarts: saveUnsent). */
+  draftBySession = $state<Record<string, string>>(
+    Object.fromEntries(Object.entries(SAVED_UNSENT).map(([id, m]) => [id, m.text])),
+  );
   /** Files attached to the draft, kept for the same reason: the prompt box
    *  unmounts on the Terminal and Checkpoints tabs. */
-  attachmentsBySession = $state<Record<string, AttachedFile[]>>({});
+  attachmentsBySession = $state<Record<string, AttachedFile[]>>(
+    Object.fromEntries(Object.entries(SAVED_UNSENT).map(([id, m]) => [id, m.attachments])),
+  );
 
   /** Prompts waiting to be sent, oldest first. Dispatched one per turn once the
    *  session is connected and idle. See submitMessage / flushQueue. Kept in
@@ -1286,6 +1296,17 @@ class MessageStore {
 
   setDraft(sessionId: string, text: string) {
     this.draftBySession[sessionId] = text;
+    this.saveUnsent(sessionId);
+  }
+
+  /** Keep what the message box holds for a restart. While a queued message
+   *  is open in it, that is what the box held before: the queue has the
+   *  message. */
+  private saveUnsent(sessionId: string) {
+    // A replayed page is old news, and so is what a rewind in it put back.
+    if (!this.sideEffects || this._replayBuffer !== null) return;
+    unsentStore.save(sessionId, () => this.queuedEditBySession[sessionId]?.stash
+      ?? { text: this.getDraft(sessionId), attachments: this.attachmentsBySession[sessionId] ?? NO_FILES });
   }
 
   getAttachments(sessionId: string): AttachedFile[] {
@@ -1295,6 +1316,7 @@ class MessageStore {
   setAttachments(sessionId: string, files: AttachedFile[]) {
     if (files.length > 0) this.attachmentsBySession[sessionId] = files;
     else delete this.attachmentsBySession[sessionId];
+    this.saveUnsent(sessionId);
   }
 
   getPromptSuggestion(sessionId: string): string | null {
@@ -1303,6 +1325,17 @@ class MessageStore {
 
   clearPromptSuggestion(sessionId: string) {
     delete this.promptSuggestionBySession[sessionId];
+  }
+
+  /** Everything the user wrote in a thread that hasn't gone, oldest first:
+   *  what is queued or being steered, then the message box. */
+  unsentMessages(sessionId: string): Unsent[] {
+    const edit = this.queuedEditBySession[sessionId];
+    const box: Unsent = { text: this.getDraft(sessionId), attachments: this.getAttachments(sessionId) };
+    const waiting = [...this.getSteers(sessionId), ...this.getQueue(sessionId).filter((m) => !m.continued)]
+      .map((m): Unsent => (m.id === edit?.id ? box : m.typed ?? { text: m.displayText, attachments: [] }));
+    return $state.snapshot<Unsent[]>([...waiting, edit?.stash ?? box])
+      .filter((m) => !!m.text.trim() || m.attachments.length > 0);
   }
 
   // ── Outgoing message queue ───────────────────────────────────────────────
@@ -2245,6 +2278,7 @@ class MessageStore {
         text: stashed && text ? `${stashed}\n${text}` : stashed || text,
         attachments: [...edit.stash.attachments, ...(attachments ?? [])],
       } } };
+      this.saveUnsent(sessionId);
       return;
     }
     const draft = this.getDraft(sessionId);
@@ -2265,6 +2299,7 @@ class MessageStore {
       this.queuedEditBySession = { ...this.queuedEditBySession, [sessionId]: { ...edit, stash: {
         text, attachments: [...edit.stash.attachments, ...attachments],
       } } };
+      this.saveUnsent(sessionId);
       return;
     }
     this.setDraft(sessionId, text);
@@ -3812,6 +3847,7 @@ class MessageStore {
     // reliably drops derived subscriptions referencing this session.
     for (const record of this.perSessionRecords()) delete record[sessionId];
     for (const map of this.perSessionMaps()) map.delete(sessionId);
+    unsentStore.forget(sessionId);
 
     // Extracted stores own their own per-session teardown.
     backgroundTaskStore.destroy(sessionId);

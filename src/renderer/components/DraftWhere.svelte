@@ -100,7 +100,7 @@
     {/snippet}
 
     <div class="contents" bind:this={projectEl}>
-    <PopupRow label="Project" value={project} title={draft.repoPath} open={openRow === 'project'} ontoggle={store.repos.length > 1 ? () => toggle('project') : undefined}>
+    <PopupRow label="Project" value={project} title={draft.repoPath} open={openRow === 'project'} ontoggle={store.repos.some((r) => r !== draft.repoPath) ? () => toggle('project') : undefined}>
       {#each store.repos as repo (repo)}
         <button
           type="button"

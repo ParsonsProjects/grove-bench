@@ -11,6 +11,7 @@ import { settingsStore } from '../stores/settings.svelte.js';
 import { store as sessionStore } from '../stores/sessions.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { threadCommentStore } from '../stores/threadComments.svelte.js';
+import { unsentStore } from '../stores/unsent.svelte.js';
 import { promptStash } from '../stores/promptStash.svelte.js';
 import type { ChatMessage } from '../stores/messages.svelte.js';
 import { clearOpenPrsForTests } from '../lib/open-prs.js';
@@ -121,6 +122,25 @@ describe('PromptEditor: rewind', () => {
   });
 });
 
+describe("PromptEditor: a message that can't all be saved for a restart", () => {
+  beforeEach(() => messageStore.destroyAllSessions());
+  afterEach(() => {
+    cleanup();
+    unsentStore.notice = null;
+    sessionStore.activeSessionId = null;
+  });
+
+  it('says so in the thread it is typed in, once that is on screen', async () => {
+    render(PromptEditor, { sessionId: SID });
+    unsentStore.notice = { id: SID, text: 'Too big to save.', isError: false };
+    await tick();
+    expect(screen.queryByText('Too big to save.')).toBeNull();
+    sessionStore.activeSessionId = SID;
+    expect(await screen.findByText('Too big to save.')).toBeInTheDocument();
+    expect(unsentStore.notice).toBeNull();
+  });
+});
+
 describe('PromptEditor: editing a queued prompt', () => {
   beforeEach(() => {
     messageStore.destroyAllSessions();
@@ -194,6 +214,24 @@ describe('PromptEditor: editing a queued prompt', () => {
 
     expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['first']);
     expect(messageStore.getQueuedEdit(SID)).toBeNull();
+  });
+
+  it('keeps what the box held saved for a restart all through an edit', async () => {
+    messageStore.setIsRunning(SID, true);
+    messageStore.submitMessage(SID, { displayText: 'queued', outgoing: 'queued', typed: { text: 'queued', attachments: [] } });
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const el = container.querySelector('textarea')!;
+    await fireEvent.input(el, { target: { value: 'half typed' } });
+    unsentStore.flush();
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    await tick();
+    await fireEvent.input(el, { target: { value: 'queued, edited' } });
+    await fireEvent.keyDown(el, { key: 'Enter' });
+    await waitFor(() => expect(el.value).toBe('half typed'));
+
+    // Without waiting for the next write: it never went.
+    expect(unsentStore.load(SID)?.text).toBe('half typed');
+    expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['queued, edited']);
   });
 
   it('puts what the box held aside while a queued message is edited, and back afterwards', async () => {

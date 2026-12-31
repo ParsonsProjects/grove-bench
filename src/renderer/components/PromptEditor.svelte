@@ -6,6 +6,7 @@
   import { comboboxAria, optionId } from '../lib/combobox.js';
   import { interruptTurn } from '../lib/interrupt-turn.js';
   import { promptIndex, sentPrompts, type SentPrompt } from '../lib/prompt-history.js';
+  import { unsentStore } from '../stores/unsent.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
   import { agentsStore } from '../stores/agents.svelte.js';
@@ -880,6 +881,14 @@
     dropMessage = { text, isError };
     dropMessageTimer = setTimeout(() => { dropMessage = null; }, ms);
   }
+
+  // Part of the message couldn't be saved for a restart.
+  $effect(() => {
+    const unsaved = unsentStore.notice;
+    if (unsaved?.id !== sessionId || !onScreen) return;
+    unsentStore.notice = null;
+    untrack(() => showDropMessage(unsaved.text, unsaved.isError, 12_000));
+  });
 
   function handleDrop(e: DragEvent) {
     e.preventDefault();

@@ -1134,8 +1134,9 @@
       // Its tile, which asked, is gone. From its heading, the list finds
       // the keyboard's next place itself (followRow).
       if (!inList) void keepFocus(...['[data-project-tile="all"]', '[data-view-picker]'].map((s) => () => sidebar?.querySelector(s)));
-      // A draft can't start in a project that's gone.
-      if (draftStore.draft?.repoPath === repoPath) draftStore.discard();
+      // A draft can't start in a project that's gone. One with a message is
+      // kept, to start in another.
+      if (draftStore.draft?.repoPath === repoPath && !draftStore.hasMessage) draftStore.discard();
     } catch (e) {
       store.setError(errorMessage(e));
     }

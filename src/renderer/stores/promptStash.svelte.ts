@@ -1,4 +1,4 @@
-import type { AttachedFile } from '../lib/file-attachments.js';
+import { isAttachedFile, type AttachedFile } from '../lib/file-attachments.js';
 
 /**
  * Messages put aside in a thread (Alt+S in the message box), to bring back
@@ -11,6 +11,9 @@ export interface StashedPrompt {
 }
 
 const STORAGE_PREFIX = 'grove-bench:prompt-stash:';
+/** In place of a thread's id: what was written in a thread that didn't
+ *  start, for the next one the user starts (draftStore). */
+export const NEXT_THREAD = 'next-thread';
 /** The most saved over all threads, in characters: with images and files,
  *  and with only the text. localStorage holds about 5 million for the whole
  *  app, and a full one loses other things, such as the saved queue. */
@@ -32,7 +35,8 @@ function isStashed(value: unknown): value is StashedPrompt {
 function load(sessionId: string): StashedPrompt[] {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(STORAGE_PREFIX + sessionId) ?? '[]');
-    return Array.isArray(parsed) ? parsed.filter(isStashed) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isStashed).map((p) => ({ ...p, attachments: p.attachments.filter(isAttachedFile) }));
   } catch {
     return [];
   }
@@ -122,8 +126,12 @@ class PromptStashStore {
     return { item, saved: this.set(sessionId, items.flatMap((p) => (p.id === id ? held : [p]))) };
   }
 
-  /** Give a thread the messages put aside in one that didn't start. */
-  adopt(sessionId: string, items: StashedPrompt[]): void {
+  /** Give a new thread what waits for the next one (NEXT_THREAD). */
+  adoptNext(sessionId: string): void {
+    const items = this.list(NEXT_THREAD);
+    if (items.length === 0) return;
+    // Out first: the two together may not fit.
+    this.clear(NEXT_THREAD);
     this.set(sessionId, items);
   }
 

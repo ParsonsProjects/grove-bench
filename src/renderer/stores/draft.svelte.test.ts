@@ -9,7 +9,7 @@ import { arrivalScene } from './arrivalScene.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { groupStore } from './groups.svelte.js';
 import { todoStore } from './todo.svelte.js';
-import { promptStash } from './promptStash.svelte.js';
+import { NEXT_THREAD, promptStash } from './promptStash.svelte.js';
 import { boardStore } from './board.svelte.js';
 import type { ControlDescriptor } from '../../shared/types.js';
 
@@ -33,6 +33,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   draftStore.discard();
   draftStore.forgetSkills();
+  promptStash.clear(NEXT_THREAD);
   // The store picks the new conversation's id; pin it to 'new1', the id the
   // mocked createSession returns. Starting with a message begins its
   // arrival scene.
@@ -679,12 +680,66 @@ describe('draftStore.start', () => {
     fail(new Error('Branch "feat/x" already exists'));
     expect(await started).toBe(false);
     expect(draftStore.draft?.text).toBe('another');
-    expect(store.error).toContain('already exists. What you put aside in it will be in the next thread you start.');
+    expect(store.error).toContain('already exists. What you wrote in it is put aside for the next thread you start.');
 
     createSessionMock().mockResolvedValue({ id: 'new2', branch: 'grove/new2', agentType: 'claude-code' });
     expect(await draftStore.start()).toBe(true);
-    expect(promptStash.list('new2').map((p) => p.text)).toEqual(['and then this']);
+    // The first message too: its draft didn't come back.
+    expect(promptStash.list('new2').map((p) => p.text)).toEqual(['and then this', 'hello']);
     promptStash.clear('new2');
+    store.clearError();
+  });
+
+  it('keeps what was queued and typed in a refused thread for the next one, over a restart too', async () => {
+    const ids = ['new1', 'steer', 'new2'];
+    vi.mocked(crypto.randomUUID).mockImplementation(() => ids.shift() as ReturnType<typeof crypto.randomUUID>);
+    const file = { name: 'a.txt', content: 'x', type: 'text' as const };
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    const started = draftStore.start();
+    messageStore.submitMessage('new1', { displayText: '[a.txt] first', outgoing: 'sent', typed: { text: 'first', attachments: [file] } });
+    messageStore.submitCommand('new1', '/compact');
+    messageStore.submitSteer('new1', { displayText: 'steered', outgoing: 'steered' });
+    messageStore.setDraft('new1', 'half typed');
+    // One queued is open in the box, over what was typed there.
+    messageStore.editQueuedMessage('new1', messageStore.getQueue('new1')[0].id);
+    messageStore.setDraft('new1', 'first, edited');
+    fail(new Error('Branch "feat/x" already exists.'));
+    expect(await started).toBe(false);
+
+    expect(draftStore.draft?.text).toBe('hello');
+    expect(draftStore.error).toContain('already exists. What else you wrote in it is put aside for the next thread you start.');
+    expect(JSON.parse(localStorage.getItem(`grove-bench:prompt-stash:${NEXT_THREAD}`)!).map((p: { text: string }) => p.text))
+      .toEqual(['half typed', '/compact', 'first, edited', 'steered']);
+
+    createSessionMock().mockResolvedValue({ id: 'new2', branch: 'grove/new2', agentType: 'claude-code' });
+    expect(await draftStore.start()).toBe(true);
+    expect(promptStash.list('new2').map((p) => p.text)).toEqual(['half typed', '/compact', 'first, edited', 'steered']);
+    expect(promptStash.list('new2')[2].attachments).toEqual([file]);
+    expect(promptStash.list(NEXT_THREAD)).toEqual([]);
+    promptStash.clear('new2');
+  });
+
+  it("keeps a refused thread's first message, files and all, when another was started meanwhile", async () => {
+    const file = { name: 'a.txt', content: 'x', type: 'text' as const };
+    let fail!: (e: Error) => void;
+    createSessionMock().mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('first');
+    draftStore.addAttachments([file]);
+    const started = draftStore.start();
+    draftStore.open('/repo/two');
+    draftStore.setText('second');
+    fail(new Error('No'));
+    expect(await started).toBe(false);
+
+    expect(draftStore.draft?.text).toBe('second');
+    expect(store.error).toContain('What you wrote in it is put aside for the next thread you start.');
+    expect(promptStash.list(NEXT_THREAD)).toEqual([expect.objectContaining({ text: 'first', attachments: [file] })]);
     store.clearError();
   });
 
