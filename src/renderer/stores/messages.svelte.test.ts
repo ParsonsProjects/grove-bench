@@ -650,6 +650,14 @@ describe('ingestEvent: files_kept', () => {
   });
 });
 
+describe('ingestEvent — thinking', () => {
+  it('keeps its uuid, so a bookmark finds it again', () => {
+    messageStore.ingestEvent(SID, { type: 'thinking', thinking: 'Hm', uuid: 'th1' });
+    messageStore.ingestEvent(SID, { type: 'thinking', thinking: 'Hm', uuid: 'th2', parentToolUseId: 'a1' });
+    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'thinking', uuid: 'th1' }, { kind: 'thinking', uuid: 'th2' }]);
+  });
+});
+
 describe('ingestEvent — result', () => {
   it('marks session as not running and idle', () => {
     messageStore.setIsRunning(SID, true);
@@ -5680,6 +5688,41 @@ describe('Resume straight after Stop, before the stopped turn reports', () => {
   });
 });
 
+describe('a tool call id used again (an agent that restarted)', () => {
+  const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;
+  const call = (name: string) => ev({ type: 'assistant_tool_use', toolName: name, toolInput: {}, toolUseId: 't1', uuid: name });
+  const asks = (requestId: string) => ev({ type: 'permission_request', toolName: 'Bash', toolInput: {}, toolUseId: 't1', requestId });
+  const before = [
+    ev({ type: 'user_message', text: 'one', uuid: 'u1' }), call('first'), asks('r1'),
+    ev({ type: 'permission_resolved', requestId: 'r1', toolUseId: 't1', decision: 'allow' }),
+    ev({ type: 'tool_result', toolUseId: 't1', content: 'old' }), ev({ type: 'result', subtype: 'success', isError: false }),
+    ev({ type: 'user_message', text: 'two', uuid: 'u2' }),
+    call('second'), asks('r2'), ev({ type: 'tool_update', toolUseId: 't1', toolInput: { command: 'new' } }),
+  ];
+  const done = ev({ type: 'tool_result', toolUseId: 't1', content: 'new' });
+  const of = (kind: string) => messageStore.getMessages(SID).filter((m) => m.kind === kind);
+  const live = (events: AgentEvent[]) => { for (const e of events) messageStore.ingestEvent(SID, e); };
+
+  it.each([['live', live], ['reopened', (events: AgentEvent[]) => messageStore.replayEvents(SID, events)]] as const)('changes only the newest call and its prompt, %s', (_how, ingest) => {
+    ingest(before);
+    expect(of('tool_call')).toMatchObject([
+      { toolName: 'first', toolInput: {}, result: 'old', awaitingPermission: false },
+      { toolName: 'second', toolInput: { command: 'new' }, pending: true, awaitingPermission: true },
+    ]);
+    expect(of('permission')).toMatchObject([
+      { requestId: 'r1', toolInput: {} }, { requestId: 'r2', toolInput: { command: 'new' }, resolved: false },
+    ]);
+    ingest([done]);
+    // A replay is a batch of its own: its result waits for the call.
+    if (ingest !== live) {
+      messageStore.clearSession(SID);
+      ingest([...before, done]);
+    }
+    expect(of('tool_call')).toMatchObject([{ result: 'old' }, { result: 'new', pending: false }]);
+    expect(of('permission')).toMatchObject([{ decision: 'allow' }, { resolved: true, decision: 'allow' }]);
+  });
+});
+
 describe('loadOlderEvents replays only messages', () => {
   const ID = 'older-page';
   const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;
@@ -5758,6 +5801,74 @@ describe('loadOlderEvents replays only messages', () => {
 
     const perm = messageStore.getMessages(ID).find((m) => m.kind === 'permission') as { resolved?: boolean; decision?: string };
     expect(perm).toMatchObject({ resolved: true, decision: 'allow' });
+  });
+
+  it('fills in a call in the older page as the newer page did', async () => {
+    newerPage([ev({ type: 'tool_update', toolUseId: 't1', toolName: 'npm test' }), toolResult('t1', 'ok'), result(), user('u2', 'next')], 200);
+    olderPage([user('u1', 'go'), toolUse('t1')]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    expect(toolCall('t1')).toMatchObject({ toolName: 'npm test', result: 'ok' });
+  });
+
+  it('settles the MCP question, limit and cut-off in the older page as the newer page did', async () => {
+    newerPage([
+      ev({ type: 'elicitation_resolved', requestId: 'e1', action: 'accept' }),
+      ev({ type: 'limit_resolved', requestId: 'l1', decision: 'continue' }),
+      ev({ type: 'turn_cut_off_dismissed' }), user('u2', 'next'), result(),
+    ], 200);
+    olderPage([
+      user('u1', 'go'),
+      ev({ type: 'elicitation_request', requestId: 'e1', request: { serverName: 'docs', message: 'Which?' } }),
+      ev({ type: 'limit_request', requestId: 'l1', limit: { kind: 'cost', usd: 1 }, used: 1 }),
+      ev({ type: 'turn_cut_off', reason: 'quit' }),
+    ]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    const of = (kind: string) => messageStore.getMessages(ID).find((m) => m.kind === kind);
+    expect(of('elicitation')).toMatchObject({ resolved: true, action: 'accept' });
+    expect(of('limit')).toMatchObject({ resolved: true, decision: 'continue' });
+    expect(of('cut_off')).toMatchObject({ dismissed: true });
+  });
+
+  it('leaves a cut-off that a prompt answered alone when a later one was dismissed', async () => {
+    newerPage([user('u2', 'next'), ev({ type: 'turn_cut_off', reason: 'quit' })], 200);
+    messageStore.dismissCutOff(ID);
+    messageStore.ingestEvent(ID, ev({ type: 'turn_cut_off_dismissed' }));
+    olderPage([user('u1', 'go'), ev({ type: 'turn_cut_off', reason: 'update' })]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    expect(messageStore.getMessages(ID).filter((m) => m.kind === 'cut_off').map((m) => (m as { dismissed?: true }).dismissed)).toEqual([undefined, true]);
+  });
+
+  it('gives a call in the older page the result and answer that came live', async () => {
+    newerPage([ev({ type: 'user_message', text: 'and this', uuid: 's1', steer: true })], 200);
+    messageStore.applyTurnState(ID, { midTurn: true, pendingPromptIds: ['r1'], agentLive: true }, false);
+    messageStore.ingestEvent(ID, ev({ type: 'permission_resolved', requestId: 'r1', toolUseId: 't1', decision: 'allow' }));
+    messageStore.ingestEvent(ID, ev({ type: 'tool_update', toolUseId: 't1', toolName: 'npm' }));
+    messageStore.ingestEvent(ID, ev({ type: 'tool_update', toolUseId: 't1', toolName: 'npm test' }));
+    messageStore.ingestEvent(ID, toolResult('t1', 'ok'));
+    messageStore.ingestEvent(ID, result());
+    olderPage([user('u1', 'go'), toolUse('t1'), ev({ type: 'permission_request', toolName: 'Bash', toolInput: {}, toolUseId: 't1', requestId: 'r1' })]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    expect(toolCall('t1')).toMatchObject({ pending: false, toolName: 'npm test', result: 'ok' });
+    expect(messageStore.getMessages(ID).find((m) => m.kind === 'permission')).toMatchObject({ resolved: true, decision: 'allow' });
+  });
+
+  it("keeps the thread's agent when the older page switches to one it had before", async () => {
+    sessionStore.sessions = [{ id: ID, agentType: 'claude-code' }] as never;
+    const changed = (from: string, to: string) => ev({ type: 'agent_changed', from, to, fromName: from, toName: to });
+    newerPage([changed('gemini', 'claude-code'), user('u2', 'next'), result()], 200);
+    olderPage([user('u1', 'go'), changed('claude-code', 'gemini')]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    expect(sessionStore.sessions[0].agentType).toBe('claude-code');
   });
 
   it('drops a page that lands after the conversation was cleared', async () => {
