@@ -487,7 +487,8 @@
       size="2xs"
       onclick={analyzeSuggestions}
       busy={analyzingSuggestions}
-      title="Mine this project's thread history for recurring workflows and suggest skills"
+      title="Look for requests and commands you repeat in this project's threads, and ask a model which are worth a skill. Costs a model call when something new recurs."
+      aria-describedby="skills-suggest-cost"
     ><SparklesIcon />{analyzingSuggestions ? 'Scanning…' : 'Suggest'}</Button>
   {/if}
   <Button variant="subtle" size="icon-2xs" onclick={refresh} title="Re-scan skill directories" aria-label="Refresh skills"><RefreshIcon /></Button>
@@ -706,6 +707,7 @@
 
 <p class="text-muted-foreground text-caption mt-3 pt-3 border-t border-border">
   {#if managed}
+    <span id="skills-suggest-cost">Suggest asks a model about what you repeat, which costs a model call when something new recurs.</span>
     Turning a skill off applies to all projects, when a thread's agent (re)starts. Running turns keep their current skills.
     Grove keeps {agentName}'s links to skills in <span class="font-mono">.agents/skills</span> up to date in <span class="font-mono">.claude/skills</span> when a thread starts and when this opens.
   {:else}

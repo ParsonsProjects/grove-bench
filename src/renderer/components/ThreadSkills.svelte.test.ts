@@ -258,6 +258,14 @@ describe('ThreadSkills', () => {
     expect(screen.getByRole('button', { name: 'Run triage in a new thread' })).toBeEnabled();
   });
 
+  it('says that Suggest asks a model, and what that costs', async () => {
+    thread('claude-code');
+    render(ThreadSkills, { sessionId: 't1' });
+    const suggest = await screen.findByRole('button', { name: 'Suggest' });
+    expect(suggest).toHaveAccessibleDescription(/asks a model.*costs a model call/);
+    expect(suggest.title).toMatch(/model call/);
+  });
+
   it('says when Suggest finds nothing, or why it failed', async () => {
     thread('claude-code');
     render(ThreadSkills, { sessionId: 't1' });
