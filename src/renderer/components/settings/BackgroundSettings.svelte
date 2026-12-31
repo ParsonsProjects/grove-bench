@@ -53,7 +53,7 @@
   <CheckboxSetting
     setting="skill-suggestions"
     label="Suggest skills automatically"
-    description="After each finished turn, look for requests and commands you repeat and suggest skills for them. Costs a model call each time. The Suggest button in the Skills drawer does the same on demand."
+    description="After each finished turn, look for requests and commands you repeat and suggest skills for them. Costs a model call each time something new recurs. The Suggest button in the Skills drawer does the same on demand."
     bind:checked={settingsStore.draft.autoSkillSuggestions}
   />
   <CheckboxSetting

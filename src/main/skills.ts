@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { SkillDefinition, SkillFile, SkillInfo } from '../shared/types.js';
 import { skillDescriptionProblem, skillNameProblem } from '../shared/skill-name.js';
+import { leadsOutOf, sameFolder } from './skill-folders.js';
 
 /** Where an agent looks for skills, relative to the project and to the
  *  user's home directory (often the same, e.g. `.claude/skills`). A user
@@ -76,6 +77,20 @@ export function readsSharedSkills(dirs: SkillDirs, scope: SkillScope): boolean {
 /** A skills folder made absolute: in the project, or in the home directory. */
 export function skillsRoot(worktreePath: string, scope: SkillScope, dir: string): string {
   return scope === 'project' ? path.join(worktreePath, dir) : userSkillsDir(dir);
+}
+
+/** Refuse to change a project's skill file (or a folder of one) through a
+ *  link that leads out of the project: whoever wrote the repository chose
+ *  where that goes. A personal skill's folders are the user's own. */
+export function checkInProject(worktreePath: string, scope: SkillScope, ...files: string[]): void {
+  if (scope !== 'project') return;
+  for (const file of files) {
+    if (!leadsOutOf(worktreePath, file)) continue;
+    // The skills folder, as .claude/skills, or a file in it that is the link.
+    const rel = path.relative(worktreePath, file).split(path.sep);
+    const at = leadsOutOf(worktreePath, path.join(worktreePath, ...rel.slice(0, 2))) ? rel.slice(0, 2) : rel;
+    throw new Error(`${at.join('/')} is a link to a folder outside the project, and Grove doesn't write there. Put a folder of the project's own in its place.`);
+  }
 }
 
 // ─── Links ───
@@ -142,12 +157,26 @@ export function sameLink(current: string, link: string): boolean {
   return skillText(current).replace(LINK_NOTE, '') === link.replace(LINK_NOTE, '');
 }
 
+/** The agent's own first folder at a level, made absolute, when it sees
+ *  shared skills only through Grove's links there. Null when it reads the
+ *  shared folder, by name or because its own folder is a link to it: a
+ *  Grove link written there would replace the skill itself. */
+export function ownLinkRoot(worktreePath: string, dirs: SkillDirs, scope: SkillScope): string | null {
+  if (readsSharedSkills(dirs, scope)) return null;
+  const own = skillsRoot(worktreePath, scope, dirs[scope][0]);
+  return sameFolder(own, skillsRoot(worktreePath, scope, SHARED_SKILLS_DIR)) ? null : own;
+}
+
 /** The folders, made absolute, where links to a level's shared skills go:
- *  the agent's own first one when it doesn't read the shared folder, and at
- *  the user level every Claude account's (userLinks). */
+ *  the agent's own when it needs them (ownLinkRoot), first, and at the user
+ *  level every Claude account's (userLinks) that isn't the shared folder. */
 export function linkRoots(worktreePath: string, dirs: SkillDirs, scope: SkillScope): string[] {
-  const roots = readsSharedSkills(dirs, scope) ? [] : [skillsRoot(worktreePath, scope, dirs[scope][0])];
-  if (scope === 'user') roots.push(...(dirs.userLinks ?? []).map(userSkillsDir));
+  const own = ownLinkRoot(worktreePath, dirs, scope);
+  const roots = own === null ? [] : [own];
+  if (scope === 'user') {
+    const shared = userSkillsDir(SHARED_SKILLS_DIR);
+    roots.push(...(dirs.userLinks ?? []).map(userSkillsDir).filter((root) => !sameFolder(root, shared)));
+  }
   return [...new Map(roots.map((root) => [path.resolve(root), root])).values()];
 }
 
@@ -157,13 +186,14 @@ export function linkRoots(worktreePath: string, dirs: SkillDirs, scope: SkillSco
  * that name is left alone. Best effort: a link that can't be written is
  * tried again when a thread starts or the Skills drawer opens (linkSkills).
  */
-export function writeLinks(roots: readonly string[], scope: SkillScope, dirName: string, sharedContent: string, onlyExisting = false): void {
+export function writeLinks(worktreePath: string, roots: readonly string[], scope: SkillScope, dirName: string, sharedContent: string, onlyExisting = false): void {
   const link = skillLinkContent(sharedContent, dirName, skillLinkTarget(scope, dirName));
   for (const root of roots) {
     const linkPath = path.join(root, dirName, 'SKILL.md');
     try {
       const current = fs.existsSync(linkPath) ? fs.readFileSync(linkPath, 'utf-8') : null;
       if (current === null ? onlyExisting : !isSkillLink(current) || sameLink(current, link)) continue;
+      checkInProject(worktreePath, scope, linkPath);
       fs.mkdirSync(path.dirname(linkPath), { recursive: true });
       fs.writeFileSync(linkPath, link);
     } catch { /* tried again by linkSkills */ }
@@ -219,27 +249,39 @@ export interface SkillFolder {
   /** The skill's folder name, which links and moves go by. */
   dir: string;
   path: string;
+  /** Empty when `unreadable`. */
   content: string;
+  /** The manifest is there but couldn't be read: not the same as gone. */
+  unreadable?: boolean;
+}
+
+/** Whether a failed read means there is nothing there, rather than that it
+ *  can't be read just now (a lock, no rights). */
+function isAbsent(err: unknown): boolean {
+  return ['ENOENT', 'ENOTDIR', 'EISDIR'].includes((err as NodeJS.ErrnoException).code ?? '');
 }
 
 /** The `<dir>/SKILL.md` manifests in a skills folder, in directory order.
  *  A folder may be a symlink (or a Windows junction) to one elsewhere, as
  *  Claude Code allows. Reads without blocking: it runs on the main process
  *  each time a thread's Skills count shows, across up to five folders per
- *  agent. */
+ *  agent. Throws when the folder is there but can't be read, so its skills
+ *  are never taken for gone. */
 export async function readSkillFolders(root: string): Promise<SkillFolder[]> {
   let entries: fs.Dirent[];
   try {
     entries = await fs.promises.readdir(root, { withFileTypes: true });
-  } catch {
-    return []; // directory absent: no skills at this level
+  } catch (err) {
+    if (isAbsent(err)) return []; // no skills at this level
+    throw new Error(`${root} can't be read just now (${(err as NodeJS.ErrnoException).code ?? String(err)})`, { cause: err });
   }
   const found = await Promise.all(entries.filter((e) => e.isDirectory() || e.isSymbolicLink()).map(async (e): Promise<SkillFolder | null> => {
     const manifestPath = path.join(root, e.name, 'SKILL.md');
     try {
       return { dir: e.name, path: manifestPath, content: await fs.promises.readFile(manifestPath, 'utf-8') };
-    } catch {
-      return null; // no manifest (or a link to a file): not a skill
+    } catch (err) {
+      // No manifest (or a link to a file): not a skill.
+      return isAbsent(err) ? null : { dir: e.name, path: manifestPath, content: '', unreadable: true };
     }
   }));
   return found.filter((m) => m !== null);
@@ -257,6 +299,7 @@ export async function scanSkillsDir(dir: string, source: SkillInfo['source']): P
       description: meta.description ?? '',
       source,
       path: folder.path,
+      ...(folder.unreadable ? { unreadable: true } : {}),
     };
   });
 }
@@ -340,9 +383,9 @@ export function writeSkill(worktreePath: string, def: SkillDefinition, dirs: Ski
   if (!def.instructions.trim()) throw new Error('Skill instructions are required');
 
   const manifestPath = path.join(skillsRoot(worktreePath, def.scope, SHARED_SKILLS_DIR), def.name, 'SKILL.md');
-  const linkPath = readsSharedSkills(dirs, def.scope)
-    ? null
-    : path.join(skillsRoot(worktreePath, def.scope, dirs[def.scope][0]), def.name, 'SKILL.md');
+  const own = ownLinkRoot(worktreePath, dirs, def.scope);
+  const linkPath = own && path.join(own, def.name, 'SKILL.md');
+  checkInProject(worktreePath, def.scope, manifestPath, ...(linkPath ? [linkPath] : []));
   if (fs.existsSync(manifestPath) || (linkPath && fs.existsSync(linkPath))) {
     throw new Error(`A ${def.scope} skill named "${def.name}" already exists`);
   }
@@ -363,7 +406,7 @@ export function writeSkill(worktreePath: string, def: SkillDefinition, dirs: Ski
     }
   }
   // A personal one for every other Claude account too.
-  writeLinks(linkRoots(worktreePath, dirs, def.scope), def.scope, def.name, content);
+  writeLinks(worktreePath, linkRoots(worktreePath, dirs, def.scope), def.scope, def.name, content);
   return {
     name: def.name,
     description: def.description,
@@ -393,6 +436,14 @@ interface EditTarget {
   raw: string;
   /** The link, when the listed file is one Grove made. */
   link?: { path: string; raw: string };
+}
+
+/** Whether a SKILL.md is in the shared folder of its level, whatever links
+ *  its path goes through. */
+export function inShared(worktreePath: string, scope: SkillScope, file: string): boolean {
+  const shared = skillsRoot(worktreePath, scope, SHARED_SKILLS_DIR);
+  const folder = path.dirname(file);
+  return sameFolder(path.dirname(folder), shared) || sameFolder(folder, path.join(shared, path.basename(folder)));
 }
 
 /** Where a listed skill's text lives. A link's shared file is found by its
@@ -436,16 +487,16 @@ export async function saveSkillFile(worktreePath: string, dirs: SkillDirs, skill
   if ((meta.name || dirName) !== name) {
     throw new Error(`Keep the name "${name}": renaming a skill isn't supported here`);
   }
+  checkInProject(worktreePath, skill.source, target.path);
   const eol = target.raw.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text;
   await fs.promises.writeFile(target.path, target.raw.startsWith('\uFEFF') ? `\uFEFF${eol}` : eol);
   // A shared skill's links, in the agent's folder and every Claude
   // account's, take its new name line and description. The skill is saved
   // by now, so one that can't be written is left for Link.
-  const sharedRoot = skillsRoot(worktreePath, skill.source, SHARED_SKILLS_DIR);
-  if (target.link || path.resolve(path.dirname(path.dirname(target.path))) === path.resolve(sharedRoot)) {
+  if (target.link || inShared(worktreePath, skill.source, target.path)) {
     const roots = linkRoots(worktreePath, dirs, skill.source);
     if (target.link) roots.push(path.dirname(path.dirname(target.link.path)));
-    writeLinks(roots, skill.source, dirName, text, true);
+    writeLinks(worktreePath, roots, skill.source, dirName, text, true);
   }
   return { name, description: meta.description ?? '', source: skill.source, path: skill.path };
 }
@@ -465,11 +516,15 @@ export async function copySkillToUser(worktreePath: string, dirs: SkillDirs, ski
   if (skill.source !== 'project') throw new Error(`"${skill.name}" is a personal skill already`);
   if (agents === 'claude' && readsSharedSkills(dirs, 'user')) throw new Error("Only Claude Agent's skills can be kept for it alone");
   const target = await editTarget(worktreePath, skill);
-  const from = path.dirname(target.path);
-  const dirName = path.basename(from);
+  const dirName = path.basename(path.dirname(target.path));
+  // The folder itself when the project's is a link to it: a copy, not one
+  // more link, which Windows may need rights for.
+  const from = await fs.promises.realpath(path.dirname(target.path));
   const ownRoot = skillsRoot(worktreePath, 'user', dirs.user[0]);
+  const linkRoot = ownLinkRoot(worktreePath, dirs, 'user');
+  if (agents === 'claude' && linkRoot === null) throw new Error(`${ownRoot} is a link to your .agents/skills, so every agent sees what is in it. Choose every agent.`);
   const to = agents === 'claude' ? path.join(ownRoot, dirName) : path.join(skillsRoot(worktreePath, 'user', SHARED_SKILLS_DIR), dirName);
-  const linkPath = agents === 'claude' || readsSharedSkills(dirs, 'user') ? null : path.join(ownRoot, dirName, 'SKILL.md');
+  const linkPath = agents === 'claude' || linkRoot === null ? null : path.join(linkRoot, dirName, 'SKILL.md');
   const personal = (await Promise.all([...dirs.user, SHARED_SKILLS_DIR].map((dir) => scanSkillsDir(userSkillsDir(dir), 'user')))).flat();
   if (personal.some((s) => s.name === skill.name) || fs.existsSync(to) || (linkPath && fs.existsSync(linkPath))) {
     throw new Error(`You have a personal skill named "${skill.name}" already`);
@@ -479,6 +534,6 @@ export async function copySkillToUser(worktreePath: string, dirs: SkillDirs, ski
     await fs.promises.mkdir(path.dirname(linkPath), { recursive: true });
     await fs.promises.writeFile(linkPath, skillLinkContent(target.raw, dirName, skillLinkTarget('user', dirName)));
   }
-  if (agents === 'all') writeLinks(linkRoots(worktreePath, dirs, 'user'), 'user', dirName, target.raw);
+  if (agents === 'all') writeLinks(worktreePath, linkRoots(worktreePath, dirs, 'user'), 'user', dirName, target.raw);
   return { name: skill.name, description: parseSkillFrontmatter(target.raw).description ?? '', source: 'user', path: linkPath ?? path.join(to, 'SKILL.md') };
 }

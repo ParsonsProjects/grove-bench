@@ -15,6 +15,7 @@ const realAnimate = Element.prototype.animate;
 const realScroll = Element.prototype.scrollIntoView;
 
 beforeEach(() => {
+  schedulesStore.listState = 'loaded';
   vi.clearAllMocks();
   Element.prototype.animate = vi.fn(() => ({ onfinish: null, cancel() {}, finished: Promise.resolve(), currentTime: 0 }) as unknown as Animation);
   Element.prototype.scrollIntoView = function scrollIntoView() {};

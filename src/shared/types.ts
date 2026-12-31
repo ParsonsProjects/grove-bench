@@ -2,7 +2,7 @@ import type { ToolView } from './tool-view.js';
 import type { GitConflictCode } from './git-conflicts.js';
 import type { LimitKind } from './limits.js';
 import type { ThreadItems } from './thread-items.js';
-import type { ScheduleOutcome, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
+import type { ScheduleRunReport, SkillMissing, SkillRunTarget, SkillSchedule, SkillScheduleInput } from './skill-schedules.js';
 import type { CiLogTail } from './ci-log.js';
 import type { FollowUp, FollowUpPriority, FollowUpsChange } from './follow-ups.js';
 import type { PreviewEmulation } from './preview-emulation.js';
@@ -1521,6 +1521,9 @@ export interface SkillInfo {
    *  doesn't have yet (skills.ts markWorktreeOnly): a new thread won't find
    *  it until it is committed and merged. */
   worktreeOnly?: boolean;
+  /** Its SKILL.md is there but couldn't be read (a passing lock, say), so
+   *  `name` is its folder's. */
+  unreadable?: boolean;
 }
 
 /** A skill's SKILL.md as the Skills drawer edits it (skills.ts readSkillFile). */
@@ -1573,6 +1576,9 @@ export interface SkillDefinition {
 export interface SkillSuggestion {
   /** Stable id derived from the underlying pattern — dismissals key on it. */
   id: string;
+  /** Mined from similar requests, or from one command. Absent on ones saved
+   *  before Grove kept it. */
+  kind?: 'prompt' | 'command';
   /** Proposed kebab-case skill name. */
   name: string;
   /** Proposed trigger description. */
@@ -2313,6 +2319,9 @@ export interface GroveBenchAPI {
   /** The skills an agent can see in a project, without a thread: for running
    *  or scheduling one. Empty for an agent Grove can't list skills for. */
   listAgentSkills(agentId: string, repoPath: string): Promise<SkillInfo[]>;
+  /** Why a new thread started for a skill wouldn't have it. Null when it
+   *  would, or when that can't be told. May fetch the base branch. */
+  skillMissing(run: SkillRunTarget): Promise<SkillMissing | null>;
   /** Author a new skill in the shared folder, linked for Claude Code when
    *  the session's agent is Claude Code. Project scope writes into the
    *  session's worktree; user scope applies to all repos. */
@@ -2621,7 +2630,7 @@ export interface GroveBenchAPI {
   deleteSkillSchedule(id: string): Promise<void>;
   /** Note what a run did; the schedule as saved, or null if it was deleted
    *  or the file can't be read just now. */
-  recordSkillScheduleRun(id: string, outcome: Omit<ScheduleOutcome, 'at'>): Promise<SkillSchedule | null>;
+  recordSkillScheduleRun(id: string, outcome: ScheduleRunReport): Promise<SkillSchedule | null>;
   /** A schedule's time came: start its thread. */
   onSkillScheduleDue(callback: (id: string) => void): () => void;
   /** The scheduler changed the schedules (a run taken or missed). */
@@ -3524,6 +3533,7 @@ export const IPC = {
   AGENT_MCP_LIST: 'agent:mcpList',
   SKILLS_LIST: 'skills:list',
   SKILLS_LIST_FOR_AGENT: 'skills:listForAgent',
+  SKILLS_MISSING: 'skills:missing',
   SKILLS_ADD: 'skills:add',
   SKILLS_READ: 'skills:read',
   SKILLS_SAVE: 'skills:save',

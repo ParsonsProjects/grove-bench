@@ -23,6 +23,7 @@ beforeEach(() => {
   agentsStore.list = [{ id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {} }];
   agentsStore.loaded = true;
   skillsPanelStore.showScheduled();
+  schedulesStore.listState = 'loaded';
   schedulesStore.list = [
     schedule(),
     schedule({ id: 's2', repoPath: '/repo/b', skill: 'triage' }),
@@ -47,6 +48,23 @@ describe('ScheduledSkills', () => {
     expect(within(sections[0]).getByText('triage')).toBeInTheDocument();
     expect(within(sections[1]).getByText('work-linear-issue')).toBeInTheDocument();
     expect(within(sections[2]).getByText('/gone (removed project)')).toBeInTheDocument();
+  });
+
+  it("says it is reading the schedules, or that it couldn't, rather than that there are none", async () => {
+    schedulesStore.list = [];
+    schedulesStore.listState = 'loading';
+    skillsPanelStore.showScheduled('/repo/a');
+    render(ScheduledSkills);
+    expect(screen.getByText('Reading your schedules…')).toBeInTheDocument();
+    expect(screen.queryByText(/No scheduled skills/)).toBeNull();
+
+    schedulesStore.listState = 'failed';
+    expect(await screen.findByText(/Couldn't read your schedules/)).toBeInTheDocument();
+    expect(screen.queryByText(/No scheduled skills/)).toBeNull();
+    const load = vi.spyOn(schedulesStore, 'load').mockImplementation(async () => { schedulesStore.listState = 'loaded'; });
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('No scheduled skills in this project.')).toBeInTheDocument();
+    load.mockRestore();
   });
 
   it("lets a removed project's schedule be paused or deleted, but not run or edited", async () => {

@@ -74,6 +74,7 @@
   let mcpDrawerOpen = $state(false);
   let skillCount = $state(0);
   let skillsOn = $state(0);
+  let skillsListed = $state<'loading' | 'loaded' | 'failed'>('loading');
   let skillSuggestions = $state(0);
   const HEALTH_DOT = { ok: 'bg-green-500', partial: 'bg-amber-500', down: 'bg-red-500' } as const;
   const HEALTH_TEXT = { ok: 'text-muted-foreground', partial: 'text-amber-500', down: 'text-red-400' } as const;
@@ -118,7 +119,7 @@
 <!-- Always mounted: they keep the counts, and the MCP drawer's sign-ins must
      outlive the menu. -->
 <StatusBarMcp {sessionId} bind:count={mcpCount} bind:health={mcpHealth} bind:connected={mcpConnected} bind:drawerOpen={mcpDrawerOpen} />
-<StatusBarSkills {sessionId} bind:count={skillCount} bind:enabled={skillsOn} bind:suggestions={skillSuggestions} />
+<StatusBarSkills {sessionId} bind:count={skillCount} bind:enabled={skillsOn} bind:suggestions={skillSuggestions} bind:listed={skillsListed} />
 
 <header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
   <h1 dir="auto" class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
@@ -231,7 +232,7 @@
         <dt class="text-muted-foreground self-center">View</dt>
         <dd class="-ml-1 flex py-0.5"><ThreadViewSelect {sessionId} /></dd>
       </dl>
-      {#if mcpCount > 0 || skillCount > 0}
+      {#if mcpCount > 0 || skillCount > 0 || skillsListed !== 'loaded'}
         <div class={menuSeparator}></div>
         {#if mcpCount > 0}
           <button type="button" onclick={() => run(() => (mcpDrawerOpen = true))} class={menuItem({ class: 'justify-between' })} title="Manage this thread's MCP server connections">
@@ -239,12 +240,12 @@
             <span class={HEALTH_TEXT[mcpHealth]}>{mcpStatus}</span>
           </button>
         {/if}
-        {#if skillCount > 0}
+        {#if skillCount > 0 || skillsListed !== 'loaded'}
           <!-- Turning skills off is a choice, not a fault: grey with none on. -->
           <button type="button" onclick={() => run(() => skillsPanelStore.showThread())} class={menuItem({ class: 'justify-between' })} title="Run, schedule or manage skills">
             <span class="flex items-center gap-2"><span class="size-1.5 shrink-0 {skillsOn === 0 ? 'bg-muted-foreground/40' : 'bg-green-500'}"></span>Skills</span>
             <span class="text-muted-foreground">
-              {skillsOn} of {skillCount} on{#if skillSuggestions > 0}<span class="text-blue-400" title="{skillSuggestions} suggested skill{skillSuggestions === 1 ? '' : 's'} from your threads">, +{skillSuggestions} suggested</span>{/if}
+              {#if skillCount > 0}{skillsOn} of {skillCount} on{:else if skillsListed === 'loading'}Reading…{:else}<span class="text-amber-400">Couldn't be read</span>{/if}{#if skillSuggestions > 0}<span class="text-blue-400" title="{skillSuggestions} suggested skill{skillSuggestions === 1 ? '' : 's'} from your threads">, +{skillSuggestions} suggested</span>{/if}
             </span>
           </button>
         {/if}

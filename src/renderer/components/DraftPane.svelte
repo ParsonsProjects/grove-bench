@@ -766,6 +766,11 @@
               <p class="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
                 <Pulse size="xs" /> Looking for skills…
               </p>
+            {:else if draftStore.skillsFailed}
+              <div class="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground" role="status">
+                <span class="flex-1">Couldn't read {agentName || 'this agent'}'s skills in this project.</span>
+                <Button variant="subtle" size="2xs" onclick={() => draftStore.loadSkills()}>Try again</Button>
+              </div>
             {:else}
               <p class="px-3 py-2 text-xs text-muted-foreground">
                 {draftStore.skills.length > 0 ? 'No skill matches.' : `${agentName || 'This agent'} has no skills in this project.`}

@@ -1606,7 +1606,7 @@ export class WorktreeManager {
 
   /** The files to copy into a project's new worktrees: the user's list, else
    *  defaultCopyPatterns. */
-  private async copyPatterns(repoPath: string): Promise<readonly string[]> {
+  async copyPatterns(repoPath: string): Promise<readonly string[]> {
     return projectSettings(getSettings(), repoPath).copyFiles ?? await this.defaultCopyPatterns(repoPath);
   }
 

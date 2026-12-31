@@ -61,8 +61,10 @@ import * as memoryCompact from './memory-compact.js';
 import * as memorySearch from './memory-search.js';
 import * as bookmarks from './bookmarks.js';
 import * as followUps from './follow-ups.js';
+import type { SkillRunTarget } from '../shared/skill-schedules.js';
 import { deleteSchedule, listSchedules, recordScheduleRun, saveSchedule } from './skill-schedules.js';
 import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
+import { skillMissing } from './skill-check.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
 import { accountLinkDirs } from './session-skills.js';
 import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
@@ -1703,6 +1705,11 @@ export function registerHandlers() {
     // A gone agent lists nothing rather than the default agent's skills.
     const adapter = adapterRegistry.get(agentId);
     return adapter?.listSkills ? adapter.listSkills(repoPath) : [];
+  });
+
+  ipcMain.handle(IPC.SKILLS_MISSING, async (_event, run: SkillRunTarget) => {
+    const dirs = adapterRegistry.get(run.agentId)?.skillDirs;
+    return dirs ? skillMissing(dirs, run) : null;
   });
 
   ipcMain.handle(IPC.SKILLS_ADD, async (_event, sessionId: string, fallbackPath: string, def: unknown) => {

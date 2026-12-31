@@ -28,6 +28,13 @@ export interface ScheduleOutcome {
   error?: string;
 }
 
+/** What the window reports after a run: main adds the time. */
+export interface ScheduleRunReport extends Omit<ScheduleOutcome, 'at'> {
+  /** The schedule's earlier threads that are still open, so the record keeps
+   *  those over closed ones. Not saved. */
+  open?: string[];
+}
+
 /** A skill run in a new thread: by hand once, or each time a schedule comes due. */
 export interface SkillRun {
   repoPath: string;
@@ -42,6 +49,24 @@ export interface SkillRun {
   start: 'new' | 'folder';
   /** Mode to start in; '' for the agent's saved default. */
   permissionMode: PermissionMode | '';
+  /** The skill was a file Grove could read when it was picked, so when none
+   *  is there any more it is gone. Without it, one Grove doesn't find may be
+   *  a plugin's or the agent's own. */
+  fromFile?: boolean;
+}
+
+/** What says whether a new thread would have a run's skill. */
+export type SkillRunTarget = Pick<SkillRun, 'repoPath' | 'agentId' | 'skill' | 'start' | 'fromFile'>;
+
+/** Why it wouldn't (main/skill-check.ts): the project folder has the skill
+ *  but the base branch doesn't, or it isn't anywhere now. */
+export type SkillMissing = { why: 'base'; base: string } | { why: 'gone' };
+
+/** That reason, to follow "Skipped:" or "didn't start a thread:". */
+export function skillMissingReason(missing: SkillMissing): string {
+  return missing.why === 'base'
+    ? `the skill isn't on ${missing.base}, which new branches start from. Commit it and merge it there first`
+    : "the skill isn't in the project or in your own skills folders any more";
 }
 
 /** What the user sets for a schedule. */
@@ -62,7 +87,8 @@ export interface SkillSchedule extends SkillScheduleFields {
   /** Scheduled times up to here have been run or skipped. */
   checkedThrough: number;
   lastOutcome?: ScheduleOutcome;
-  /** Threads its runs started, oldest first (the last MAX_SCHEDULE_SESSIONS). */
+  /** Threads its runs started, oldest first: at most MAX_SCHEDULE_SESSIONS,
+   *  open ones kept over closed ones. */
   sessionIds: string[];
 }
 
