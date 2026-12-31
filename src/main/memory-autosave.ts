@@ -37,8 +37,11 @@ const MIN_ACTIVITY_FOR_AUTOSAVE = 20;
 const MAX_SESSION_SLUG_LENGTH = 60;
 const BRANCH_PREFIXES = /^(?:feature|bug|fix|hotfix)\//;
 /** The conversation the extraction is shown, at most: what's new since the
- *  last save, the user's messages first, then the newest of the rest. */
+ *  last save, the user's messages first, then what the agent said, then its
+ *  tool calls and their output, the newest of each. */
 const TRANSCRIPT_BYTES = 48 * 1024;
+/** Messages that didn't fit wait for the next save, this many at most. */
+const MAX_UNREAD = 500;
 const MAX_MESSAGE_CHARS = 4000;
 /** An update that keeps less than this share of a file's text is refused:
  *  models answer "(unchanged)" or a summary where the whole file belongs. */
@@ -82,14 +85,21 @@ interface ThreadSaves {
   last: LastSave | null;
 }
 
-interface LastSave {
+/** How much of a history has been read for memory. */
+export interface ReadSoFar {
+  /** Read up to here (an index in the history). The next save starts there. */
+  savedTo: number;
+  /** Messages before that which didn't fit, by index, oldest first. The next
+   *  save takes them along when it has room: they never cause one. */
+  unread?: number[];
+}
+
+interface LastSave extends ReadSoFar {
   at: number;
   /** The history's first event: another one means another history (a /clear). */
   first: AgentEvent | undefined;
   /** How long the history was at the last extraction, which may have failed. */
   seen: number;
-  /** How much of it has been read and saved from. The next one starts there. */
-  savedTo: number;
 }
 
 const threads = new Map<string, ThreadSaves>();
@@ -302,25 +312,45 @@ function transcriptBlock(e: AgentEvent): string {
   }
 }
 
-/** The conversation for the extraction prompt, up to TRANSCRIPT_BYTES: the
- *  user's messages, then the rest, newest first, in the order they came. */
-function transcriptOf(events: AgentEvent[]): string {
-  const activity = events.filter(isActivity);
-  const blocks = activity.map(transcriptBlock);
+/** What is shown first: the user's messages, then what the agent said (and
+ *  errors), then the tool calls and their output. A long turn is mostly
+ *  output, which says least about what was decided. */
+const rank = (e: AgentEvent) => (e.type === 'user_message' ? 0 : e.type === 'assistant_text' || e.type === 'error' ? 1 : 2);
+
+/**
+ * The conversation for the extraction prompt, up to TRANSCRIPT_BYTES: what
+ * came after `savedTo` and the messages still unread from before it, by rank
+ * and newest first, in the order they came. Only what the agent doing the
+ * extraction took part in (agent-handoff.ts).
+ *
+ * `unread`: the messages that didn't fit. Output that didn't fit is left at
+ * that: what mattered in it, the agent mostly said.
+ */
+function transcriptOf(events: AgentEvent[], { savedTo, unread = [] }: ReadSoFar): { text: string; unread: number[] } {
+  const start = events.length - eventsSinceAgentChange(events).length;
+  const shown: { index: number; rank: number; block: string }[] = [];
+  const add = (index: number) => {
+    if (index >= start && isActivity(events[index])) shown.push({ index, rank: rank(events[index]), block: transcriptBlock(events[index]) });
+  };
+  unread.forEach(add);
+  for (let i = savedTo; i < events.length; i++) add(i);
+
   const kept = new Set<number>();
   let left = TRANSCRIPT_BYTES;
-  for (const users of [true, false]) {
-    for (let i = blocks.length - 1; i >= 0; i--) {
-      if ((activity[i].type === 'user_message') !== users) continue;
-      const size = Buffer.byteLength(blocks[i], 'utf-8') + 1;
+  for (const wanted of [0, 1, 2]) {
+    for (const { index, block } of shown.filter((e) => e.rank === wanted).reverse()) {
+      const size = Buffer.byteLength(block, 'utf-8') + 1;
       if (size > left) break;
       left -= size;
-      kept.add(i);
+      kept.add(index);
     }
   }
-  const shown = blocks.filter((_, i) => kept.has(i));
-  if (shown.length < blocks.length) shown.unshift(`(${blocks.length - shown.length} older messages and tool calls left out)`);
-  return shown.join('\n');
+  const lines = shown.filter((e) => kept.has(e.index)).map((e) => e.block);
+  if (lines.length < shown.length) lines.unshift(`(${shown.length - lines.length} messages and tool calls left out)`);
+  return {
+    text: lines.join('\n'),
+    unread: shown.filter((e) => e.rank < 2 && !kept.has(e.index)).map((e) => e.index).slice(-MAX_UNREAD),
+  };
 }
 
 /**
@@ -440,6 +470,8 @@ Respond with ONLY valid JSON matching this schema (no markdown fences):
 interface Extraction {
   result: ExtractionResult;
   context: ExtractionContext;
+  /** Messages it wasn't shown, for want of room. */
+  unread: number[];
 }
 
 /** The model's reply, without the entries that aren't in the format asked
@@ -476,15 +508,14 @@ const whoIs = (source: TextSource) => plainModelAttemptKey('memoryNotes') || JSO
 async function runExtraction(
   source: TextSource,
   { repoPath, events, sessionId }: AutoSaveOptions,
-  from: number,
+  read: ReadSoFar,
   sessionNotePath: string,
   cancelled: AbortSignal,
 ): Promise<Extraction> {
-  // Only what the agent doing the extraction took part in (agent-handoff.ts).
-  const transcript = transcriptOf(eventsSinceAgentChange(events.slice(from)));
+  const { text: transcript, unread } = transcriptOf(events, read);
   const context = selectExtractionContext(repoPath, transcript, memoryFilesTouched(eventsSinceAgentChange(events)), sessionNotePath);
 
-  logger.info(`[memory-autosave] Running extraction for session ${sessionId} (${events.length - from} new of ${events.length} events)`);
+  logger.info(`[memory-autosave] Running extraction for session ${sessionId} (${events.length - read.savedTo} new of ${events.length} events)`);
 
   const timeoutMs = Math.max(EXTRACTION_TIMEOUT_MS, source.textTimeoutMs ?? 0);
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -504,7 +535,7 @@ async function runExtraction(
         instructionFiles: false,
       },
     );
-    return { result: parseExtraction(reply), context };
+    return { result: parseExtraction(reply), context, unread };
   } catch (err) {
     if (timeout.aborted) throw new Error(`it took longer than ${timeoutMs / 60_000} minutes`, { cause: err });
     throw err;
@@ -625,9 +656,9 @@ export interface AutoSaveOptions {
   adapterType?: string;
   /** Called when a save changed memory, with the files it wrote and how much
    *  of `events` has been read, for the thread's history to keep (savedIn). */
-  onSaved?: (filesWritten: string[], savedTo: number) => void;
+  onSaved?: (filesWritten: string[], read: ReadSoFar) => void;
   /** Called when a save read the thread and found nothing to write. */
-  onNothingNew?: (savedTo: number) => void;
+  onNothingNew?: (read: ReadSoFar) => void;
   /** Called when saves of this thread have failed too often, so it isn't
    *  tried again: what to tell the user. */
   onGivenUp?: (message: string) => void;
@@ -674,7 +705,9 @@ function savedIn(events: AgentEvent[]): LastSave | null {
     const e = events[i];
     if (e.type !== 'memory_autosave') continue;
     const savedTo = e.savedTo ?? events.slice(0, i).findLastIndex((before) => before.type === 'user_message');
-    if (Number.isInteger(savedTo) && savedTo >= 0 && savedTo <= i) return { at: 0, first: events[0], seen: savedTo, savedTo };
+    if (!Number.isInteger(savedTo) || savedTo < 0 || savedTo > i) continue;
+    const unread = (e.unread ?? []).filter((index) => Number.isInteger(index) && index >= 0 && index < savedTo);
+    return { at: 0, first: events[0], seen: savedTo, savedTo, unread };
   }
   return null;
 }
@@ -758,12 +791,14 @@ async function requestSave(opts: AutoSaveOptions, now: boolean): Promise<void> {
 async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions, source: TextSource): Promise<void> {
   const { sessionId, repoPath, events, branchName } = opts;
   const controller = saves.running = new AbortController();
+  const before = lastSaveOf(sessionId, events);
   // Set up front so a failing extraction doesn't re-run every turn.
   const last: LastSave = {
     at: Date.now(),
     first: events[0],
     seen: events.length,
-    savedTo: lastSaveOf(sessionId, events)?.savedTo ?? 0,
+    savedTo: before?.savedTo ?? 0,
+    unread: before?.unread,
   };
   saves.last = last;
 
@@ -772,7 +807,7 @@ async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions, source: Te
     const who = whoIs(source);
     let extraction: Extraction;
     try {
-      extraction = await runExtraction(source, opts, last.savedTo, notePath, controller.signal);
+      extraction = await runExtraction(source, opts, last, notePath, controller.signal);
     } catch (err) {
       if (controller.signal.aborted) return;
       logger.error(`[memory-autosave] Extraction failed: ${err}`);
@@ -785,10 +820,11 @@ async function runAutoSave(saves: ThreadSaves, opts: AutoSaveOptions, source: Te
     if (controller.signal.aborted || settings.getSettings().memoryAutoSave === false) return;
 
     const { written, conflict } = applyExtraction(repoPath, extraction, notePath);
-    if (!conflict) last.savedTo = last.seen;
+    if (!conflict) Object.assign(last, { savedTo: last.seen, unread: extraction.unread });
+    const read: ReadSoFar = { savedTo: last.savedTo, ...(last.unread?.length && { unread: last.unread }) };
     logger.info(`[memory-autosave] Session ${sessionId}: ${written.length > 0 ? `wrote ${written.join(', ')}` : 'nothing to save'}`);
-    if (written.length > 0) opts.onSaved?.(written, last.savedTo);
-    else if (!conflict) opts.onNothingNew?.(last.savedTo);
+    if (written.length > 0) opts.onSaved?.(written, read);
+    else if (!conflict) opts.onNothingNew?.(read);
 
     // Auto-saves add thread notes; archive the expired ones.
     memoryCompact.expireSessionNotes(repoPath);

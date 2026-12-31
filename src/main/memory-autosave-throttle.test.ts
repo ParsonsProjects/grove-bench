@@ -51,6 +51,7 @@ import {
   MIN_SAVE_INTERVAL_MS,
   MIN_NEW_EVENTS,
   MAX_FAILED_SAVES,
+  type ReadSoFar,
 } from './memory-autosave.js';
 
 const EMPTY_RESULT = '{"files":[],"sessionNote":{"shouldSave":false,"content":""}}';
@@ -84,6 +85,18 @@ function heldReply(): (reply?: string) => void {
 
 /** What extraction number `n` was sent as the conversation. */
 const transcript = (n: number) => String(adapter.generateText.mock.calls[n][1]);
+
+/** A save as the app asks for it: how far it read stays in the history. */
+const kept = (events: AgentEvent[]) => ({
+  ...opts(events).o,
+  onSaved: (filesWritten: string[], read: ReadSoFar) => { events.push({ type: 'memory_autosave', status: 'completed', filesWritten, ...read }); },
+  onNothingNew: (read: ReadSoFar) => { events.push({ type: 'memory_autosave', status: 'skipped', ...read }); },
+});
+/** The history as a restart reads it back. */
+const reopened = (events: AgentEvent[]) => {
+  _resetForTests();
+  return JSON.parse(JSON.stringify(events)) as AgentEvent[];
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -216,18 +229,6 @@ describe('triggerTurnAutoSave throttling', () => {
 });
 
 describe('a thread opened again', () => {
-  /** A save as the app asks for it: how far it read stays in the history. */
-  const kept = (events: AgentEvent[]) => ({
-    ...opts(events).o,
-    onSaved: (filesWritten: string[], savedTo: number) => { events.push({ type: 'memory_autosave', status: 'completed', filesWritten, savedTo }); },
-    onNothingNew: (savedTo: number) => { events.push({ type: 'memory_autosave', status: 'skipped', savedTo }); },
-  });
-  /** The history as a restart reads it back. */
-  const reopened = (events: AgentEvent[]) => {
-    _resetForTests();
-    return JSON.parse(JSON.stringify(events)) as AgentEvent[];
-  };
-
   it.each([
     ['saved something', '{"files":[{"action":"create","path":"repo/a.md","content":"A"}]}'],
     ['found nothing', EMPTY_RESULT],
@@ -524,6 +525,60 @@ describe('what the extraction reads', () => {
     expect(transcript(0)).not.toContain('out 0 ');
     expect(transcript(0)).toContain('left out)');
     expect(transcript(0).length).toBeLessThan(50 * 1024);
+  });
+
+  describe('of a long turn', () => {
+    /** `n` times: what the agent says, a command, and its output. */
+    const work = (n: number, said: (i: number) => string, from = 0): AgentEvent[] => Array.from({ length: n }, (_, i) => [
+      { type: 'assistant_text', text: said(from + i), uuid: `a${from + i}` },
+      ...tools(1, 5000),
+    ] as AgentEvent[]).flat();
+    /** Every message number the agent was sent, over all saves. */
+    const sent = () => adapter.generateText.mock.calls.flatMap((_, n) => [...transcript(n).matchAll(/DECISION-(\d+)\./g)].map((m) => Number(m[1])));
+    const all = (n: number) => Array.from({ length: n }, (_, i) => i);
+
+    it('is what the agent said before the output of its commands', async () => {
+      await triggerTurnAutoSave(opts([{ type: 'user_message', text: 'Go' }, ...work(300, (i) => `DECISION-${i}.`)]).o);
+      expect(sent()).toEqual(all(300));
+      expect(transcript(0)).toContain('<tool_result>');
+    });
+
+    it('is the rest of what the agent said with the next saves, once and with no save more', async () => {
+      vi.useFakeTimers();
+      const events = [{ type: 'user_message', text: 'Go' } as AgentEvent, ...work(300, (i) => `DECISION-${i}. ${'x'.repeat(500)}`)];
+      await triggerTurnAutoSave(kept(events));
+      const first = sent().length;
+      expect(first).toBeLessThan(300);
+      expect(transcript(0)).toContain('DECISION-299.');
+
+      // Nothing new, so nothing is sent, however much is left.
+      vi.setSystemTime(Date.now() + MIN_SAVE_INTERVAL_MS + 1);
+      await triggerTurnAutoSave(kept(events));
+      triggerAutoSave(kept(events));
+      expect(adapter.generateText).toHaveBeenCalledTimes(1);
+
+      // What is left is known after a restart too.
+      const later = reopened(events);
+      for (let turn = 0; turn < 5; turn++) {
+        later.push(...makeEvents(1, MIN_NEW_EVENTS));
+        vi.setSystemTime(Date.now() + MIN_SAVE_INTERVAL_MS + 1);
+        await triggerTurnAutoSave(kept(later));
+      }
+      expect(adapter.generateText).toHaveBeenCalledTimes(6);
+      expect(sent().sort((a, b) => a - b)).toEqual(all(300));
+      expect(transcript(1)).toContain('more 7');
+      for (let n = 0; n < 6; n++) expect(transcript(n).length).toBeLessThan(50 * 1024);
+    });
+
+    it("isn't sent to the agent the thread was switched to", async () => {
+      const events = [{ type: 'user_message', text: 'Go' } as AgentEvent, ...work(300, (i) => `DECISION-${i}. ${'x'.repeat(500)}`)];
+      await triggerTurnAutoSave(kept(events));
+      const first = sent().length;
+      const later = reopened([...events, { type: 'agent_changed', from: 'mock', to: 'other', transcript: false } as unknown as AgentEvent, ...makeEvents(3, 20)]);
+      await triggerTurnAutoSave(kept(later));
+      expect(adapter.generateText).toHaveBeenCalledTimes(2);
+      expect(sent()).toHaveLength(first);
+    });
   });
 
   it("isn't crowded out by statuses and thinking", async () => {

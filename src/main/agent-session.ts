@@ -1289,12 +1289,13 @@ class AgentSessionManager {
    *  (closed and reopened, say). */
   private autoSaveOptions(session: ManagedSession): memoryAutosave.AutoSaveOptions {
     const { id, eventHistory: events } = session;
-    const line = (savedTo: number, filesWritten?: string[]) => {
+    const line = (read: memoryAutosave.ReadSoFar, filesWritten?: string[]) => {
+      const last = read.savedTo - 1;
       const now = this.sessions.get(id) ?? session;
       // Not how far it read of a history that a /clear took away since.
-      const same = JSON.stringify(now.eventHistory[savedTo - 1]) === JSON.stringify(events[savedTo - 1]);
-      if (filesWritten) now.emit?.({ type: 'memory_autosave', status: 'completed', filesWritten, savedTo: same ? savedTo : 0 });
-      else if (same) now.emit?.({ type: 'memory_autosave', status: 'skipped', savedTo });
+      const same = JSON.stringify(now.eventHistory[last]) === JSON.stringify(events[last]);
+      if (filesWritten) now.emit?.({ type: 'memory_autosave', status: 'completed', filesWritten, ...(same ? read : { savedTo: 0 }) });
+      else if (same) now.emit?.({ type: 'memory_autosave', status: 'skipped', ...read });
     };
     return {
       sessionId: id,
@@ -1302,8 +1303,8 @@ class AgentSessionManager {
       events,
       branchName: session.branch,
       adapterType: session.adapter.id,
-      onSaved: (filesWritten, savedTo) => line(savedTo, filesWritten),
-      onNothingNew: (savedTo) => line(savedTo),
+      onSaved: (filesWritten, read) => line(read, filesWritten),
+      onNothingNew: (read) => line(read),
       onGivenUp: (message) => (this.sessions.get(id) ?? session).emit?.({ type: 'status', level: 'warning', message }),
     };
   }
