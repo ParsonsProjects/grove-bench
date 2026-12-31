@@ -1,10 +1,11 @@
 <script lang="ts">
 	// Test fixture for ui-kit.svelte.test.ts: the compound components, which
 	// need markup to test.
+	import * as Dialog from "./dialog/index.js";
 	import * as Tabs from "./tabs/index.js";
 	import * as Segmented from "./segmented/index.js";
 
-	let { tab = $bindable("thread"), view = $bindable("unified") }: { tab?: string; view?: string } = $props();
+	let { tab = $bindable("thread"), view = $bindable("unified"), dialog }: { tab?: string; view?: string; dialog?: string } = $props();
 </script>
 
 <Tabs.Root bind:value={tab}>
@@ -20,3 +21,9 @@
 	<Segmented.Item value="unified">Unified</Segmented.Item>
 	<Segmented.Item value="split">Split</Segmented.Item>
 </Segmented.Root>
+
+{#if dialog}
+	<Dialog.Root open={true}>
+		<Dialog.Content class="max-w-sm"><Dialog.Title>{dialog}</Dialog.Title></Dialog.Content>
+	</Dialog.Root>
+{/if}
