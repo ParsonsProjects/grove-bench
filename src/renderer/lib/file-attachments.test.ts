@@ -529,9 +529,9 @@ describe('reattach', () => {
 // ─── Pasting long text ───
 
 describe('filesFromPaste', () => {
-  const clipboard = (text: string, image?: File) => ({
+  const clipboard = (text: string, image?: File, html = '') => ({
     items: image ? [{ kind: 'file', type: image.type, getAsFile: () => image }] : [],
-    getData: (type: string) => (type === 'text/plain' ? text : ''),
+    getData: (type: string) => (type === 'text/plain' ? text : type === 'text/html' ? html : ''),
   }) as unknown as DataTransfer;
 
   it('takes text of 32 KB or more as a file, and leaves shorter text to the box', async () => {
@@ -559,12 +559,24 @@ describe('filesFromPaste', () => {
     expect(filesFromPaste(clipboard('é'.repeat(LONG_PASTE_SIZE / 2 - 1)))).toEqual([]);
   });
 
-  it('attaches the image of a paste that has both, and with keepText only images', () => {
+  it('takes the text of a paste that has an image too, as cells copied from Excel do', () => {
     const shot = new File(['png'], 'image.png', { type: 'image/png' });
     const long = 'x'.repeat(LONG_PASTE_SIZE);
-    expect(filesFromPaste(clipboard(long, shot))).toEqual([shot]);
-    expect(filesFromPaste(clipboard(long, shot), { keepText: true })).toEqual([shot]);
+    for (const cells of ['Name\tTotal\r\nAnn\t42\r\n', '42']) {
+      expect(filesFromPaste(clipboard(cells, shot, '<table><tr><td>42</td></tr></table>'))).toEqual([]);
+    }
+    expect(filesFromPaste(clipboard(long, shot)).map((f) => f.type)).toEqual(['text/plain']);
+    expect(filesFromPaste(clipboard(long, shot), { keepText: true })).toEqual([]);
     expect(filesFromPaste(clipboard(long), { keepText: true })).toEqual([]);
+  });
+
+  it('attaches an image with no text but where it came from', () => {
+    const shot = new File(['png'], 'image.png', { type: 'image/png' });
+    const img = '<img src="https://x.example/a.png">';
+    expect(filesFromPaste(clipboard('', shot, img))).toEqual([shot]);
+    expect(filesFromPaste(clipboard('\r\n', shot))).toEqual([shot]);
+    expect(filesFromPaste(clipboard('https://x.example/a.png', shot, img))).toEqual([shot]);
+    expect(filesFromPaste(clipboard('', shot), { keepText: true })).toEqual([shot]);
   });
 });
 

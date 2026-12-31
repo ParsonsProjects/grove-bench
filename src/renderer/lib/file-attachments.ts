@@ -326,12 +326,21 @@ function pastedTextName(at: Date): string {
   return `pasted-text-${day}-${two(at.getHours())}${two(at.getMinutes())}${two(at.getSeconds())}.txt`;
 }
 
-/** What a paste attaches: its images, or its text when that is long. None
- *  when it pastes into the box as usual, as all text does with `keepText`. */
+/** Whether a paste has words of its own beside any image. Cells copied from
+ *  Excel, for one, come with a picture of them. An address alone beside an
+ *  image's HTML is where the image was copied from. */
+function hasWords(data: DataTransfer): boolean {
+  const text = data.getData('text/plain').trim();
+  return text !== '' && (/\s/.test(text) || !/<img\b/i.test(data.getData('text/html')));
+}
+
+/** What a paste attaches: its text when that is long, or its images when it
+ *  has no text. None when it pastes into the box as usual, as all text does
+ *  with `keepText`. */
 export function filesFromPaste(data: DataTransfer | null, { keepText = false } = {}): File[] {
   if (!data) return [];
-  const images = extractClipboardImages(data);
-  if (images.length > 0 || keepText) return images;
+  if (!hasWords(data)) return extractClipboardImages(data);
+  if (keepText) return [];
   const text = data.getData('text/plain');
   // A character is at most 3 bytes: nearly every paste stops here.
   if (text.length * 3 < LONG_PASTE_SIZE) return [];
