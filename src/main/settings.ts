@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   // General
   defaultBaseBranch: '', // empty = auto-detect the repo's default branch
   branchNamingRule: '', // empty = copy the repo's recent branch names
+  projectSettings: {},
   theme: 'system',
   alwaysOnTop: false,
 
@@ -337,6 +338,12 @@ const settingsSchema = z.object({
 
   defaultBaseBranch: z.string().catch(DEFAULT_SETTINGS.defaultBaseBranch),
   branchNamingRule: z.string().catch(DEFAULT_SETTINGS.branchNamingRule),
+  projectSettings: recordOf(z.looseObject({
+    baseBranch: z.string().optional(),
+    branchNamingRule: z.string().optional(),
+    permissionModes: z.record(z.string(), z.string()).optional(),
+    copyFiles: z.array(z.string()).optional(),
+  }), 'settings of the project', "all projects' own settings"),
   theme: z.enum(['system', 'dark', 'light']).catch(DEFAULT_SETTINGS.theme),
   alwaysOnTop: z.boolean().catch(DEFAULT_SETTINGS.alwaysOnTop),
 
@@ -601,6 +608,17 @@ export function saveSettings(settings: GroveBenchSettings): void {
   const clean = validateSettings(settings);
   writeSettingsFile(clean);
   cached = clean;
+}
+
+/** Drop a removed project's own settings, so that one added at the same
+ *  folder later doesn't start with them (its permission mode, say). Returns
+ *  what is left, or null when it had none. */
+export function forgetProjectSettings(repoPath: string): GroveBenchSettings['projectSettings'] | null {
+  const settings = getSettings();
+  const { [repoPath]: gone, ...rest } = settings.projectSettings;
+  if (!gone) return null;
+  saveSettings({ ...settings, projectSettings: rest });
+  return rest;
 }
 
 /** Test hook: forget the cached settings and any earlier read failure. */

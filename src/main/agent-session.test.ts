@@ -7664,6 +7664,19 @@ describe('AgentSessionManager session controls', () => {
     await sessionManager.destroySession('ctl-mode-default');
   });
 
+  it("starts in the project's own mode for the agent, over the agent's default", async () => {
+    settingsMock.getSettings.mockReturnValueOnce({
+      ...SETTINGS,
+      adapterDefaults: { mock: { permissionMode: 'acceptEdits' } },
+      projectSettings: { '/repo': { permissionModes: { mock: 'plan' } } },
+    });
+
+    await sessionManager.createSession({ id: 'ctl-mode-project', branch: 'main', cwd: '/wt', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    expect(sessionManager.getSession('ctl-mode-project')?.permissionMode).toBe('plan');
+
+    await sessionManager.destroySession('ctl-mode-project');
+  });
+
   it('starts in the default mode when none is saved, and tells the renderer', async () => {
     settingsMock.getSettings.mockReturnValueOnce({ ...SETTINGS, adapterDefaults: {} });
 

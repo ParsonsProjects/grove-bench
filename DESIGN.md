@@ -384,27 +384,9 @@ The "New Agent" dialog should display a note: "New worktrees don't include node_
 
 ### 6.2 Untracked Config Files (.env, etc.)
 
-**v1 approach: Auto-copy a configurable list of files.**
+**Approach: copy a configurable list of files.**
 
-The app maintains a per-repo config (stored in `.grove-wt/config.json`) that specifies which untracked files to copy from the main checkout into new worktrees:
-
-```json
-{
-  "copyFiles": [".env", ".env.local", ".env.development"],
-  "copyDirs": []
-}
-```
-
-On first use for a repo, the app scans for common untracked config files (`.env*`, `.npmrc`, `.nvmrc`) and suggests them. The user can edit this list in the settings.
-
-```typescript
-interface WorktreeRepoConfig {
-  copyFiles: string[];     // files to copy from main checkout
-  copyDirs: string[];      // directories to copy (e.g. ".vscode/")
-}
-```
-
-The `WorktreeManager.create()` method copies these files after creating the worktree.
+After making a worktree, the app copies `.env`, `.env.local`, `.env.development`, `.npmrc` and `.nvmrc` from the project folder, those that are there and that git doesn't track. A project can have its own list (Settings > Projects), with wildcards such as `apps/*/.env`. It is kept in `settings.json` under `projectSettings` (`ProjectSettings.copyFiles`), and `src/main/copy-files.ts` finds the files.
 
 ### 6.3 Why Not Symlink Everything?
 

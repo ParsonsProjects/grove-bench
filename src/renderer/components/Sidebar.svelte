@@ -59,6 +59,7 @@
   import { Kbd } from '$lib/components/ui/kbd/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
+  import { projectSettingsStore } from '../stores/projectSettings.svelte.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
   import { NoBaseBranch, unmergedCommits, type UnmergedCommits } from '../lib/unmerged-commits.js';
   import { unsavedFileCount } from '../lib/unsaved-files.js';
@@ -1690,13 +1691,17 @@
     else skillsPanelStore.showScheduled(pickedProjectStore.path ?? undefined);
   }
 
-  /** Right-click on a project's tile: what its heading has. */
+  /** Right-click on a project's tile or its heading. */
   let tileMenu = $state<{ x: number; y: number; repo: string } | null>(null);
+  function openProjectMenu(repo: string, e: MouseEvent) {
+    tileMenu = { x: e.clientX, y: e.clientY, repo };
+  }
   function tileMenuItems(repo: string) {
     if (!store.repos.includes(repo)) return [];
     return [
       { label: 'New thread', icon: 'add', action: () => openNewAgent(repo) },
       { label: 'Scheduled skills', action: () => skillsPanelStore.showScheduled(repo) },
+      { label: 'Project settings', action: () => projectSettingsStore.open(repo) },
       { label: 'Remove project', icon: 'destroy', variant: 'destructive' as const, separator: true, action: () => requestRemoveRepo(repo) },
     ];
   }
@@ -2102,7 +2107,7 @@
   {/if}
 
   {#if !collapsed}
-    <ProjectTiles class="px-2 pt-2 shrink-0" onmenu={(repo: string, e: MouseEvent) => { tileMenu = { x: e.clientX, y: e.clientY, repo }; }} />
+    <ProjectTiles class="px-2 pt-2 shrink-0" onmenu={openProjectMenu} />
     <!-- What belongs to a project rather than a thread: the one picked, or
          all of them. -->
     <div class="flex items-center gap-1 px-2 pt-2 shrink-0" data-project-links>
@@ -2249,6 +2254,7 @@
               onremoveproject={requestRemoveRepo}
               onnewthread={openNewAgent}
               onclosethreads={requestClose}
+              onprojectmenu={openProjectMenu}
             />
             {#if !folded}
               {#if g.subgroups}
@@ -2269,6 +2275,7 @@
                       onremoveproject={requestRemoveRepo}
                       onnewthread={openNewAgent}
                       onclosethreads={requestClose}
+                      onprojectmenu={openProjectMenu}
                     />
                     {#if !subFolded}
                       <div class="pl-3">
@@ -2791,7 +2798,7 @@
         {#if deleteBranchOnDestroy && destroyCheckFailed.unmerged && destroyMissingBase}
           <p class="text-xs text-amber-500 mt-2" role="alert">
             This project has no branch named {destroyMissingBase}, so {branch} couldn't be checked for commits that
-            aren't on it. If it uses another, change Default base branch in Settings (Git &amp; worktrees). Unless
+            aren't on it. If it uses another, change Base branch in Settings (Projects). Unless
             you've pushed them, deleting the branch can lose them.
           </p>
         {:else if deleteBranchOnDestroy && destroyCheckFailed.unmerged}
@@ -2939,7 +2946,7 @@
         {#if removeRepoDeleteBranches && removeRepoCheckFailed.unmerged && removeRepoMissingBase}
           <p class="text-xs text-amber-500 mt-2" role="alert">
             This project has no branch named {removeRepoMissingBase}, so its threads' branches couldn't be checked for
-            commits that aren't on it. If it uses another, change Default base branch in Settings (Git &amp; worktrees).
+            commits that aren't on it. If it uses another, change Base branch in Settings (Projects).
             Unless you've pushed them, deleting the branches can lose them.
           </p>
         {:else if removeRepoDeleteBranches && removeRepoCheckFailed.unmerged}

@@ -3,6 +3,7 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { checkoutId } from '../../shared/checkout-id.js';
 import type { GitStatusResult } from '../../shared/types.js';
 
 beforeEach(() => {
@@ -265,6 +266,21 @@ describe('gitStatusStore: what it compares with, and which tab it shows', () => 
     gitStatusStore.scheduleRefresh('setting', 0);
     await vi.advanceTimersByTimeAsync(5);
     expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('setting', { scope: 'working', base: 'develop' });
+  });
+
+  it("compares with the project's own base branch, for the thread's project and a linked one", async () => {
+    const before = sessionStore.sessions;
+    sessionStore.sessions = [{ id: 'own', repoPath: '/a' }] as unknown as typeof sessionStore.sessions;
+    settingsStore.current = { ...settingsStore.current, defaultBaseBranch: 'develop', projectSettings: { '/a': { baseBranch: 'next' }, '/b': { baseBranch: 'trunk' } } };
+    try {
+      await gitStatusStore.refresh('own');
+      expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('own', { scope: 'working', base: 'next' });
+      await gitStatusStore.refresh(checkoutId('own', '/b'));
+      expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('own', { scope: 'working', base: 'trunk', linkedRepo: '/b' });
+    } finally {
+      sessionStore.sessions = before;
+      settingsStore.current = { ...settingsStore.current, projectSettings: {} };
+    }
   });
 
   it("follows the open PR's base in a tab the user picked too, and stays on it when that can't be read", async () => {

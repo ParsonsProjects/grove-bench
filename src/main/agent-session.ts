@@ -30,6 +30,7 @@ import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-acco
 import { removedAgentMessage } from './adapters/acp/agent-ids.js';
 import { goneAgentName } from '../shared/acp-agents.js';
 import type { AgentAdapter, AgentQueryHandle, LinkedFolder, ProjectRuns, UserMessage } from './adapters/types.js';
+import { savedPermissionMode } from '../shared/project-settings.js';
 import { checkProjectSettings, forgetProjectAnswers, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
 import { PromptUnsentError, ResumeNotFoundError } from './adapters/types.js';
@@ -528,8 +529,8 @@ class AgentSessionManager {
     // Apply settings defaults for values not explicitly provided
     const appSettings = settings.getSettings();
     const initialModel = opts.model ?? (appSettings.defaultModels?.[adapter.id] || adapter.getModels()[0]?.id || null);
-    // The saved default mode is kept per agent with its other control defaults.
-    const defaultMode = appSettings.adapterDefaults?.[adapter.id]?.[CONTROL_IDS.permissionMode];
+    // The saved default mode is the project's, else the agent's.
+    const defaultMode = savedPermissionMode(appSettings, repoPath, adapter.id);
     const effectivePermissionMode = startingPermissionMode(
       adapter, initialModel, opts.permissionMode ?? restoredPermissionMode(opts.savedMode, defaultMode), defaultMode,
     );
@@ -3572,7 +3573,7 @@ class AgentSessionManager {
       // A guess the old agent is still writing isn't wanted, and its
       // failures say nothing about the new one.
       this.promptSuggestions.forget(id);
-      const defaultMode = defaults?.[CONTROL_IDS.permissionMode];
+      const defaultMode = savedPermissionMode(appSettings, session.repoPath, adapter.id);
       session.permissionMode = startingPermissionMode(adapter, model, restoredPermissionMode(session.permissionMode, defaultMode), defaultMode);
       this.saveMode(id, session.permissionMode);
       session.controls = initialControls(adapter, model, defaults);

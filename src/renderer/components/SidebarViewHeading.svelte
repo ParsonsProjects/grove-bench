@@ -34,6 +34,7 @@
     onremoveproject,
     onnewthread,
     onclosethreads,
+    onprojectmenu,
   }: {
     field: HeadingField;
     value: string;
@@ -56,6 +57,8 @@
     onnewthread: (repo: string) => void;
     /** The sidebar's Close thread: stops them and keeps them. */
     onclosethreads: (ids: string[]) => void;
+    /** Right-click on a project's heading: the menu its tile has. */
+    onprojectmenu: (repo: string, e: MouseEvent) => void;
   } = $props();
 
   let isProject = $derived(field === 'project' && store.repos.includes(value));
@@ -96,7 +99,12 @@
 
 <div
   class="flex items-center justify-between group {level === 2 ? 'pl-3 pr-1 py-0.5' : 'px-1 py-1'}"
-  oncontextmenu={(e) => { if (group) { e.preventDefault(); menu = { x: e.clientX, y: e.clientY }; } }}
+  oncontextmenu={(e) => {
+    if (!group && !isProject) return;
+    e.preventDefault();
+    if (isProject) onprojectmenu(value, e);
+    else menu = { x: e.clientX, y: e.clientY };
+  }}
   role="presentation"
   data-nav-key={navKey}
   data-view-heading={field}

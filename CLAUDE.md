@@ -25,6 +25,7 @@ src/
     process-host*.ts   # Utility processes git, gh and the agents' programs (claude, ACP agents) launch from, so launches can't freeze the window (3rd Vite entry)
     worktree-manager.ts
     worktree-submodules.ts # Checks out a new worktree's submodules, which git worktree add leaves empty, and counts the commits only they have before a worktree is deleted
+    copy-files.ts      # Which untracked files (.env) a new worktree gets from the project folder: Grove's list or the project's own
     linked-projects.ts # A thread's other projects, each a worktree on its branch: the folders, protected roots and instruction files the agent gets (docs/linked-projects-plan.md)
     agent-session.ts   # Session lifecycle management
     session-*.ts       # Session types, event log + history, permission prompts, limits, skills, agent config, streamed text merged before IPC, context meter figures saved with the thread
@@ -92,6 +93,7 @@ src/
     types.ts           # Shared types between main/renderer
     shell-command.ts   # Commands to copy into a terminal (installs, sign-ins), a line for each shell
     drawn-text.ts      # Titles, names and paths others may have written, on one line of what an agent reads
+    project-settings.ts # One project's own settings over the ones for all: base branch, naming rule, permission mode, files to copy
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
     plain-model.ts     # The model API's providers, jobs and address rules, for main and Settings
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)
