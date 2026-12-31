@@ -6,6 +6,7 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 import RewindDialog from './RewindDialog.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
+import { followUpsStore } from '../stores/followUps.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import type { GroveBenchAPI } from '../../shared/types.js';
 
@@ -191,5 +192,73 @@ describe('RewindDialog with linked projects', () => {
     await fireEvent.click(screen.getByLabelText('Thread only (keep file changes on disk)'));
     await waitFor(() => expect(screen.queryByTestId('rewind-linked-stay')).toBeNull());
     store.repos = [];
+  });
+});
+
+describe('RewindDialog: follow-ups the turns finished', () => {
+  const ended = (id: string, extra: object) => ({ id, repoPath: '/repo', title: `Work ${id}`, details: '', createdAt: 0, ...extra });
+  const rewind = () => fireEvent.click(screen.getByRole('button', { name: 'Rewind' }));
+
+  beforeEach(() => {
+    store.sessions = [{ id: SID, branch: 'b', repoPath: '/repo', status: 'running' }];
+    messageStore.messagesBySession = {
+      [SID]: [
+        { kind: 'user', id: 'u1', text: 'first prompt', uuid: 'uuid-1', sentAt: 100 },
+        { kind: 'user', id: 'u2', text: 'second prompt', uuid: 'uuid-2', sentAt: 200 },
+      ],
+    };
+    followUpsStore.list = [
+      ended('early', { doneAt: 150, doneBySessionId: SID }),
+      ended('late', { doneAt: 250, doneBySessionId: SID }),
+      ended('dropped', { closedAt: 260, closedBySessionId: SID }),
+      ended('yours', { doneAt: 270 }),
+      ended('other', { doneAt: 270, doneBySessionId: 's2' }),
+      ended('linked', { repoPath: '/linked', doneAt: 270, doneBySessionId: SID }),
+      ended('open', {}),
+    ];
+    mockGroveBench.setFollowUpDone.mockClear();
+    groveBench().rewindSession.mockReset().mockResolvedValue(undefined);
+  });
+  afterEach(() => { followUpsStore.list = []; });
+
+  it('offers to reopen them, ticked, and does so once the rewind worked', async () => {
+    let finish!: () => void;
+    groveBench().rewindSession.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-2');
+    expect(await screen.findByLabelText('Reopen the 2 follow-ups this thread marked done or closed since then: Work late and Work dropped')).toBeChecked();
+    await rewind();
+    expect(mockGroveBench.setFollowUpDone).not.toHaveBeenCalled();
+    finish();
+    await waitFor(() => expect(mockGroveBench.setFollowUpDone.mock.calls).toEqual([['late', false], ['dropped', false]]));
+  });
+
+  it('leaves them as they are when the box is unticked, or the rewind fails', async () => {
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-2');
+    groveBench().rewindSession.mockRejectedValueOnce(new Error('git failed'));
+    await screen.findByLabelText(/^Reopen/);
+    await rewind();
+    expect(await screen.findByText('git failed')).toBeInTheDocument();
+    await fireEvent.click(screen.getByLabelText(/^Reopen/));
+    await rewind();
+    await waitFor(() => expect(messageStore.rewindDialogOpen[SID]).toBe(false));
+    expect(mockGroveBench.setFollowUpDone).not.toHaveBeenCalled();
+  });
+
+  it('says nothing of them while the files stay, or when there are none', async () => {
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-2');
+    await screen.findByLabelText(/^Reopen/);
+    await fireEvent.click(screen.getByLabelText(/Thread only/));
+    expect(screen.queryByLabelText(/^Reopen/)).toBeNull();
+    await rewind();
+    await waitFor(() => expect(messageStore.rewindDialogOpen[SID]).toBe(false));
+    expect(mockGroveBench.setFollowUpDone).not.toHaveBeenCalled();
+
+    followUpsStore.list = [];
+    messageStore.openRewindDialog(SID, 'uuid-2');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rewind' })).toBeEnabled());
+    expect(screen.queryByLabelText(/^Reopen/)).toBeNull();
   });
 });

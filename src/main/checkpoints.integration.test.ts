@@ -220,6 +220,8 @@ describe('checkpoints with real git', () => {
     ];
     const list = await mgr.list('s1', wt, sent);
     expect(list.map((c) => [c.uuid, c.missing ?? false])).toEqual([['u5', true], ['u4', false], ['u3', true], ['u2', false], ['u1', true]]);
+    // When each was taken, for what was marked done since (the rewind asks).
+    expect(list[1].at).toBeGreaterThan(Date.now() - 600_000);
     expect(list[0]).toEqual({ uuid: 'u5', turn: 3, ref: '', text: 'text u5', missing: true });
     // Those from before a /clear have left the thread, which keeps no list of them.
     await mgr.markCleared('s1', wt);

@@ -44,7 +44,7 @@ While the thread is being made, the button says **Starting…** and the follow-u
 
 ## Marking one done
 
-When the thread's agent finishes the work, it marks the follow-up done and says what it did, and Grove Bench notes the branch it did it on. You can also click **Done** yourself. Done follow-ups fold under **Show done** in each project, with the note the agent left, the branch and the thread that did the work. **Reopen** puts one back on the list.
+When the thread's agent finishes the work, it marks the follow-up done and says what it did, and Grove Bench notes the branch it did it on. You can also click **Done** yourself. Done follow-ups fold under **Show done** in each project, with the note the agent left, the branch and the thread that did the work. **Reopen** puts one back on the list. When you [rewind](checkpoints-tab.md#rewind-options) the thread and its files to before it was marked, the question offers to reopen it.
 
 ## Closing one
 

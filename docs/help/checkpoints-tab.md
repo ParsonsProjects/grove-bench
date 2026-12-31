@@ -51,6 +51,8 @@ The files can be. Before restoring them, Rewind all and Restore files keep a cop
 
 Other threads that work in the same folder share its files, so what they changed goes back too: the question names them. While one of them is working, nothing is restored: wait for it to finish, then try again. **Thread only** still works.
 
+If the thread's agent marked follow-ups done or closed since then, their work goes back with the files. **Rewind all** and **Restore files** name them and offer to reopen them, ticked; they are reopened once the rewind is done. **Thread only** doesn't, as that work is still in the files. Nor do follow-ups you marked yourself or ones in a linked project show there.
+
 Files inside a submodule are left as they are, whichever commit the project goes back to.
 
 A commit doesn't stop a rewind: Rewind all still takes the files on disk back, so they then show as changes that undo the commit. The commit itself stays in the branch's history.

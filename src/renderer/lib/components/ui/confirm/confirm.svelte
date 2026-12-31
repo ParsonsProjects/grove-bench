@@ -21,6 +21,7 @@
 		stretch = false,
 		onconfirm,
 		oncancel,
+		children,
 		...restProps
 	}: HTMLAttributes<HTMLDivElement> & {
 		/** What the action does and what it discards. */
@@ -46,6 +47,8 @@
 <div data-slot="confirm" class={cn("flex flex-wrap items-center gap-2", className)} {...restProps}>
 	<!-- Announced at once: it appeared because of what the user just pressed. -->
 	<p class="basis-full text-xs text-foreground" role="alert">{message}</p>
+	<!-- A choice that goes with the question. -->
+	{@render children?.()}
 	<Button bind:ref={cancelButton} variant="subtle" {size} class={cn(stretch && "flex-1")} {busy} onclick={oncancel}>Cancel</Button>
 	<Button {variant} {size} class={cn(stretch && "flex-1", "disabled:cursor-not-allowed")} {busy} {disabled} onclick={onconfirm}>
 		{confirm}

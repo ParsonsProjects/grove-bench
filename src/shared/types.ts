@@ -905,6 +905,8 @@ export interface CheckpointListItem {
   turn: number;
   ref: string;
   text?: string;
+  /** When it was taken (epoch ms, to the second). */
+  at?: number;
   /** True when this checkpoint was captured before the most recent `/clear`.
    *  Its files can still be restored, but its message is no longer part of
    *  the conversation, so a conversation rewind to it is not offered. */
