@@ -2,12 +2,24 @@ import { describe, it, expect } from 'vitest';
 import { isSlashCommand } from './slash-command.js';
 
 describe('isSlashCommand', () => {
-  it("takes only the agent's own commands for one, or what looks like one until it has listed them", () => {
-    expect(isSlashCommand('/review the change', ['review'])).toBe(true);
-    expect(isSlashCommand('/review the change', ['compact'])).toBe(false);
-    expect(isSlashCommand('/clear', ['compact'])).toBe(true);
-    expect(isSlashCommand('/review the change')).toBe(true);
-    expect(isSlashCommand('/src/app.ts fails')).toBe(false);
+  it('takes any command the agent lists, whatever its name', () => {
+    for (const name of ['review', '3d-review', 'überprüfen', 'plugin:name', 'mcp__docs__v1.2', 'team/deploy', '404']) {
+      expect(isSlashCommand(`/${name} the change`, ['compact', name])).toBe(true);
+    }
+  });
+
+  it('takes one it hasn\'t listed yet, as a skill added since', () => {
+    for (const name of ['new-skill', '3d-review', 'überprüfen', 'समीक्षा', 'plugin:name', 'clear']) {
+      expect(isSlashCommand(`/${name} @src/a.ts`, ['compact'])).toBe(true);
+      expect(isSlashCommand(`/${name}`)).toBe(true);
+    }
+  });
+
+  it('leaves a path, a file, a number or a comment as text', () => {
+    for (const text of ['/src/app.ts fails', '/api/users returns 500', '/index.html is blank', '/404 is blank', '/* why */', '// why', '/api, /users']) {
+      expect(isSlashCommand(text, ['compact'])).toBe(false);
+      expect(isSlashCommand(text)).toBe(false);
+    }
   });
 
   it('has to lead the message', () => {

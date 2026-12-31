@@ -23,11 +23,8 @@ export function canRewindThread(sessionId: string): boolean {
   return threadAgent(sessionId)?.capabilities.rewind !== false;
 }
 
-/** Grove Bench sees to these itself (submitCommand), whatever the agent lists. */
-const OWN_COMMANDS = new Set(['/rewind', '/plan', '/code', '/compact']);
-
 /** Whether a message to a thread is a / command, by main's rule: one its
- *  agent has, not a path or anything else that only starts with a slash. */
+ *  agent has or may have, not a path that only starts with a slash. */
 export function isThreadCommand(sessionId: string, text: string): boolean {
-  return OWN_COMMANDS.has(text.trim()) || isSlashCommand(text, messageStore.getSystemInfo(sessionId).slashCommands);
+  return isSlashCommand(text, messageStore.getSystemInfo(sessionId).slashCommands);
 }

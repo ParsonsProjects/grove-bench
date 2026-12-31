@@ -104,6 +104,28 @@ describe('a message that starts with a path', () => {
   });
 });
 
+describe('a command the agent has not listed', () => {
+  it('goes as typed, with nothing ahead of it, and takes no files', async () => {
+    commands('compact', 'review');
+    render(PromptEditor, { sessionId: SID });
+    for (const command of ['/new-skill @src/app.ts', '/3d-review @src/app.ts']) {
+      messageStore.isRunning = {};
+      await type(`${command} `);
+      await press('Enter');
+      expect(sentTexts().at(-1)).toBe(command);
+    }
+    expect(mockGroveBench.readFile).not.toHaveBeenCalled();
+    messageStore.isRunning = {};
+    messageStore.setAttachments(SID, [{ type: 'text', name: 'log.txt', content: 'boom' }]);
+    cleanup();
+    render(PromptEditor, { sessionId: SID });
+    await type('/new-skill now');
+    await press('Enter');
+    expect(await screen.findByText(/^A slash command can't take attached files/)).toBeInTheDocument();
+    expect(sentTexts()).toHaveLength(2);
+  });
+});
+
 describe('a message that names a file', () => {
   /** Reads that finish when the test says so. */
   function slowReads() {

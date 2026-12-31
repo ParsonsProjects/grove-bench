@@ -8015,11 +8015,11 @@ describe('AgentSessionManager.switchAgent', () => {
       await send('/review');
       await says(reply);
       await says(result());
-      await send('/deploy is broken');
+      await send('/api/deploy is broken');
       const sent = texts(other);
       expect(sent[0]).toBe('/review');
       expect(sent[1]).toMatch(NOTE);
-      expect(sent[1]).toMatch(/\n\/deploy is broken$/);
+      expect(sent[1]).toMatch(/\n\/api\/deploy is broken$/);
       await sessionManager.destroySession('sw-due-command');
     });
 
