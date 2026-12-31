@@ -1561,6 +1561,9 @@ export interface SkillDefinition {
 export interface SkillSuggestion {
   /** Stable id derived from the underlying pattern — dismissals key on it. */
   id: string;
+  /** Mined from similar requests, or from one command. Absent on ones saved
+   *  before Grove kept it. */
+  kind?: 'prompt' | 'command';
   /** Proposed kebab-case skill name. */
   name: string;
   /** Proposed trigger description. */

@@ -15,7 +15,7 @@ import { analyzeRepo as analyzeSkillSuggestions, getCachedSuggestions } from './
 import { backgroundModelFor, newestAgent } from './background-tasks.js';
 import { getEventsDir } from './session-event-store.js';
 import { splitSkillLine } from '../shared/skill-line.js';
-import type { AgentEvent } from '../shared/types.js';
+import type { AgentEvent, SkillSuggestion } from '../shared/types.js';
 import type { ManagedSession } from './session-types.js';
 
 /** Every current Claude account's own user skills folder, which sees
@@ -62,6 +62,8 @@ const SUGGESTION_DEBOUNCE_MS = 30_000;
 export class SessionSkills {
   /** Per-repo debounce for post-turn suggestion analysis. */
   private suggestionTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Analyses going on, by project. */
+  private analyses = new Map<string, Promise<SkillSuggestion[]>>();
 
   /** The skills a session starts with turned off (settings.disabledSkills).
    *  Undefined when none are or Grove doesn't manage the agent's skills, so
@@ -108,7 +110,17 @@ export class SessionSkills {
    *  background model, and only reads that agent's conversations: content from
    *  one provider's conversations is never sent to another provider. Returns
    *  the cached suggestions untouched when no agent in the project has skills. */
-  async analyzeRepo(repoPath: string) {
+  analyzeRepo(repoPath: string): Promise<SkillSuggestion[]> {
+    // Suggest pressed while one runs (after a turn, say) gets that one's
+    // answer: a second would ask the model the same thing.
+    const running = this.analyses.get(repoPath);
+    if (running) return running;
+    const analysis = this.analyze(repoPath).finally(() => this.analyses.delete(repoPath));
+    this.analyses.set(repoPath, analysis);
+    return analysis;
+  }
+
+  private async analyze(repoPath: string): Promise<SkillSuggestion[]> {
     const worktrees = await worktreeManager.list(repoPath);
     const adapter = newestAgent(worktrees, (a) => a.capabilities.skills === true);
     if (!adapter) return getCachedSuggestions(repoPath);
@@ -116,9 +128,9 @@ export class SessionSkills {
       .filter((w) => w.agentType === adapter.id)
       .sort((a, b) => (a.lastActiveAt ?? a.createdAt) - (b.lastActiveAt ?? b.createdAt))
       .map((w) => w.id);
-    const existingSkills = adapter.listSkills
-      ? await adapter.listSkills(repoPath).catch(() => [])
-      : [];
+    // Fails when they can't be read: taken for none, the model would be
+    // asked about what a skill already does.
+    const existingSkills = await adapter.listSkills?.(repoPath) ?? [];
     const generateText = adapter.generateText?.bind(adapter);
     return analyzeSkillSuggestions({
       repoPath,

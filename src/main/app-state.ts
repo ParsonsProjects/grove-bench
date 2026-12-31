@@ -41,6 +41,9 @@ export interface SkillSuggestionCache {
    *  again from much the same requests stays dismissed, though its id moves
    *  as older threads drop out of the ones read. */
   dismissedEvidence?: string[];
+  /** The patterns a model has said its word on, worth a skill or not, so it
+   *  isn't asked (and paid) about the same ones again. */
+  asked?: { kind: 'prompt' | 'command'; label: string }[];
   analyzedAt: number;
 }
 
@@ -211,6 +214,7 @@ const appStateSchema = z.object({
     suggestions: z.array(z.custom<SkillSuggestion>((v) => typeof v === 'object' && v !== null)),
     dismissedIds: z.array(z.string()),
     dismissedEvidence: z.array(z.string()).optional(),
+    asked: z.array(z.object({ kind: z.enum(['prompt', 'command']), label: z.string() })).optional().catch(undefined),
     analyzedAt: z.number(),
   })).optional().catch(undefined),
   prerequisiteCache: z.object({

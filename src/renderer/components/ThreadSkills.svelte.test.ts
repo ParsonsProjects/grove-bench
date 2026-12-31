@@ -10,6 +10,7 @@ import { settingsStore } from '../stores/settings.svelte.js';
 import { schedulesStore } from '../stores/schedules.svelte.js';
 import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import { draftStore } from '../stores/draft.svelte.js';
 
 const skills = [{ name: 'triage', description: 'Sort new issues', source: 'project' as const }];
 
@@ -262,11 +263,32 @@ describe('ThreadSkills', () => {
     render(ThreadSkills, { sessionId: 't1' });
     mockGroveBench.analyzeSkillSuggestions.mockResolvedValueOnce([]);
     await fireEvent.click(await screen.findByRole('button', { name: 'Suggest' }));
-    expect(await screen.findByText(/No suggestions\. One comes from a request or command that recurs in at least 3 threads/)).toBeInTheDocument();
+    expect(await screen.findByText(/No suggestions\. One comes from a request or command that recurs in at least 3 threads and is worth a skill/)).toBeInTheDocument();
 
     mockGroveBench.analyzeSkillSuggestions.mockRejectedValueOnce(new Error("Error invoking remote method 'skills:analyzeSuggestions': Error: disk full"));
     await fireEvent.click(screen.getByRole('button', { name: 'Suggest' }));
     expect(await screen.findByText("Couldn't read this project's threads for suggestions: disk full")).toBeInTheDocument();
+  });
+
+  it('drops a suggestion once its skill is made or handed to the agent, whatever it was renamed to', async () => {
+    thread('claude-code');
+    const suggestion = (id: string, name: string) => ({ id, name, description: 'Run it', rationale: 'r', evidence: ['e'], draftInstructions: 'Steps', sessionCount: 3 });
+    mockGroveBench.getSkillSuggestions.mockResolvedValueOnce([suggestion('a', 'npm-run-dist'), suggestion('b', 'npm-run-lint')]);
+    mockGroveBench.addSkill.mockResolvedValueOnce({ name: 'installer', description: 'Run it', source: 'project' } as never);
+    render(ThreadSkills, { sessionId: 't1' });
+    const create = async () => {
+      await fireEvent.click((await screen.findAllByRole('button', { name: 'Create' }))[0]);
+      await fireEvent.input(await screen.findByLabelText('Name'), { target: { value: 'installer' } });
+    };
+    await create();
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Create/ }));
+    await waitFor(() => expect(mockGroveBench.dismissSkillSuggestion).toHaveBeenCalledExactlyOnceWith('/repo', 'a'));
+
+    const start = vi.spyOn(draftStore, 'startThread').mockResolvedValue(true);
+    await create();
+    await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /agent/i }));
+    await waitFor(() => expect(mockGroveBench.dismissSkillSuggestion).toHaveBeenLastCalledWith('/repo', 'b'));
+    start.mockRestore();
   });
 
   it('says on each card who can use the skill: which agents, and which projects', async () => {

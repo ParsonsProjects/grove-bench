@@ -11,16 +11,18 @@
  *     adapter's one-shot generateText (the same offline mechanism memory
  *     extraction uses) to write a proper name/description/instruction draft.
  *     When the adapter can't generate text, heuristic drafts are used as-is.
+ *     Each pattern is asked about once: what a skill covers, what the user
+ *     dismissed and what the model has answered already isn't sent.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import type { AgentEvent, SkillInfo, SkillSuggestion } from '../shared/types.js';
-import { loadSkillSuggestionCache, saveSkillSuggestionCache } from './app-state.js';
+import { loadSkillSuggestionCache, saveSkillSuggestionCache, type SkillSuggestionCache } from './app-state.js';
 import { logger } from './logger.js';
 import { toolViewOf } from '../shared/tool-view.js';
 import { eventsSinceAgentChange } from './agent-handoff.js';
-import { isSkillPrompt } from '../shared/skill-line.js';
+import { isGrovePrompt } from '../shared/grove-prompts.js';
 import { MAX_SKILL_DESCRIPTION_LENGTH, MAX_SKILL_NAME_LENGTH, skillNameProblem } from '../shared/skill-name.js';
 
 // ─── Extraction from event logs ───
@@ -47,10 +49,10 @@ export function extractActivity(sessionId: string, events: AgentEvent[]): Sessio
   for (const event of events) {
     if (event.type === 'user_message' && typeof event.text === 'string') {
       const text = event.text.trim();
-      // Skip Grove's own injected turns (memory restore notices, PR prompts…)
-      // and the ones it writes to run or write a skill: a scheduled skill
-      // would otherwise come back as a suggestion to make it a skill.
-      if (!text || text.startsWith('[System]') || isSkillPrompt(text)) continue;
+      // Skip what Grove wrote (its buttons' prompts, a skill's run): it is
+      // the same in every thread, and a scheduled skill would come back as a
+      // suggestion to make it a skill.
+      if (!text || isGrovePrompt(text)) continue;
       prompts.push(text.slice(0, 500));
     } else if (event.type === 'assistant_tool_use') {
       const view = toolViewOf(event);
@@ -75,12 +77,24 @@ const STOPWORDS = new Set([
   'use', 'using', 'also', 'each', 'need', 'want', 'like', 'just', 'more',
 ]);
 
+/** Scripts written without spaces between words. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const HANGUL = /\p{Script=Hangul}/u;
+
+/** The words of a text, in any alphabet, without short and common ones.
+ *  Text with no spaces between words counts by pairs of letters. */
 export function tokenize(text: string): Set<string> {
-  const tokens = text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((t) => t.length >= 3 && !STOPWORDS.has(t));
-  return new Set(tokens);
+  const tokens = new Set<string>();
+  for (const word of text.normalize('NFKC').toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u)) {
+    if (UNSPACED.test(word)) {
+      const letters = [...word];
+      for (let i = 0; i + 1 < letters.length; i++) tokens.add(letters[i] + letters[i + 1]);
+    } else if (word.length >= (HANGUL.test(word) ? 2 : 3) && !STOPWORDS.has(word)) {
+      // A Korean syllable is one letter here, so two make a word.
+      tokens.add(word);
+    }
+  }
+  return tokens;
 }
 
 export function jaccard(a: Set<string>, b: Set<string>): number {
@@ -124,6 +138,9 @@ export function clusterPrompts(samples: PromptSample[], threshold = 0.5): Prompt
 }
 
 // ─── Pattern candidates ───
+
+/** Suggestions shown at once, which also keeps distillation one small call. */
+const MAX_SUGGESTIONS = 8;
 
 export interface PatternCandidate {
   kind: 'prompt' | 'command';
@@ -172,10 +189,8 @@ export function findPatterns(activities: SessionActivity[], minSessions = 3): Pa
     }
   }
 
-  // Strongest signals first; cap so distillation stays one small model call
-  return candidates
-    .sort((a, b) => b.sessionCount - a.sessionCount || b.occurrences - a.occurrences)
-    .slice(0, 8);
+  // Strongest signals first.
+  return candidates.sort((a, b) => b.sessionCount - a.sessionCount || b.occurrences - a.occurrences);
 }
 
 // ─── Heuristic suggestion drafts ───
@@ -189,10 +204,11 @@ export function suggestionId(label: string): string {
   return hash.toString(16);
 }
 
+/** From its first words. A skill's name takes only a-z and digits, so a
+ *  pattern in another alphabet may have none to give. */
 function kebabName(candidate: PatternCandidate): string {
-  const source = candidate.kind === 'command' ? candidate.label.split(' ')[0] + ' workflow' : candidate.label;
-  const words = [...tokenize(source)].slice(0, 3);
-  const name = words.join('-').replace(/[^a-z0-9-]/g, '').slice(0, MAX_SKILL_NAME_LENGTH).replace(/-+$/, '');
+  const words = [...tokenize(candidate.label)].filter((word) => /^[a-z0-9]+$/.test(word)).slice(0, 3);
+  const name = words.join('-').slice(0, MAX_SKILL_NAME_LENGTH).replace(/-+$/, '');
   return name || 'recurring-workflow';
 }
 
@@ -200,6 +216,7 @@ export function suggestionFromPattern(candidate: PatternCandidate): SkillSuggest
   const where = `${candidate.sessionCount} threads`;
   return {
     id: suggestionId(candidate.label),
+    kind: candidate.kind,
     name: kebabName(candidate),
     description: candidate.kind === 'prompt'
       ? `Use when asked to: ${candidate.label.slice(0, 140)}`
@@ -217,26 +234,64 @@ export function suggestionFromPattern(candidate: PatternCandidate): SkillSuggest
 
 // ─── Coverage filter ───
 
-/** Drop suggestions mined from much the same requests or commands as one
- *  the user dismissed. Its id alone can't say: a prompt cluster's id comes
- *  from its first prompt, which changes as older threads drop out of the
- *  ones read. */
-export function filterDismissed(suggestions: SkillSuggestion[], dismissedEvidence: readonly string[]): SkillSuggestion[] {
-  if (dismissedEvidence.length === 0) return suggestions;
-  const dismissed = dismissedEvidence.map(tokenize);
-  return suggestions.filter((s) => !s.evidence.some((e) => {
-    const tokens = tokenize(e);
-    return dismissed.some((d) => jaccard(d, tokens) >= 0.5);
-  }));
+/** A pattern as something saved remembers it: its command, or some of its
+ *  prompts. */
+interface KnownPattern {
+  kind: 'prompt' | 'command';
+  texts: string[];
 }
 
-/** Drop suggestions an existing skill already covers: same name, or a
- *  description that substantially overlaps an existing skill's. */
+function patternOf(s: SkillSuggestion): KnownPattern {
+  // One saved before `kind` was: a prompt pattern has three examples.
+  return { kind: s.kind ?? (s.evidence.length === 1 ? 'command' : 'prompt'), texts: s.evidence };
+}
+
+/** Whether a candidate is a pattern known from before. A command is the
+ *  same only as the same command: `npm run build` and `npm run lint` share
+ *  most of their words. Prompts are by how much they overlap, as a cluster's
+ *  first prompt changes when older threads drop out of the ones read. */
+function isPattern(candidate: PatternCandidate, known: KnownPattern): boolean {
+  if (candidate.kind !== known.kind) return false;
+  if (candidate.kind === 'command') return known.texts.includes(candidate.label);
+  const tokens = tokenize(candidate.label);
+  return known.texts.some((text) => jaccard(tokenize(text), tokens) >= 0.5);
+}
+
+/** Drop the patterns of suggestions the user dismissed: the same ones, or
+ *  mined from much the same requests. */
+export function filterDismissed(candidates: PatternCandidate[], cache: Pick<SkillSuggestionCache, 'dismissedIds' | 'dismissedEvidence'>): PatternCandidate[] {
+  const evidence = cache.dismissedEvidence ?? [];
+  const tokens = evidence.map(tokenize);
+  return candidates.filter((c) => {
+    if (cache.dismissedIds.includes(suggestionId(c.label))) return false;
+    if (c.kind === 'command') return !evidence.includes(c.label);
+    return !c.examples.some((example) => {
+      const own = tokenize(example);
+      return tokens.some((d) => jaccard(d, own) >= 0.5);
+    });
+  });
+}
+
+/** Whether `text` has `command` in it, whole: `npm run lint` isn't in
+ *  `npm run lint:fix`. */
+function hasCommand(text: string, command: string): boolean {
+  const flat = text.replace(/\s+/g, ' ');
+  for (let at = flat.indexOf(command); at !== -1; at = flat.indexOf(command, at + 1)) {
+    if (!/[\w:-]/.test(flat[at - 1] ?? '') && !/[\w:-]/.test(flat[at + command.length] ?? '')) return true;
+  }
+  return false;
+}
+
+/** Drop suggestions an existing skill already covers: same name, a
+ *  description that names the command, or for requests one that
+ *  substantially overlaps. */
 export function filterCovered(suggestions: SkillSuggestion[], existing: SkillInfo[]): SkillSuggestion[] {
   const existingNames = new Set(existing.map((s) => s.name));
   const existingTokens = existing.map((s) => tokenize(`${s.name} ${s.description}`));
   return suggestions.filter((suggestion) => {
     if (existingNames.has(suggestion.name)) return false;
+    const { kind, texts } = patternOf(suggestion);
+    if (kind === 'command') return !existing.some((s) => texts.some((command) => hasCommand(s.description, command)));
     const tokens = tokenize(`${suggestion.name} ${suggestion.description}`);
     return !existingTokens.some((et) => jaccard(et, tokens) >= 0.5);
   });
@@ -255,17 +310,19 @@ const distilledItemSchema = z.object({
 
 /** Pull the first JSON array out of a model reply (tolerates code fences and
  *  prose around it) and keep its well-formed items, so one bad item doesn't
- *  lose the rest. Null when no array came back. */
+ *  lose the rest. An empty array is an answer: no pattern is worth a skill.
+ *  Null when no array came back, or none of its items will do. */
 export function parseDistilled(text: string): z.infer<typeof distilledItemSchema>[] | null {
   const match = text.match(/\[[\s\S]*\]/);
   if (!match) return null;
   try {
     const raw: unknown = JSON.parse(match[0]);
     if (!Array.isArray(raw)) return null;
-    return raw.slice(0, 8).flatMap((item) => {
+    const items = raw.slice(0, MAX_SUGGESTIONS).flatMap((item) => {
       const parsed = distilledItemSchema.safeParse(item);
       return parsed.success ? [parsed.data] : [];
     });
+    return raw.length > 0 && items.length === 0 ? null : items;
   } catch {
     return null;
   }
@@ -294,6 +351,7 @@ export async function distillSuggestions(
     if (!candidate) continue; // model pointed at a pattern that doesn't exist
     suggestions.push({
       id: suggestionId(candidate.label),
+      kind: candidate.kind,
       name: item.name,
       description: item.description,
       draftInstructions: item.instructions,
@@ -352,28 +410,40 @@ export async function analyzeRepo(opts: AnalyzeOptions): Promise<SkillSuggestion
     if (activity.prompts.length > 0 || activity.bashCommands.length > 0) activities.push(activity);
   }
 
-  const candidates = findPatterns(activities, minSessions);
-  let suggestions = candidates.map(suggestionFromPattern);
+  const cache: SkillSuggestionCache = loadSkillSuggestionCache(opts.repoPath) ?? { suggestions: [], dismissedIds: [], analyzedAt: 0 };
+  // Dismissed and covered ones go before the cut and the call, so they
+  // neither take the place of others nor cost anything.
+  const candidates = filterDismissed(findPatterns(activities, minSessions), cache)
+    .filter((c) => filterCovered([suggestionFromPattern(c)], opts.existingSkills).length > 0);
 
-  if (candidates.length > 0 && opts.generateText) {
+  // What the model has answered about stays as it answered. Before Grove
+  // kept that, at least what it suggested is known.
+  const answered: KnownPattern[] = cache.asked?.map((a) => ({ kind: a.kind, texts: [a.label] })) ?? cache.suggestions.map(patternOf);
+  const settled = candidates.filter((c) => answered.some((a) => isPattern(c, a)));
+  const kept = filterCovered(cache.suggestions, opts.existingSkills).filter((s) => settled.some((c) => isPattern(c, patternOf(s))));
+  const fresh = candidates.filter((c) => !settled.includes(c)).slice(0, Math.max(0, MAX_SUGGESTIONS - kept.length));
+
+  let suggestions = [...kept, ...fresh.map(suggestionFromPattern)];
+  const asked = settled.map(({ kind, label }) => ({ kind, label }));
+  if (fresh.length > 0 && opts.generateText) {
     try {
-      const distilled = await distillSuggestions(opts.generateText, candidates, opts.repoPath);
-      if (distilled && distilled.length > 0) suggestions = distilled;
+      const distilled = await distillSuggestions(opts.generateText, fresh, opts.repoPath);
+      if (distilled) suggestions = [...kept, ...filterCovered(distilled, opts.existingSkills)];
+      // Asked, also when the answer made no sense: another would cost as much.
+      asked.push(...fresh.map(({ kind, label }) => ({ kind, label })));
     } catch (err) {
       logger.warn('[skill-suggestions] distillation failed — using heuristic drafts:', err);
     }
   }
 
-  const cache = loadSkillSuggestionCache(opts.repoPath);
-  const dismissed = new Set(cache?.dismissedIds ?? []);
-  const dismissedEvidence = cache?.dismissedEvidence ?? [];
-  suggestions = filterDismissed(filterCovered(suggestions, opts.existingSkills), dismissedEvidence)
-    .filter((s) => !dismissed.has(s.id));
-
+  // Read again: one may have been dismissed while the model answered.
+  const dismissed = loadSkillSuggestionCache(opts.repoPath)?.dismissedIds ?? cache.dismissedIds;
+  suggestions = suggestions.filter((s) => !dismissed.includes(s.id));
   saveSkillSuggestionCache(opts.repoPath, {
     suggestions,
-    dismissedIds: [...dismissed],
-    ...(dismissedEvidence.length > 0 ? { dismissedEvidence } : {}),
+    dismissedIds: dismissed,
+    ...(cache.dismissedEvidence ? { dismissedEvidence: cache.dismissedEvidence } : {}),
+    asked,
     analyzedAt: Date.now(),
   });
   return suggestions;

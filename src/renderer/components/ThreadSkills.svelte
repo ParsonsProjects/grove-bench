@@ -364,6 +364,9 @@
   /** What the last Suggest found when it found nothing new, or why it
    *  failed, until the next one. */
   let suggestNote = $state<{ text: string; failed: boolean } | null>(null);
+  /** The suggestion Add Skill was opened from: it goes once the skill is
+   *  made or handed to the agent, whatever name it gets. */
+  let addSkillFrom: string | null = null;
   let addSkillInitial = $state<{ name: string; description: string; instructions: string; scope?: 'project' | 'user' } | null>(null);
 
   async function refreshSuggestions() {
@@ -378,9 +381,12 @@
     analyzingSuggestions = true;
     suggestNote = null;
     try {
+      const before = suggestions.map((s) => s.id);
       suggestions = await window.groveBench.analyzeSkillSuggestions(repoPath) ?? [];
       if (suggestions.length === 0) {
-        suggestNote = { text: 'No suggestions. One comes from a request or command that recurs in at least 3 threads.', failed: false };
+        suggestNote = { text: 'No suggestions. One comes from a request or command that recurs in at least 3 threads and is worth a skill.', failed: false };
+      } else if (suggestions.every((s) => before.includes(s.id))) {
+        suggestNote = { text: 'Nothing new to suggest since the last look.', failed: false };
       }
     } catch (err) {
       suggestNote = { text: `Couldn't read this project's threads for suggestions: ${stripIpcErrorPrefix(errorMessage(err))}`, failed: true };
@@ -408,17 +414,24 @@
 
   function createFromSuggestion(s: SkillSuggestion) {
     addSkillInitial = { name: s.name, description: s.description, instructions: s.draftInstructions };
+    addSkillFrom = s.id;
     addSkillOpen = true;
   }
 
-  /** Hand a skill to the agent in a new thread. A suggestion of the same
-   *  name is resolved straight away, as for a manual create, so it can't be
-   *  handed off twice while the thread starts. If the thread can't start,
+  /** The suggestion a skill came from is done with: `from`, or one of its
+   *  name when it was typed in by hand. */
+  function resolveSuggestion(name: string, from: string | null) {
+    const suggested = suggestions.find((s) => s.id === from) ?? suggestions.find((s) => s.name === name);
+    if (suggested) void dismissSkillSuggestion(suggested.id);
+  }
+
+  /** Hand a skill to the agent in a new thread. Its suggestion is resolved
+   *  straight away, as for a manual create, so it can't be handed off twice
+   *  while the thread starts. If the thread can't start,
    *  the Add Skill dialog opens with the skill, so nothing is lost; the
    *  drawer closes only once the thread starts, as it holds that dialog. */
-  async function askAgent(skill: SkillPromptOpts) {
-    const suggested = suggestions.find((s) => s.name === skill.name);
-    if (suggested) void dismissSkillSuggestion(suggested.id);
+  async function askAgent(skill: SkillPromptOpts, from: string | null) {
+    resolveSuggestion(skill.name, from);
     if (await startSkillThread(sessionId, skill)) {
       skillsPanelStore.close();
       return;
@@ -436,7 +449,7 @@
       description: s.description,
       scope: 'project',
       notes: `${s.draftInstructions}\n\nEvidence from past threads (${s.rationale}):\n${s.evidence.map((e) => `- ${e}`).join('\n')}`,
-    });
+    }, s.id);
   }
 
   onMount(() => {
@@ -474,7 +487,7 @@
     bind:ref={addButton}
     variant="subtle-primary"
     size="2xs"
-    onclick={() => { addSkillOpen = true; }}
+    onclick={() => { addSkillFrom = null; addSkillOpen = true; }}
     title="Author a new skill every agent can use — write it yourself or hand it to the agent"
   ><PlusIcon />Add skill</Button>
 </div>
@@ -737,13 +750,11 @@
         // A suggestion's Create goes once the skill is made
         void keepFocus(() => addButton);
       }}
-      oncreated={(skill) => {
+      oncreated={(skill: SkillInfo) => {
         void refresh();
-        // A created suggestion is resolved — drop it from the list for good.
-        const created = suggestions.find((s) => s.name === skill.name);
-        if (created) void dismissSkillSuggestion(created.id);
+        resolveSuggestion(skill.name, addSkillFrom);
       }}
-      onaskagent={(skill) => void askAgent(skill)}
+      onaskagent={(skill: SkillPromptOpts) => void askAgent(skill, addSkillFrom)}
     />
   {/await}
 {/if}
