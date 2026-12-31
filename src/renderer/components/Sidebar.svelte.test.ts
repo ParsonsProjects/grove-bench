@@ -280,7 +280,9 @@ describe('Sidebar session rows', () => {
     linkedStore.linkDialogFor = null;
 
     await fireEvent.contextMenu(screen.getByText('In the folder'));
-    expect(screen.queryByText('Add a Project…')).toBeNull();
+    const item = screen.getByRole('menuitem', { name: 'Add a Project…' });
+    expect(item).toBeDisabled();
+    expect(item.title).toContain("its project's own folder");
     store.repos = [];
   });
 

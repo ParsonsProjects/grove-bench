@@ -33,7 +33,7 @@ export async function toSdkMcpServer(server: GroveServer) {
       t.name,
       t.description,
       t.shape,
-      t.run,
+      (args: unknown, extra: unknown) => t.run(args, (extra as { signal?: AbortSignal } | undefined)?.signal),
       { ...(t.searchHint ? { searchHint: t.searchHint } : {}), annotations: t.annotations },
     )),
   });

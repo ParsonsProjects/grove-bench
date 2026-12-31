@@ -13,6 +13,8 @@
     variant?: 'default' | 'destructive';
     separator?: boolean;
     disabled?: boolean;
+    /** Shown on hover: why it is disabled, say. */
+    title?: string;
   }
 
   let {
@@ -207,6 +209,7 @@
       role="menuitem"
       tabindex="-1"
       disabled={item.disabled}
+      title={item.title}
       aria-disabled={item.disabled || undefined}
       onclick={() => choose(item)}
       onmouseenter={() => { activeIndex = item.disabled ? -1 : i; byKey = false; }}

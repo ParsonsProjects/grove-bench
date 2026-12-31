@@ -1674,7 +1674,7 @@ describe('ChangesReviewPanel with linked projects', () => {
     expect(view.getByRole('radio', { name: 'Committed · 1' })).toBeChecked();
     await waitFor(() => expect(diffText(view.container)).toContain('linked line'));
     expect(mockGroveBench.getFileDiff).toHaveBeenCalledWith(SID, 'lib/pay.ts', false, { base: 'main', linkedRepo: LINKED });
-    expect(view.getByTestId('linked-changes-note')).toHaveTextContent('Read only. Commit, push and open pull requests in billing yourself, or ask the agent.');
+    expect(view.getByTestId('linked-changes-note')).toHaveTextContent('To push billing or open its pull request, go to Branch. To stage, revert or commit there, ask the agent.');
     // The thread's own files aren't listed, and nothing can be staged or reverted.
     expect(view.container.querySelector('[data-file-key="src/own.ts:false"]')).toBeNull();
     expect(view.queryByRole('button', { name: 'Stage' })).toBeNull();

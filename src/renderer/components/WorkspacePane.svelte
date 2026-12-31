@@ -3,6 +3,7 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
+  import { linkedStore } from '../stores/linked.svelte.js';
   import { checkpointStore } from '../stores/checkpoints.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { prStore } from '../stores/pr.svelte.js';
@@ -73,7 +74,8 @@
   let waitingToSend = $derived(queueSummary(sessionId, clock.now));
   $effect(() => { messageStore.setBeside(sessionId, beside || (dockShowing !== null && dockShowing !== 'work')); });
 
-  let changedCount = $derived(gitStatusStore.getChanged(sessionId).length);
+  /** Its own files, and those not committed in its linked projects. */
+  let changedCount = $derived(gitStatusStore.getChanged(sessionId).length + linkedStore.uncommitted(sessionId));
   let terminalRunning = $derived(terminalStore.isAlive(sessionId));
   let checkpointCount = $derived(checkpointStore.getCheckpoints(sessionId).filter((c) => !c.missing).length);
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);

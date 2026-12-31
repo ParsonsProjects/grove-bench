@@ -27,6 +27,8 @@ src/
     worktree-submodules.ts # Checks out a new worktree's submodules, which git worktree add leaves empty, and counts the commits only they have before a worktree is deleted
     copy-files.ts      # Which untracked files (.env) a new worktree gets from the project folder: Grove's list or the project's own
     linked-projects.ts # A thread's other projects, each a worktree on its branch: the folders, protected roots and instruction files the agent gets (docs/linked-projects-plan.md)
+    link-project.ts    # Making those links: the checks, the worktree and its setup, for a new thread, Add a project and the agent's own ask
+    session-project-links.ts # Asks the user, once for each project in a thread, when its agent wants to change another project (project_link, or an edit there), and links it on a yes
     agent-session.ts   # Session lifecycle management
     session-*.ts       # Session types, event log + history, permission prompts, limits, skills, agent config, streamed text merged before IPC, context meter figures saved with the thread
     usage-ledger.ts    # Every turn's cost, tokens, time and models across threads (usage-ledger.jsonl), for the Usage dialog
@@ -77,7 +79,7 @@ src/
       claude-accounts.ts # Other Claude accounts: one adapter each, with its own CLAUDE_CONFIG_DIR
       acp/             # Agent Client Protocol adapter (Gemini CLI, Copilot CLI, OpenCode, Kiro CLI, Antigravity CLI, custom agents)
       file-attachments.ts # How attached files reach each agent (by path; audio inline for ACP agents that take it)
-      grove-tools.ts   # Grove's memory, Preview, follow-up and thread tools, defined once
+      grove-tools.ts   # Grove's memory, Preview, follow-up, thread and project tools, defined once
       grove-mcp-http.ts # Those tools over MCP HTTP, for agents other than Claude Code
       mcp-bridge/      # stdio bridge to that server, for agents without HTTP MCP (2nd Vite entry)
       preview-mcp-server.ts # Agent browser tools (grove-preview)

@@ -195,6 +195,18 @@ export interface ThreadOperations {
   read(range: { from?: number; to?: number; offset?: number }): string;
 }
 
+// ─── Project Operations ───
+
+/** The user's other projects, for an agent whose work reaches into one
+ *  (session-project-links.ts). */
+export interface ProjectOperations {
+  /** Have the thread also work in `project` (its name or path), once the
+   *  user agrees: they are asked once for each. Resolves to what to tell the
+   *  agent of its worktree there; throws, with words for the agent, when it
+   *  isn't to work there. `signal` aborts when the agent stops waiting. */
+  link(project: string, reason?: string, signal?: AbortSignal): Promise<string>;
+}
+
 // ─── Preview (browser) Operations ───
 
 /** Where to click or type: a CSS selector, the visible text of a clickable
@@ -295,6 +307,9 @@ export interface AdapterConfig {
   /** Set when the user switched the thread to this agent and agreed to send
    *  it the transcript (grove-thread). */
   threadOperations?: ThreadOperations | null;
+  /** Linking the user's other projects to the thread (grove-projects). Unset
+   *  for a thread that can't: one in its project's own folder. */
+  projectOperations?: ProjectOperations | null;
   /** The agent may not have appendSystemPrompt in the session it resumes: no
    *  turn there kept a message that carried it (promptDropped), or the thread
    *  left that session for another agent and it may have changed since (linked
@@ -337,6 +352,14 @@ export interface AdapterConfig {
    *  user (session-limits.ts); 'stop' means refuse the call, as the turn is
    *  being stopped. Without it every call goes ahead. */
   beforeToolUse?: (call: { toolName: string; toolUseId: string }, signal?: AbortSignal) => Promise<'continue' | 'stop'>;
+  /** Called before an edit of `files` (filesToEdit) runs, wherever the
+   *  adapter can hold one, whatever the mode. When one is in the folder of
+   *  another of the user's projects, the user is asked whether the thread
+   *  works there too, as projectOperations.link does. Resolves to why the
+   *  edit is refused, for the agent, or null to go on. `tellsAgent`: the
+   *  adapter can pass that reason on; without it the agent is told of a
+   *  project linked here with the user's next message. */
+  beforeProjectEdit?: (files: readonly string[], call: { toolUseId: string; tellsAgent: boolean }, signal?: AbortSignal) => Promise<string | null>;
   /** Answers MCP elicitations. Without it the adapter declines them. */
   onElicitation?: ElicitationHandler;
   /** The user's rules as they are now: read them for each call rather than
@@ -397,6 +420,11 @@ export type TurnFigures = Pick<Extract<AgentEvent, { type: 'result' }>,
 
 /** Represents a running agent query. Returned by adapter.start(). */
 export interface AgentQueryHandle {
+  /** The folders in its AdapterConfig (additionalDirectories,
+   *  linkedWorktrees, protectedEditRoots) changed while it runs: work with
+   *  them from now on. False when the agent has to start again for them all,
+   *  as one without this does. */
+  takeFolders?(): Promise<boolean>;
   /** Async iterable of events from the agent */
   events: AsyncIterable<AdapterEvent>;
   /** Send a follow-up user message into the conversation */

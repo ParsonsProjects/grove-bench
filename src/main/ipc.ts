@@ -7,6 +7,7 @@ import { parseCheckoutId } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
 import { linkedProjectNotes } from './linked-projects.js';
+import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
 import { linkChangeNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
 import { SETUP_QUIT } from './session-types.js';
@@ -19,7 +20,7 @@ import { decideAutoName } from './session-auto-name.js';
 import { eventsAgentMaySee } from './agent-handoff.js';
 import { cleanUserGoal, generateGoal, goalInputFromEvents, type GoalInput } from './session-goal.js';
 import { launchEditor } from './editor-launch.js';
-import { ThreadBranchMovedError, worktreeManager } from './worktree-manager.js';
+import { worktreeManager } from './worktree-manager.js';
 import { apiKeyState, checkCorePrerequisites, checkGh } from './prerequisites.js';
 import { canStoreApiKey, clearApiKey, parseApiKey, saveApiKey, sealSecret } from './credentials.js';
 import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
@@ -73,7 +74,7 @@ import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
 import { mayUseProjectSettings, trustOwnChange } from './project-trust.js';
 import { matchCopyFiles, unignoredFiles } from './copy-files.js';
-import { branchNamingRule, projectSettings } from '../shared/project-settings.js';
+import { branchNamingRule } from '../shared/project-settings.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
 import { applyAttentionBadge } from './attention-badge.js';
@@ -443,76 +444,6 @@ export function registerHandlers() {
       checksDone();
     }
   });
-
-  /**
-   * A linked project's new worktree's submodules, as a thread's own get
-   * them (worktree-submodules.ts): git worktree add leaves them empty.
-   * Before untracked files are copied and dependencies installed, for the
-   * same reasons. Null when done or not asked for in Settings; else what to
-   * tell the user. Throws only when `signal` aborts.
-   */
-  async function linkSubmodules(dir: string, project: string, signal: AbortSignal, onStart?: () => void): Promise<string | null> {
-    const submodules = settings.getSettings().submoduleSetup ?? 'off';
-    if (submodules === 'off' || !(await hasSubmodules(dir))) return null;
-    onStart?.();
-    const config = await readSubmoduleConfig(dir);
-    const args = submoduleArgs(submodules, config.active);
-    try {
-      await initSubmodules(dir, args, submoduleEnv(process.env, config), signal);
-      logger.info(`Submodules set up in linked worktree ${dir} (${submodules})`);
-      return null;
-    } catch (e) {
-      if (signal.aborted) throw e;
-      logger.warn(`Submodule setup failed for linked worktree ${dir}:`, e);
-      const detail = (e as Error | null)?.message || String(e);
-      return `Not all of ${project}'s submodules could be set up, so some of their folders may be empty in its worktree:\n${detail}\n\nOnce that's sorted, run this in ${dir}:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`;
-    }
-  }
-
-  /** What a thread is told when a linked project's post-checkout hook failed. */
-  const linkHookFailed = (project: string, output: string) =>
-    `${project}'s post-checkout hook failed, so its worktree may not be fully set up:\n${output}`;
-
-  /** What a linked project's branch starts from, and is checked against when
-   *  the thread is deleted: the base branch set for it, else its default. */
-  async function linkBase(repoPath: string): Promise<string> {
-    return projectSettings(settings.getSettings(), repoPath).baseBranch?.trim() || getDefaultBranch(repoPath);
-  }
-
-  /**
-   * The other projects a new thread asks to work in
-   * (CreateSessionOpts.linkedRepos), checked as its own branch is: each an
-   * added git project other than the thread's, where `branch` is free to
-   * check out. One that has the branch continues it; the rest get it new,
-   * from the base branch set for the project, else its default branch.
-   */
-  async function planLinks(repoPath: string, linkedRepos: unknown, branch: string): Promise<Array<{ repoPath: string; useExisting: boolean; baseBranch?: string }>> {
-    if (!Array.isArray(linkedRepos) || linkedRepos.length === 0) return [];
-    const key = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-    const projects = new Set(listProjects(await worktreeManager.listRepos()).map(key));
-    const plans: Array<{ repoPath: string; useExisting: boolean; baseBranch?: string }> = [];
-    for (const raw of linkedRepos) {
-      if (typeof raw !== 'string' || !raw.trim()) continue;
-      const linkRepo = raw.trim();
-      if (key(linkRepo) === key(repoPath) || plans.some((p) => key(p.repoPath) === key(linkRepo))) continue;
-      const name = path.basename(linkRepo);
-      if (!projects.has(key(linkRepo))) throw new Error(`${name} isn't one of your projects. Add it first.`);
-      const kind = await projectKind(linkRepo);
-      if (kind === 'missing') throw new Error(`The project folder ${linkRepo} wasn't found.`);
-      if (kind === 'folder') throw new Error(`${name} isn't a git repository, so this thread can't work in it through a worktree.`);
-      const exists = await branchExistsAnywhere(linkRepo, branch);
-      if (exists) {
-        const holder = (await worktreeBranches(linkRepo).catch(() => null))?.get(branch);
-        if (holder) {
-          throw new Error(`${branch} is checked out at ${holder} in ${name}. A branch can only be checked out in one place, so pick another branch name or switch ${name} off it.`);
-        }
-      }
-      const baseBranch = exists ? undefined
-        : await linkBase(linkRepo).catch(() => undefined);
-      plans.push({ repoPath: linkRepo, useExisting: exists, ...(baseBranch ? { baseBranch } : {}) });
-    }
-    return plans;
-  }
 
   /** SESSION_CREATE once the id is settled: the checks, then the setup (in
    *  the background for a new worktree). `deleted` fires when the thread is
@@ -969,57 +900,10 @@ export function registerHandlers() {
   ipcMain.handle(IPC.SESSION_LINK_PROJECT, async (_event, sessionId: unknown, repoPath: unknown): Promise<{ link: LinkedCheckout; warning?: string }> => {
     const worktree = await linkableThread(sessionId, repoPath, 'Add');
     const id = sessionId as string;
-    // Said as it is, not as its branch being checked out in its own worktree.
-    const key = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-    if (worktree.linked?.some((l) => key(l.repoPath) === key(repoPath as string))) {
-      throw new Error(`This thread already works in ${path.basename(repoPath as string)}.`);
-    }
-    // The same checks as when a thread starts with it, on its branch now.
-    // Renamed meanwhile (the name after the first reply): checked again on
-    // the new name, once.
-    let branch = worktree.branch;
-    let plan: Awaited<ReturnType<typeof planLinks>>[number] | undefined;
-    let link: LinkedCheckout | undefined;
-    let hookError: string | undefined;
-    for (let attempt = 0; !link; attempt++) {
-      [plan] = await planLinks(worktree.repoPath, [repoPath], branch);
-      if (!plan) throw new Error("A thread can't link its own project.");
-      try {
-        ({ hookError, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting }));
-      } catch (e) {
-        if (!(e instanceof ThreadBranchMovedError) || attempt > 0) throw e;
-        branch = e.branch;
-      }
-    }
-    if (!plan) throw new Error("A thread can't link its own project.");
-    const project = path.basename(plan.repoPath);
-    const submoduleError = await linkSubmodules(link.path, project, new AbortController().signal);
-    let warning = [hookError && linkHookFailed(project, hookError), submoduleError].filter(Boolean).join('\n\n') || undefined;
-    try {
-      await worktreeManager.copyConfigFiles(plan.repoPath, link.path);
-    } catch (e) {
-      logger.warn(`Failed to copy untracked files to ${link.path}:`, e);
-    }
-    if (settings.getSettings().autoInstallDeps) {
-      let manager: PackageManager = 'npm';
-      try {
-        await fs.access(path.join(link.path, 'package.json'));
-        manager = await detectPackageManager(link.path);
-        await installDependencies(link.path, manager, new AbortController().signal);
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-          logger.warn(`${manager} install failed in ${link.path}:`, e);
-          warning = [warning, `${manager} install failed in ${project}, so its worktree has no dependencies installed: ${errorMessage(e)}`].filter(Boolean).join('\n\n');
-        } else if (manager !== 'npm') {
-          warning = [warning, `${project} uses ${manager}, which isn't installed or isn't on PATH, so its worktree's dependencies weren't installed.`].filter(Boolean).join('\n\n');
-        }
-      }
-    }
-    const links = worktreeManager.getWorktree(id)?.linked ?? [];
+    const { link, links, warning } = await linkProject(worktree, repoPath as string);
     const adapter = sessionManager.getSessionAdapter(id);
     const [note] = linkedProjectNotes([link], adapter?.capabilities.additionalDirectoryInstructions === true);
     await sessionManager.setLinked(id, links, linkChangeNote({ linked: note }));
-    logger.info(`Linked ${plan.repoPath} to thread ${id} at ${link.path}`);
     return { link, ...(warning ? { warning } : {}) };
   });
 

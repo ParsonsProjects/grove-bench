@@ -8,6 +8,7 @@ import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, M
 import type { AgentAdapter, AgentQueryHandle, PermissionResponse, UserMessage } from './adapters/types.js';
 import type { Checkpoints } from './no-git-checkpoints.js';
 import type { SessionLimits } from './session-limits.js';
+import type { SessionProjectLinks } from './session-project-links.js';
 import type { StreamDeltas } from './session-stream.js';
 import type { PromptPartSize } from './token-usage-log.js';
 
@@ -109,6 +110,11 @@ export interface ManagedSession {
   /** The user's own part of it (the thread's, or the setting's), kept so
    *  the prompt can be built again when the linked projects change. */
   userAppendPrompt: string | null;
+  /** The user's other git projects when the thread opened (otherGitProjects),
+   *  for the prompt. Null: this thread can't link any. */
+  otherProjects: string[] | null;
+  /** What the user said when its agent asked to work in one. */
+  projectLinks: SessionProjectLinks;
   /** Said ahead of the next message, once: a project linked or unlinked
    *  since the last one (linkChangeNote). */
   linkNote?: string | null;

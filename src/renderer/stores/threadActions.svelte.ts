@@ -5,6 +5,9 @@ export interface ThreadAction {
   action: () => void;
   variant?: 'destructive';
   separator?: boolean;
+  /** With `title` saying why. */
+  disabled?: boolean;
+  title?: string;
 }
 
 interface Provided {

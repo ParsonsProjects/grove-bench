@@ -142,13 +142,15 @@ const shellsOf = (call: PolicyCall): readonly ShellSyntax[] => (call.shells?.len
 /** The Grove servers an agent is given for a session: memory and
  *  follow-ups when the session has their operations, Preview when the user
  *  left the agent's browser tools on, the thread's earlier messages when
- *  they switched it to this agent with its transcript. */
-export function groveServersOf(config: Pick<AdapterConfig, 'memoryOperations' | 'previewOperations' | 'followUpOperations' | 'threadOperations'>): ReadonlySet<GroveServerName> {
+ *  they switched it to this agent with its transcript, and linking other
+ *  projects when it can. */
+export function groveServersOf(config: Pick<AdapterConfig, 'memoryOperations' | 'previewOperations' | 'followUpOperations' | 'threadOperations' | 'projectOperations'>): ReadonlySet<GroveServerName> {
   const servers = new Set<GroveServerName>();
   if (config.memoryOperations) servers.add('grove-memory');
   if (config.previewOperations) servers.add('grove-preview');
   if (config.followUpOperations) servers.add('grove-followups');
   if (config.threadOperations) servers.add('grove-thread');
+  if (config.projectOperations) servers.add('grove-projects');
   return servers;
 }
 
@@ -220,6 +222,18 @@ function linkTarget(cwd: string, p: string): string | null {
   if (!isPathInside(cwd, file)) return null;
   const target = realTarget(file);
   return path.relative(realTarget(cwd), target) === path.relative(cwd, file) ? null : target;
+}
+
+/** The files an edit names, in full, when it should be looked at for another
+ *  project's folder (AdapterConfig.beforeProjectEdit). None for other calls,
+ *  nor for an edit one of the user's allow rules names the files of: they
+ *  have said yes to those. A rule for every edit says nothing of where. */
+export function filesToEdit(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'toolAllowRules' | 'toolDenyRules'>): string[] {
+  if (call.category !== 'edit') return [];
+  const files = pathsOf(call.view).map((p) => path.resolve(ctx.cwd, p));
+  if (files.length === 0 || files.every((file) => isPathInside(ctx.cwd, file))) return [];
+  const named = ruleVerdict(call, { ...ctx, toolAllowRules: ctx.toolAllowRules.filter((rule) => !coversEveryCall(rule)) });
+  return named?.behavior === 'allow' ? [] : files;
 }
 
 /** The paths a view names. */

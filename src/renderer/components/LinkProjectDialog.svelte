@@ -4,9 +4,11 @@
    * project the open thread also works in from now on. Main makes a
    * worktree of it on the thread's branch name and restarts the agent on
    * the same conversation to take the folder, so it is refused mid-turn.
+   * It can be closed while the project is added, which carries on.
    * Opened from the projects in the thread's header and the thread row's
    * menu (linkedStore.openLinkDialog); mounted in App.
    */
+  import { onDestroy } from 'svelte';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -24,8 +26,11 @@
 
   let thread = $derived(store.sessions.find((s) => s.id === sessionId));
   let options = $derived(linkedStore.linkableFor(sessionId));
-  let picked = $state<string | null>(null);
-  let linking = $state(false);
+  let chosen = $state<string | null>(null);
+  let linkingRepo = $derived(linkedStore.linkingIn(sessionId));
+  let linking = $derived(linkingRepo !== null);
+  /** The only one there is needs no picking. */
+  let picked = $derived(linkingRepo ?? (chosen !== null && options.includes(chosen) ? chosen : options.length === 1 ? options[0] : null));
   let error = $state('');
   /** Main's word on something that didn't stop the link (the install). */
   let warning = $state('');
@@ -42,6 +47,9 @@
     linkedStore.linkDialogFor = null;
   }
 
+  let closed = false;
+  onDestroy(() => { closed = true; });
+
   let closeButton = $state<HTMLElement | null>(null);
 
   /** The arrow keys, Home and End pick, as in any list of one choice. */
@@ -55,19 +63,20 @@
       : -1;
     if (to < 0) return;
     e.preventDefault();
-    picked = options[to];
+    chosen = options[to];
     e.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')[to]?.focus();
   }
 
   async function link() {
     if (!picked || linking || isRunning) return;
-    linking = true;
     error = '';
     const focus = focusWhenDone();
+    const name = store.repoDisplayName(picked);
     try {
-      const name = store.repoDisplayName(picked);
       const said = await linkedStore.link(sessionId, picked);
-      if (said) {
+      if (closed) {
+        if (said) store.setError(`The thread now works in ${name}, but: ${said}`);
+      } else if (said) {
         // Stays open to say it, with Close.
         linkedName = name;
         warning = said;
@@ -76,14 +85,14 @@
         close();
       }
     } catch (e) {
-      error = stripIpcErrorPrefix(errorMessage(e));
-    } finally {
-      linking = false;
+      const why = stripIpcErrorPrefix(errorMessage(e));
+      if (closed) store.setError(`Couldn't add ${name} to the thread: ${why}`);
+      else error = why;
     }
   }
 </script>
 
-<Dialog.Root open={true} onOpenChange={(o) => { if (!o && !linking) close(); }}>
+<Dialog.Root open={true} onOpenChange={(o) => { if (!o) close(); }}>
   <!-- Opened from a menu or popup that has closed since: with nothing to go
        back to, the keyboard goes to the message box. -->
   <Dialog.Content class="max-w-md" onCloseAutoFocus={() => void keepFocus()}>
@@ -114,7 +123,7 @@
               role="option"
               aria-selected={picked === repo}
               tabindex={picked === repo || (!picked && i === 0) ? 0 : -1}
-              onclick={() => (picked = repo)}
+              onclick={() => (chosen = repo)}
               class={menuItem({ selected: picked === repo })}
               title={repo}
               disabled={linking}
@@ -134,7 +143,9 @@
         {/if}
       </ul>
 
-      {#if isRunning}
+      {#if linking}
+        <p class="text-xs text-muted-foreground" role="status" data-testid="link-carries-on">Making the worktree and setting it up. This can take a few minutes, and carries on if you close this.</p>
+      {:else if isRunning}
         <p class="text-xs text-amber-500" role="alert" data-testid="link-mid-turn">Add it once the agent finishes this turn.</p>
       {/if}
       {#if error}
@@ -142,7 +153,7 @@
       {/if}
 
       <Dialog.Footer>
-        <Button variant="secondary" onclick={close} busy={linking}>Cancel</Button>
+        <Button variant="secondary" onclick={close}>{linking ? 'Close' : 'Cancel'}</Button>
         <Button onclick={link} busy={linking} disabled={!picked || isRunning} class="disabled:cursor-not-allowed">
           {linking ? 'Adding…' : 'Add'}
         </Button>

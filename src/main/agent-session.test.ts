@@ -216,6 +216,13 @@ vi.mock('./app-state.js', async (importOriginal) => {
 
 // ─── Mock Adapter ───
 
+const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn() }));
+vi.mock('./link-project.js', () => ({
+  folderKey: (p: string) => path.resolve(p),
+  otherGitProjects: async () => linkProject.others,
+  linkProject: linkProject.make,
+}));
+
 interface MockQueryControl {
   emitEvent: (event: AdapterEvent) => void;
   finish: () => void;
@@ -1510,6 +1517,101 @@ describe('AgentSessionManager linking a project part way through', () => {
     expect(session.queryHandle!.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'And the tests' }));
 
     await sessionManager.destroySession('test-link-later');
+  });
+});
+
+describe('AgentSessionManager: the agent asks to work in another project', () => {
+  const b = { repoPath: path.resolve('/code/b'), path: path.resolve('/wt/b1'), branch: 'feat' };
+
+  beforeEach(() => {
+    linkProject.others = [b.repoPath];
+    linkProject.make.mockReset().mockResolvedValue({ link: b, links: [b] });
+    vi.mocked(worktreeManager.getWorktreeOrManifest).mockResolvedValue({ id: 'x', repoPath: '/repo', branch: 'feat' } as never);
+  });
+  afterEach(() => {
+    linkProject.others = null;
+    vi.mocked(worktreeManager.getWorktreeOrManifest).mockReset().mockResolvedValue(undefined);
+  });
+
+  async function working(id: string, takeFolders?: () => Promise<boolean>) {
+    const window = makeMockWindow();
+    await sessionManager.createSession({ id, branch: 'feat', cwd: '/wt/a1', repoPath: '/repo', window, adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.lastHandle).not.toBeNull());
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 'mock-session-id', model: 'm', tools: [] });
+    await new Promise((r) => setTimeout(r, 50));
+    if (takeFolders) mockAdapter.lastHandle!.takeFolders = vi.fn(takeFolders);
+    await sessionManager.sendMessage(id, 'Add the endpoint in b too');
+    return { session: sessionManager.getSession(id)!, window, config: mockAdapter.lastConfig!, handle: mockAdapter.lastHandle! };
+  }
+
+  /** The user's answer to the question it asks. */
+  async function answer(id: string, message: string) {
+    const session = sessionManager.getSession(id)!;
+    await vi.waitFor(() => expect(session.pendingPermissions.size).toBe(1));
+    const [requestId] = session.pendingPermissions.keys();
+    void sessionManager.respondToPermission(id, { requestId, behavior: 'deny', message });
+  }
+
+  it('links it on a yes, in the same turn when the agent takes folders as it runs', async () => {
+    const { session, window, config, handle } = await working('test-ask-link', async () => true);
+    expect(session.appendSystemPrompt).toContain(`- b: ${b.repoPath}`);
+    const starts = mockAdapter.startCallCount;
+    const result = config.projectOperations!.link('b', 'The endpoint');
+    await answer('test-ask-link', 'Add it to this thread');
+    expect(await result).toContain(b.path);
+    expect(handle.takeFolders).toHaveBeenCalledTimes(1);
+    expect(config).toMatchObject({ additionalDirectories: [b.path], linkedWorktrees: [b.path], protectedEditRoots: expect.arrayContaining([b.repoPath]) });
+    expect(window._send).toHaveBeenCalledWith('session:linksChanged', 'test-ask-link', [b.repoPath]);
+    // Told by the call, so not again with the next message, and it lists b as its own now.
+    expect(session.linkNote ?? '').toBe('');
+    expect(session.appendSystemPrompt).not.toContain(`- b: ${b.repoPath}`);
+    expect(session.eventHistory.filter((e) => e.type === 'status').map((e) => e.message)).toContain('This thread now also works in b, on the branch feat.');
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mockAdapter.startCallCount).toBe(starts);
+    await sessionManager.destroySession('test-ask-link');
+  });
+
+  it('restarts an agent that cannot take folders once its turn ends, and tells one that hears no reason', async () => {
+    const { session, config } = await working('test-ask-net');
+    const starts = mockAdapter.startCallCount;
+    const refusal = config.beforeProjectEdit!([path.join(b.repoPath, 'x.ts')], { toolUseId: 't1', tellsAgent: false });
+    await answer('test-ask-net', 'Add it to this thread');
+    expect(await refusal).toContain(path.join(b.path, 'x.ts'));
+    expect(session.linkNote).toContain(b.path);
+    expect(mockAdapter.startCallCount).toBe(starts);
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+    expect(mockAdapter.lastConfig!.additionalDirectories).toEqual([b.path]);
+    await sessionManager.destroySession('test-ask-net');
+  });
+
+  it('makes nothing on a no, and says so when the link fails', async () => {
+    const { session, config } = await working('test-ask-no');
+    const refused = expect(config.projectOperations!.link('b')).rejects.toThrow("doesn't want");
+    await answer('test-ask-no', 'Not in this thread');
+    await refused;
+    expect(linkProject.make).not.toHaveBeenCalled();
+    await sessionManager.destroySession('test-ask-no');
+
+    linkProject.make.mockRejectedValue(new Error('feat is checked out in b.'));
+    const second = await working('test-ask-fail');
+    const failed = expect(second.config.projectOperations!.link('b')).rejects.toThrow('feat is checked out in b.');
+    await answer('test-ask-fail', 'Add it to this thread');
+    await failed;
+    expect(second.session.linked).toEqual([]);
+    expect(second.session.eventHistory).toContainEqual(expect.objectContaining({ type: 'status', level: 'warning', message: expect.stringContaining("Couldn't add b") }));
+    expect(session.linked).toEqual([]);
+    await sessionManager.destroySession('test-ask-fail');
+  });
+
+  it('offers nothing in a thread that can link no project', async () => {
+    linkProject.others = null;
+    const { config, session } = await working('test-ask-direct');
+    expect(config.projectOperations).toBeUndefined();
+    expect(config.beforeProjectEdit).toBeUndefined();
+    expect(session.appendSystemPrompt ?? '').not.toContain('OTHER PROJECTS');
+    await sessionManager.destroySession('test-ask-direct');
   });
 });
 

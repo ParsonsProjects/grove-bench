@@ -11,6 +11,7 @@ export const GROVE_TOOL_NAMES = {
   ],
   'grove-followups': ['followup_add', 'followup_list', 'followup_done', 'followup_close'],
   'grove-thread': ['thread_read'],
+  'grove-projects': ['project_link'],
 } as const;
 
 export type GroveServerName = keyof typeof GROVE_TOOL_NAMES;
@@ -19,9 +20,10 @@ type GroveToolName = (typeof GROVE_TOOL_NAMES)[GroveServerName][number];
 
 /** Grove's tools the Thread tab's Summary still shows, where it hides the
  *  rest of Grove's: adding a follow-up, marking one done and closing one
- *  change what is left for later threads. Typed against the table, so a rename there
+ *  change what is left for later threads, and linking a project changes where
+ *  this one works. Typed against the table, so a rename there
  *  can't leave this list behind. */
-export const GROVE_TOOLS_IN_SUMMARY: ReadonlySet<string> = new Set<GroveToolName>(['followup_add', 'followup_done', 'followup_close']);
+export const GROVE_TOOLS_IN_SUMMARY: ReadonlySet<string> = new Set<GroveToolName>(['followup_add', 'followup_done', 'followup_close', 'project_link']);
 
 export const GROVE_SERVER_NAMES = Object.keys(GROVE_TOOL_NAMES) as GroveServerName[];
 
