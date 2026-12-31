@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Notification, type BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { GroveBenchSettings, OsNotificationRequest } from '../shared/types.js';
-import { kindEnabled, shouldNotify, showOsNotification, showTestNotification } from './notifications.js';
+import { kindEnabled } from '../shared/notification-kinds.js';
+import { shouldNotify, showOsNotification, showTestNotification } from './notifications.js';
 
 const mockNotification = vi.mocked(Notification);
 

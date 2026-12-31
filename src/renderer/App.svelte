@@ -69,6 +69,8 @@
   import { backgroundAgentStore } from './stores/background-agent.svelte.js';
   import { linkedStore } from './stores/linked.svelte.js';
   import { diskSpaceStore } from './stores/diskSpace.svelte.js';
+  import { announcer } from './stores/announcer.svelte.js';
+  import { windowTitle } from './lib/window-title.js';
   import { usageReportStore } from './stores/usageReport.svelte.js';
   import type { HistoryStep } from './stores/threadHistory.svelte.js';
   import { goInHistory } from './lib/go-in-history.js';
@@ -387,14 +389,14 @@
   // long as it stays failed, as it does under the sidebar's Needs you.
   // The tray's menu (close-to-tray.ts) gets the count whatever the badge
   // setting says.
+  const attention = $derived(attentionCount(
+    store.sessions,
+    (s) => threadWaitsForYou(s.id),
+    (s) => store.isUnread(s),
+  ));
   let lastBadge = '';
   $effect(() => {
     const enabled = settingsStore.current.notifyTaskbarBadge;
-    const attention = attentionCount(
-      store.sessions,
-      (s) => threadWaitsForYou(s.id),
-      (s) => store.isUnread(s),
-    );
     const count = enabled ? attention : 0;
     const key = `${count}/${attention}`;
     if (key === lastBadge) return;
@@ -403,6 +405,9 @@
       window.groveBench.setAttentionBadge(count, renderBadgeDataUrl(count), attention);
     } catch { /* badge is cosmetic */ }
   });
+
+  const title = $derived(windowTitle(attention));
+  $effect(() => { document.title = title; });
 
   // Sync analytics opt-in/out when setting changes (no restart needed).
   // Also fires app_launched once after consent has been resolved.
@@ -824,6 +829,9 @@
 
 <div class="flex flex-col h-screen bg-background text-foreground font-mono">
 <TitleBar />
+<div class="sr-only" aria-live="polite" data-testid="announcer">
+  {#each announcer.lines as line (line.id)}<p>{line.text}</p>{/each}
+</div>
 <div class="flex flex-1 min-h-0">
   <svelte:boundary onerror={sidebarError}>
     <Sidebar />

@@ -159,7 +159,7 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [ ] ARIA roles/labels on app components (80 of 122 app components have `aria-*` or `role` attributes; the other 42 have none)
 - [x] `prefers-reduced-motion` support: `globals.css` stops the pulses, the tooltip and the empty-state animation, and animated components check it themselves (`GroveWalk`, `AgentSprite`, `StatusDot`, `PixelMeter` and others). Loading spinners still turn
 - [ ] i18n framework (all UI strings hardcoded English; spellchecker pinned to `en-US`)
-- [ ] Screen-reader announcements when a background thread finishes or needs you, and the thread's status in the window title (today `aria-live` is used only in settings and popovers)
+- [x] Screen-reader announcements when a thread finishes, needs you or has PR activity while the window is focused (`notifyOs`, `stores/announcer.svelte.ts`), and the open thread's status with the count that need you in the window title (`lib/window-title.ts`)
 
 ### Maintenance & Hygiene
 - [x] ESLint (typed rules, run in CI; errors it found at the start are listed in `eslint-suppressions.json` and fixed over time) and knip for unused files, exports and dependencies
