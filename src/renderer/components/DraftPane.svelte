@@ -253,19 +253,22 @@
   }
 
   function attachAll(added: File[], pasted = false) {
-    if (added.length === 0) return;
+    const picking = draftStore.draft;
+    if (added.length === 0 || !picking) return;
     reading++;
     lastRead = lastRead
-      .then(() => attach(added, pasted))
+      .then(() => attach(added, pasted, picking))
       .catch((err) => console.warn('[draft] could not attach the files:', err))
       .finally(() => { reading--; });
   }
 
-  async function attach(added: File[], pasted: boolean) {
+  /** To the draft they were picked for, which may have been discarded since. */
+  async function attach(added: File[], pasted: boolean, picking: NonNullable<typeof draftStore.draft>) {
     // Clipboard images all arrive named "image.png", and text is named to the
     // second, so a repeat is renamed rather than skipped.
-    const { files, skipped } = await processFiles(added, draftStore.draft?.attachments ?? [], { allowImages, renameDuplicates: pasted });
-    draftStore.addAttachments(files);
+    const { files, skipped } = await processFiles(added, picking.attachments, { allowImages, renameDuplicates: pasted });
+    picking.attachments = [...picking.attachments, ...files];
+    if (draftStore.draft !== picking) return;
     if (skipped.length > 0) showDropMessage(`Skipped: ${skipped.join(', ')}`, true, 3000);
     else if (pasted && added[0].type === 'text/plain') showDropMessage(longPasteNote(files[0].name), false, 6000);
     refocus();

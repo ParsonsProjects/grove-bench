@@ -1,6 +1,6 @@
 /** The keys and lists of both message boxes: a thread's (PromptEditor) and a
  *  new thread's (DraftPane). */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
@@ -34,6 +34,7 @@ afterEach(() => {
   threadCommentStore.clear(SID);
   promptStash.clear(SID);
   sessionStore.sessions = [];
+  draftStore.discard();
 });
 
 /** What the thread's agent says it can do. */
@@ -177,5 +178,53 @@ describe('a message that names a file', () => {
     done[0]('the code');
     await new Promise((r) => setTimeout(r));
     expect(sentTexts()).toEqual([]);
+  });
+});
+
+describe('a file still being read when the message in the box changes', () => {
+  /** A file whose text comes when the test says so. */
+  function slowFile() {
+    let finish!: () => void;
+    const spy = vi.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function (this: FileReader) {
+      finish = () => {
+        Object.defineProperty(this, 'result', { value: 'steps' });
+        this.onload?.(new ProgressEvent('load') as ProgressEvent<FileReader>);
+      };
+    });
+    onTestFinished(() => spy.mockRestore());
+    const file = new File(['steps'], 'notes.md', { type: 'text/markdown' });
+    return { transfer: { types: ['Files'], files: [file], getData: () => '' }, started: () => waitFor(() => expect(finish).toBeDefined()), finish: () => finish() };
+  }
+
+  it('is put aside, not added to a queued message opened meanwhile', async () => {
+    const file = slowFile();
+    messageStore.setIsRunning(SID, true);
+    render(PromptEditor, { sessionId: SID });
+    await type('queued');
+    await press('Enter');
+    await type('look at this');
+    await fireEvent.drop(messageBox(), { dataTransfer: file.transfer });
+    await file.started();
+    messageStore.editQueuedMessage(SID, messageStore.getQueue(SID)[0].id);
+    await waitFor(() => expect(messageBox().value).toBe('queued'));
+    file.finish();
+
+    expect(await screen.findByText(/^Put aside: notes\.md\./)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Remove notes.md' })).not.toBeInTheDocument();
+    expect(promptStash.list(SID)).toMatchObject([{ text: '', attachments: [{ name: 'notes.md', content: 'steps' }] }]);
+  });
+
+  it('stays with the new thread it was for', async () => {
+    const file = slowFile();
+    draftStore.open('/repo/one');
+    render(DraftPane);
+    await fireEvent.drop(messageBox(), { dataTransfer: file.transfer });
+    await file.started();
+    const first = draftStore.draft!;
+    draftStore.discard();
+    draftStore.open('/repo/two');
+    file.finish();
+    await waitFor(() => expect(first.attachments.map((f) => f.name)).toEqual(['notes.md']));
+    expect(draftStore.draft?.attachments).toEqual([]);
   });
 });

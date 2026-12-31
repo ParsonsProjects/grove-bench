@@ -895,18 +895,25 @@
 
   function attachAll(added: File[], pasted = false) {
     if (added.length === 0) return;
+    const fill = boxFill;
     reading++;
     lastRead = lastRead
-      .then(() => attach(added, pasted))
+      .then(() => attach(added, pasted, fill))
       .catch((err) => console.warn('[prompt] could not attach the files:', err))
       .finally(() => { reading--; });
   }
 
-  async function attach(added: File[], pasted: boolean) {
+  async function attach(added: File[], pasted: boolean, fill: number) {
     // Clipboard images all arrive named "image.png", and text is named to the
     // second: renamed, so pasting several attaches each one instead of only
     // the first.
-    const { files, skipped } = await processFiles(added, attachedFiles, { renameDuplicates: pasted, allowImages });
+    const { files, skipped } = await processFiles(added, boxFill === fill ? attachedFiles : [], { renameDuplicates: pasted, allowImages });
+    if (boxFill !== fill && files.length > 0) {
+      promptStash.add(sessionId, '', files);
+      const names = files.map((f) => f.name).join(', ');
+      showDropMessage(`Put aside: ${names}. The message changed while ${files.length === 1 ? 'it was' : 'they were'} read. Alt+S in the empty box brings ${files.length === 1 ? 'it' : 'them'} back.`, false, 6000);
+      return;
+    }
     if (files.length > 0) attachedFiles = [...attachedFiles, ...files];
     if (skipped.length > 0) showDropMessage(`Skipped: ${skipped.join(', ')}`, true);
     else if (pasted && added[0].type === 'text/plain') showDropMessage(longPasteNote(files[0].name), false, 6000);

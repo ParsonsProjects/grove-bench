@@ -35,6 +35,7 @@ Halfway through a message and need to send something else first? Press **Alt+S**
 - Press **Alt+S** in the empty box to bring back the latest one.
 - The note button beside the expand button shows how many are put aside. Click it for the list, which also has **Put this message aside**.
 - Click any message in the list to put that one back. If you have something typed, the two swap, so nothing is lost.
+- A file you attached that is still being read when the message in the box changes, as when you edit a queued message, is put aside by itself.
 - **×** deletes one. You can undo that for 5 seconds.
 
 Each thread has its own list, and it is still there after a restart. Large images and files may not be: a note tells you when they are too big to save.
