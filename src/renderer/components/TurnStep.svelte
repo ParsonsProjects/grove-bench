@@ -39,6 +39,8 @@
   } = $props();
 
   let open = $state(false);
+  /** Open, the line shows all of a long command or path: nothing under it does. */
+  let whole = $derived(open && msg.kind === 'tool_call');
 
   /** `word` is what the icon stands for, for its tooltip and screen readers. */
   type Line = { icon: StepIconKind; word: string; tone: string; target: string };
@@ -89,17 +91,17 @@
     <MessageActionsButton msgId={msg.id} class="absolute right-0 bottom-0 z-10 bg-card group-hover/note:opacity-100" />
   </div>
 {:else if line}
-  <div class="flex items-center gap-2 text-xs leading-5 min-w-0 {flash ? 'ring-1 ring-ring' : ''}">
+  <div class="flex {whole ? 'items-start' : 'items-center'} gap-2 text-xs leading-5 min-w-0 {flash ? 'ring-1 ring-ring' : ''}">
     <button
       type="button"
-      class="flex-1 min-w-0 flex items-center gap-2 -mx-1 px-1 text-left hover:bg-accent/50"
+      class="flex-1 min-w-0 flex {whole ? 'items-start' : 'items-center'} gap-2 -mx-1 px-1 text-left hover:bg-accent/50"
       aria-expanded={open}
       title={open ? 'Hide this step' : 'Show this step in full'}
       onclick={() => (open = !open)}
     >
-      <span class="flex shrink-0 {line.tone}" title={line.word}><StepIcon kind={line.icon} /></span>
+      <span class="flex h-5 items-center shrink-0 {line.tone}" title={line.word}><StepIcon kind={line.icon} /></span>
       <span class="sr-only">{line.word}:</span>
-      <span class="min-w-0 truncate {msg.kind === 'thinking' ? 'italic text-muted-foreground' : 'text-foreground'}">{line.target}</span>
+      <span class="min-w-0 {whole ? 'whitespace-pre-wrap break-all max-h-[300px] overflow-y-auto' : 'truncate'} {msg.kind === 'thinking' ? 'italic text-muted-foreground' : 'text-foreground'}">{line.target}</span>
     </button>
     <span class="shrink-0 flex items-center gap-2 text-muted-foreground">
       {#if msg.kind === 'tool_call'}
