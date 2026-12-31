@@ -710,6 +710,10 @@ class MessageStore {
   /** The message sent last, while the agent hasn't begun to answer it, and
    *  the steers it has read since. */
   private unanswered: Record<string, { sent: Omit<QueuedMessage, 'id'>; steers: QueuedMessage[] }> = {};
+  /** The queued message (its id) that the next steer to come back goes
+   *  behind: the one the usage limit turned away, or a steer that came back
+   *  before. Until another message is sent. */
+  private steersGoBehind: Record<string, string> = {};
   /** Threads whose turn the user stopped, until its result comes or main has
    *  the next message. A result before that isn't of that message's turn:
    *  main sent it before it had the message. After that, main says when a
@@ -2066,8 +2070,10 @@ class MessageStore {
   }
 
   /** Steers that didn't reach the agent, or that it never read, go to the
-   *  front of the queue in their order. `pause`: hold the queue (a stop). */
-  private steersToQueue(sessionId: string, steers: SteerItem[], opts: { notRead: boolean; pause?: boolean }) {
+   *  front of the queue in their order, one that comes later behind them.
+   *  `pause`: hold the queue (a stop). `held`: they were in their hold, so
+   *  any sent before that still comes back goes ahead of them. */
+  private steersToQueue(sessionId: string, steers: SteerItem[], opts: { notRead: boolean; pause?: boolean; held?: boolean }) {
     if (steers.length === 0) return;
     const ids = new Set(steers.map((s) => s.id));
     for (const id of ids) {
@@ -2076,14 +2082,16 @@ class MessageStore {
     }
     this.setSteers(sessionId, this.getSteers(sessionId).filter((s) => !ids.has(s.id)));
     const items = steers.map((s): QueuedMessage => ({ ...queuedSteer(s), ...(opts.notRead ? { notRead: true, steerUuid: s.id } : {}) }));
-    this.putAhead(sessionId, items);
+    const at = this.getQueue(sessionId).findIndex((m) => m.id === this.steersGoBehind[sessionId]) + 1;
+    this.putAhead(sessionId, items, at);
+    if (!opts.held) this.steersGoBehind[sessionId] = items[items.length - 1].id;
     if (opts.pause) this.pauseQueue(sessionId);
     this.flushQueue(sessionId);
   }
 
   /** The turn ended (or stopped) before a held steer went: queue it. */
   private queueHeldSteers(sessionId: string, opts: { pause?: boolean } = {}) {
-    this.steersToQueue(sessionId, this.getSteers(sessionId).filter((s) => s.phase === 'holding'), { notRead: false, ...opts });
+    this.steersToQueue(sessionId, this.getSteers(sessionId).filter((s) => s.phase === 'holding'), { notRead: false, held: true, ...opts });
   }
 
   /** The agent read a steer: it leaves the waiting rows (and the queue, for
@@ -2349,11 +2357,14 @@ class MessageStore {
     const msgs = this.getMessages(sessionId);
     const at = msgs.findLastIndex((m) => m.kind === 'user' && !m.steer);
     const uuid = (msgs[at] as ChatUserMessage | undefined)?.uuid;
-    const back = new Set(steers.flatMap((s) => s.turnedAway ?? []));
-    this.messagesBySession[sessionId] = msgs.filter((m, i) => i !== at && !(m.kind === 'user' && m.uuid && back.has(m.uuid)));
+    const read = new Set(steers.flatMap((s) => s.turnedAway ?? []));
+    this.messagesBySession[sessionId] = msgs.filter((m, i) => i !== at && !(m.kind === 'user' && m.uuid && read.has(m.uuid)));
     // A steer the agent never read that went as a message is an ordinary one.
     const { notRead: _notRead, steerUuid: _steerUuid, first: _first, ...rest } = item;
-    this.putAhead(sessionId, [{ ...rest, id: nextId(), turnedAway: uuid ? [uuid] : item.turnedAway ?? [] }, ...steers]);
+    const back: QueuedMessage[] = [{ ...rest, id: nextId(), turnedAway: uuid ? [uuid] : item.turnedAway ?? [] }, ...steers];
+    // A steer that came back before the turn ended is behind them already.
+    if (!this.getQueue(sessionId).some((m) => m.id === this.steersGoBehind[sessionId])) this.steersGoBehind[sessionId] = back[back.length - 1].id;
+    this.putAhead(sessionId, back);
   }
 
   /** Get all currently pending tool calls with their progress info. */
@@ -2840,6 +2851,7 @@ class MessageStore {
    *  other files. */
   addSentMessage(sessionId: string, msg: Omit<QueuedMessage, 'id'>) {
     this.unanswered[sessionId] = { sent: msg, steers: [] };
+    delete this.steersGoBehind[sessionId];
     this.addUserMessage(
       sessionId,
       msg.outgoing,
@@ -4382,7 +4394,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.unanswered, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 

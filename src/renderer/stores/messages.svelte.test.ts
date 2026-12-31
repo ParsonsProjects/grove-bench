@@ -3537,6 +3537,18 @@ describe('outgoing message queue', () => {
       expect(messageStore.isQueuePaused(SID)).toBe(true);
     });
 
+    it('steers that come back one by one keep their order, ahead of one still in its hold', () => {
+      messageStore.setIsRunning(SID, true);
+      messageStore.submitMessage(SID, { displayText: 'later', outgoing: 'later' });
+      messageStore.submitSteer(SID, { displayText: 'held one', outgoing: 'held one' });
+      const back = (uuid: string) => messageStore.ingestEvent(SID, { type: 'steer_returned', steers: [{ uuid, text: uuid }] });
+      back('s1');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      back('s2');
+
+      expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['s1', 's2', 'held one', 'later']);
+    });
+
     it('a returned steer read after all leaves the queue', () => {
       messageStore.setIsRunning(SID, true);
       messageStore.ingestEvent(SID, { type: 'steer_returned', steers: [{ uuid: 's9', text: 'maybe' }] });
@@ -4920,6 +4932,38 @@ describe('a message the usage limit turned away', () => {
     expect(calls().slice(1).map((c) => [c[1], c[4]])).toEqual([
       ['go', { replaces: ['u1'] }], [withFile.outgoing, { replaces: [first] }], ['and this', { replaces: [second] }],
     ]);
+  });
+
+  const unread = (uuid: string) => messageStore.ingestEvent(SID, { type: 'steer_returned', steers: [{ uuid, text: uuid }] });
+
+  it('stays ahead of the steers the agent never read, which come back after it in their order', () => {
+    say('fix it');
+    say('queued');
+    logged('u1');
+    steer({ displayText: 'read', outgoing: 'read' });
+    for (const e of [limit, notice, failed]) messageStore.ingestEvent(SID, e);
+    unread('s1');
+    unread('s2');
+    expect(waiting()).toEqual(['fix it', 'read', 's1', 's2', 'queued']);
+  });
+
+  it('goes ahead of a steer that came back before the turn ended', () => {
+    say('fix it');
+    say('queued');
+    logged('u1');
+    unread('s1');
+    for (const e of [limit, notice, failed]) messageStore.ingestEvent(SID, e);
+    unread('s2');
+    expect(waiting()).toEqual(['fix it', 's1', 's2', 'queued']);
+  });
+
+  it("doesn't go ahead of a steer of a later turn", () => {
+    say('fix it');
+    turnedAway('u1');
+    say('something else');
+    logged('u2');
+    unread('s1');
+    expect(waiting()).toEqual(['s1', 'fix it']);
   });
 
   it('leaves a steer in the thread once the agent answered', () => {
