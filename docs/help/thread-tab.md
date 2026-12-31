@@ -63,7 +63,7 @@ The list leaves out source code, files in dependency, cache and compiled output 
 ### The Files Tab
 The **Files** tab beside the thread (`Alt+7`) lists every file that came into it, newest first, in three groups:
 
-- **You attached**: images, text files and other files you added to your messages.
+- **You attached**: images, text files and other files you added to your messages, or to an answer.
 - **Made by the agent**: what each turn's **Files made** list shows.
 - **From tools**: images a tool returned, such as a screenshot.
 
@@ -78,6 +78,8 @@ When the agent hands work to a subagent (the **Agent** tool), the thread shows o
 
 ### Permission Requests
 When the agent wants to perform an action that requires approval, a permission block appears with **Allow**, **Deny**, and a third button that approves every later call of the same kind in this thread. Its label says what it covers: **Allow all commands** for shell commands (any command, not just this one), **Allow all web fetches** for any web address, and **Always allow** plus the tool's name for other tools. These last while the thread is live, through idle sleep, until you close the thread or restart Grove Bench. On a file edit it reads **Allow all edits (Edit mode)**: it switches the thread to Edit mode, so file edits in the worktree, new files included, no longer ask, while commands and edits outside the worktree still do. It isn't there when the thread's mode already accepts edits. Switch back in the agent settings (`Alt+M`). Hover the button for details. For file edits, a diff preview is shown so you can review changes before approving. An edit to several files lists each one with its diff. What no diff can show (a notebook cell, a move, a file the agent named without its change) shows as the agent sent it. Characters that don't show, or that change the order text reads in, are written as codes such as `<U+202E>`, with a warning. A long command or edit is cut off at half the window's height, with a **Show all** button under it.
+
+You can attach files to your answer when the agent asks a question: paste a screenshot into the answer box, drop files on the question, or click the paperclip. They can be the whole answer, with nothing typed or picked. The agent gets the path of each file and opens it with its own tools, images and text files included. The sizes are the same as for [files on a message](prompt-editor.md#file-attachments). They show under the question once you answer, and in the [Files tab](#the-files-tab).
 
 A request or question nobody answers within 30 minutes is closed, so the agent isn't left waiting forever. The block then says there was no answer, and the agent is told it timed out, so it can try another way or stop. A permission request still waiting when the agent ends its turn, or stops, is closed as denied. Answer with the keyboard and it goes on to the next request, or to the message box when none is left. It lands on **Deny** (**Keep planning**, **Decline**, **Stop the turn**), never on what allows something, and a key you still hold from the last answer does nothing. The thread is marked **Needs you** while a request waits, and a desktop notification can tell you (see **Settings**).
 

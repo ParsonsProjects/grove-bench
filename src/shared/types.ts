@@ -528,6 +528,9 @@ export type AgentEvent =
       /** The user's typed reply for a question (AskUserQuestion) or deny
        *  reason, so replayed history can still show what was answered. */
       message?: string;
+      /** What the user attached to the answer. */
+      images?: StoredImage[];
+      files?: StoredFile[];
       /** Set when nobody answered: the request waited
        *  PERMISSION_TIMEOUT_MINUTES and was denied. */
       reason?: 'timeout';
@@ -680,6 +683,9 @@ export interface PermissionDecision {
   requestId: string;
   behavior: 'allow' | 'deny' | 'allowAlways';
   message?: string; // denial message
+  /** Attached to a question's answer, which goes as a denial. */
+  images?: ImageAttachment[];
+  files?: FileAttachment[];
   updatedPermissions?: unknown[]; // PermissionUpdate[] from adapter suggestions
 }
 

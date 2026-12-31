@@ -164,6 +164,9 @@ export interface ProcessFilesOptions {
   /** False when the conversation's agent can't take images: they are
    *  attached as files instead, which it gets by path. */
   allowImages?: boolean;
+  /** False where text files can't go inside the text sent (the answer to a
+   *  question): they are attached as files too. */
+  allowText?: boolean;
 }
 
 function readFile(file: File, as: 'text' | 'dataUrl'): Promise<string | null> {
@@ -200,7 +203,7 @@ export function processFiles(
     // Too large to send with the message, or an image the agent can't see:
     // attached as a file, which the agent gets by path.
     if (kind === 'image' && (options.allowImages === false || file.size > MAX_IMAGE_SIZE)) kind = 'file';
-    if (kind === 'text' && file.size > MAX_TEXT_SIZE) kind = 'file';
+    if (kind === 'text' && (options.allowText === false || file.size > MAX_TEXT_SIZE)) kind = 'file';
 
     const sizeError = validateFileSize(file, kind);
     if (sizeError) {
@@ -376,6 +379,6 @@ export function isPlainPaste(e: KeyboardEvent): boolean {
 }
 
 /** Said once long text has been attached. */
-export function longPasteNote(name: string): string {
-  return `Long text attached as ${name}. Ctrl+Shift+V pastes it into the message instead.`;
+export function longPasteNote(name: string, into: 'message' | 'answer' = 'message'): string {
+  return `Long text attached as ${name}. Ctrl+Shift+V pastes it into the ${into} instead.`;
 }

@@ -296,7 +296,7 @@ export function handoffNote(
   const attached: string[] = [];
   for (const e of before.slice(since)) {
     if (isSending(e)) continue;
-    if (e.type === 'user_message' && opts.attachmentsDir) {
+    if ((e.type === 'user_message' || e.type === 'permission_resolved') && opts.attachmentsDir) {
       for (const a of [...(e.images ?? []), ...(e.files ?? [])]) {
         if (a.name) attached.push(`${a.name}: ${path.join(opts.attachmentsDir, a.file)}`);
       }

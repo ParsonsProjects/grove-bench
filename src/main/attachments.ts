@@ -545,10 +545,10 @@ const PRUNE_CLOCK_SLACK_MS = 1000;
 function referencedNames(events: readonly AgentEvent[]): Set<string> {
   const keep = new Set<string>();
   for (const e of events) {
-    if ((e.type === 'user_message' || e.type === 'tool_result') && e.images) {
+    if ((e.type === 'user_message' || e.type === 'tool_result' || e.type === 'permission_resolved') && e.images) {
       for (const img of e.images) keep.add(img.file);
     }
-    if (e.type === 'user_message' && e.files) {
+    if ((e.type === 'user_message' || e.type === 'permission_resolved') && e.files) {
       for (const f of e.files) keep.add(f.file);
     }
     if (e.type === 'files_made') {

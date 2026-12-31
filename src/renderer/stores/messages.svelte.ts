@@ -16,7 +16,7 @@ import { store as sessionStore } from './sessions.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { previewStore } from './preview.svelte.js';
 import { prerequisitesStore } from './prerequisites.svelte.js';
-import { base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
+import { attachmentPayload, base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
 import { unsentStore, type Unsent } from './unsent.svelte.js';
 import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue, type QueueSaved } from '../lib/queue-storage.js';
 import { buildRefTags, composeMessage, extractAtRefs, withRefTags } from '../lib/prompt-file-refs.js';
@@ -200,6 +200,11 @@ export interface ChatQuestionMessage {
   response?: string;
   /** Exact labels that were selected, for accurate resolved-state rendering */
   selectedLabels?: string[];
+  /** Attached to the answer. */
+  images?: ThreadImage[];
+  attachments?: ThreadFile[];
+  /** The agent had stopped waiting, so the answer never reached it. */
+  unsent?: boolean;
   /** Closed because nobody answered in time. */
   timedOut?: boolean;
 }
@@ -3725,7 +3730,15 @@ class MessageStore {
           ...m,
           resolved: true as const,
           ...(event.reason === 'timeout' ? { timedOut: true } : { response: m.response ?? event.message }),
+          ...(event.images ? { images: event.images } : {}),
+          ...(event.files ? { attachments: event.files } : {}),
         };
+      }
+      // Answered here: show the files main saved, and let go of their data.
+      // One it couldn't save, or that came too late, wasn't sent.
+      if (m.kind === 'question' && m.requestId === event.requestId && m.toolUseId === event.toolUseId && (m.images || m.attachments)) {
+        changed = true;
+        return { ...m, images: event.images, attachments: event.files };
       }
       if (m.kind === 'tool_call' && m.toolUseId === event.toolUseId && m.awaitingPermission) {
         changed = true;
@@ -4076,7 +4089,8 @@ class MessageStore {
   /** Resolve a question (AskUserQuestion) by sending the answer as a deny message.
    *  We use 'deny' because the permission system feeds the message text back to the agent as
    *  tool error output, which is how it receives the user's answer. */
-  resolveQuestion(sessionId: string, requestId: string, response: string, selectedLabels?: string[]) {
+  resolveQuestion(sessionId: string, requestId: string, response: string, selectedLabels?: string[], attached: AttachedFile[] = []) {
+    const { images, files } = attachmentPayload(attached);
     const msgs = this.messagesBySession[sessionId] ?? [];
     // The open one: older history can hold an answered question with the
     // same id (ids once restarted with the conversation's process).
@@ -4088,6 +4102,8 @@ class MessageStore {
       updated.resolved = true;
       updated.response = response;
       updated.selectedLabels = selectedLabels;
+      if (images.length > 0) updated.images = attached.filter((f) => f.type === 'image').map(({ name, dataUrl }) => ({ name, dataUrl }));
+      if (files.length > 0) updated.attachments = attached.filter((f) => f.type === 'file').map(({ name, mediaType, size }) => ({ name, mediaType, size }));
       this.messagesBySession[sessionId] = [
         ...msgs.slice(0, idx),
         updated,
@@ -4101,8 +4117,21 @@ class MessageStore {
       requestId,
       behavior: 'deny',
       message: response,
+      ...(images.length > 0 ? { images } : {}),
+      ...(files.length > 0 ? { files } : {}),
     };
-    void window.groveBench.respondToPermission(sessionId, permDecision);
+    void window.groveBench.respondToPermission(sessionId, permDecision).catch((err) => {
+      console.warn('[question] could not send the answer:', err);
+      return false;
+    }).then((sent) => { if (sent === false) this.markUnsent(sessionId, requestId); });
+  }
+
+  /** An answer shown as given didn't get there (Stop came first, say). */
+  private markUnsent(sessionId: string, requestId: string) {
+    const msgs = this.messagesBySession[sessionId] ?? [];
+    const idx = msgs.findLastIndex((m) => m.kind === 'question' && m.requestId === requestId);
+    if (idx < 0) return;
+    this.messagesBySession[sessionId] = msgs.with(idx, { ...(msgs[idx] as ChatQuestionMessage), unsent: true });
   }
 
   /** Resolve a permission request by forwarding the decision to main.

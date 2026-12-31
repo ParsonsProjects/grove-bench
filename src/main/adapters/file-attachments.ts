@@ -66,10 +66,10 @@ function attr(value: string): string {
  * Text that tells the agent where the files it gets by path are. Grove's
  * system prompt asks for relative paths, so it says these are the exception.
  */
-export function attachedFilesNote(files: Pick<MessageFile, 'name' | 'mediaType' | 'size' | 'path'>[]): string {
+export function attachedFilesNote(files: Pick<MessageFile, 'name' | 'mediaType' | 'size' | 'path'>[], to: 'message' | 'answer' = 'message'): string {
   return [
     '<attached_files>',
-    'The user attached these files to their message. They are saved outside the project: open them by the absolute path given, an exception to the relative path rule.',
+    `The user attached these files to their ${to}. They are saved outside the project: open them by the absolute path given, an exception to the relative path rule.`,
     ...files.map((f) => `<file name="${attr(f.name)}"${f.mediaType ? ` type="${attr(f.mediaType)}"` : ''} size="${f.size}" path="${attr(f.path)}" />`),
     '</attached_files>',
   ].join('\n');
