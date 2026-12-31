@@ -74,7 +74,7 @@ describe('renderedTable', () => {
   }
 
   it('reads the table beside the button', () => {
-    const btn = wrapped('<div class="table-wrapper"><table><tr><td>1</td></tr></table><button></button></div>');
+    const btn = wrapped('<div class="table-wrapper"><div class="table-scroll"><table><tr><td>1</td></tr></table></div><button></button></div>');
     expect(renderedTable(btn)).toEqual({ markdown: MARKDOWN, tsv: '1', html: '<table><tbody><tr><td>1</td></tr></tbody></table>' });
   });
 
@@ -89,7 +89,7 @@ describe('renderedTable', () => {
   });
 
   it('leaves hidden parts out of the HTML', () => {
-    const btn = wrapped('<div class="table-wrapper"><table><tr><td><span>secret</span>shown</td><td>evil</td></tr></table><button></button></div>');
+    const btn = wrapped('<div class="table-wrapper"><div class="table-scroll"><table><tr><td><span>secret</span>shown</td><td>evil</td></tr></table></div><button></button></div>');
     const live = btn.parentElement!.querySelector('table')!;
     hide(live.querySelector('span')!);
     hide(live.rows[0].cells[1]);
@@ -97,7 +97,7 @@ describe('renderedTable', () => {
   });
 
   it('copies nothing from a hidden table', () => {
-    const btn = wrapped('<div class="table-wrapper"><table><tr><td>secret</td></tr></table><button></button></div>');
+    const btn = wrapped('<div class="table-wrapper"><div class="table-scroll"><table><tr><td>secret</td></tr></table></div><button></button></div>');
     hide(btn.parentElement!.querySelector('table')!);
     expect(renderedTable(btn)).toBeNull();
   });

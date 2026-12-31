@@ -23,12 +23,12 @@ export function renderedCode(btn: HTMLElement): string | null {
  *  as tab-separated text (for plain-text targets), and its HTML (so
  *  spreadsheets and documents paste real cells). */
 export function renderedTable(btn: HTMLElement): { markdown: string; tsv: string; html: string } | null {
-  // The renderer puts the table straight beside its button. Raw HTML in a
+  // The renderer puts the table in a box straight beside its button. Raw HTML in a
   // cell can close the wrapper early and leave the button next to another
   // table (a hidden one, say), so look nowhere else, and copy nothing hidden.
   const wrapper = btn.parentElement;
   const table = wrapper?.classList.contains('table-wrapper')
-    ? wrapper.querySelector<HTMLTableElement>(':scope > table')
+    ? wrapper.querySelector<HTMLTableElement>(':scope > .table-scroll > table')
     : null;
   const encoded = btn.dataset.code;
   return table && encoded && isShown(table)

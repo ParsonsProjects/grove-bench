@@ -150,8 +150,8 @@ describe('MarkdownBlock tags in the text', () => {
 
   it('closes no table from inside one of its cells', () => {
     const { el } = shown('<div><table><tr><td>\n\n| a |\n| --- |\n| npm test</td></tr></table></div> |');
-    const table = el.querySelector('.table-wrapper > table')!;
-    expect(table.nextElementSibling).toBe(el.querySelector('.table-copy-btn'));
+    const table = el.querySelector('.table-wrapper table')!;
+    expect(table.parentElement!.nextElementSibling).toBe(el.querySelector('.table-copy-btn'));
     expect(table).toHaveTextContent('npm test</td></tr></table></div>');
   });
 });
@@ -430,6 +430,16 @@ describe('MarkdownBlock tables', () => {
     render(MarkdownBlock, { content: `Intro\n\n${TABLE}\n\nMiddle\n\n${TABLE}` });
     expect(screen.getAllByRole('table')).toHaveLength(2);
     expect(screen.getAllByRole('button', { name: 'Copy table' })).toHaveLength(2);
+  });
+
+  it('puts a table in a box that scrolls sideways, and its copy button outside that', () => {
+    for (const media of [true, false]) {
+      render(MarkdownBlock, { content: TABLE, media });
+      const box = screen.getByRole('table').parentElement!;
+      expect(box).toHaveClass('table-scroll');
+      expect(box.nextElementSibling).toHaveClass('table-copy-btn');
+      cleanup();
+    }
   });
 
   it('keeps column alignment through sanitizing', () => {

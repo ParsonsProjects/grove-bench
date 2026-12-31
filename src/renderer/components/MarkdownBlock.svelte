@@ -45,7 +45,7 @@
     table(this: Renderer, token: Tokens.Table) {
       const encoded = encodeCopyText(token.raw.trim());
       const copyBtn = `<button class="table-copy-btn" data-copy="${COPY_MARK}" data-code="${encoded}" aria-label="Copy table" title="Copy table (Shift+click for Markdown)">${COPY_SVG}</button>`;
-      return `<div class="table-wrapper">${Renderer.prototype.table.call(this, token)}${copyBtn}</div>`;
+      return `<div class="table-wrapper"><div class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>${copyBtn}</div>`;
     },
   };
 
@@ -410,7 +410,12 @@
     margin: 0.5em 0;
     padding-top: 1.6em;
   }
-  .markdown-content :global(.table-wrapper > table) {
+  /* One wider than the message scrolls sideways, under its copy button. The
+     keyboard can too: Chromium makes a box that scrolls a Tab stop. */
+  .markdown-content :global(.table-scroll) {
+    overflow-x: auto;
+  }
+  .markdown-content :global(.table-scroll > table) {
     margin: 0;
   }
   .markdown-content :global(.code-copy-btn),

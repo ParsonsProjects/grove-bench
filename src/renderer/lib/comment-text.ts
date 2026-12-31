@@ -22,7 +22,7 @@ const SHOWN_ONLY = {
   ALLOWED_ATTR: ['href', 'class', 'title', 'start', 'colspan', 'rowspan', 'align', 'open'],
 };
 /** Those MarkdownBlock's renderers write. */
-const OWN_CLASS = /^(?:code-block-wrapper|hljs|table-wrapper|(?:code|table)-copy-btn|language-\S+)$/;
+const OWN_CLASS = /^(?:code-block-wrapper|hljs|table-wrapper|table-scroll|(?:code|table)-copy-btn|language-\S+)$/;
 
 /** Made on first use, apart from the app's own, whose hooks it would share. */
 let purifier: typeof DOMPurify | undefined;
