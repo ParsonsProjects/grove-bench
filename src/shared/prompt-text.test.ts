@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { attachedFilesFromSent, buildContentBlock, cutSentBlocks, cutWhole, displayTextFromSent, mergeSent, parseSentPrompt, stripFileContext, userEventParts, userEventText } from './prompt-text.js';
+import { atRef, attachedFilesFromSent, buildContentBlock, cutSentBlocks, cutWhole, displayTextFromSent, extractAtRefs, mergeSent, parseSentPrompt, stripFileContext, userEventParts, userEventText } from './prompt-text.js';
 
 /** Half of a character that takes two. */
 const HALF = /\p{Surrogate}/u;
@@ -28,6 +28,23 @@ describe('parseSentPrompt', () => {
   it('leaves text without leading blocks untouched', () => {
     expect(parseSentPrompt('fix <file path="a.ts"> handling')).toEqual({ paths: [], typed: 'fix <file path="a.ts"> handling' });
     expect(parseSentPrompt('plain prompt')).toEqual({ paths: [], typed: 'plain prompt' });
+  });
+});
+
+describe('atRef', () => {
+  it('reads back as the path, in quotes only when it has to be', () => {
+    for (const path of ['src/a.ts', 'src/', 'app/(site)/[id].tsx', 'node_modules/@types/node/', '@types/a.ts', '.github/x.yml', '.env']) {
+      expect(atRef(path)).toBe(`@${path}`);
+    }
+    for (const path of ['My Docs/a.txt', 'My Docs/', 'docs/LICENSE(MIT)', 'notes!', "it's/a b.md", 'a @b/c d.ts']) {
+      expect(atRef(path)).toBe(`@"${path}"`);
+      expect(extractAtRefs(`see ${atRef(path)}, then ${atRef(path)}.`)).toEqual([path, path]);
+    }
+  });
+
+  it('leaves the file it names out of what was attached', () => {
+    const sent = `${buildContentBlock('file', 'My Docs/a.txt', 'x')}\n\nsee @"My Docs/a.txt"`;
+    expect(attachedFilesFromSent(sent)).toEqual({ files: [], typed: 'see @"My Docs/a.txt"' });
   });
 });
 

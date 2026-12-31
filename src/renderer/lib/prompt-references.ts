@@ -69,10 +69,11 @@ export function prToken(textBefore: string): { start: number; query: string } | 
 
 /** The @ and what follows it, just before the cursor, or null. Not one inside
  *  a word, such as an e-mail address or node_modules/@types, and only up to
- *  where extractAtRefs would end a name. */
+ *  where extractAtRefs would end a name. After a quote it goes on past
+ *  spaces, until the quote that ends it. */
 export function atToken(textBefore: string): { start: number; query: string } | null {
-  const match = /(?<![\p{L}\p{N}_.+/-])@([^\s"<>|?*:]*)$/u.exec(textBefore);
-  return match ? { start: match.index, query: match[1] } : null;
+  const match = /(?<![\p{L}\p{N}_.+/-])@(?:"([^"<>|?*:\r\n]*)|([^\s"<>|?*:]*))$/u.exec(textBefore);
+  return match ? { start: match.index, query: match[1] ?? match[2] } : null;
 }
 
 /** What a picked thread leaves in the message, for the sentence to read: its

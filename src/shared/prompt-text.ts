@@ -10,9 +10,11 @@
  *  names with `+`, `[ ]`, `( )`, `@` or non-ASCII letters survive (SvelteKit
  *  `+page.svelte`, Next.js `[id].tsx`, `@types/…`, `café.ts`), while
  *  `@src/a.ts:12` and `@click="save"` end where a name would. An alias
- *  (`@/lib/utils`) is no path in the project. Paths with spaces aren't
- *  supported. */
-const AT_REF_RE = /@((?:[A-Za-z]:(?=[\\/])|(?![\\/]))[^\s"<>|?*:]+)/g;
+ *  (`@/lib/utils`) is no path in the project. A path in quotes is taken as
+ *  it is, spaces and closing brackets too, as Claude Code does: `@"My
+ *  Docs/a.txt"`. Not a string in code that can't be one (`@"C:\temp"`,
+ *  `@"done. "`). */
+const AT_REF_RE = /@(?:"((?![\s\\/]|\.\.[\\/])[^"<>|?*:\r\n]*[^\s".<>|?*:])"|((?:[A-Za-z]:(?=[\\/])|(?![\\/]))[^\s"<>|?*:]+))/g;
 /** The content of an @-reference's block when what it names can't be read. */
 export const COULD_NOT_READ = '(could not read)';
 /** Punctuation that ends a sentence or closes a bracket around a reference. */
@@ -23,10 +25,16 @@ export function extractAtRefs(text: string): string[] {
   const refs: string[] = [];
   let match;
   while ((match = AT_REF_RE.exec(text)) !== null) {
-    const ref = match[1].replace(TRAILING_PUNCT_RE, '');
+    const ref = match[1] ?? match[2].replace(TRAILING_PUNCT_RE, '');
     if (ref) refs.push(ref);
   }
   return refs;
+}
+
+/** The @-reference to a file or folder of the project, in quotes when it
+ *  wouldn't be read back whole without them. */
+export function atRef(path: string): string {
+  return extractAtRefs(`@${path}`)[0] === path ? `@${path}` : `@"${path}"`;
 }
 
 /**

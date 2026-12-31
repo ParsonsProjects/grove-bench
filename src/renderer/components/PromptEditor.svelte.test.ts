@@ -430,6 +430,33 @@ describe('PromptEditor: @ file picker', () => {
   });
 });
 
+describe('PromptEditor: picking a file whose path has a space', () => {
+  it('names it in quotes, and sends its content', async () => {
+    messageStore.destroyAllSessions();
+    messageStore.messagesBySession = { [SID]: [] };
+    vi.mocked(mockGroveBench.sendMessage).mockClear();
+    mockGroveBench.listFiles.mockResolvedValue(['My Docs/a.txt', 'src/app.ts']);
+    const read = vi.mocked(mockGroveBench.readFile);
+    read.mockResolvedValue('hi');
+    onTestFinished(() => void read.mockReset().mockResolvedValue(''));
+    onTestFinished(() => void cleanup());
+    const { container } = render(PromptEditor, { sessionId: SID });
+    const el = container.querySelector('textarea')!;
+    for (const typed of ['read @a.t', 'read @"My Do']) {
+      el.value = typed;
+      el.setSelectionRange(typed.length, typed.length);
+      await fireEvent.input(el);
+      await fireEvent.mouseDown(await screen.findByTitle('My Docs/a.txt'));
+      expect(el.value).toBe('read @"My Docs/a.txt" ');
+    }
+    await tick();
+    await fireEvent.keyDown(el, { key: 'Enter' });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(mockGroveBench.sendMessage.mock.calls[0][1]).toBe('<file path="My Docs/a.txt" length="2">\nhi\n</file>\n\nread @"My Docs/a.txt"');
+    expect(messageStore.getMessages(SID).at(-1)).toMatchObject({ kind: 'user', text: 'read @"My Docs/a.txt"' });
+  });
+});
+
 describe('PromptEditor: @ in pasted code', () => {
   it('shows and sends the message as typed', async () => {
     messageStore.messagesBySession = {};

@@ -46,7 +46,7 @@
   import { threadCommentStore } from '../stores/threadComments.svelte.js';
   import { commentReply, inThreadOrder } from '../lib/thread-comment-reply.js';
   import { extractAtRefs, buildRefTags, buildOutgoingMessage } from '$lib/prompt-file-refs.js';
-  import { withAttachmentLabel } from '../../shared/prompt-text.js';
+  import { atRef, withAttachmentLabel } from '../../shared/prompt-text.js';
 
   /** `column`: under the Thread tab in Summary or Focus, so the box lines
    *  up with the thread's reading column. */
@@ -773,7 +773,7 @@
   }
 
   function selectFile(path: string) {
-    replaceTyped(atStartIndex, `@${path}`);
+    replaceTyped(atStartIndex, atRef(path));
   }
 
   // ─── Threads and pull requests (prompt-references) ───

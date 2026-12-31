@@ -71,6 +71,9 @@ it('atToken reads an @ that starts a word', () => {
   expect(atToken('zoë@example.com')).toBeNull();
   expect(atToken('node_modules/@types')).toBeNull();
   expect(atToken('@a done')).toBeNull();
+  expect(atToken('see @"My Docs/a')).toEqual({ start: 4, query: 'My Docs/a' });
+  expect(atToken('see @"My Docs/a.txt"')).toBeNull();
+  expect(atToken('see @"My Docs/a.txt" and')).toBeNull();
 });
 
 it('threadMention leaves out what would name a file or end the quotes', () => {

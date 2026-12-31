@@ -62,6 +62,7 @@ describe('deriveSessionName', () => {
     expect(deriveSessionName('@src/foo.ts refactor the parser')).toBe('Refactor the parser');
     expect(deriveSessionName('@a.ts @b.ts add tests')).toBe('Add tests');
     expect(deriveSessionName('@src/only.ts')).toBeNull();
+    expect(deriveSessionName('@"My Docs/a.txt" @b.ts add tests')).toBe('Add tests');
   });
 
   it('drops filler openers so similar prompts get distinct names', () => {
