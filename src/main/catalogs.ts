@@ -115,19 +115,22 @@ export function installFor(agent: RegistryAgent, platform = registryPlatform()):
 }
 
 /** First words of variables that change how other programs run (Windows,
- *  Node, Python, git...), so never an agent's own, whatever it is called. */
+ *  Node, .NET, Python, git...), so never an agent's own, whatever it is called. */
 const SHARED_VARIABLES = new Set([
-  'all', 'appdata', 'bash', 'bun', 'comspec', 'deno', 'dotnet', 'dyld', 'editor', 'electron', 'env', 'git', 'home', 'http', 'https',
-  'java', 'ld', 'localappdata', 'no', 'node', 'npm', 'npx', 'path', 'pathext', 'pip', 'pnpm', 'programdata', 'programfiles', 'ps', 'psmodulepath',
-  'python', 'shell', 'ssh', 'ssl', 'systemroot', 'temp', 'tmp', 'userprofile', 'uv', 'uvx', 'windir', 'yarn',
+  'all', 'appdata', 'bash', 'bun', 'cargo', 'complus', 'comspec', 'cor', 'coreclr', 'corepack', 'curl', 'deno', 'dotnet', 'dyld',
+  'editor', 'electron', 'env', 'gcc', 'gconv', 'git', 'gradle', 'gtk', 'home', 'http', 'https',
+  'java', 'jdk', 'ld', 'localappdata', 'lua', 'maven', 'msbuild', 'no', 'node', 'npm', 'npx', 'nuget', 'openssl',
+  'path', 'pathext', 'perl', 'php', 'pip', 'pnpm', 'programdata', 'programfiles', 'prompt', 'ps', 'psmodulepath',
+  'python', 'qt', 'ruby', 'rustc', 'shell', 'ssh', 'ssl', 'systemroot', 'temp', 'tmp', 'ts', 'userprofile', 'uv', 'uvx', 'vscode', 'windir', 'xdg', 'yarn',
 ]);
 
-/** Whether a variable the registry sets is the agent's own: it starts with a
- *  word from the agent's id, name or package, as all of them did in November
- *  2026 (AUGMENT_ for @augmentcode/auggie, VT_ for vtcode). */
+/** Whether a variable the registry sets is the agent's own: a word in the
+ *  agent's id, name or package starts with its first word, as for all of them
+ *  in November 2026 (AUGMENT_ for @augmentcode/auggie, VT_ for vtcode). */
 function isOwnVariable(name: string, agent: RegistryAgent, program: string): boolean {
   const word = /^([a-z]{2,}[a-z0-9]*)_[a-z0-9_]+$/i.exec(name)?.[1].toLowerCase();
-  return !!word && !SHARED_VARIABLES.has(word) && `${agent.id} ${agent.name} ${program}`.toLowerCase().includes(word);
+  return !!word && !SHARED_VARIABLES.has(word)
+    && `${agent.id} ${agent.name} ${program}`.toLowerCase().split(/[^a-z0-9]+/).some((w) => w.startsWith(word));
 }
 
 /** How Grove would start the agent: the registry's npx or uvx line, which

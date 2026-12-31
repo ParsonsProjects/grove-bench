@@ -63,6 +63,11 @@ describe('parseRegistry', () => {
     expect(launchFor(muse, 'windows-x86_64')).toEqual({ command: '', program: 'muse.exe', args: ['acp'], env: { MUSE_EXPERIMENTAL_ACP: 'on' } });
     expect(launchFor(auggie)).toMatchObject({ command: 'npx', env: { AUGMENT_DISABLE_AUTO_UPDATE: '1' } });
     expect(launchFor(odd)).toMatchObject({ env: { AGENT_MODE: 'acp' }, envLeftOut: ['NODE_OPTIONS', 'Path', 'OTHER_THING'] });
+    // One other programs read, or that only happens to be inside the name.
+    const [cortex] = parseRegistry({ agents: [
+      { id: 'cortex-code', name: 'Cortex Code', version: '1', distribution: { npx: { package: 'cortex-code', env: { CORTEX_ACP: '1', Cor_Profiler: 'x', TEX_FORMAT: 'x' } } } },
+    ] });
+    expect(launchFor(cortex)).toMatchObject({ env: { CORTEX_ACP: '1' }, envLeftOut: ['Cor_Profiler', 'TEX_FORMAT'] });
   });
 
   it('names platforms the registry\'s way', () => {
