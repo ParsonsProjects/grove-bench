@@ -173,6 +173,15 @@ describe('threadItems files', () => {
     ]);
   });
 
+  it('keeps an image as yours when the agent opens it', () => {
+    const read = use('Read', { file_path: '/att/aa.png' });
+    const events: AgentEvent[] = [
+      { type: 'user_message', text: 'hi', images: [{ file: 'aa.png', name: 'shot.png' }] },
+      read, result(idOf(read), '', { images: [{ file: 'aa.png' }] }),
+    ];
+    expect(threadItems(events).files).toEqual([{ kind: 'image', from: 'user', image: { file: 'aa.png', name: 'shot.png' }, eventIndex: 0 }]);
+  });
+
   it("leaves out a subagent's tool images", () => {
     const shot = use('screenshot', {}, { parentToolUseId: 'agent-1' });
     const events: AgentEvent[] = [shot, result(idOf(shot), '', { images: [{ file: 'ee.png' }], parentToolUseId: 'agent-1' })];

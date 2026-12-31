@@ -23,6 +23,7 @@
     selectedLabels,
     images,
     attachments,
+    unsent = false,
     timedOut = false,
   }: {
     sessionId: string;
@@ -36,6 +37,8 @@
     /** Attached to the answer. */
     images?: ThreadImage[];
     attachments?: ThreadFile[];
+    /** The agent had stopped waiting, so the answer never reached it. */
+    unsent?: boolean;
     /** Closed because nobody answered in time. */
     timedOut?: boolean;
   } = $props();
@@ -241,7 +244,7 @@
     </div>
   {:else if resolved}
     <div class="text-xs mt-2 text-muted-foreground">
-      answered{#if response}: <span class="text-foreground">{response}</span>{/if}
+      {unsent ? 'not sent, as the agent had stopped waiting' : 'answered'}{#if response}: <span class="text-foreground">{response}</span>{/if}
     </div>
     {#if images?.length}<ImageAttachments {sessionId} {images} class="mt-1.5" />{/if}
     {#if attachments?.length}<div class="mt-1.5"><SentFiles {sessionId} files={attachments} /></div>{/if}
@@ -273,6 +276,7 @@
         onpaste={handlePaste}
         placeholder="Or type a custom response..."
         aria-label="Your own answer"
+        data-waiting-focus={questions.some((q) => q.options.length > 0) ? undefined : ''}
         class="flex-1 text-xs bg-card border border-border h-8 px-2 py-1 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary"
       />
       <Button

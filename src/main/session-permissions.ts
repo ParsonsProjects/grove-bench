@@ -77,6 +77,7 @@ export function requestPermission(session: ManagedSession, request: PermissionRe
         signal?.removeEventListener('abort', onAbort);
         resolve(result);
       },
+      stopTimeout: () => clearTimeout(timer),
     });
     emit({
       type: 'permission_request',
@@ -156,7 +157,9 @@ export function respondToPermission(
  * is said to both sides, as the answer may not make sense without it.
  */
 export async function answerWithFiles(session: ManagedSession, decision: PermissionDecision): Promise<boolean> {
-  if (decision.behavior !== 'deny' || !session.pendingPermissions.has(decision.requestId)) return false;
+  const pending = session.pendingPermissions.get(decision.requestId);
+  if (decision.behavior !== 'deny' || !pending) return false;
+  pending.stopTimeout();
   const { images = [], files = [] } = decision;
   const [savedImages, savedFiles] = await Promise.all([
     // One by one, to know which of them was saved.

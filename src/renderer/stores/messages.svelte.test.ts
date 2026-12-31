@@ -2684,6 +2684,13 @@ describe('an answer with files', () => {
     expect(question()).toMatchObject({ resolved: true, response: 'this', images: resolved.images, attachments: resolved.files });
   });
 
+  it('says so when it never reached the agent', async () => {
+    messageStore.ingestEvent(SID, asked);
+    mockGroveBench.respondToPermission.mockResolvedValueOnce(false);
+    messageStore.resolveQuestion(SID, 'q1', 'this');
+    await vi.waitFor(() => expect(question()).toMatchObject({ resolved: true, response: 'this', unsent: true }));
+  });
+
   it('drops the ones main could not save', () => {
     messageStore.ingestEvent(SID, asked);
     messageStore.resolveQuestion(SID, 'q1', 'this', undefined, [{ type: 'image', name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA' }]);

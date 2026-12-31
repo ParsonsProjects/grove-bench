@@ -189,6 +189,9 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         }
         if (subagent) break;
         for (const image of event.images ?? []) {
+          // The agent opened one the user attached: it stays theirs.
+          const listed = files.get(`image:${image.file}`);
+          if (listed?.kind === 'image' && listed.from === 'user') continue;
           const toolName = toolNames.get(event.toolUseId);
           addFile({ kind: 'image', from: 'tool', image, ...(toolName ? { toolName } : {}), eventIndex: i });
         }

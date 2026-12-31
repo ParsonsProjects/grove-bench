@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { answerWithFiles, requestPermission, respondToPermission } from './session-permissions.js';
+import { answerWithFiles, denyPendingPermissions, requestPermission, respondToPermission } from './session-permissions.js';
 import { saveFiles, saveImages } from './attachments.js';
 import type { ManagedSession } from './session-types.js';
 import type { AgentEvent } from '../shared/types.js';
@@ -130,6 +130,27 @@ describe('answerWithFiles', () => {
     expect(await answerWithFiles(session, { requestId, behavior: 'deny', message: '', images: [shot] })).toBe(true);
     expect(await answer).toEqual({ behavior: 'deny', message: "An attached file could not be saved, so you don't have it." });
     expect(events.at(-1)).toMatchObject({ type: 'status', level: 'warning', message: expect.stringContaining('left out of your answer') });
+  });
+
+  it("doesn't time out while the files save", async () => {
+    vi.useFakeTimers();
+    let saved!: () => void;
+    vi.mocked(saveFiles).mockReturnValueOnce(new Promise((resolve) => { saved = () => resolve([]); }));
+    const { session, answer, requestId } = ask();
+    const sent = answerWithFiles(session, { requestId, behavior: 'deny', message: 'this', files: [log] });
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+    saved();
+    expect(await sent).toBe(true);
+    expect((await answer as { message: string }).message).toMatch(/^this/);
+  });
+
+  it('says the answer did not go when the agent stopped while the files saved', async () => {
+    const { session, events, answer, requestId } = ask();
+    const sent = answerWithFiles(session, { requestId, behavior: 'deny', message: 'this', files: [log] });
+    denyPendingPermissions(session, 'Query stopped by user', session.emit ?? null);
+    expect(await sent).toBe(false);
+    expect(await answer).toEqual({ behavior: 'deny', message: 'Query stopped by user' });
+    expect(events.filter((e) => e.type === 'permission_resolved')).toHaveLength(1);
   });
 
   it('saves nothing for a question that is no longer open', async () => {

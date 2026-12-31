@@ -198,6 +198,8 @@ export interface ChatQuestionMessage {
   /** Attached to the answer. */
   images?: ThreadImage[];
   attachments?: ThreadFile[];
+  /** The agent had stopped waiting, so the answer never reached it. */
+  unsent?: boolean;
   /** Closed because nobody answered in time. */
   timedOut?: boolean;
 }
@@ -3607,7 +3609,18 @@ class MessageStore {
       ...(images.length > 0 ? { images } : {}),
       ...(files.length > 0 ? { files } : {}),
     };
-    void window.groveBench.respondToPermission(sessionId, permDecision);
+    void window.groveBench.respondToPermission(sessionId, permDecision).catch((err) => {
+      console.warn('[question] could not send the answer:', err);
+      return false;
+    }).then((sent) => { if (sent === false) this.markUnsent(sessionId, requestId); });
+  }
+
+  /** An answer shown as given didn't get there (Stop came first, say). */
+  private markUnsent(sessionId: string, requestId: string) {
+    const msgs = this.messagesBySession[sessionId] ?? [];
+    const idx = msgs.findLastIndex((m) => m.kind === 'question' && m.requestId === requestId);
+    if (idx < 0) return;
+    this.messagesBySession[sessionId] = msgs.with(idx, { ...(msgs[idx] as ChatQuestionMessage), unsent: true });
   }
 
   /** Resolve a permission request by forwarding the decision to main.

@@ -136,3 +136,20 @@ describe('QuestionBlock with files attached to the answer', () => {
     expect(screen.getByRole('button', { name: 'spec.pdf' })).toBeInTheDocument();
   });
 });
+
+describe('QuestionBlock and the keyboard', () => {
+  it('gives it to the answer box, not the paperclip, when there is nothing to pick', () => {
+    render(QuestionBlock, { ...props, questions: [{ ...questions[0], options: [] }], resolved: false });
+    expect(screen.getByRole('textbox', { name: 'Your own answer' })).toHaveAttribute('data-waiting-focus');
+  });
+
+  it('leaves it to the first choice otherwise', () => {
+    render(QuestionBlock, { ...props, resolved: false });
+    expect(screen.getByRole('textbox', { name: 'Your own answer' })).not.toHaveAttribute('data-waiting-focus');
+  });
+});
+
+it('says when the answer never reached the agent', () => {
+  render(QuestionBlock, { ...props, resolved: true, response: 'Like this', unsent: true });
+  expect(screen.getByText(/not sent, as the agent had stopped waiting/)).toHaveTextContent('Like this');
+});
