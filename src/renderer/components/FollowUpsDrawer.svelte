@@ -329,7 +329,7 @@
       data-fold
     >
       <span class="w-1.5 h-1.5 shrink-0 bg-status-working" aria-hidden="true"></span>
-      <span class="truncate">{f.title}</span>
+      <span dir="auto" class="truncate">{f.title}</span>
     </button>
     <div class="flex items-center gap-1 min-w-0 text-micro text-muted-foreground">
       <!-- The thread's name is what gets cut short in a narrow drawer, not
@@ -341,7 +341,7 @@
         class="min-w-0 shrink justify-start text-micro"
         onclick={() => jumpTo(started)}
         title="Open the thread working on it: {threadName(started)}"
-      ><span class="truncate">{threadName(started)}</span></Button>
+      ><span dir="auto" class="truncate">{threadName(started)}</span></Button>
       <span class="ml-auto flex shrink-0 items-center gap-0.5">
         <Button
           variant="quiet"
@@ -486,7 +486,7 @@
             {#if color}
               <span class="inline-block w-2 h-2 shrink-0" style="background-color: {color}"></span>
             {/if}
-            <span class="truncate">{name}</span>
+            <span dir="auto" class="truncate">{name}</span>
             {#if project.open.length > 0}
               <Badge tone="muted" count>{project.open.length}</Badge>
             {/if}

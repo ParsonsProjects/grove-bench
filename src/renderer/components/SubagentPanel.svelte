@@ -119,7 +119,7 @@
         </Button>
       {/if}
       <div class="flex-1 min-w-0">
-        <div class="text-sm font-medium text-foreground truncate" title={title}>{title}</div>
+        <div dir="auto" class="text-sm font-medium text-foreground truncate" title={title}>{title}</div>
         <div class="text-xs text-muted-foreground flex items-center gap-1.5">
           <span>Subagent{input.agentType ? ` · ${input.agentType}` : ''}</span>
           <span class="text-muted-foreground/40" aria-hidden="true">·</span>

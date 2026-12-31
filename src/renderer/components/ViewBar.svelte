@@ -285,7 +285,7 @@
           data-view-picker
         >
           <ViewIcon icon={view.icon} class="size-3.5 shrink-0 text-muted-foreground" />
-          <span class="text-sm font-medium truncate min-w-0">{view.name}</span>
+          <span dir="auto" class="text-sm font-medium truncate min-w-0">{view.name}</span>
           {#if changed}<span class="size-1.5 shrink-0 rounded-full bg-muted-foreground" title="Changed, not saved"></span>{/if}
           <span class="text-caption text-muted-foreground shrink-0">{countView(view, facts, ctx)}</span>
           <ChevronDownIcon class="size-3 shrink-0 text-muted-foreground ml-auto" />
@@ -338,7 +338,7 @@
               data-menu-row
             >
               <ViewIcon icon={shown.icon} class="size-3.5 text-muted-foreground" />
-              <span class="truncate min-w-0 flex-1">{shown.name}</span>
+              <span dir="auto" class="truncate min-w-0 flex-1">{shown.name}</span>
               {#if store.isChanged(v.id)}<span class="size-1.5 shrink-0 rounded-full bg-muted-foreground" title="Changed, not saved"></span>{/if}
               <span class="text-caption text-muted-foreground shrink-0">{countView(shown, facts, ctx)}</span>
             </button>

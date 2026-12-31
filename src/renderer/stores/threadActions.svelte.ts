@@ -7,6 +7,24 @@ export interface ThreadAction {
   separator?: boolean;
 }
 
+/** A thread as it was before it was closed or snoozed, for Undo to put back. */
+export interface ThreadBefore {
+  id: string;
+  label: string;
+  /** It was the one on screen. */
+  wasOpen: boolean;
+  wasUnread: boolean;
+  /** When it was due back, if it was snoozed already. */
+  snoozedUntil: number | null;
+}
+
+export interface Finished {
+  what: 'Done with' | 'Closed' | 'Snoozed';
+  threads: ThreadBefore[];
+  /** When a snoozed one comes back. */
+  until?: number;
+}
+
 interface Provided {
   /** A thread's menu: rename, group, export, close, delete. */
   items: (sessionId: string) => ThreadAction[];
@@ -23,10 +41,8 @@ interface Provided {
  */
 class ThreadActionsStore {
   private provided = $state.raw<Provided | null>(null);
-  /** The thread last marked done or snoozed, while Undo is offered
-   *  (DoneToast). A snoozed one says until when, and whether it was open
-   *  or unread. */
-  finished = $state.raw<{ id: string; label: string; snoozed?: { until: number; wasOpen: boolean; wasUnread: boolean } } | null>(null);
+  /** The threads last closed or snoozed, while Undo is offered (DoneToast). */
+  finished = $state.raw<Finished | null>(null);
 
   /** Returns what takes them away again. */
   provide(actions: Provided): () => void {

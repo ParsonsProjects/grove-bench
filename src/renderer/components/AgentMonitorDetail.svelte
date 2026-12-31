@@ -108,7 +108,7 @@
     <div class="space-y-1">
       <div class="flex min-w-0 items-center gap-2">
         <StatusDot state={t.state} />
-        <h2 class="truncate text-sm font-medium">{t.title}</h2>
+        <h2 dir="auto" class="truncate text-sm font-medium">{t.title}</h2>
         {#if t.agent}<Badge tone="muted" class="ml-auto">{t.agent}</Badge>{/if}
       </div>
       <p class="flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground">

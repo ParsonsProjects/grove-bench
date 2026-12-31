@@ -117,7 +117,7 @@
     {:else if field === 'status' && STATUS_DOT[value]}
       <span class="w-1.5 h-1.5 shrink-0 {STATUS_DOT[value]}"></span>
     {/if}
-    <span class="{level === 2 ? 'text-xs' : 'text-xs font-medium'} {field === 'status' && value === 'needs-you' ? 'text-status-attention' : 'text-muted-foreground'} truncate" title={isProject ? value : label}>{label}</span>
+    <span dir="auto" class="{level === 2 ? 'text-xs' : 'text-xs font-medium'} {field === 'status' && value === 'needs-you' ? 'text-status-attention' : 'text-muted-foreground'} truncate" title={isProject ? value : label}>{label}</span>
     {#if count}
       <span class="text-xs text-muted-foreground shrink-0">{count}</span>
     {/if}
@@ -192,12 +192,15 @@
   {/if}
 </div>
 
-{#if menu && group}
-  <ContextMenu
-    x={menu.x}
-    y={menu.y}
-    items={groupMenuItems(group.id)}
-    label="Group"
-    onclose={() => menu = null}
-  />
-{/if}
+<!-- Keyed, so a right-click while it is open opens it afresh. -->
+{#key menu}
+  {#if menu && group}
+    <ContextMenu
+      x={menu.x}
+      y={menu.y}
+      items={groupMenuItems(group.id)}
+      label="Group"
+      onclose={() => menu = null}
+    />
+  {/if}
+{/key}

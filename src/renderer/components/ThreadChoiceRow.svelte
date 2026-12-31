@@ -9,6 +9,6 @@
 </script>
 
 <MessageSquareIcon class="size-3 text-muted-foreground" aria-hidden="true" />
-<span class="min-w-0 truncate text-foreground">{thread.label}</span>
+<span dir="auto" class="min-w-0 truncate text-foreground">{thread.label}</span>
 {#if thread.project}<span class="shrink-0 text-muted-foreground">{thread.project}</span>{/if}
 <span class="ms-auto shrink-0 text-muted-foreground">{formatAge(thread.at)}</span>

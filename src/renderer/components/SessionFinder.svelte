@@ -334,7 +334,7 @@
             >
               <ArrowRightIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span class="font-medium">{page.label}</span>
-              {#if page.project}<span class="truncate text-muted-foreground">{page.project}</span>{/if}
+              {#if page.project}<span dir="auto" class="truncate text-muted-foreground">{page.project}</span>{/if}
             </button>
           {/each}
         </div>
@@ -359,7 +359,7 @@
                 <StatusDot state={spriteStateOf(entry.id)} />
                 <span class="text-muted-foreground shrink-0"><HighlightedText text={entry.repoName} {query} words /></span>
                 <span class="text-muted-foreground/40 shrink-0">/</span>
-                <span class="font-medium truncate min-w-0"><HighlightedText text={entry.name} {query} words /></span>
+                <span dir="auto" class="font-medium truncate min-w-0"><HighlightedText text={entry.name} {query} words /></span>
                 {#if entry.branch}
                   <span class="flex items-center gap-1 min-w-0 shrink-[2] text-muted-foreground" title={entry.branch}>
                     <GitBranchIcon class="size-3 shrink-0" aria-hidden="true" />
@@ -406,7 +406,7 @@
                 <span class="text-muted-foreground/40 shrink-0">/</span>
                 <span class="font-medium truncate min-w-0">{src.label}</span>
               </div>
-              <span class="text-muted-foreground truncate min-w-0 max-w-full pl-3.5"><HighlightedText text={hit.snippet} {query} words={!!hit.wordsApart} /></span>
+              <span dir="auto" class="text-muted-foreground truncate min-w-0 max-w-full pl-3.5"><HighlightedText text={hit.snippet} {query} words={!!hit.wordsApart} /></span>
             </button>
           {/each}
         </div>

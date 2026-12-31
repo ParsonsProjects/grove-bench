@@ -564,4 +564,10 @@
   [aria-disabled="true"] {
     cursor: not-allowed;
   }
+  /* Names people write take dir="auto" where they are cut off, so one in a
+     right-to-left script loses its end and not its start. It stays where the
+     others are, beside its icon. */
+  [dir="auto"] {
+    text-align: -webkit-match-parent;
+  }
 }

@@ -963,7 +963,7 @@ describe('Sidebar finishing a thread', () => {
     expect(store.sessions.find((s) => s.id === 's1')?.status).toBe('stopped');
     expect(mockGroveBench.closeSession).toHaveBeenCalledWith('s1');
     expect(store.activeSessionId).toBe('s3');
-    expect(threadActionsStore.finished).toEqual({ id: 's1', label: 'Sidebar revamp' });
+    expect(threadActionsStore.finished).toMatchObject({ what: 'Done with', threads: [{ id: 's1', label: 'Sidebar revamp', wasOpen: true }] });
 
     messageStore.messagesBySession = {};
     threadActionsStore.finish('s3');
@@ -998,6 +998,42 @@ describe('Sidebar finishing a thread', () => {
     await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop and close' }));
     expect(mockGroveBench.closeSession).toHaveBeenCalledWith('s1');
     expect(store.activeSessionId).toBe('s2');
+  });
+
+  it('offers Undo after every close, one of which brings back what was closed together', async () => {
+    store.activeSessionId = null;
+    store.needsAttention = { s2: true };
+    groupStore.groups = [{ id: 'g', name: 'Billing', sessionIds: ['s1', 's3', 's4'] }];
+    groupStore.ready = true;
+    const [, , groups] = starterViews();
+    useView('groups', { views: [{ ...groups, filters: [] }] });
+    try {
+      await renderSidebar();
+      const offered = () => threadActionsStore.finished?.threads.map((t) => t.id);
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Close thread News' }));
+      expect(threadActionsStore.finished).toMatchObject({ what: 'Closed', threads: [{ id: 's2', label: 'News', wasOpen: false, wasUnread: true }] });
+
+      const row = document.querySelector<HTMLElement>('[data-nav-key$="|s1"] button')!;
+      row.focus();
+      await fireEvent.keyDown(row, { key: 'Delete' });
+      expect(offered()).toEqual(['s1']);
+      store.deferResume('s1');
+
+      await fireEvent.contextMenu(screen.getByText('Sidebar revamp'));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Close Thread' }));
+      expect(offered()).toEqual(['s1']);
+      store.deferResume('s1');
+      await tick();
+
+      // Not the one that was closed already.
+      await fireEvent.contextMenu(screen.getByText('Billing'));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Close all threads' }));
+      expect(offered()).toEqual(['s1', 's3']);
+    } finally {
+      groupStore.groups = [];
+      groupStore.ready = false;
+    }
   });
 });
 
@@ -1062,7 +1098,7 @@ describe('Sidebar pins and snoozes', () => {
     await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /In an hour/ }));
 
     expect(snoozeStore.until('two')).toBeGreaterThanOrEqual(before + HOUR - 60_000);
-    expect(threadActionsStore.finished).toMatchObject({ id: 'two', label: 'Bravo', snoozed: { wasOpen: false } });
+    expect(threadActionsStore.finished).toMatchObject({ what: 'Snoozed', threads: [{ id: 'two', label: 'Bravo', wasOpen: false }] });
     expect(names()).toEqual(['Alpha', 'Charlie']);
     expect(screen.getByRole('group', { name: 'Filter threads' })).toHaveTextContent('Idle 2');
 
@@ -1083,7 +1119,7 @@ describe('Sidebar pins and snoozes', () => {
     await choose('Alpha', 'Snooze…');
     await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Tomorrow/ }));
     expect(store.activeSessionId).toBe('three');
-    expect(threadActionsStore.finished?.snoozed?.wasOpen).toBe(true);
+    expect(threadActionsStore.finished?.threads[0].wasOpen).toBe(true);
   });
 
   it('keeps an unread flag from bringing the thread straight back', async () => {
@@ -1093,7 +1129,7 @@ describe('Sidebar pins and snoozes', () => {
     await fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /Tomorrow/ }));
     expect(store.needsAttention).toEqual({});
     // For Undo to put back.
-    expect(threadActionsStore.finished?.snoozed?.wasUnread).toBe(true);
+    expect(threadActionsStore.finished?.threads[0].wasUnread).toBe(true);
   });
 
   it('says where a project\'s threads are when they are all pinned or snoozed', async () => {
@@ -1175,6 +1211,58 @@ describe('Sidebar pins and snoozes', () => {
     expect(screen.getByRole('menu')).toBeInTheDocument();
     expect(screen.queryByText('Snooze…')).toBeNull();
     expect(screen.queryByText('Pin to Top')).toBeNull();
+  });
+});
+
+describe('Sidebar thread menu while things change', () => {
+  const question = { kind: 'question', id: 'q1', requestId: 'r1', toolUseId: 'tu1', questions: [], resolved: false };
+  beforeEach(() => {
+    store.repos = ['/repo-a', '/repo-b'];
+    store.sessions = [
+      { id: 'one', branch: 'feat-1', repoPath: '/repo-a', status: 'running', displayName: 'Alpha' },
+      { id: 'two', branch: 'feat-2', repoPath: '/repo-b', status: 'running', displayName: 'Bravo' },
+    ] as any;
+    store.activeSessionId = null;
+    snoozeStore.resetForTests({}, true);
+  });
+  afterEach(() => snoozeStore.resetForTests());
+
+  const items = () => screen.getAllByRole('menuitem').map((i) => i.textContent?.trim());
+
+  it('keeps its items when the thread asks something, and offers no snooze then', async () => {
+    await renderSidebar();
+    await fireEvent.contextMenu(screen.getByText('Bravo'));
+    const opened = items();
+    messageStore.messagesBySession = { two: [question] } as any;
+    await tick();
+    expect(items()).toEqual(opened);
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Snooze…' }));
+    expect(snoozeStore.request).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('closes when its thread goes, or its project from a tile', async () => {
+    await renderSidebar();
+    await fireEvent.contextMenu(screen.getByText('Bravo'));
+    store.sessions = store.sessions.filter((s) => s.id !== 'two');
+    await tick();
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    await fireEvent.contextMenu(within(screen.getByRole('group', { name: 'Projects' })).getByRole('button', { name: 'repo-a' }));
+    expect(screen.getByRole('menu', { name: 'Project actions' })).toBeInTheDocument();
+    store.repos = ['/repo-b', '/repo-c'];
+    await tick();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('is the menu of the row right-clicked last', async () => {
+    store.sessions = store.sessions.map((s) => (s.id === 'two' ? { ...s, status: 'stopped' } : s));
+    useView('projects');
+    await renderSidebar();
+    await fireEvent.contextMenu(screen.getByText('Alpha'));
+    expect(items()).toContain('Close Thread');
+    await fireEvent.contextMenu(screen.getByText('Bravo'));
+    expect(items()).not.toContain('Close Thread');
   });
 });
 
@@ -1517,6 +1605,17 @@ describe('Sidebar groups', () => {
 
   const groupEl = (id: string) => document.querySelector(`[data-view-group="${id}"]`) as HTMLElement;
   const make = (name: string, ids: string[]) => groupStore.create(name, ids)!;
+
+  it('cuts off a name in a right-to-left script at its end', async () => {
+    store.sessions = store.sessions.map((s) => ({ ...s, displayName: 'إصلاح تسجيل الدخول' }));
+    make('تسجيل الدخول', ['api1', 'web1']);
+    await renderSidebar();
+    // The ellipsis goes at the end of the text's own direction.
+    for (const el of [...screen.getAllByText('إصلاح تسجيل الدخول'), screen.getByText('تسجيل الدخول')]) {
+      expect(el).toHaveClass('truncate');
+      expect(el).toHaveAttribute('dir', 'auto');
+    }
+  });
 
   it('offers no New Group until the saved groups are read', async () => {
     groupStore.ready = false;
@@ -2479,6 +2578,23 @@ describe('Sidebar delete conversation', () => {
     await fireEvent.click(await screen.findByTitle('Delete thread'));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('It worked in the project folder itself, so no files are deleted.');
+  });
+
+  it('names the thread it deletes, whatever it worked in', async () => {
+    store.activeSessionId = null;
+    useView('projects');
+    const base = { id: 's2', branch: 'fix-parser', displayName: 'Mend the parser', repoPath: '/repo-a', status: 'stopped' };
+    for (const [over, words] of [
+      [{}, 'This removes Mend the parser and its copy of the project (the worktree for fix-parser).'],
+      [{ direct: true }, 'This stops Mend the parser and removes it. It worked in the project folder on fix-parser, so no files are deleted.'],
+      [{ direct: true, noGit: true }, 'This stops Mend the parser and removes it. It worked in the project folder itself, so no files are deleted.'],
+    ] as const) {
+      store.sessions = [{ ...base, ...over }] as any;
+      render(Sidebar);
+      await fireEvent.click(await screen.findByTitle('Delete thread'));
+      expect((await screen.findByRole('dialog')).textContent?.replace(/\s+/g, ' ')).toContain(words);
+      cleanup();
+    }
     expect(screen.queryByText('Also delete the branch')).toBeNull();
   });
 
@@ -3892,6 +4008,65 @@ describe('Sidebar F2', () => {
     await fireEvent.click(cancel);
     await waitFor(() => expect(row('Beta')).toHaveFocus());
     expect(row('Beta')).not.toBe(before);
+  });
+
+  it('goes back to the thread from every dialog its menu opens, or to the next row once it has left the list', async () => {
+    snoozeStore.resetForTests({}, true);
+    groupStore.ready = true;
+    try {
+      await renderSidebar();
+      for (const [item, button] of [['Snooze…', 'Close'], ['New Group…', 'Cancel'], ['Delete Thread', 'Cancel'], ['Close Thread', 'Cancel']]) {
+        for (const leaves of [false, true]) {
+          store.needsAttention = {};
+          store.sessions = store.sessions.map((s) => (s.id === 'b' ? { ...s, status: 'running' } : s));
+          // Close asks first.
+          messageStore.isRunning = { b: true };
+          await tick();
+          const before = row('Beta');
+          before.focus();
+          await press('Shift');
+          await fireEvent.contextMenu(before);
+          await fireEvent.click(screen.getByRole('menuitem', { name: item }));
+          const answer = within(await screen.findByRole('dialog')).getByRole('button', { name: button });
+          answer.focus();
+          messageStore.isRunning = {};
+          if (leaves) store.sessions = store.sessions.map((s) => (s.id === 'b' ? { ...s, status: 'stopped' } : s));
+          else store.markNeedsAttention('b');
+          // The list, then what it does about the keyboard.
+          await tick();
+          await tick();
+          expect(before.isConnected, item).toBe(false);
+          await fireEvent.click(answer);
+          await waitFor(() => expect(row(leaves ? 'Alpha' : 'Beta'), item).toHaveFocus());
+        }
+      }
+    } finally {
+      messageStore.isRunning = {};
+      groupStore.ready = false;
+      groupStore.nameRequest = null;
+      snoozeStore.resetForTests();
+    }
+  });
+
+  it('goes back to the thread from Add a Project, which is drawn outside the sidebar', async () => {
+    await renderSidebar();
+    row('Beta').focus();
+    await press('Shift');
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.tabIndex = -1;
+    document.body.append(dialog);
+    linkedStore.openLinkDialog('b');
+    dialog.focus();
+    const before = row('Beta');
+    store.markNeedsAttention('b');
+    // The list, then what it does about the keyboard.
+    await tick();
+    await tick();
+    expect(before.isConnected).toBe(false);
+    dialog.remove();
+    linkedStore.linkDialogFor = null;
+    await waitFor(() => expect(row('Beta')).toHaveFocus());
   });
 
   it('does nothing on a heading, the draft or with a modifier, and works on the rail', async () => {
