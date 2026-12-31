@@ -177,7 +177,7 @@ Memory notes, compaction, skill suggestions and thread goals run on each thread'
 Small jobs normally start the thread's own agent for one short reply. A model API can do them instead, and with Ollama or LM Studio that can be a model on your own computer. Off by default.
 
 1. Pick a **Provider**: Anthropic, OpenAI, OpenRouter, Ollama, LM Studio, or **Another server** with an OpenAI-compatible API, whose **Address** you type (it usually ends in `/v1`)
-2. Save an **API key** if it needs one. It's stored encrypted on this computer and tied to that server's address, so it's never sent to another one
+2. Paste an **API key** if it needs one and click **Save key**: unlike other settings, a key isn't saved until you do, and the bottom of Settings says so. It's stored encrypted on this computer and tied to that server's address, so it's never sent to another one
 3. Pick or type a **Model**, and click **Try it** to send it one short request
 4. Tick the jobs it should do:
    - **Commit messages**: sends the staged changes and the last 10 commit titles

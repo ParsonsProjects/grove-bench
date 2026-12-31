@@ -53,13 +53,32 @@
   /** The New file dialog closed because it made the file. */
   let createdFile = false;
   /** The file a delete is asked about, with its project: the panel must never
-   *  answer for a file of the same name in another one. */
-  let pendingDelete = $state<{ repo: string; path: string; shownPath: string; archived: boolean } | null>(null);
+   *  answer for a file of the same name in another one. `content` is what it
+   *  held when asked, and `changed` that this is the second time of asking. */
+  let pendingDelete = $state.raw<{ repo: string; path: string; shownPath: string; archived: boolean; content: string; changed?: boolean } | null>(null);
   /** The project whose Backups or Clean up notes dialog is open. */
   let backupsRepo = $state<string | null>(null);
   let cleanupRepo = $state<string | null>(null);
   /** The Archived folder is closed until asked for: it can hold many notes. */
   let archivedOpen = $state(false);
+
+  /** What is typed over the file list. Files with each of its words in their
+   *  title, path or description are listed. */
+  let filter = $state('');
+  let filterInput = $state<HTMLElement | null>(null);
+  const words = $derived(filter.toLowerCase().split(/\s+/).filter(Boolean));
+  const filtering = $derived(words.length > 0);
+  const matches = (...texts: (string | undefined)[]) => {
+    const text = texts.join('\n').toLowerCase();
+    return words.every((w) => text.includes(w));
+  };
+  const listed = $derived.by(() => {
+    const groups = memoryStore.filesByFolder;
+    return memoryStore.folders
+      .map((folder) => ({ folder, files: groups[folder].filter((f) => matches(f.title, f.relativePath, f.description)) }))
+      .filter((g) => g.files.length > 0);
+  });
+  const listedArchived = $derived(memoryStore.archived.filter((n) => matches(n.title, n.originalPath, n.description)));
 
   // Where the keyboard goes when the control it was on goes away.
   let editBox = $state<HTMLTextAreaElement | null>(null);
@@ -67,6 +86,7 @@
   let newFileButton = $state<HTMLElement | null>(null);
   let newFileInput = $state<HTMLElement | null>(null);
   let compactButton = $state<HTMLElement | null>(null);
+  let keepFileButton = $state<HTMLElement | null>(null);
   let tree = $state<HTMLElement | null>(null);
 
   const compactStageLabels: Record<string, string> = {
@@ -124,6 +144,7 @@
       if (unsaved || (loaded && dialogOpen)) return;
       loaded = true;
       edit = null;
+      filter = '';
       // What a toast says is in the panel too.
       memoryStore.toast = null;
       void memoryStore.loadForRepo(memoryStore.takeRequestedRepo() ?? repo);
@@ -252,6 +273,7 @@
       memoryStore.error = null;
     } else {
       createdFile = true;
+      filter = ''; // so the list shows it
       showNewFile = false;
     }
   }
@@ -264,23 +286,33 @@
       path: file.path,
       shownPath: selectedArchivedNote?.originalPath ?? file.path,
       archived: !!file.archived,
+      content: file.content,
     };
   }
 
   async function confirmDelete() {
     if (!pendingDelete) return;
-    const { repo, path } = pendingDelete;
+    const { repo, path, content } = pendingDelete;
     const target = pendingDelete;
-    pendingDelete = null;
     const at = Math.max(0, fileRows().findIndex((row) => row.dataset.path === path));
     const focus = focusWhenDone();
+    const now = await memoryStore.changedSince(repo, path, content);
+    // Cancelled, or pressed twice
+    if (pendingDelete !== target) return;
+    if (now !== null) {
+      pendingDelete = { ...target, content: now, changed: true };
+      // Off Delete, so a second press meant for the first question does nothing
+      void moveFocus(() => keepFileButton);
+      return;
+    }
+    pendingDelete = null;
     await memoryStore.deleteFiles(repo, [target]);
     // The row that took its place, or the last one.
     void focus(() => { const rows = fileRows(); return rows[Math.min(at, rows.length - 1)]; }, () => newFileButton);
   }
 
   function switchRepo(repoPath: string) {
-    leaveEdit(() => void memoryStore.loadForRepo(repoPath), () => document.getElementById('memory-project'));
+    leaveEdit(() => { filter = ''; void memoryStore.loadForRepo(repoPath); }, () => document.getElementById('memory-project'));
   }
 
   async function deleteNotes(repo: string, notes: OldNote[]) {
@@ -289,6 +321,8 @@
   }
 
   // ─── Budget meter ───
+  /** Files in conventions/ there was no room for in full. */
+  const unloadedConventions = $derived((memoryStore.stats as { unloadedConventions?: string[] } | null)?.unloadedConventions ?? []);
   const budgetPct = $derived(memoryStore.stats
     ? Math.min(100, Math.round((memoryStore.stats.promptBytes / memoryStore.stats.budgetBytes) * 100))
     : 0);
@@ -322,10 +356,14 @@
   <Dialog.Content
     class="sm:max-w-4xl h-[min(90vh,52rem)] flex flex-col"
     onEscapeKeydown={(e: KeyboardEvent) => {
-      // A second Escape answers the question with Cancel.
-      if (!asking) return;
-      e.preventDefault();
-      keepEditing();
+      if (asking) {
+        // A second Escape answers the question with Cancel.
+        e.preventDefault();
+        keepEditing();
+      } else if (filter && document.activeElement === filterInput) {
+        e.preventDefault();
+        filter = '';
+      }
     }}
     onkeydown={saveOnCtrlS}
   >
@@ -382,6 +420,17 @@
               style="width: {budgetPct}%"
             ></div>
           </div>
+          {#if unloadedConventions.length > 0}
+            {@const one = unloadedConventions.length === 1}
+            <details class="mt-1 text-xs">
+              <summary class="cursor-pointer select-none text-amber-500">
+                {unloadedConventions.length} {one ? 'convention is' : 'conventions are'} too long to be loaded in full
+              </summary>
+              <p class="mt-1 text-muted-foreground">
+                The agent doesn't get {one ? 'its' : 'their'} text when a thread starts, so it only follows {one ? 'it' : 'them'} if it opens {one ? 'it' : 'them'} itself. Shorten or split {one ? 'it' : 'them'}: {unloadedConventions.join(', ')}
+              </p>
+            </details>
+          {/if}
           {#if stats.unlistedFiles.length > 0}
             <details class="mt-1 text-xs">
               <summary class="cursor-pointer select-none text-amber-500">
@@ -415,10 +464,26 @@
           {#if memoryStore.files.length === 0 && memoryStore.archived.length === 0}
             <p class="text-xs text-muted-foreground">{memoryStore.loading ? 'Loading...' : 'No memory files yet. Click + to create one.'}</p>
           {:else}
-            {#each memoryStore.folders as folder (folder)}
+            <!-- Stays in sight above a long list -->
+            <div class="sticky top-0 z-10 bg-background pb-2">
+              <Input
+                type="search"
+                bind:ref={filterInput}
+                bind:value={filter}
+                placeholder="Filter files"
+                aria-label="Filter memory files"
+                spellcheck={false}
+                autocomplete="off"
+                class="h-7 text-xs"
+              />
+            </div>
+            {#if listed.length === 0 && listedArchived.length === 0}
+              <p class="text-xs text-muted-foreground" role="status">No file has {words.length === 1 ? 'that word' : 'all those words'} in its name, title or description.</p>
+            {/if}
+            {#each listed as { folder, files } (folder)}
               <div class="mb-2">
                 <span class="text-xs font-medium text-muted-foreground">{folder}/</span>
-                {#each memoryStore.filesByFolder[folder] as file (file.relativePath)}
+                {#each files as file (file.relativePath)}
                   {@render treeRow(
                     file.relativePath,
                     file.title || (file.relativePath.split('/').pop()?.replace('.md', '') ?? file.relativePath),
@@ -429,16 +494,17 @@
                 {/each}
               </div>
             {/each}
-            {#if memoryStore.archived.length > 0}
-              <details class="mb-2" bind:open={archivedOpen}>
+            {#if listedArchived.length > 0}
+              <!-- A filter opens it, and leaves it as it was after. -->
+              <details class="mb-2" bind:open={() => archivedOpen || filtering, (o: boolean) => { if (!filtering) archivedOpen = o; }}>
                 <summary
                   class="text-xs font-medium text-muted-foreground cursor-pointer select-none hover:text-foreground"
                   title="Old thread notes, archived when they expired. Agents find them with memory_search, so delete any that are wrong."
                 >
-                  archived/ ({memoryStore.archived.length})
+                  archived/ ({listedArchived.length})
                 </summary>
-                {#if archivedOpen}
-                  {#each memoryStore.archived as note (note.relativePath)}
+                {#if archivedOpen || filtering}
+                  {#each listedArchived as note (note.relativePath)}
                     {@render treeRow(
                       note.relativePath,
                       note.title,
@@ -550,7 +616,8 @@
           </Button>
         </div>
       {:else if memoryStore.compactionIsHere && !memoryStore.compactionReviewOpen}
-        <!-- It finished while something was being typed, or with the panel closed -->
+        <!-- It finished while something was being typed or with the panel
+             closed, or its summary was closed without a decision -->
         <p class="text-xs text-muted-foreground" role="status">
           {memoryStore.compactionSummary}
           <Button variant="link" size="inline" class="text-xs" onclick={() => memoryStore.reviewCompaction()}>Review</Button>
@@ -703,7 +770,8 @@
   <MemorySummaryDialog
     status={memoryStore.lastCompaction}
     repo={memoryStore.lastCompactionRepo}
-    onclose={() => memoryStore.dismissCompaction()}
+    onclose={() => memoryStore.closeReview()}
+    onkeep={() => memoryStore.dismissCompaction()}
     back={() => compactButton}
   />
 {/if}
@@ -728,8 +796,12 @@
           {pendingDelete.archived ? "It's the only copy: backups don't hold thread notes. " : ''}This cannot be undone.
         </Dialog.Description>
       </Dialog.Header>
+      {#if pendingDelete.changed}
+        <Notice tone="warning"><p>It was changed while you were looking at it, so it wasn't deleted. This is what it says now:</p></Notice>
+        <pre class="max-h-40 overflow-auto text-xs text-foreground/80 whitespace-pre-wrap p-1.5 bg-card border border-border">{pendingDelete.content}</pre>
+      {/if}
       <Dialog.Footer>
-        <Button size="sm" variant="subtle" onclick={() => pendingDelete = null}>Cancel</Button>
+        <Button size="sm" variant="subtle" bind:ref={keepFileButton} onclick={() => pendingDelete = null}>Cancel</Button>
         <Button size="sm" variant="destructive" onclick={confirmDelete}>Delete</Button>
       </Dialog.Footer>
     </Dialog.Content>

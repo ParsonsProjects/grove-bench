@@ -117,6 +117,16 @@ describe('deleteFiles', () => {
     expect(memoryStore.error).toContain('repo/a.md (EBUSY)');
   });
 
+  it('says what it could not delete once the panel is closed, and when it is opened again', async () => {
+    memoryStore.panelOpen = false;
+    mockGroveBench.memoryDelete.mockRejectedValueOnce(new Error('EBUSY: locked'));
+    await memoryStore.deleteFiles('/repo', [{ path: 'sessions/a.md', shownPath: 'sessions/a.md', archived: false }]);
+    expect(memoryStore.toast?.message).toBe("repo: Couldn't delete sessions/a.md (EBUSY: locked).");
+    memoryStore.panelOpen = true;
+    await memoryStore.loadForRepo('/repo');
+    expect(memoryStore.runProblem?.text).toBe("Couldn't delete sessions/a.md (EBUSY: locked).");
+  });
+
   it('deletes in the project it was asked for, not the one shown by now', async () => {
     memoryStore.activeRepo = '/other';
     memoryStore.selectedFile = { path: 'repo/a.md', content: 'x' };
@@ -571,6 +581,13 @@ describe('compact result and undo', () => {
       expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
     });
 
+    it('is still offered after another run that changed nothing', async () => {
+      mockGroveBench.memoryCompact.mockResolvedValueOnce({ compacted: false, filesChanged: [], skippedReason: 'cancelled' });
+      await confirmAndCompact();
+      expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
+      expect(memoryStore.compactionReviewOpen).toBe(false);
+    });
+
     it('is still offered after the panel loads a project again', async () => {
       await memoryStore.loadForRepo('/other');
       expect(memoryStore.lastCompaction?.backupId).toBe('snap-1');
@@ -671,5 +688,97 @@ describe('archived notes', () => {
     expect(memoryStore.error).toContain('EBUSY');
     expect(memoryStore.selectedFile).toEqual({ path: NOTE.relativePath, content: 'x', archived: true });
     expect(memoryStore.archived).toEqual([NOTE]);
+  });
+});
+
+describe('answers that come late', () => {
+  /** A call that answers when told to, in place of a mock's next one. */
+  function later<T>() {
+    let answer!: (value: T) => void;
+    const promise = new Promise<T>((r) => { answer = r; });
+    return { promise, answer };
+  }
+  const backup = (id: string) => ({ id, createdAt: '2026-08-29T09:15:02.000Z', fileCount: 1 });
+
+  beforeEach(() => {
+    memoryStore.backups = [];
+    memoryStore.backupsError = null;
+  });
+
+  it("never lists one project's backups under another", async () => {
+    const slow = later<ReturnType<typeof backup>[]>();
+    mockGroveBench.memoryListBackups.mockReturnValueOnce(slow.promise).mockResolvedValueOnce([backup('b')]);
+    const first = memoryStore.loadBackups('/repo');
+    await memoryStore.loadBackups('/other');
+    slow.answer([backup('a')]);
+    await first;
+    expect(memoryStore.backups.map((b) => b.id)).toEqual(['b']);
+  });
+
+  it('shows the backup, and the file in it, that was asked for last', async () => {
+    const slowList = later<{ path: string; bytes: number }[]>();
+    mockGroveBench.memoryBackupPreview.mockReturnValueOnce(slowList.promise).mockResolvedValueOnce([{ path: 'repo/new.md', bytes: 1 }]);
+    const first = memoryStore.previewBackup('/repo', 'old');
+    await memoryStore.previewBackup('/repo', 'new');
+    slowList.answer([{ path: 'repo/old.md', bytes: 1 }]);
+    await first;
+    expect(memoryStore.backupPreviewId).toBe('new');
+    expect(memoryStore.backupPreviewFiles.map((f) => f.path)).toEqual(['repo/new.md']);
+
+    const slowFile = later<string | null>();
+    mockGroveBench.memoryReadBackupFile.mockReturnValueOnce(slowFile.promise);
+    const read = memoryStore.readBackupFile('/repo', 'new', 'repo/new.md');
+    mockGroveBench.memoryBackupPreview.mockResolvedValueOnce([]);
+    await memoryStore.previewBackup('/repo', 'older');
+    slowFile.answer('text of the other backup');
+    await read;
+    expect(memoryStore.backupPreviewFile).toBeNull();
+  });
+
+  it('restores one backup at a time', async () => {
+    const slow = later<{ restored: boolean; filesChanged: string[] }>();
+    mockGroveBench.memoryRestoreBackup.mockReturnValueOnce(slow.promise);
+    const first = memoryStore.restoreBackup('/repo', 'a');
+    expect(memoryStore.restoring).toBe(true);
+    expect(await memoryStore.restoreBackup('/repo', 'a')).toBe(false);
+    slow.answer({ restored: true, filesChanged: [] });
+    expect(await first).toBe(true);
+    expect(mockGroveBench.memoryRestoreBackup).toHaveBeenCalledTimes(1);
+    expect(memoryStore.restoring).toBe(false);
+  });
+
+  it('keeps the newest list when an older one answers after it', async () => {
+    const slow = later<MemoryEntry[]>();
+    mockGroveBench.memoryList.mockReturnValueOnce(slow.promise).mockResolvedValueOnce([entry('repo/new.md', 0)]);
+    const first = memoryStore.loadForRepo('/repo');
+    await memoryStore.loadForRepo('/repo');
+    slow.answer([entry('repo/deleted.md', 1)]);
+    await first;
+    expect(memoryStore.files.map((f) => f.relativePath)).toEqual(['repo/new.md']);
+  });
+
+  it('leaves the file opened while another was being saved', async () => {
+    const slow = later<boolean>();
+    mockGroveBench.memoryWrite.mockReturnValueOnce(slow.promise);
+    const save = memoryStore.writeFile('repo/a.md', 'mine', 'before');
+    mockGroveBench.memoryRead.mockResolvedValueOnce('text of b');
+    await memoryStore.readFile('repo/b.md');
+    slow.answer(true);
+    expect(await save).toBe('saved');
+    expect(memoryStore.selectedFile).toEqual({ path: 'repo/b.md', content: 'text of b' });
+  });
+
+  it('names the project when the panel has moved on to another one', async () => {
+    const slow = later<{ restored: boolean; filesChanged: string[]; failed: string[] }>();
+    mockGroveBench.memoryRestoreBackup.mockReturnValueOnce(slow.promise);
+    const restore = memoryStore.restoreBackup('/repo', 'a');
+    await memoryStore.loadForRepo('/other');
+    slow.answer({ restored: true, filesChanged: ['repo/a.md'], failed: ['repo/b.md'] });
+    await restore;
+    expect(memoryStore.message).toBe('repo: Backup restored: 1 file changed.');
+    expect(memoryStore.error).toBe("repo: Couldn't restore repo/b.md.");
+
+    await memoryStore.deleteFiles('/repo', [{ path: 'sessions/a.md', shownPath: 'sessions/a.md', archived: false }]);
+    expect(memoryStore.message).toBe('repo: Deleted sessions/a.md.');
   });
 });

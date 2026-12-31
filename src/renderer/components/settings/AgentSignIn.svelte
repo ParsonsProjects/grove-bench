@@ -152,7 +152,7 @@
   {/if}
   {#if status?.apiKey}
     <section class="border-l-2 border-border pl-3" aria-label="Use an API key">
-      <ApiKeyField {adapterId} label={showCli ? `Or use your ${status.apiKey.label}` : undefined} />
+      <ApiKeyField {adapterId} inSettings label={showCli ? `Or use your ${status.apiKey.label}` : undefined} />
     </section>
   {/if}
   {#if error && !showCli}<p class="text-xs text-destructive" role="alert">{error}</p>{/if}

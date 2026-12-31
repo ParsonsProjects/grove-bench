@@ -2,6 +2,10 @@
   /** What the last compaction changed, with its Undo. */
   import { memoryStore } from '../stores/memory.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import DiffView from './DiffView.svelte';
+  import OldThenNewNotice from './OldThenNewNotice.svelte';
+  import { fullEditDiff, type EditDiff } from '../lib/edit-diff.js';
+  import { ipcErrorText } from '../lib/mcp-errors.js';
   import type { MemoryCompactionStatus } from '../../shared/types.js';
   import { Badge, type BadgeTone } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
@@ -9,10 +13,13 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { keepFocus } from '../lib/return-focus.js';
 
-  let { status, repo, onclose, back }: {
+  let { status, repo, onclose, onkeep, back }: {
     status: MemoryCompactionStatus;
     repo: string;
+    /** Closed without a decision: Undo is still offered from the panel. */
     onclose: () => void;
+    /** Keep the changes, which gives up Undo. */
+    onkeep: () => void;
     /** Takes the keyboard on closing if what had it before (the run's
      *  Cancel, Review) is gone. */
     back: () => HTMLElement | null;
@@ -37,6 +44,29 @@
       ...(status.archivedNotes ?? []).map((path): Row => ({ label: 'archived', tone: 'muted', path })),
     ];
   });
+  /** The file whose changes are shown, from the run's snapshot to now. */
+  let viewing = $state.raw<{ path: string; diff?: EditDiff; error?: string } | null>(null);
+
+  async function view(path: string) {
+    if (viewing?.path === path) {
+      viewing = null;
+      return;
+    }
+    const shown = { path };
+    viewing = shown;
+    const answer = await changesTo(path).catch((e: unknown) => ({ error: `Couldn't read it: ${ipcErrorText(e)}` }));
+    // Another file may have been asked for since.
+    if (viewing === shown) viewing = { path, ...answer };
+  }
+
+  async function changesTo(path: string): Promise<{ diff: EditDiff }> {
+    const [before, now] = await Promise.all([
+      window.groveBench.memoryReadBackupFile(repo, status.backupId ?? '', path),
+      window.groveBench.memoryRead(repo, path),
+    ]);
+    return { diff: fullEditDiff({ kind: 'edit', edits: [{ oldText: before ?? '', newText: now ?? '' }] }, path, null) };
+  }
+
   const archived = $derived(status.archivedNotes?.length ?? 0);
   const rejected = $derived(status.rejectedMerges ?? 0);
 </script>
@@ -68,9 +98,30 @@
         <li class="px-2 py-1.5 bg-card border border-border">
           <div class="flex items-start gap-2 text-sm">
             <Badge tone={row.tone} class="w-18 shrink-0 justify-center">{row.label}</Badge>
-            <span class="min-w-0 text-foreground break-words">{row.path}</span>
+            <span class="min-w-0 flex-1 text-foreground break-words">{row.path}</span>
+            <!-- An archived note was only moved, and backups don't hold it. -->
+            {#if status.backupId && row.label !== 'archived'}
+              {@const open = viewing?.path === row.path}
+              <Button size="2xs" variant="link" aria-expanded={open} aria-label="{open ? 'Hide' : 'View'} what changed in {row.path}" onclick={() => view(row.path)}>
+                {open ? 'Hide' : 'View'}
+              </Button>
+            {/if}
           </div>
           {#if row.reason}<p class="text-xs text-muted-foreground mt-0.5">{row.reason}</p>{/if}
+          {#if viewing?.path === row.path}
+            {#if viewing.error}
+              <p class="text-xs text-destructive mt-1" role="alert">{viewing.error}</p>
+            {:else if !viewing.diff}
+              <p class="text-xs text-muted-foreground mt-1" role="status">Loading...</p>
+            {:else if viewing.diff.lines.length === 0}
+              <p class="text-xs text-muted-foreground mt-1">It's back as it was before the run.</p>
+            {:else}
+              <div class="mt-1">
+                {#if !viewing.diff.linedUp}<OldThenNewNotice diff={viewing.diff} onCompare={() => {}} />{/if}
+                <DiffView lines={viewing.diff.lines} filePath={row.path} maxHeight="15rem" />
+              </div>
+            {/if}
+          {/if}
         </li>
       {/each}
     </ul>
@@ -99,7 +150,7 @@
       >
         {memoryStore.undoing ? 'Undoing...' : 'Undo'}
       </Button>
-      <Button size="sm" bind:ref={keepButton} onclick={onclose}>Keep changes</Button>
+      <Button size="sm" bind:ref={keepButton} onclick={onkeep} disabled={memoryStore.undoing}>Keep changes</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
