@@ -115,6 +115,12 @@ async function prompt(params) {
     return { stopReason: 'end_turn' };
   }
   if (last === 'refuse') return { stopReason: 'refusal' };
+  // A background request ('stop <stop reason>') whose answer isn't finished.
+  const stop = /\n\nstop (\w+)$/.exec(text)?.[1];
+  if (stop) {
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Half an' } });
+    return { stopReason: stop };
+  }
   // Runs into a limit ('limit max_tokens'), with some of its answer or a plan
   // sent first ('limit max_tokens text').
   if (last?.startsWith('limit ')) {

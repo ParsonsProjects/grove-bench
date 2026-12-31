@@ -536,6 +536,7 @@ class AgentSessionManager {
     );
     this.saveMode(id, effectivePermissionMode);
     // Archive expired thread notes first, so the memory index never lists them.
+    memoryAutosave.deleteEmptyNotes(repoPath);
     memoryCompact.expireSessionNotes(repoPath);
     // Path rules, linked projects, project memory, caveman mode and the
     // user's own addition.
@@ -1282,20 +1283,29 @@ class AgentSessionManager {
     }
   }
 
-  /** What a memory auto-save reads, and the line it leaves in the thread when
-   *  it saved something. A save can outlive the session it started in, so the
-   *  line goes to the thread as it is by then (closed and reopened, say). */
+  /** What a memory auto-save reads, and the line it leaves in the thread: the
+   *  files it saved, if any, and how far it read. A save can outlive the
+   *  session it started in, so the line goes to the thread as it is by then
+   *  (closed and reopened, say). */
   private autoSaveOptions(session: ManagedSession): memoryAutosave.AutoSaveOptions {
-    const { id } = session;
+    const { id, eventHistory: events } = session;
+    const line = (read: memoryAutosave.ReadSoFar, filesWritten?: string[]) => {
+      const last = read.savedTo - 1;
+      const now = this.sessions.get(id) ?? session;
+      // Not how far it read of a history that a /clear took away since.
+      const same = JSON.stringify(now.eventHistory[last]) === JSON.stringify(events[last]);
+      if (filesWritten) now.emit?.({ type: 'memory_autosave', status: 'completed', filesWritten, ...(same ? read : { savedTo: 0 }) });
+      else if (same) now.emit?.({ type: 'memory_autosave', status: 'skipped', ...read });
+    };
     return {
       sessionId: id,
       repoPath: session.repoPath,
-      events: session.eventHistory,
+      events,
       branchName: session.branch,
       adapterType: session.adapter.id,
-      onSaved: (filesWritten) => {
-        (this.sessions.get(id) ?? session).emit?.({ type: 'memory_autosave', status: 'completed', filesWritten });
-      },
+      onSaved: (filesWritten, read) => line(read, filesWritten),
+      onNothingNew: (read) => line(read),
+      onGivenUp: (message) => (this.sessions.get(id) ?? session).emit?.({ type: 'status', level: 'warning', message }),
     };
   }
 
@@ -3548,7 +3558,6 @@ class AgentSessionManager {
     const asked = session.eventHistory.length;
     // The old agent mustn't keep editing while the new one starts.
     if (this.isMidTurn(id)) await this.interruptQuery(id, { keepUnsent: true });
-    memoryAutosave.cancelAutoSave(id);
 
     const previous = session.adapter;
     const swap = async () => {
@@ -3604,6 +3613,8 @@ class AgentSessionManager {
         if (!ended.has(t.taskId)) session.emit?.({ type: 'task_notification', taskId: t.taskId, taskStatus: 'stopped', summary: t.description, outputFile: '' });
       }
       for (const e of switchEvents(previous, adapter, opts.transcript, left, !!back)) session.emit?.(e);
+      // In the background, on the old agent.
+      memoryAutosave.saveAfterSwitch(id);
     };
 
     // The swap happens once the old agent is closed and its event loop has

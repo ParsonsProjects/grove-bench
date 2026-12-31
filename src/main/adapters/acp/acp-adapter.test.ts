@@ -1857,6 +1857,16 @@ describe('AcpAdapter', () => {
     await expect(adapter.generateText('sys', 'wait', { cwd, timeoutMs: 300 })).rejects.toThrow('Fake Agent background request timed out');
   });
 
+  it.each([
+    ['refusal', 'refused to answer'],
+    ['max_tokens', 'hit its output token limit'],
+    ['max_turn_requests', 'hit its limit of model requests'],
+    ['cancelled', 'stopped before'],
+  ])('takes no answer from a background request that ended with %s', async (stopReason, why) => {
+    const adapter = new AcpAdapter(def());
+    await expect(adapter.generateText('sys', `stop ${stopReason}`, { cwd })).rejects.toThrow(`Fake Agent ${why}`);
+  });
+
   it('logs what each one-off used, or that the agent said nothing of it', async () => {
     const { logger } = await import('../../logger.js');
     const lines = () => vi.mocked(logger.info).mock.calls.map(([l]) => String(l)).filter((l) => l.startsWith('[token-usage] background'));

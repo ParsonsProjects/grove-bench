@@ -291,6 +291,18 @@ export function acpTextCallUsage(usage: AcpPromptResponse['usage'], model: strin
 
 class TimedOut extends Error {}
 
+/** Why a background request's reply isn't a whole answer, or undefined when
+ *  it is one. */
+function unfinished(stopReason: AcpStopReason | undefined): string | undefined {
+  switch (stopReason) {
+    case 'refusal': return 'refused to answer';
+    case 'max_tokens': return 'hit its output token limit before its answer was done';
+    case 'max_turn_requests': return 'hit its limit of model requests before its answer was done';
+    case 'cancelled': return 'stopped before its answer was done';
+    default: return undefined;
+  }
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   return Promise.race([
@@ -902,7 +914,9 @@ export class AcpAdapter implements AgentAdapter {
             `${this.displayName} background request`,
           );
           usage = withCachedInput(this.def, res?.usage) ?? null;
-          note = undefined;
+          note = unfinished(res?.stopReason);
+          // Half an answer, or a refusal, isn't what was asked for.
+          if (note) throw new Error(`${this.displayName} ${note}.`);
           return text.trim();
         } catch (e) {
           const message = errorText(e);

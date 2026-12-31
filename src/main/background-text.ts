@@ -55,6 +55,35 @@ export async function generateBackgroundText(
   }
 }
 
+/** How a model starts when it turns a job down, asks something back or talks
+ *  about it, with the word after it, as "Sorry page" may well be a subject. */
+const CHATTER = new RegExp(`^(?:${[
+  "i(?:'m| am) (?:sorry|afraid|unable|not (?:able|sure))",
+  "i (?:can't|cannot|can not|can only|couldn't|could not|won't|will not|don't|do not|need|would|apologi[sz]e)",
+  "i(?:'ll|'d) ",
+  'sorry\\s*(?:[,.!:]|but|i\\b)',
+  'unfortunately\\b',
+  'as an ai\\b',
+  '(?:could|can|would) you\\b',
+  'please (?:provide|share|tell|paste|give|send|clarify)\\b',
+  '(?:unable|not able) to\\b',
+  "there(?:'s| is| are) (?:no|not|nothing)\\b",
+  "it (?:looks like|seems|appears)\\b",
+].join('|')})`, 'i');
+
+/** Whether a reply is a refusal, a question or a remark rather than the short
+ *  text that was asked for. */
+export function isChatter(text: string): boolean {
+  return CHATTER.test(text.trimStart().replace(/[’‘]/g, "'"));
+}
+
+/** The error for a reply that isn't what was asked for (`wanted`). */
+export function notWhatWasAsked(wanted: string, reply: string): Error {
+  const said = reply.trim().replace(/\s+/g, ' ');
+  if (!said) return new Error(`The agent returned an empty ${wanted}`);
+  return new Error(`The agent didn't give a ${wanted}. It said: "${said.length > 200 ? `${said.slice(0, 200)}…` : said}"`);
+}
+
 /** The body of a reply wrapped in one ``` fence (trimmed), else the reply. */
 export function unwrapFence(text: string): string {
   const fence = text.match(/^```[a-z]*\n([\s\S]*?)\n?```$/);

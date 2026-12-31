@@ -909,7 +909,7 @@ const api: Record<string, unknown> = {
       disconnectHint: 'Disconnect this server in this project. New threads here also start without it until you connect it again.',
     },
   }, {
-    id: 'codex', displayName: 'Codex', capabilities: { permissionModes: true },
+    id: 'codex', displayName: 'Codex', capabilities: { permissionModes: true }, noCheapModel: true,
   }],
   previewClaudeAccount: async ({ name }: { name: string }) => name.trim()
     ? { ok: true as const, configDir: `C:\\Users\\demo\\.claude-${name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')}` }

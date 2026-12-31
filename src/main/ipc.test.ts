@@ -477,9 +477,20 @@ describe('AGENT_LIST_ADAPTERS', () => {
     m.adapterRegistry.list.mockReturnValue([claude]);
     m.adapterRegistry.getBuiltInDefault.mockReturnValue(claude);
     vi.mocked(namedBackgroundModel).mockReturnValueOnce(undefined);
-    expect((await invoke(IPC.AGENT_LIST_ADAPTERS))[0]).not.toHaveProperty('backgroundModel');
+    const [unnamed] = await invoke(IPC.AGENT_LIST_ADAPTERS);
+    expect(unnamed).not.toHaveProperty('backgroundModel');
+    // It has one all the same, just not a name to show.
+    expect(unnamed).not.toHaveProperty('noCheapModel');
     vi.mocked(namedBackgroundModel).mockReturnValueOnce('claude-haiku-4-5-20251001');
     expect((await invoke(IPC.AGENT_LIST_ADAPTERS))[0].backgroundModel).toBe('claude-haiku-4-5-20251001');
+  });
+
+  it('says which agents have no cheap model of their own for background jobs', async () => {
+    const claude = { id: 'claude-code', displayName: 'Claude Agent', capabilities: {}, backgroundModel: 'haiku' };
+    m.adapterRegistry.list.mockReturnValue([claude, { id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {} }]);
+    m.adapterRegistry.getBuiltInDefault.mockReturnValue(claude);
+    const list: { noCheapModel?: boolean }[] = await invoke(IPC.AGENT_LIST_ADAPTERS);
+    expect(list.map((a) => a.noCheapModel)).toEqual([undefined, true]);
   });
 });
 

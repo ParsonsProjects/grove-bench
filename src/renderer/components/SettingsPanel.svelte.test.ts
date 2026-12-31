@@ -121,6 +121,24 @@ describe('SettingsPanel opened at a section', () => {
   });
 });
 
+describe('SettingsPanel background models', () => {
+  it('says what Default is for an agent with no cheap model of its own, there and at auto-save', async () => {
+    agentsStore.list = [claude, { id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {}, noCheapModel: true }];
+    await openAgentSection();
+    expect(await screen.findByText(/Default is the model Gemini CLI starts on by itself/)).toBeInTheDocument();
+    expect(screen.queryByText(/Default is the model Claude Agent/)).not.toBeInTheDocument();
+
+    await openSection('Background work');
+    expect(await screen.findByText(/for another agent, pick one under Grovekeepers \(Agents\) first/)).toBeInTheDocument();
+  });
+
+  it('says which background jobs a model API can do, and which stay on the agent', async () => {
+    await renderPanel();
+    await openSection('Background work');
+    expect(await screen.findByText(/Compaction and skill suggestions always stay on the agent/)).toHaveTextContent(/Memory notes and thread goals can go to a model API instead/);
+  });
+});
+
 describe('SettingsPanel usage', () => {
   it('closes as a thread opens from its row, with the keyboard for its message box', async () => {
     const used = { usd: 1, input: 10, output: 1, ms: 1000, turns: 1 };

@@ -105,6 +105,8 @@ vi.mock('./memory-autosave.js', () => ({
   triggerAutoSave: vi.fn(),
   triggerTurnAutoSave: vi.fn().mockResolvedValue(undefined),
   cancelAutoSave: vi.fn(),
+  saveAfterSwitch: vi.fn(),
+  deleteEmptyNotes: vi.fn(),
 }));
 
 vi.mock('./git.js', () => ({
@@ -1360,9 +1362,9 @@ describe('AgentSessionManager event processing', () => {
       await turn();
       const { worktreeManager } = await import('./worktree-manager.js');
       vi.mocked(worktreeManager.updateLastActive).mockClear();
-      const saved = { type: 'memory_autosave', status: 'completed', filesWritten: ['repo/a.md'] };
+      const saved = { type: 'memory_autosave', status: 'completed', filesWritten: ['repo/a.md'], savedTo: 2 };
       const { onSaved } = save.mock.calls[0][0];
-      onSaved!(['repo/a.md']);
+      onSaved!(['repo/a.md'], { savedTo: 2 });
       expect(sessionManager.getEventHistory('test-turn-save-line').at(-1)).toEqual(saved);
       expect(win._send).toHaveBeenCalledWith('agent:event:test-turn-save-line', saved, sessionManager.getEventHistory('test-turn-save-line').length - 1);
       expect(worktreeManager.updateLastActive).not.toHaveBeenCalled();
@@ -1371,9 +1373,29 @@ describe('AgentSessionManager event processing', () => {
       await sessionManager.closeSession('test-turn-save-line');
       await start('test-turn-save-line');
       const before = sessionManager.getEventHistory('test-turn-save-line').length;
-      onSaved!(['repo/a.md']);
+      onSaved!(['repo/a.md'], { savedTo: 2 });
       expect(sessionManager.getEventHistory('test-turn-save-line').slice(before)).toEqual([saved]);
       await sessionManager.destroySession('test-turn-save-line');
+    });
+
+    it('notes how far a save read, but not for a history that was cleared meanwhile', async () => {
+      const { save, turn } = await start('test-turn-save-mark');
+      await turn();
+      const { onSaved, onNothingNew, onGivenUp } = save.mock.calls[0][0];
+      const history = () => sessionManager.getEventHistory('test-turn-save-mark');
+      onGivenUp!('Saving failed');
+      expect(history().at(-1)).toEqual({ type: 'status', level: 'warning', message: 'Saving failed' });
+      onNothingNew!({ savedTo: 2, unread: [0] });
+      expect(history().at(-1)).toEqual({ type: 'memory_autosave', status: 'skipped', savedTo: 2, unread: [0] });
+
+      sessionManager.clearEventHistory('test-turn-save-mark');
+      await sessionManager.sendMessage('test-turn-save-mark', 'another subject');
+      const before = history().length;
+      onNothingNew!({ savedTo: 1 });
+      expect(history()).toHaveLength(before);
+      onSaved!(['repo/a.md'], { savedTo: 1 });
+      expect(history().at(-1)).toEqual({ type: 'memory_autosave', status: 'completed', filesWritten: ['repo/a.md'], savedTo: 0 });
+      await sessionManager.destroySession('test-turn-save-mark');
     });
   });
 
@@ -7965,6 +7987,20 @@ describe('AgentSessionManager.switchAgent', () => {
     expect(ends(got)).toEqual(['process_exit', 'agent_changed']);
     expect(ends(sessionManager.getSession('sw-no-result')!.eventHistory)).toEqual(['process_exit', 'agent_changed']);
     await sessionManager.destroySession('sw-no-result');
+  });
+
+  it('saves what still waits to be saved to memory once the switch is in the history', async () => {
+    const { saveAfterSwitch, cancelAutoSave } = await import('./memory-autosave.js');
+    otherAgent();
+    await sessionManager.createSession({ id: 'sw-save', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession('sw-save')?.queryHandle).toBeTruthy());
+    let atSave: string[] = [];
+    vi.mocked(saveAfterSwitch).mockImplementationOnce((id) => { atSave = [id, ...sessionManager.getEventHistory(id).map((e) => e.type)]; });
+    await sessionManager.switchAgent('sw-save', 'other', { transcript: false });
+    expect(atSave[0]).toBe('sw-save');
+    expect(atSave).toContain('agent_changed');
+    expect(cancelAutoSave).not.toHaveBeenCalledWith('sw-save');
+    await sessionManager.destroySession('sw-save');
   });
 
   it('keeps the mode with the new agent, but for an Auto its new threads would not start in', async () => {
