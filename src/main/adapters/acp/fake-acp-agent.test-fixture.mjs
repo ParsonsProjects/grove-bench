@@ -24,10 +24,11 @@
 // outlives it unless its whole tree is killed.
 // Prompt texts pick a turn: 'wait', 'titled-exec', 'env', 'roots', 'unasked', 'unasked-read',
 // 'http-400', 'echo', 'late', 'late-tool', 'late-ask', 'ask-and-end', 'blocks', 'mcp', 'mcp-call', 'self-mode', 'mode-text', 'state', 'refuse', 'fail',
-// 'fail-late', 'cost', 'cached-cost', 'steps [...]'; anything else runs the default turn.
+// 'fail-late', 'cost', 'cached-cost', 'read-links' (with files), 'steps [...]'; anything else runs the default turn.
 // A prompt with no text block gets its blocks back as JSON.
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -238,6 +239,26 @@ async function prompt(params) {
       options: [{ optionId: 'ok', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }],
     });
     update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'p1', status: answer.outcome.optionId === 'ok' ? 'completed' : 'failed' });
+    return { stopReason: 'end_turn' };
+  }
+  if (last === undefined && params.prompt[0]?.text === 'read-links') {
+    // Like Gemini CLI: asks to read each linked file before the model gets
+    // the prompt, and says nothing more about it.
+    const out = [];
+    for (const { uri } of params.prompt.filter((b) => b.type === 'resource_link')) {
+      const file = uri.slice('file://'.length);
+      const answer = await request('session/request_permission', {
+        sessionId: sid,
+        toolCall: {
+          toolCallId: `resolve-prompt-${file}-${randomUUID()}`, status: 'pending', kind: 'read', locations: [],
+          title: `Allow access to absolute path: ${file}`,
+          content: [{ type: 'content', content: { type: 'text', text: `The Agent needs access to read an attached file outside your workspace: ${file}` } }],
+        },
+        options: [{ optionId: 'proceed_once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'cancel', name: 'Deny', kind: 'reject_once' }],
+      });
+      out.push(answer.outcome.optionId);
+    }
+    update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: out.join() } });
     return { stopReason: 'end_turn' };
   }
   if (text.startsWith('steps ')) {

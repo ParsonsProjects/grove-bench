@@ -112,6 +112,10 @@ export interface AcpAgentDefinition {
   /** A call as the protocol has fields for it, from an agent that says what
    *  it is in a way of its own. `version` is what the agent calls itself. */
   readCall?(call: AcpToolCall, version: string | undefined): AcpToolCall;
+  /** The file a permission request is about when the agent itself asks to
+   *  read one the prompt links, before the model gets the prompt; null for a
+   *  request about anything else. */
+  promptFile?(call: AcpToolCall): string | null;
   /** For an agent that asks about MCP calls with a title only: whether it
    *  shows all of a call's arguments, so a yes to it can count for the call. */
   titleShowsArguments?: TitleShowsArguments;
@@ -977,6 +981,8 @@ class AcpQuery {
   private planCallId: string | null = null;
   /** The agent has sent some of its answer to the prompt. */
   private replied = false;
+  /** The paths of the files the prompt links. */
+  private linked = new Set<string>();
   private contextSize: number | undefined;
   /** The session's running cost in USD (usage_update), or undefined while
    *  unknown: a new session starts at 0, a resumed one only knows it once
@@ -1483,8 +1489,10 @@ class AcpQuery {
     // Every agent takes a link to a file (the protocol's baseline); images
     // and audio go inline only when it says it takes them.
     const caps = this.init?.agentCapabilities?.promptCapabilities;
-    const link = (filePath: string, name: string, mimeType: string, size: number) =>
-      ({ type: 'resource_link', uri: this.def.plainFileLinks ? `file://${filePath}` : pathToFileURL(filePath).href, name, ...(mimeType ? { mimeType } : {}), size });
+    const link = (filePath: string, name: string, mimeType: string, size: number) => {
+      this.linked.add(filePath);
+      return { type: 'resource_link', uri: this.def.plainFileLinks ? `file://${filePath}` : pathToFileURL(filePath).href, name, ...(mimeType ? { mimeType } : {}), size };
+    };
     let leftOut = 0;
     for (const img of message.images ?? []) {
       if (caps?.image === true && isImageMediaType(img.mediaType)) blocks.push({ type: 'image', data: img.data, mimeType: img.mediaType });
@@ -1810,6 +1818,7 @@ class AcpQuery {
     this.text = { kind: null, buffer: '', messageId: null };
     this.planCallId = null;
     this.replied = false;
+    this.linked.clear();
   }
 
   /** The Grove event fields for a call as known so far. */
@@ -1943,11 +1952,15 @@ class AcpQuery {
     const answer = (decision: 'allow' | 'deny'): AcpPermissionOutcome => {
       const option = pickPermissionOption(options, decision);
       if (option && decision === 'allow') this.approvals.add(d.toolName, call, this.groveServers);
+      // The agent says no more about it.
+      if (file) this.reportToolEnd({ ...call, status: 'completed', content: [] }, decision === 'deny' ? 'Not allowed to read this file.' : undefined);
       return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : cancelled;
     };
 
     // The request carries the call; show it first if the agent hadn't yet.
-    this.onToolCall(req.toolCall);
+    const file = this.promptFileOf(req.toolCall);
+    this.onToolCall(file ? { ...req.toolCall, locations: [{ path: file }] } : req.toolCall);
+    if (file) this.replied = false;
     const call = this.tools.get(req.toolCall.toolCallId)!;
     const d = this.describe(call);
     const decision = this.autoDecision(d);
@@ -1980,6 +1993,15 @@ class AcpQuery {
       ...(isPlan ? { isPlanExecution: true, planText: firstText(call.content) ?? call.title ?? '' } : {}),
     });
     return this.unlessTurnEnds(asked.then((res: PermissionResponse) => answer(res.behavior === 'allow' ? 'allow' : 'deny')));
+  }
+
+  /** The file, when the agent asks to read one this prompt links and the
+   *  model hasn't had the prompt yet: nothing of an answer came, nor the call
+   *  before the request. */
+  private promptFileOf(call: AcpToolCall): string | null {
+    if (this.replied || this.tools.has(call.toolCallId)) return null;
+    const file = this.def.promptFile?.(call);
+    return file && this.linked.has(file) ? file : null;
   }
 
   /**

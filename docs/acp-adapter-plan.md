@@ -69,7 +69,9 @@ Code: `src/main/adapters/acp/`.
   agent did a `/clear` (`conversation_cleared`); only that empties the thread
   and its history.
 - **What only one agent does** is a field of its definition in `presets.ts`:
-  Gemini CLI's plain paths in file links and its mode changes sent as text,
+  Gemini CLI's plain paths in file links, its mode changes sent as text and
+  its own requests to read a prompt's files (`promptFile`: allowed for files in
+  the thread's attachments folder, unless a rule denies the read),
   OpenCode's cached tokens kept out of `inputTokens`.
 - **Modes**: Grove applies Ask, Edit and Read-safe itself, on the agent's
   permission requests. An agent that edits or runs a command without sending

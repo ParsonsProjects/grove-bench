@@ -60,6 +60,20 @@ export function readGeminiCall(call: AcpToolCall, version: string | undefined): 
   return typeof server === 'string' && typeof tool === 'string' ? { ...call, name: `mcp__${server}__${tool}` } : call;
 }
 
+/**
+ * The path in Gemini CLI's own request to read a file the prompt links,
+ * before the prompt goes to the model, or null for any other request
+ * (#resolvePrompt in acpSession.ts, 0.74.1). It has an id of its own and names
+ * the file only in words, and Gemini CLI says nothing more about it. A tool
+ * call the model makes has the id Google's API or Gemini CLI gave it.
+ */
+export function geminiPromptFile(call: AcpToolCall): string | null {
+  const file = /^Allow access to absolute path: (.+)$/s.exec(call.title ?? '')?.[1];
+  if (!file || call.kind !== 'read' || call.rawInput != null || call._meta || call.locations?.length) return null;
+  const start = `resolve-prompt-${file}-`;
+  return call.toolCallId.startsWith(start) && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(call.toolCallId.slice(start.length)) ? file : null;
+}
+
 /** A value as Gemini CLI writes it in a title (formatParamValue in
  *  mcp-tool.ts, 0.74.1). */
 function titleValue(value: unknown): string {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
+import { geminiPromptFile, geminiTitleShows, readGeminiCall, verifyGeminiKey } from './gemini.js';
 
 vi.mock('electron', () => ({ net: { fetch: vi.fn() } }));
 vi.mock('../../logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
@@ -36,6 +36,19 @@ describe('readGeminiCall', () => {
     for (const version of ['0.39.0', '0.75.0', '1.0.0', 'x', undefined]) expect(readGeminiCall(call, version)).toBe(call);
     // An update without the title says nothing new.
     expect(readGeminiCall({ toolCallId: '1', kind: 'execute', status: 'completed' }, '0.74.1').rawInput).toBeUndefined();
+  });
+});
+
+describe('geminiPromptFile', () => {
+  it("knows Gemini CLI's own request to read a prompt's file, and no other", () => {
+    const file = 'C:\\Users\\Zoë\\q3 report.pdf';
+    const id = `resolve-prompt-${file}-0b0e3c52-7d1c-4f0e-9a55-1c2d3e4f5a6b`;
+    const call = { toolCallId: id, status: 'pending' as const, kind: 'read' as const, title: `Allow access to absolute path: ${file}`, locations: [] };
+    expect(geminiPromptFile(call)).toBe(file);
+    for (const other of [
+      { toolCallId: 'read_file_1' }, { toolCallId: `${id}x` }, { toolCallId: id.replace('q3', 'q4') }, { title: file }, { kind: 'execute' as const },
+      { rawInput: { path: file } }, { locations: [{ path: file }] }, { _meta: { 'gemini-cli': {} } },
+    ]) expect(geminiPromptFile({ ...call, ...other }), JSON.stringify(other)).toBeNull();
   });
 });
 

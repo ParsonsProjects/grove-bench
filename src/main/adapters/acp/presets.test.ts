@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ACP_PRESETS } from './presets.js';
+import { geminiPromptFile } from './gemini.js';
 import { TERMINAL_SHELLS } from '../../../shared/types.js';
 import { commandFor } from '../../../shared/shell-command.js';
 import { SHARED_SKILLS_DIR } from '../../skills.js';
@@ -27,10 +28,10 @@ describe('ACP_PRESETS', () => {
   });
 
   it('gives an agent the ways of its own its source shows, and no other agent', () => {
-    const own = ACP_PRESETS.map(({ id, plainFileLinks, modeTextPrefix, cacheOutsideInput, keepsUnfinishedPrompts }) =>
-      [id, { plainFileLinks, modeTextPrefix, cacheOutsideInput, keepsUnfinishedPrompts }]);
+    const own = ACP_PRESETS.map(({ id, plainFileLinks, modeTextPrefix, cacheOutsideInput, keepsUnfinishedPrompts, promptFile }) =>
+      [id, { plainFileLinks, modeTextPrefix, cacheOutsideInput, keepsUnfinishedPrompts, promptFile }]);
     expect(Object.fromEntries(own)).toEqual({
-      'gemini-cli': { plainFileLinks: true, modeTextPrefix: '[MODE_UPDATE] ' },
+      'gemini-cli': { plainFileLinks: true, modeTextPrefix: '[MODE_UPDATE] ', promptFile: geminiPromptFile },
       'copilot-cli': {},
       opencode: { cacheOutsideInput: true, keepsUnfinishedPrompts: true },
       'kiro-cli': {},

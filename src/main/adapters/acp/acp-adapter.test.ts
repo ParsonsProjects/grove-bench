@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { AcpAdapter, CHOICE_WAIT_MS, CHOICES_TIMEOUT_MS, EXIT_OUTPUT_MS, LATE_QUIET_MS, LATE_TOOL_QUIET_MS, onAgentEnd, type AcpAgentDefinition } from './acp-adapter.js';
 import { isRunning } from '../../__mocks__/process-trees.js';
 import { ACP_PRESETS } from './presets.js';
+import { geminiPromptFile } from './gemini.js';
 import { HostedProcess } from '../../process-host-spawn.js';
 import { startGroveMcpHttp } from '../grove-mcp-http.js';
 import { AUDIO_INLINE_BUDGET_BYTES, AUDIO_INLINE_MAX_BYTES } from '../file-attachments.js';
@@ -1510,6 +1511,72 @@ describe('AcpAdapter', () => {
     await until(handle, 'result');
     expect(onPermissionRequest).toHaveBeenCalledTimes(1);
     handle.close();
+  });
+
+  describe('an agent that asks to read the files of a prompt itself (Gemini CLI)', () => {
+    const attachmentsDir = path.join(os.tmpdir(), 'grove-attachments-s1');
+    const saved = path.join(attachmentsDir, 'q3 report.pdf');
+    const file = (p: string) => ({ name: path.basename(p), mediaType: 'application/pdf', path: p, size: 3 });
+    async function open(overrides: Partial<AdapterConfig> = {}, behavior: 'allow' | 'deny' = 'deny') {
+      const asked: PermissionRequest[] = [];
+      const handle = await new AcpAdapter({ ...def(), plainFileLinks: true, promptFile: geminiPromptFile }).start(config({
+        attachmentsDir,
+        onPermissionRequest: async (req) => {
+          asked.push(req);
+          return behavior === 'allow' ? { behavior, updatedInput: {} } : { behavior, message: 'no' };
+        },
+        ...overrides,
+      }));
+      await until(handle, 'system_init');
+      const turn = async (text: string, files: string[]) => {
+        handle.sendMessage({ text, files: files.map(file) });
+        const events = await until(handle, 'result');
+        return {
+          reply: (events.findLast((e) => e.type === 'assistant_text') as { text: string }).text,
+          rows: events.filter((e) => e.type === 'assistant_tool_use').map((e) => e.toolView?.path),
+          ends: events.filter((e) => e.type === 'tool_result').map((e) => e.isError),
+        };
+      };
+      return { handle, asked, turn };
+    }
+
+    it('gets the attached ones without asking, each with a row that ends', async () => {
+      const { handle, asked, turn } = await open();
+      const second = path.join(attachmentsDir, 'b.pdf');
+      expect(await turn('read-links', [saved, second])).toEqual({ reply: 'proceed_once,proceed_once', rows: [saved, second], ends: [false, false] });
+      expect(asked).toEqual([]);
+      handle.close();
+    });
+
+    it('is refused one that a deny rule covers', async () => {
+      const { handle, asked, turn } = await open({ toolDenyRules: [{ pattern: 'Read(**/*.pdf)' }] });
+      expect(await turn('read-links', [saved])).toEqual({ reply: 'cancel', rows: [saved], ends: [true] });
+      expect(asked).toEqual([]);
+      handle.close();
+    });
+
+    it.each(['allow', 'deny'] as const)('asks about one from another folder, with its path (%s)', async (behavior) => {
+      const { handle, asked, turn } = await open({}, behavior);
+      const other = path.join(attachmentsDir, '..', 'grove-other', 'a.pdf');
+      expect(await turn('read-links', [other])).toEqual({ reply: behavior === 'allow' ? 'proceed_once' : 'cancel', rows: [other], ends: [behavior === 'deny'] });
+      expect(asked).toMatchObject([{ toolView: { kind: 'read', path: other } }]);
+      handle.close();
+    });
+
+    it('asks about a request that only looks like one', async () => {
+      const { handle, asked, turn } = await open();
+      const id = `resolve-prompt-${saved}-${crypto.randomUUID()}`;
+      const ask = { toolCallId: id, kind: 'read', title: `Allow access to absolute path: ${saved}`, locations: [] };
+      // The prompt links no file; the model has begun; the call came first.
+      for (const [steps, files] of [
+        [[{ ask }], []], [[{ show: { toolCallId: 'x', kind: 'other', title: 'x' } }, { ask }], [saved]], [[{ show: ask }, { ask }], [saved]],
+      ] as const) {
+        asked.length = 0;
+        await turn(`steps ${JSON.stringify(steps)}`, [...files]);
+        expect(asked, JSON.stringify(steps)).toHaveLength(1);
+      }
+      handle.close();
+    });
   });
 
   it('asks about a command the agent only titled, whatever the shell rules say', async () => {
