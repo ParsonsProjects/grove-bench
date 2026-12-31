@@ -83,6 +83,7 @@
       <Dialog.Description>
         {store.repoDisplayName(repo)}: {status.filesChanged.length} {status.filesChanged.length === 1 ? 'file' : 'files'} changed.
         Undo puts back what this run changed.{archived > 0 ? " It doesn't bring back archived notes." : ''}
+        It goes when Grove Bench restarts or another run changes something, in any project. Backups can still restore the files then.
       </Dialog.Description>
     </Dialog.Header>
 
