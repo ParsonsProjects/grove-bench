@@ -262,6 +262,28 @@ describe('SessionFinder', () => {
     messageStore.clearJump('s2');
   });
 
+  it("opens nothing from the last query's hits, by Enter or a click, while they stay in view", async () => {
+    let finish!: (hits: CrossSessionSearchHit[]) => void;
+    const onclose = vi.fn();
+    render(SessionFinder, { onclose });
+    await typeQuery('edge case'); // only a message has it
+    mockGroveBench.searchAllEventHistory.mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    const input = screen.getByPlaceholderText('Search threads, messages and pages...');
+    await fireEvent.input(input, { target: { value: 'giraffe' } });
+
+    const last = screen.getByRole('option');
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    await fireEvent.mouseDown(last);
+    expect(onclose).not.toHaveBeenCalled();
+
+    await vi.waitFor(() => expect(mockGroveBench.searchAllEventHistory).toHaveBeenCalledTimes(2));
+    finish([{ sessionId: 's1', eventIndex: 3, kind: 'user', snippet: 'a giraffe' }]);
+    await screen.findByText('giraffe', { selector: 'mark' });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onclose).toHaveBeenCalledWith('s1');
+    messageStore.clearJump('s1');
+  });
+
   it('does not select past an empty list, so Enter after late hits opens the first one', async () => {
     let finish!: (hits: CrossSessionSearchHit[]) => void;
     mockGroveBench.searchAllEventHistory.mockReturnValueOnce(new Promise((r) => { finish = r; }));

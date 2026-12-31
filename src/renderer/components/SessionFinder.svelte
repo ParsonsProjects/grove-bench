@@ -110,6 +110,9 @@
 
   // ─── Cross-session content search (main-process, over full event histories) ───
   let contentHits = $state<CrossSessionSearchHit[]>([]);
+  /** The query contentHits are for. The last one's stay in view while a new
+   *  one is searched for, so the list doesn't flicker, but open nothing. */
+  let hitsQuery = $state('');
   let contentLoading = $state(false);
   let reqToken = 0;
 
@@ -137,6 +140,10 @@
         const hits = await window.groveBench.searchAllEventHistory(ids, q, HITS_PER_CONVERSATION, MAX_CONTENT_HITS);
         if (token !== reqToken) return; // superseded by a newer query
         contentHits = hits;
+        hitsQuery = q;
+      } catch (e) {
+        if (token === reqToken) contentHits = []; // the last query's
+        throw e;
       } finally {
         if (token === reqToken) contentLoading = false;
       }
@@ -210,6 +217,7 @@
   }
 
   function selectHit(hit: CrossSessionSearchHit) {
+    if (hitsQuery !== query.trim()) return;
     store.activeSessionId = hit.sessionId;
     store.clearNeedsAttention(hit.sessionId);
     // Reuse the cross-session jump path (same one bookmarks use): the active
