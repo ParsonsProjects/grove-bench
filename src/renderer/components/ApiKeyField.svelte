@@ -7,16 +7,19 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { focusWhenDone } from '../lib/return-focus.js';
+  import { noteUnsavedKey } from '../lib/unsaved-key.svelte.js';
 
   /** API key entry for one agent. Used by the New Conversation dialog and
    *  Settings > Agents. The saved key never comes back to the renderer; only
    *  whether one is saved. */
-  let { adapterId, autofocus = false, label }: {
+  let { adapterId, autofocus = false, label, inSettings = false }: {
     adapterId: string;
     autofocus?: boolean;
     /** In place of the key's own label ("Anthropic API key"), such as
      *  "Or use your Anthropic API key" when it is one of two ways in. */
     label?: string;
+    /** Shown in Settings, whose foot then says when a key isn't saved. */
+    inSettings?: boolean;
   } = $props();
 
   const apiKey = $derived(store.prerequisites?.agents[adapterId]?.apiKey);
@@ -28,6 +31,12 @@
   let checking = $state(false);
   let error = $state('');
   let inputEl = $state<HTMLInputElement | null>(null);
+
+  const unsaved = noteUnsavedKey({
+    id: () => adapterId,
+    typed: () => (inSettings && value.trim() ? apiKey?.label ?? 'API key' : null),
+    saving: () => checking,
+  });
 
   // Svelte's autofocus only fires when nothing has focus, and a dialog has
   // already focused its close button by the time this field shows.
@@ -45,10 +54,12 @@
     const focus = focusWhenDone();
     try {
       await prerequisitesStore.saveApiKey(adapterId, value);
+      unsaved.ended(true);
       value = '';
       // Save is off again now the field is empty
       void focus(() => inputEl);
     } catch (e) {
+      unsaved.ended(false);
       error = errorMessage(e);
     } finally {
       busy = false;
@@ -103,6 +114,9 @@
           {checking ? 'Checking…' : 'Save key'}
         </Button>
       </div>
+      {#if value.trim() && !busy}
+        <p class="text-xs text-amber-400" role="status">This key isn't saved yet. Click Save key to use it.</p>
+      {/if}
       {#if apiKey.saved && apiKey.rejected}
         <p class="text-xs text-destructive" role="alert">
           The saved key was refused. Paste a new key, or remove it to go back to the CLI's own sign-in.

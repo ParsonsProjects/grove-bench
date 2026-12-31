@@ -74,6 +74,8 @@
   $effect(() => {
     if (!open) untrack(() => {
       void saveOnClose();
+      // Said while it was open
+      for (const [id, key] of settingsStore.unsavedKeys) if (key.lost) settingsStore.unsavedKeys.delete(id);
       // Reopening starts on the sections, not an old search.
       query = '';
     });
@@ -346,6 +348,12 @@
           <Button variant="link" size="inline" class="ml-1" onclick={() => settingsStore.save()}>Try again</Button>
         {:else if settingsStore.saving || settingsStore.dirty}
           <span class="text-muted-foreground">Saving...</span>
+        {:else if settingsStore.unsavedKeys.size > 0}
+          {#each settingsStore.unsavedKeys as [id, key] (id)}
+            <p class="text-amber-400">
+              {key.lost ? `The ${key.name} you pasted wasn't saved.` : `The ${key.name} isn't saved yet. Click Save key beside it.`}
+            </p>
+          {/each}
         {:else if settingsStore.savedAt}
           <span class="text-muted-foreground">All changes saved</span>
         {/if}
