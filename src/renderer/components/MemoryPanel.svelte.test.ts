@@ -593,5 +593,27 @@ describe('MemoryPanel', () => {
       expect(await screen.findByText("Couldn't restore the backup: Backup is empty")).toBeInTheDocument();
       expect(mockGroveBench.memoryRestoreBackup).toHaveBeenCalledWith('/repo-a', 'b1');
     });
+
+    it("doesn't close another project's backups when a restore ends", async () => {
+      mockGroveBench.memoryListBackups.mockResolvedValue([BACKUP]);
+      let restored!: (status: { restored: boolean; filesChanged: string[] }) => void;
+      mockGroveBench.memoryRestoreBackup.mockReturnValueOnce(new Promise((r) => { restored = r; }));
+      render(MemoryPanel, { open: true, onclose: vi.fn() });
+      await waitFor(() => expect(memoryStore.activeRepo).toBe('/repo-a'));
+      await fireEvent.click(await byName('Backups'));
+      await fireEvent.click(await byName(`Restore the backup from ${date}`));
+      await fireEvent.click(await byName('Restore'));
+      await fireEvent.click(within(await screen.findByRole('dialog', { name: 'Memory backups' })).getAllByRole('button', { name: 'Close' })[0]);
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Memory backups' })).toBeNull());
+
+      await memoryStore.loadForRepo('/repo-b');
+      await fireEvent.click(await byName('Backups'));
+      // The first is still going
+      const restore = await byName(`Restore the backup from ${date}`);
+      expect(restore).toHaveAttribute('aria-busy', 'true');
+      restored({ restored: true, filesChanged: [] });
+      await waitFor(() => expect(restore).not.toHaveAttribute('aria-busy'));
+      expect(screen.getByRole('dialog', { name: 'Memory backups' })).toBeInTheDocument();
+    });
   });
 });
