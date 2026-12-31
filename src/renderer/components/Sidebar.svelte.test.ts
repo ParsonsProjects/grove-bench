@@ -1028,7 +1028,7 @@ describe('Sidebar finishing a thread', () => {
 
       // Not the one that was closed already.
       await fireEvent.contextMenu(screen.getByText('Billing'));
-      await fireEvent.click(screen.getByRole('menuitem', { name: 'Close all threads' }));
+      await fireEvent.click(screen.getByRole('menuitem', { name: 'Close all 2 threads' }));
       expect(offered()).toEqual(['s1', 's3']);
     } finally {
       groupStore.groups = [];

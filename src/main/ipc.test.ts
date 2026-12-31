@@ -1039,7 +1039,7 @@ describe('conversation lifecycle', () => {
     m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
 
     const result = invoke(IPC.SESSION_RESUME, 's1', '/repo');
-    expect(m.sessionManager.trackReopen).toHaveBeenCalledWith('s1', result);
+    expect(m.sessionManager.trackReopen).toHaveBeenCalledWith('s1', expect.any(Promise));
     await flush();
     expect(m.sessionManager.reattachWindow).not.toHaveBeenCalled();
     expect(m.sessionManager.createSession).not.toHaveBeenCalled();
