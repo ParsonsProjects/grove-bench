@@ -1123,6 +1123,24 @@ describe('conversation lifecycle', () => {
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1' }));
   });
 
+  it('SESSION_RESUME counts as a setup while the ended agent closes, so closing the thread closes the new one', async () => {
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
+    m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'error' });
+    let closed!: () => void;
+    m.sessionManager.closeSession.mockImplementationOnce(() => new Promise<void>((r) => { closed = r; }));
+
+    const resuming = invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    // What closeSession waits for when the thread is closed now.
+    expect(m.sessionManager.trackPendingSetup).toHaveBeenCalledWith('s1', expect.any(Promise));
+    await flush();
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    closed();
+    await resuming;
+    await lastSetup().promise;
+    expect(m.sessionManager.createSession).toHaveBeenCalledOnce();
+  });
+
   it('SESSION_RESUME gives up when the thread is deleted while its ended agent closes', async () => {
     m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
     m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'error' });

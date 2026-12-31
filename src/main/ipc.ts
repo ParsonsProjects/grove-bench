@@ -856,22 +856,21 @@ export function registerHandlers() {
       sessionManager.reattachWindow(id, win);
       return { id: existing.id, branch: existing.branch };
     }
-    // Its agent ended (exited or crashed, died in system sleep, or failed to
-    // start) but the session is still held: reattaching would leave the tab
-    // looking live with nothing behind it. Close it and resume below, as
-    // after an app restart.
-    if (existing) await sessionManager.closeSession(id);
-    // Nor one whose delete began during that. From here on a delete waits
-    // for the resume, as a pending setup.
-    refuseIfDeleting(id);
-
     // The renderer already shows the tab and its input while this runs, so
-    // register the resume as a pending setup: prompts sent meanwhile are held
-    // by sendMessage() until the session exists.
-    perfSteps.begin(id, 'resume', startedAt);
-    if (existing) perfSteps.step(id, 'close old agent');
+    // register the resume as a pending setup, before anything is waited for:
+    // prompts sent meanwhile are held by sendMessage() until the session
+    // exists, and a close or a delete ends it too.
     const resumePromise = (async () => {
-      await closing;
+      if (closing) await closing;
+      // Its agent ended (exited or crashed, died in system sleep, or failed
+      // to start) but the session is still held: reattaching would leave the
+      // tab looking live with nothing behind it. Close it and resume below,
+      // as after an app restart.
+      if (existing) await sessionManager.closeSession(id);
+      // Deleted meanwhile: no agent for a thread that is going.
+      refuseIfDeleting(id);
+      perfSteps.begin(id, 'resume', startedAt);
+      if (existing) perfSteps.step(id, 'close old agent');
       const worktree = await worktreeManager.getWorktreeOrManifest(id);
       if (!worktree) {
         throw new Error(`Worktree ${id} not found`);
