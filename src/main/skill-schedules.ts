@@ -86,17 +86,30 @@ export function recordScheduleRun(id: string, raw: unknown, now = Date.now()): S
   return schedules?.find((s) => s.id === id) ?? null;
 }
 
+/** A schedule whose times are ahead of the clock, counted from now instead.
+ *  A few minutes ahead is left alone, as a small correction would otherwise
+ *  run a time that ran just before it again. */
+function fromNow(schedule: SkillSchedule, now: number): SkillSchedule {
+  const ahead = (at: number) => at - now > MISSED_AFTER_MS;
+  if (!ahead(schedule.checkedThrough) && !ahead(schedule.scheduledFrom)) return schedule;
+  return { ...schedule, checkedThrough: now, scheduledFrom: Math.min(schedule.scheduledFrom, now) };
+}
+
 /**
  * The schedules due at `now`: the ids to run, and the list with every due
  * schedule marked checked up to now. Only the latest time since the last
  * check counts: it runs if it is at most MISSED_AFTER_MS late, and is skipped
- * and noted otherwise. Earlier times missed meanwhile are dropped. Exported
- * for tests.
+ * and noted otherwise. Earlier times missed meanwhile are dropped. A
+ * schedule checked or set in the future (the computer's clock was ahead, and
+ * has been put right) counts from now, or it wouldn't run until then.
+ * Exported for tests.
  */
 export function takeDue(schedules: SkillSchedule[], now: number): { schedules: SkillSchedule[]; run: string[]; changed: boolean } {
   const run: string[] = [];
   let changed = false;
-  const next = schedules.map((schedule) => {
+  const next = schedules.map((saved) => {
+    const schedule = fromNow(saved, now);
+    if (schedule !== saved) changed = true;
     const due = scheduleDueAt(schedule, now);
     if (due === null) return schedule;
     changed = true;
@@ -118,7 +131,8 @@ export function takeDue(schedules: SkillSchedule[], now: number): { schedules: S
 function expireUnanswered(now: number): boolean {
   let any = false;
   for (const [id, sentAt] of awaiting) {
-    if (now - sentAt < ANSWER_WAIT_MS) continue;
+    // Either way: the clock may have been put back since.
+    if (Math.abs(now - sentAt) < ANSWER_WAIT_MS) continue;
     awaiting.delete(id);
     logger.warn(`[schedules] no answer from the window about ${id}'s run`);
     applyOutcome(id, { error: "The window didn't say it started a thread (it may have been reloading)" }, now);

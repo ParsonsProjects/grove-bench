@@ -178,6 +178,24 @@ describe('takeDue', () => {
     expect(due.schedules[0].lastOutcome).toBeUndefined();
   });
 
+  it('counts from now once a clock that was ahead is put right, and runs again', () => {
+    const now = 100 * HOUR;
+    const ahead = now + 365 * 24 * HOUR;
+    // Set, or only checked, while the clock was a year ahead.
+    const due = takeDue([schedule({ id: 'set', scheduledFrom: ahead, checkedThrough: ahead }), schedule({ id: 'checked', checkedThrough: ahead })], now);
+    expect(due).toMatchObject({ run: [], changed: true });
+    expect(due.schedules.map((s) => [s.scheduledFrom, s.checkedThrough])).toEqual([[now, now], [0, now]]);
+    expect(due.schedules[0].lastOutcome).toBeUndefined();
+    expect(takeDue(due.schedules, now + 2 * HOUR).run).toEqual(['set', 'checked']);
+  });
+
+  it("doesn't run a time twice when the clock is put back a few minutes", () => {
+    const ran = takeDue([schedule()], 2 * HOUR).schedules;
+    const back = takeDue(ran, 2 * HOUR - 5 * 60_000);
+    expect(back).toMatchObject({ run: [], changed: false });
+    expect(takeDue(back.schedules, 2 * HOUR + 60_000).run).toEqual([]);
+  });
+
   it("runs today's daily time when Grove opens just after it, days later", () => {
     const local = (d: number, h: number, m = 0) => new Date(2026, 9, d, h, m).getTime();
     const daily = schedule({ timing: { kind: 'daily', time: '09:00', weekdaysOnly: false }, checkedThrough: local(19, 18) });
@@ -246,6 +264,18 @@ describe('startSkillScheduler', () => {
     vi.advanceTimersByTime(60_000);
     expect(saved.list![0].lastOutcome?.error).toMatch(/didn't say it started a thread/);
     expect(send).toHaveBeenLastCalledWith(IPC.SKILL_SCHEDULES_CHANGED, saved.list);
+  });
+
+  it('notes a due run the window never answered though the clock was put back meanwhile', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10 * HOUR);
+    saveSchedule(input({ timing: { kind: 'every', hours: 1 } }), 10 * HOUR);
+    const { win } = fakeWindow();
+    startSkillScheduler(() => win);
+    vi.advanceTimersByTime(HOUR);
+    vi.setSystemTime(HOUR);
+    vi.advanceTimersByTime(60_000);
+    expect(saved.list![0].lastOutcome?.error).toMatch(/didn't say it started a thread/);
   });
 
   it('leaves a due run the window answered alone', () => {
