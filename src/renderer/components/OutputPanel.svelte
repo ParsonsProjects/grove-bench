@@ -629,8 +629,12 @@
     return true;
   }
 
+  /** The thinking only when nothing else has its uuid: some agents give it
+   *  the uuid of their reply. */
   function messagesOf(uuid: string): ChatMessage[] {
-    return thread.filter((m) => 'uuid' in m && m.uuid === uuid);
+    const named = thread.filter((m) => 'uuid' in m && m.uuid === uuid);
+    const replies = named.filter((m) => m.kind !== 'thinking');
+    return replies.length > 0 ? replies : named;
   }
 
   /** Reveal a message, ring it and scroll to it. */
