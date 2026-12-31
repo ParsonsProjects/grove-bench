@@ -134,12 +134,8 @@
    *  project is a plain folder; with an older git, rewinding fails. */
   const gitMissing = $derived(!!store.prerequisites && !gitReady(store.prerequisites));
 
-  /** How many more agents and models the message goes to. */
-  const alsoTo = $derived(draftStore.alsoTo.length);
   /** What Start does, in words, for its tooltip. */
-  const startTitle = $derived(alsoTo > 0
-    ? `Start ${alsoTo + 1} threads and send this message to each`
-    : `Start the thread${draftStore.sendsMessage ? ' and send this message' : ''}`);
+  const startTitle = $derived(`Start the thread${draftStore.sendsMessage ? ' and send this message' : ''}. Alt+Enter starts it in the background`);
 
   /** Why Start is off, in words, for its tooltip and for Enter. */
   const startBlocker = $derived.by(() => {
@@ -149,7 +145,6 @@
     if (credentials === 'no-agent') return 'No agent is available to start this thread.';
     if (start?.kind === 'existing' && !start.branch) return 'Pick a branch or pull request first.';
     if (reading > 0) return 'Reading the attached files…';
-    if (alsoTo > 0 && !draftStore.sendsMessage) return `Write the message to send to all ${alsoTo + 1} first.`;
     return draftStore.attachmentProblem;
   });
   const canStart = $derived(!!draft && !startBlocker);
@@ -777,9 +772,9 @@
         <Button
           variant="default"
           size="icon-sm"
-          onclick={(e: MouseEvent) => draftStore.start({ background: e.altKey })}
+          onclick={() => draftStore.start()}
           disabled={!canStart}
-          title={startBlocker ?? `${startTitle}. Alt+Enter starts ${alsoTo > 0 ? 'them' : 'it'} in the background`}
+          title={startBlocker ?? startTitle}
           aria-label="Start"
         >
           <ArrowUpIcon />
@@ -827,9 +822,6 @@
           {/if}
         </span>
         <Button variant="subtle" size="sm" onclick={() => (expanded = false)}>Done</Button>
-        <Button variant="subtle" size="sm" onclick={() => startExpanded(true)} disabled={!canStart} title={expandedBlocker ?? 'Start without opening the thread, and write another (Alt+Enter)'}>
-          Start in background
-        </Button>
         <Button
           size="sm"
           onclick={() => startExpanded()}

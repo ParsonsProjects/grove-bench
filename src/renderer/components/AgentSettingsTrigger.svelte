@@ -17,7 +17,6 @@
     modelLabel,
     mode,
     details,
-    more = 0,
     open,
     onclick,
     class: className,
@@ -28,8 +27,6 @@
     mode?: Setting;
     /** Other controls, only those off their default. */
     details: Setting[];
-    /** How many other agents and models a new thread's message goes to. */
-    more?: number;
     open: boolean;
     onclick: () => void;
     /** Merged into the lozenge's own classes. */
@@ -39,7 +36,7 @@
   let model = $derived(modelLabel || 'Provider default');
   /** Names the agent too, which the lozenge leaves to its tooltip. */
   let label = $derived(
-    `Agent settings: ${[model, mode?.label, ...details.map((d) => d.label)].filter(Boolean).join(', ')} (${agentName})${more > 0 ? `, and ${more} more` : ''}`,
+    `Agent settings: ${[model, mode?.label, ...details.map((d) => d.label)].filter(Boolean).join(', ')} (${agentName})`,
   );
 </script>
 
@@ -63,7 +60,6 @@
       {#each details as item (item.id)}<span class="px-1 text-muted-foreground/40">{' · '}</span>{item.label}{/each}
     </span>
   {/if}
-  {#if more > 0}<span class="shrink-0 text-foreground">+{more}</span>{/if}
   <svg
     class="w-3 h-3 shrink-0 text-muted-foreground transition-transform {open ? 'rotate-180' : ''}"
     viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"

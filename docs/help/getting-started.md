@@ -47,7 +47,7 @@ This opens an empty thread: nothing is created until you send the first message.
 
 Two buttons at the foot of the message box hold the choices, so you can check or change them before you send:
 
-- **Agent settings** — Pick the agent, the model, the mode and the other controls the agent offers. A new draft uses the agent and model of the thread you had open, or your defaults. All of it can still change once the thread has started; another agent asks [how to switch](status-bar.md#agent-settings). **Also send to**, at the end of the same popup, sends the message to [other models too](#several-agents-or-models-at-once).
+- **Agent settings** — Pick the agent, the model, the mode and the other controls the agent offers. A new draft uses the agent and model of the thread you had open, or your defaults. All of it can still change once the thread has started; another agent asks [how to switch](status-bar.md#agent-settings).
 - **Project / branch** — Where the thread runs. Its popup says what sending will do, and lets you pick another project, and where the agent works:
   - **New branch** (the default) — A separate copy of the project (a worktree) on a new branch, so the agent's changes stay away from your other work. You don't have to name the branch. It starts with a temporary name (`grove/` and a short id) and is renamed after the agent's first reply, from your message and the style of the project's recent branch names. Put a ticket ID in the message (e.g. `API-123`) to have it included. To describe the style in your own words, set **Branch naming rule** in **Settings → Git & worktrees (Branches & roots)**. A branch that has already been pushed keeps its name. **Base branch** is prefilled with **Default base branch** from **Settings → Git & worktrees (Branches & roots)**, or the project's default branch (e.g. `main`), and Grove Bench fetches its latest commits from `origin` first when it can.
   - **Branch or PR** — A separate copy of an open pull request or a branch that already exists, local or remote. Open pull requests are listed when the GitHub CLI (`gh`) is installed and signed in; ones from forks are not listed yet. Git checks a branch out in one place only, so branches checked out already (in the project folder, in another thread's copy, or in a worktree made outside Grove Bench) are listed apart under **Checked out already**, grayed out, with where they are. To work on the branch your project folder has checked out, pick **Project folder** instead.
@@ -58,22 +58,9 @@ To start with a skill, type `/` at the start of the message for the agent's skil
 
 The first time you use an agent, the new thread may ask for its credentials first (see [Signing In](#signing-in)).
 
-### Several agents or models at once
-
-To compare answers to the same task, open **Agent settings** in the new thread and tick up to four more models under **Also send to**. The button then shows how many more there are (**+2**). When you start, each one gets a thread, a branch and a copy of the project of its own, so they never touch each other's changes. The first thread opens, and the others start behind it.
-
-- Each thread is named after its model (**Sonnet 5.6: Fix the flaky test**), and keeps that name
-- They all start in the mode you picked, or in their agent's default mode if it doesn't have that one. Models of the same agent get its other controls too, such as effort
-- With a branch name of your own, the first thread gets it and the others get it with their model on the end (`fix/login-haiku-4-5`)
-- If the first can't start, none do, and your message comes back. If only one of the others can't, a message says which
-- Each one uses its own tokens, so three models cost about as much as asking three times
-- It needs **New branch**, as each thread works on a branch of its own. Agents that aren't set up or signed in are named but can't be ticked
-
-When you have the answer you want, merge that thread's branch and delete the others.
-
 ### Start in the background
 
-Press `Alt+Enter` (or hold `Alt` and click the send button) to start the thread without opening it. You get an empty new thread on the same project, agent and model, so you can write the next one straight away. A message at the bottom right offers to open the thread you just started. If it can't start, your message comes back, unless you have begun another. The larger editor has a **Start in background** button.
+Press `Alt+Enter` in the message box or the larger editor to start the thread without opening it. You get an empty new thread on the same project, agent and model, so you can write the next one straight away. A message at the bottom right offers to open the thread you just started. If it can't start, your message comes back; if you have begun another by then, that one is kept and an error says the first didn't start.
 
 ## Interacting with an Agent
 

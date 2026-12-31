@@ -98,15 +98,14 @@ describe('DraftPane', () => {
     await waitFor(() => expect(screen.getByLabelText('First message')).toHaveValue(''));
   });
 
-  it('needs a message to send to several models', async () => {
+  it('starts in the background on Alt+Enter from the larger editor too', async () => {
     render(DraftPane);
-    draftStore.toggleAlsoTo({ agentId: 'claude-code', model: 'haiku', label: 'Haiku' });
-    const start = screen.getByRole('button', { name: 'Start' });
-    await waitFor(() => expect(start).toBeDisabled());
-    expect(start).toHaveAttribute('title', 'Write the message to send to all 2 first.');
     await fireEvent.input(screen.getByLabelText('First message'), { target: { value: 'Fix the crash' } });
-    expect(start).toBeEnabled();
-    expect(start).toHaveAttribute('title', expect.stringContaining('Start 2 threads and send this message to each'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Expand the message box' }));
+    await fireEvent.keyDown(within(await screen.findByRole('dialog')).getByRole('textbox'), { key: 'Enter', altKey: true });
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalled());
+    expect(store.activeSessionId).toBeNull();
+    expect(draftStore.draft?.text).toBe('');
   });
 
   it('keeps Shift+Enter as a new line', async () => {

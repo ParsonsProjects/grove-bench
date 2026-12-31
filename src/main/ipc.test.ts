@@ -516,18 +516,6 @@ describe('SESSION_CREATE', () => {
     expect(m.worktreeManager.registerDirect).not.toHaveBeenCalled();
   });
 
-  it('saves a name given with the thread, and shows it, or the one the user gave it meanwhile', async () => {
-    m.worktreeManager.getDisplayNameState.mockResolvedValue({ displayName: 'Mine', source: 'user' });
-    try {
-      const { id } = await create({ displayName: ' Opus: Fix it ' });
-      await lastSetup().promise;
-      expect(m.worktreeManager.create).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Opus: Fix it' }));
-      expect(m.sessionManager.renameSession).toHaveBeenCalledWith(id, 'Mine');
-    } finally {
-      m.worktreeManager.getDisplayNameState.mockReset();
-    }
-  });
-
   it('names the picked agent for a worktree conversation before its setup finishes', async () => {
     const result = await create({ adapterType: 'gemini-cli' });
     expect(result.agentType).toBe('gemini-cli');

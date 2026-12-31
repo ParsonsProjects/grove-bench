@@ -18,7 +18,7 @@ afterEach(() => {
 describe('BackgroundStartToast', () => {
   it('names the thread and opens it', async () => {
     store.sessions = [row('s1', 'Fix the login')] as never;
-    draftStore.startedOutOfSight = { ids: ['s1'] };
+    draftStore.startedOutOfSight = { id: 's1' };
     render(BackgroundStartToast);
     expect(screen.getByText('Started Fix the login in the background')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Open' }));
@@ -26,12 +26,12 @@ describe('BackgroundStartToast', () => {
     expect(draftStore.startedOutOfSight).toBeNull();
   });
 
-  it('counts several, and goes once one of them is opened', () => {
-    store.sessions = [row('s1', 'Opus: Fix'), row('s2', 'Haiku: Fix')] as never;
-    draftStore.startedOutOfSight = { ids: ['s1', 's2'] };
+  it('goes once the thread is opened another way', () => {
+    store.sessions = [row('s1', 'Fix the login')] as never;
+    draftStore.startedOutOfSight = { id: 's1' };
     render(BackgroundStartToast);
-    expect(screen.getByRole('status')).toHaveTextContent('Started 2 threads in the background');
-    store.activeSessionId = 's2';
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    store.activeSessionId = 's1';
     flushSync();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });

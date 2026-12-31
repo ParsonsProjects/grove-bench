@@ -52,40 +52,6 @@ async function openPopover() {
 /** Unfold one of its lines (the model's is open already). */
 const unfold = (line: string) => fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${line}\\b`), expanded: false }));
 
-describe('Also send to', () => {
-  const ready = { available: true, authenticated: true };
-  const status = (codexIn: boolean) => ({ git: { available: true, meetsMinimum: true }, agents: { 'claude-code': ready, codex: { ...ready, authenticated: codexIn } } }) as never;
-  afterEach(() => { store.prerequisites = null; });
-
-  it('lists the other models of the agents that are ready, and counts the picked ones on the button', async () => {
-    store.prerequisites = status(true);
-    await openPopover();
-    await unfold('Also send to');
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'GPT X' })).toBeInTheDocument());
-    expect(screen.getAllByRole('checkbox').map((c) => c.textContent?.trim())).toEqual(['Haiku', 'GPT X']);
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'GPT X' }));
-    expect(screen.getByRole('checkbox', { name: 'GPT X' })).toBeChecked();
-    expect(screen.getByRole('button', { name: /^Also send to/ })).toHaveTextContent('GPT X');
-    expect(screen.getByRole('button', { name: /^Agent settings.*and 1 more/ })).toHaveTextContent('+1');
-  });
-
-  it('leaves out an agent that is not signed in, and says so', async () => {
-    store.prerequisites = status(false);
-    mockGroveBench.checkPrerequisites.mockResolvedValue(status(false));
-    await openPopover();
-    await unfold('Also send to');
-    expect(await screen.findByText(/Not set up or signed in: Codex/)).toBeInTheDocument();
-    expect(screen.queryByRole('checkbox', { name: 'GPT X' })).not.toBeInTheDocument();
-  });
-
-  it('is off, and says why, in the project folder', async () => {
-    draftStore.setStart({ kind: 'folder' });
-    await openPopover();
-    expect(screen.getByTestId('draft-also-to').firstElementChild).toHaveAttribute('title', expect.stringContaining('branch of its own'));
-    expect(screen.queryByRole('button', { name: /^Also send to/, expanded: false })).not.toBeInTheDocument();
-  });
-});
-
 describe('DraftAgentControl', () => {
   it('shows the plan usage the agent last reported, before anything has started', async () => {
     mockGroveBench.getCachedUsage.mockResolvedValue({

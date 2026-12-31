@@ -513,7 +513,6 @@ export function registerHandlers() {
     const permissionMode = isPermissionMode(opts.permissionMode) ? opts.permissionMode : undefined;
     const model = typeof opts.model === 'string' && opts.model ? opts.model : undefined;
     const controls = sanitizeControls(opts.controls);
-    const displayName = typeof opts.displayName === 'string' ? opts.displayName.trim() : '';
     // A stopped thread keeps its id in the manifest.
     if (opts.id !== undefined && await worktreeManager.getWorktreeOrManifest(id)) throw new Error(ID_IN_USE);
 
@@ -661,7 +660,6 @@ export function registerHandlers() {
           useExisting,
           id,
           adapterType: opts.adapterType,
-          ...(displayName ? { displayName } : {}),
         });
         perfSteps.step(id, 'worktree');
         signal.throwIfAborted();
@@ -792,10 +790,6 @@ export function registerHandlers() {
             return events;
           },
         });
-
-        // Read back, as the user may have renamed it while it was set up.
-        const name = displayName && (await worktreeManager.getDisplayNameState(id))?.displayName;
-        if (name) sessionManager.renameSession(id, name);
 
         logger.info(`Session created: id=${worktree.id}`);
       } catch (err) {

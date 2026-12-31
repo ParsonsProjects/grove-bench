@@ -680,7 +680,6 @@ export class WorktreeManager {
           // setting may name another folder by the time it's read back.
           ...(inDataFolder ? {} : { path: wtPath }),
           ...(useExisting ? {} : { createdBranches: [branchName] }),
-          ...(config.displayName ? { displayName: config.displayName, displayNameSource: 'user' as const } : {}),
         };
       });
 
