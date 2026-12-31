@@ -867,6 +867,7 @@ class MessageStore {
         scratch.ingestEvent(sessionId, event);
       }
       const older = scratch._replayBuffer;
+      backgroundTaskStore.addOlder(sessionId, page.events);
 
       // What still has no match waits for the next page.
       const stillOrphaned = page.startIndex > 0 ? scratch.orphanReplayEvents.get(sessionId) : undefined;

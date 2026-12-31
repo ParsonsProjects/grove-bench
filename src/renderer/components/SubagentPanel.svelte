@@ -41,7 +41,7 @@
   let title = $derived((call && toolViewOf(call).summary) || 'Subagent');
   let callCount = $derived(thread.reduce((n, m) => n + (m.kind === 'tool_call' ? 1 : 0), 0));
   let running = $derived(!!call?.pending || backgroundTaskStore.isRunningFor(sessionId, toolUseId));
-  let status = $derived(running ? 'running' : call?.isError ? 'error' : 'done');
+  let status = $derived(running ? 'running' : call?.isError ? 'error' : backgroundTaskStore.endOf(sessionId, toolUseId, call?.result !== undefined) ?? 'done');
   // The call it is running, named on the working line when the view hides
   // it (Focus, Summary): opened while it works, the panel says what on.
   let hiddenRunningCall = $derived.by(() => {
@@ -126,7 +126,7 @@
           {#if running}
             <Pulse size="sm" />
           {/if}
-          <span class={status === 'error' ? 'text-destructive' : ''}>{status}</span>
+          <span class={status === 'error' || status === 'failed' ? 'text-destructive' : ''}>{status}</span>
           {#if callCount > 0}
             <span class="text-muted-foreground/40" aria-hidden="true">·</span>
             <span>{callCount} {callCount === 1 ? 'call' : 'calls'}</span>

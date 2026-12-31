@@ -39,6 +39,8 @@
   let images = $derived(thread.flatMap((m) => (m.kind === 'tool_call' && m.images) || []));
   // A background subagent's call returns at once; its task says it's still at work.
   let running = $derived(pending || backgroundTaskStore.isRunningFor(sessionId, toolUseId));
+  /** A background one's call has a result from the start, however it ended. */
+  let ended = $derived(backgroundTaskStore.endOf(sessionId, toolUseId, result !== undefined));
   let showing = $derived(subagentPanelStore.isShowing(sessionId, toolUseId));
 </script>
 
@@ -61,6 +63,8 @@
       <span class="sr-only">running</span>
     {:else if isError}
       <span class="text-destructive">error</span>
+    {:else if ended}
+      <span class={ended === 'failed' ? 'text-destructive' : 'text-muted-foreground'}>{ended}</span>
     {:else if result !== undefined}
       <span class="text-muted-foreground">done</span>
     {/if}

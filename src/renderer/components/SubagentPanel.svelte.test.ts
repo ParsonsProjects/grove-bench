@@ -16,6 +16,7 @@ import { store } from '../stores/sessions.svelte.js';
 import { subagentPanelStore } from '../stores/subagentPanel.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
+import type { AgentEvent } from '../../shared/types.js';
 
 const SID = 'subagent-session';
 
@@ -81,6 +82,45 @@ describe('the thread and a subagent', () => {
     const line = getByRole('button', { name: /Find what fires the burst/ });
     expect(line).not.toHaveTextContent('done');
     expect(line).toHaveTextContent('running');
+  });
+});
+
+describe('a background subagent that ended', () => {
+  const start: AgentEvent = { type: 'task_started', taskId: 'bg', toolUseId: 'tu-agent', description: 'Find it', taskType: 'local_agent' };
+  const listed: AgentEvent = { type: 'background_tasks_changed', tasks: [{ taskId: 'bg', taskType: 'local_agent', description: 'Find it' }], at: 1 };
+  const exit: AgentEvent = { type: 'process_exit' };
+  const ended = (taskStatus: 'completed' | 'failed' | 'stopped'): AgentEvent => ({ type: 'task_notification', taskId: 'bg', taskStatus, summary: 'x', outputFile: '' });
+
+  afterEach(() => backgroundTaskStore.destroy(SID));
+
+  async function shown() {
+    subagentPanelStore.show(SID, 'tu-agent');
+    render(SubagentPanel);
+    const { getByRole } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    return {
+      line: getByRole('button', { name: /Explore.*Find what fires the burst/ }),
+      panel: getByRole('complementary', { name: 'Subagent thread' }),
+    };
+  }
+
+  it.each([
+    ['failed', ended('failed'), 'failed'],
+    ['stopped', ended('stopped'), 'stopped'],
+    ['went with its agent', exit, 'stopped'],
+    ['finished', ended('completed'), 'done'],
+  ])('%s: its line and its panel say so', async (_, end, word) => {
+    for (const e of [start, listed, end]) messageStore.ingestEvent(SID, e);
+    const { line, panel } = await shown();
+    expect(line).toHaveAccessibleName(new RegExp(`${word} \u203a$`));
+    expect(panel).toHaveTextContent(new RegExp(`Explore\\s*·\\s*${word}`));
+  });
+
+  it('runs again once resumed', async () => {
+    for (const e of [start, listed, ended('failed'), { ...start, toolUseId: 'tu-message' }]) messageStore.ingestEvent(SID, e);
+    const { line, panel } = await shown();
+    expect(line).toHaveTextContent('running');
+    expect(panel).toHaveTextContent('running');
   });
 });
 

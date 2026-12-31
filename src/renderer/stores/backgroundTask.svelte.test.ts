@@ -267,6 +267,102 @@ describe('backgroundTaskStore', () => {
     expect(t.stopping).toBe(false);
   });
 
+  describe('how a subagent ended', () => {
+    type Event = Parameters<typeof backgroundTaskStore.addOlder>[1][number];
+    const start = (toolUseId?: string): Event => ({ type: 'task_started', taskId: 'a1', toolUseId, description: 'Research', taskType: 'local_agent' });
+    const end = (taskStatus: 'completed' | 'failed' | 'stopped', toolUseId?: string): Event =>
+      ({ type: 'task_notification', taskId: 'a1', toolUseId, taskStatus, summary: '', outputFile: '' });
+    const listed = (at: number | undefined, ...ids: string[]): Event =>
+      ({ type: 'background_tasks_changed', tasks: ids.map((taskId) => ({ taskId, taskType: 'local_agent', description: 'Research' })), ...(at ? { at } : {}) });
+    const exit: Event = { type: 'process_exit' };
+    const live = (...events: Event[]) => {
+      for (const e of events) {
+        if (e.type === 'task_started') backgroundTaskStore.start(SID, e);
+        else if (e.type === 'task_notification') backgroundTaskStore.notify(SID, e);
+        else if (e.type === 'background_tasks_changed') backgroundTaskStore.reconcile(SID, e);
+        else if (e.type === 'process_exit') backgroundTaskStore.resolveStale(SID, false);
+      }
+    };
+    /** Its call returned at once, as a background one's does. */
+    const ended = () => backgroundTaskStore.endOf(SID, 'tu-1', true);
+    const running = () => backgroundTaskStore.isRunningFor(SID, 'tu-1');
+
+    afterEach(() => backgroundTaskStore.destroy(SID));
+
+    it.each([['failed', 'failed'], ['stopped', 'stopped'], ['completed', undefined]] as const)('%s: says so after its task is gone from the list', (status, shown) => {
+      live(start('tu-1'), listed(1, 'a1'));
+      expect(ended()).toBeUndefined();
+      // Main's own, on a switch of agent, names no call.
+      live(end(status));
+      vi.advanceTimersByTime(5000);
+      expect(ended()).toBe(shown);
+    });
+
+    it('counts one that went with its agent as stopped', () => {
+      live(start('tu-1'), listed(1, 'a1'), exit);
+      expect(ended()).toBe('stopped');
+    });
+
+    it('counts one as stopped when the app went without a word and the agent started again', () => {
+      live(start('tu-1'), listed(1, 'a1'), listed(undefined));
+      expect(ended()).toBe('stopped');
+    });
+
+    it("doesn't guess for one that left the list without a word while the agent went on", () => {
+      live(start('tu-1'), listed(1, 'a1'), listed(2), exit);
+      expect(ended()).toBeUndefined();
+    });
+
+    it('leaves a foreground one that returned as it is when the agent exits later', () => {
+      live(start('tu-1'), exit);
+      expect(ended()).toBeUndefined();
+      // Its call never returned.
+      expect(backgroundTaskStore.endOf(SID, 'tu-1', false)).toBe('stopped');
+    });
+
+    it('runs again when resumed, also from another call, and then says how that ended', () => {
+      live(start('tu-1'), listed(1, 'a1'), end('failed', 'tu-1'), listed(2));
+      // The list and the start come in either order.
+      live(listed(3, 'a1'), start('tu-2'));
+      expect(running()).toBe(true);
+      expect(ended()).toBeUndefined();
+      live(end('stopped', 'tu-2'), listed(4));
+      expect(running()).toBe(false);
+      expect(ended()).toBe('stopped');
+    });
+
+    it('puts an older page of history before what came after it', () => {
+      live(end('failed'));
+      backgroundTaskStore.addOlder(SID, [start('tu-1'), listed(1, 'a1')]);
+      expect(ended()).toBe('failed');
+
+      backgroundTaskStore.destroy(SID);
+      live(start('tu-2'), end('completed'));
+      backgroundTaskStore.addOlder(SID, [start('tu-1'), listed(1, 'a1'), end('failed'), listed(2)]);
+      expect(ended()).toBeUndefined();
+
+      backgroundTaskStore.destroy(SID);
+      live(exit);
+      backgroundTaskStore.addOlder(SID, [listed(1, 'a1')]);
+      backgroundTaskStore.addOlder(SID, [start('tu-1')]);
+      expect(ended()).toBe('stopped');
+    });
+
+    it('knows one main says is live is running, though its start is in an older page', () => {
+      backgroundTaskStore.setLive(SID, [{ taskId: 'a1', taskType: 'local_agent', description: 'Research' }]);
+      backgroundTaskStore.addOlder(SID, [start('tu-1'), listed(1, 'a1')]);
+      expect(running()).toBe(true);
+      live(end('failed'));
+      expect(running()).toBe(false);
+      expect(ended()).toBe('failed');
+    });
+
+    it('knows nothing of a call that started no task', () => {
+      live(exit);
+      expect(backgroundTaskStore.endOf(SID, 'acp-call', false)).toBeUndefined();
+    });
+  });
+
   it('remove deletes a single task', () => {
     backgroundTaskStore.start(SID, { type: 'task_started', taskId: 't1', description: 'a' });
     backgroundTaskStore.start(SID, { type: 'task_started', taskId: 't2', description: 'b' });

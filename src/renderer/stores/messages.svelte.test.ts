@@ -3095,6 +3095,21 @@ describe('pagination — loadOlderEvents', () => {
     expect(messageStore.isLoadingOlder(SID)).toBe(false);
   });
 
+  it('knows how a subagent ended whose call is in an older page than its end', async () => {
+    messageStore.replayEvents(SID, [{ type: 'task_notification', taskId: 'bg', taskStatus: 'failed', summary: 'x', outputFile: '' }]);
+    messageStore.setPagination(SID, 4, 3);
+    mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({
+      events: [
+        { type: 'assistant_tool_use', toolName: 'Agent', toolInput: {}, toolUseId: 'tu-agent', uuid: 'a1' },
+        { type: 'task_started', taskId: 'bg', toolUseId: 'tu-agent', description: 'Find it', taskType: 'local_agent' },
+        { type: 'tool_result', toolUseId: 'tu-agent', content: 'launched' },
+      ],
+      totalCount: 4, startIndex: 0, turn: IDLE_TURN,
+    });
+    await messageStore.loadOlderEvents(SID);
+    expect(backgroundTaskStore.endOf(SID, 'tu-agent', true)).toBe('failed');
+  });
+
   it('sets hasOlderEvents to false when all events are loaded', async () => {
     messageStore.setPagination(SID, 100, 50);
 
