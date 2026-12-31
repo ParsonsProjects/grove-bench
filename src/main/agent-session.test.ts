@@ -7630,6 +7630,22 @@ describe('AgentSessionManager.switchAgent', () => {
     }
   });
 
+  it("ends the stopped turn when the old agent never reports its result, so the new one isn't shown working", async () => {
+    otherAgent();
+    const window = makeMockWindow();
+    await sessionManager.createSession({ id: 'sw-no-result', branch: 'main', cwd: '/repo', repoPath: '/repo', window, adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession('sw-no-result')?.queryHandle).toBeTruthy());
+    await sessionManager.sendMessage('sw-no-result', 'run the tests');
+
+    // The mock's interrupt stops it without a result.
+    await sessionManager.switchAgent('sw-no-result', 'other', { transcript: false });
+
+    const ends = (events: (AgentEvent | undefined)[]) => events.flatMap((e) => (e && ['result', 'process_exit', 'agent_changed'].includes(e.type) ? [e.type] : []));
+    expect(ends(window._send.mock.calls.map((c: unknown[]) => c[1] as AgentEvent | undefined))).toEqual(['process_exit', 'agent_changed']);
+    expect(ends(sessionManager.getSession('sw-no-result')!.eventHistory)).toEqual(['process_exit', 'agent_changed']);
+    await sessionManager.destroySession('sw-no-result');
+  });
+
   it('keeps the mode with the new agent, but for an Auto its new threads would not start in', async () => {
     const { worktreeManager } = await import('./worktree-manager.js');
     otherAgent();

@@ -3480,6 +3480,9 @@ class AgentSessionManager {
 
     const previous = session.adapter;
     const swap = async () => {
+      // A stopped turn may report no result, and this agent can't any more:
+      // the window would show the new one working.
+      await this.endStoppedTurn(session);
       const back = this.sessionToReturnTo(session.eventHistory, adapter);
       // Not the session of a rewind still to be made: it has the turns the
       // rewind took out.

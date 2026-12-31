@@ -590,10 +590,11 @@ class MessageStore {
   private steerTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Steers handed to main and not answered yet, by session. */
   private steersInFlight = new Map<string, number>();
-  /** Threads being rewound, with how many rewinds each has under way. Main
-   *  stops the running turn first, and its result comes before the rewind
-   *  does: a prompt sent on that result would go to an agent about to be
-   *  restarted, and be cut from the thread with the turns rewound. */
+  /** Threads being rewound, or switched to another agent mid-turn, with how
+   *  many of those each has under way. Main stops the running turn first, and
+   *  its result comes before the rewind or switch does: a prompt sent on that
+   *  result would go to an agent about to be restarted, and be cut from the
+   *  thread with the turns rewound, or go to the new agent unasked. */
   private rewinding = new Map<string, number>();
   /** Live context figures (usage, result) and resets seen, by session: a
    *  count loadContextUsage compares, so main's answer doesn't replace
@@ -1332,8 +1333,8 @@ class MessageStore {
     return this.queuePausedBySession[sessionId] ?? false;
   }
 
-  /** Whether nothing may go now, though the agent may be idle: a rewind is
-   *  under way (executeRewind), or a message waits for its /clear, which would
+  /** Whether nothing may go now, though the agent may be idle: a rewind or a
+   *  switch is under way (`rewinding`), or a message waits for its /clear, which would
    *  wipe out what went before it (clearAndSend). */
   private isHeld(sessionId: string): boolean {
     return this.rewinding.has(sessionId) || sessionId in this.messageAfterClear;
@@ -2909,6 +2910,8 @@ class MessageStore {
         // in the log wins, so a replay ends on the right one too.
         const entry = sessionStore.sessions.find((s) => s.id === sessionId);
         if (entry) entry.agentType = event.to;
+        // Its turn, if it was in one, was stopped for this.
+        delete this.endedAtWork[sessionId];
         // The old agent's usage limit says nothing about this one's plan.
         if (this.sideEffects) rateLimitStore.destroy(sessionId);
         if (this._replayBuffer === null) {
@@ -3745,18 +3748,41 @@ class MessageStore {
     await window.groveBench.bringBackFiles(sessionId, copy);
   }
 
+  /** Hand the thread to another agent. Mid-turn it stops the turn, so the
+   *  queue waits for Resume, as after Stop. */
+  async switchAgent(sessionId: string, adapterId: string, transcript: boolean): Promise<void> {
+    if (!this.getIsRunning(sessionId)) return window.groveBench.switchAgent(sessionId, adapterId, transcript);
+    this.hold(sessionId);
+    try {
+      await window.groveBench.switchAgent(sessionId, adapterId, transcript);
+      this.queueHeldSteers(sessionId);
+      this.pauseQueue(sessionId);
+    } finally {
+      this.release(sessionId);
+      this.flushQueue(sessionId);
+    }
+  }
+
+  private hold(sessionId: string) {
+    this.rewinding.set(sessionId, (this.rewinding.get(sessionId) ?? 0) + 1);
+  }
+
+  private release(sessionId: string) {
+    const left = (this.rewinding.get(sessionId) ?? 1) - 1;
+    if (left > 0) this.rewinding.set(sessionId, left);
+    else this.rewinding.delete(sessionId);
+  }
+
   /** Execute a rewind to a specific user message checkpoint.
    *  When conversationOnly is true, only truncate messages without restoring files. */
   async executeRewind(sessionId: string, userMessageId: string, options?: import('../../shared/types.js').RewindOptions): Promise<void> {
     const wasRunning = this.getIsRunning(sessionId);
-    this.rewinding.set(sessionId, (this.rewinding.get(sessionId) ?? 0) + 1);
+    this.hold(sessionId);
     try {
       await window.groveBench.rewindSession(sessionId, userMessageId, options);
       // The rewind event from main will handle message truncation
     } finally {
-      const left = (this.rewinding.get(sessionId) ?? 1) - 1;
-      if (left > 0) this.rewinding.set(sessionId, left);
-      else this.rewinding.delete(sessionId);
+      this.release(sessionId);
       // It stopped the turn, whether or not it then worked: as after Stop,
       // the queue waits for Resume. Else what was sent meanwhile goes now,
       // unless the rewind paused the queue (onRewind).

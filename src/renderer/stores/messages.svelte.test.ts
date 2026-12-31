@@ -4393,6 +4393,52 @@ describe("a usage limit of an agent the thread was switched from", () => {
   });
 });
 
+describe('switching agents with messages queued', () => {
+  const ended: AgentEvent = { type: 'result', subtype: 'success', isError: false };
+  const switched: AgentEvent = { type: 'agent_changed', from: 'claude-code', to: 'codex', fromName: 'Claude Code', toName: 'Codex', transcript: true };
+  const say = (text: string) => messageStore.submitMessage(SID, { displayText: text, outgoing: text });
+  const sent = () => vi.mocked(mockGroveBench.sendMessage).mock.calls.map(([, text]) => text);
+  const waiting = () => messageStore.getQueue(SID).map((m) => m.outgoing);
+
+  it('holds them for Resume when the switch stopped a turn, as Stop does', async () => {
+    say('go');
+    say('queued');
+    messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' });
+    mockGroveBench.switchAgent.mockImplementationOnce(async () => {
+      messageStore.ingestEvent(SID, ended);
+      messageStore.ingestEvent(SID, switched);
+    });
+
+    await messageStore.switchAgent(SID, 'codex', true);
+
+    expect(mockGroveBench.switchAgent).toHaveBeenCalledWith(SID, 'codex', true);
+    expect(sent()).toEqual(['go']);
+    expect(waiting()).toEqual(['steer', 'queued']);
+    expect(messageStore.isQueuePaused(SID)).toBe(true);
+    messageStore.resumeQueue(SID);
+    expect(sent().at(-1)).toBe('steer');
+  });
+
+  it('goes on as before when the switch is refused and the turn runs on', async () => {
+    say('go');
+    say('queued');
+    mockGroveBench.switchAgent.mockRejectedValueOnce(new Error("Codex isn't installed."));
+
+    await expect(messageStore.switchAgent(SID, 'codex', true)).rejects.toThrow("Codex isn't installed.");
+
+    expect(messageStore.isQueuePaused(SID)).toBe(false);
+    messageStore.ingestEvent(SID, ended);
+    expect(sent()).toEqual(['go', 'queued']);
+  });
+
+  it("isn't taken for an agent that ended by itself", () => {
+    say('go');
+    messageStore.ingestEvent(SID, { type: 'process_exit' });
+    messageStore.ingestEvent(SID, switched);
+    expect(messageStore.takeEndedAtWork(SID)).toBe(false);
+  });
+});
+
 describe('loadOlderEvents replays only messages', () => {
   const ID = 'older-page';
   const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;
