@@ -4,8 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { app, session } from 'electron';
+import { app, session, BrowserWindow } from 'electron';
 import { frameWasUsed } from './preview-devtools.js';
+import { PreviewCall } from './preview-call.js';
 import { PreviewManager, blocksCookies, isOffMachineRequest, previewPartition, withoutHeader } from './preview.js';
 import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
 import { KEPT_SHUT, keepShutScript, openInTabScript } from './preview-scripts.js';
@@ -51,6 +52,201 @@ describe('PreviewManager tool calls', () => {
     const next = serial('s1', 'Next', async () => 'ran');
     await vi.advanceTimersByTimeAsync(0);
     await expect(next).resolves.toBe('ran');
+  });
+});
+
+describe('PreviewManager: what the agent\'s calls send to its page', () => {
+  const LOOK = '"purpose":"look"';
+  const TYPE = '"purpose":"type"';
+
+  /** An open page whose scripts get `answer(expression)`; input just arrives. */
+  function setUp(answer: (expression: string) => unknown) {
+    vi.useFakeTimers();
+    const m = new PreviewManager();
+    const sent: string[] = [];
+    const wc = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      isLoading: vi.fn(() => false),
+      loadURL: vi.fn((_url: string): Promise<void> => Promise.resolve()),
+      executeJavaScript: vi.fn(() => new Promise(() => {})),
+      navigationHistory: { canGoBack: () => false, canGoForward: () => false, clear: vi.fn() },
+      getURL: () => 'http://localhost:5173/',
+      debugger: {
+        isAttached: () => true,
+        sendCommand: vi.fn(async (method: string, params: { expression?: string; type?: string; text?: string }) => {
+          if (method === 'Runtime.evaluate') return { result: { value: await answer(params.expression!) } };
+          sent.push([method.replace('Input.', ''), params.type ?? params.text].join(' '));
+          return {};
+        }),
+      },
+    });
+    const agent = {
+      win: { isDestroyed: () => false, destroy: vi.fn(), webContents: wc },
+      state: { url: 'http://localhost:5173/', title: '', loading: false, crashed: false, size: { width: 1280, height: 800 } },
+      log: { lastSeq: 0, since: () => [] },
+      emulation: { ...DEFAULT_EMULATION },
+      dialogAnswer: 'accept',
+      ensureDebugger: () => {},
+      loadsStarted: 0,
+      loadsShown: 1,
+    };
+    const internals = m as unknown as { entries: Map<string, { agent: unknown }>; window: unknown; ensureAgentPage: (entry: { agent: unknown }, from?: unknown) => unknown };
+    internals.entries.set('s1', { sessionId: 's1', worktreePath: path.join(os.tmpdir(), 'wt'), agent, user: null } as never);
+    return { m, ops: m.operationsFor('s1', '', ''), wc, agent, sent, internals };
+  }
+  const spot = { ok: true, x: 5, y: 5, description: '<button> "Buy"', matches: 1 };
+  const CLICK = ['dispatchMouseEvent mouseMoved', 'dispatchMouseEvent mousePressed', 'dispatchMouseEvent mouseReleased'];
+
+  it('sends nothing for a click that took too long, even once the page answers', async () => {
+    let wake!: () => void;
+    const stuck = new Promise((resolve) => { wake = () => resolve(spot); });
+    const { ops, sent } = setUp(() => stuck);
+    const click = expect(ops.click({ text: 'Buy' })).rejects.toThrow(/The click took longer than 45s.*The click was not sent to the page/);
+    await vi.advanceTimersByTimeAsync(45_000);
+    await click;
+    wake();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sent).toEqual([]);
+
+    const again = ops.click({ text: 'Buy' });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(again).resolves.toContain('Clicked <button> "Buy".');
+    expect(sent).toEqual(CLICK);
+  });
+
+  it('says that a click may have happened when it was sent', async () => {
+    const { ops, wc } = setUp(() => spot);
+    wc.debugger.sendCommand.mockImplementation((method, params) =>
+      method === 'Runtime.evaluate' ? Promise.resolve({ result: { value: spot } }) : params.type === 'mouseMoved' ? Promise.resolve({}) : new Promise(() => {}));
+    const click = expect(ops.click({ text: 'Buy' })).rejects.toThrow('The click was sent to the page, so it may have happened');
+    await vi.advanceTimersByTimeAsync(45_000);
+    await click;
+  });
+
+  it('stops a running call and the ones behind it when the agent stops waiting', async () => {
+    const { ops, sent } = setUp(() => new Promise(() => {}));
+    const stop = new AbortController();
+    const calls = [ops.click({ text: 'Buy' }, {}, stop.signal), ops.pressKey('Enter', {}, stop.signal)]
+      .map((call) => expect(call).rejects.toThrow('The agent stopped waiting for this call.'));
+    await vi.advanceTimersByTimeAsync(0);
+    stop.abort();
+    await Promise.all(calls);
+    expect(sent).toEqual([]);
+  });
+
+  it.each(['close', 'closeAgentPage'] as const)('drops waiting calls on %s, so none opens the page again', async (how) => {
+    const { m, ops, internals } = setUp(() => new Promise(() => {}));
+    const ensure = vi.spyOn(internals, 'ensureAgentPage');
+    const calls = [ops.read({}), ops.open({ url: 'localhost:5173' })].map((call) => expect(call).rejects.toThrow('The browser was closed.'));
+    await vi.advanceTimersByTimeAsync(0);
+    m[how]('s1');
+    await Promise.all(calls);
+    expect(ensure).not.toHaveBeenCalled();
+  });
+
+  it('works on a page that is still loading, without waiting for it', async () => {
+    const { ops, wc, sent } = setUp(() => spot);
+    wc.isLoading.mockReturnValue(true);
+    const click = ops.click({ text: 'Buy' });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(click).resolves.toContain('Clicked');
+    expect(sent).toEqual(CLICK);
+  });
+
+  it('still waits for a page the action itself opened', async () => {
+    const { ops, wc, agent } = setUp(() => spot);
+    let done = false;
+    const click = ops.click({ text: 'Buy' }).then(() => { done = true; });
+    await vi.advanceTimersByTimeAsync(100);
+    agent.loadsStarted++;
+    wc.isLoading.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(done).toBe(false);
+    wc.emit('did-stop-loading');
+    await vi.advanceTimersByTimeAsync(1000);
+    await click;
+  });
+
+  it('has the answer to a dialog ready before choosing an option, which can open one', async () => {
+    const answers: string[] = [];
+    const { ops, agent } = setUp((expression) => {
+      if (expression.includes(TYPE)) answers.push(agent.dialogAnswer);
+      return { ...spot, sets: true, selected: 'Member' };
+    });
+    const type = ops.type({ label: 'Role' }, 'Member', { dialogs: 'dismiss' });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(type).resolves.toContain('Chose "Member" in');
+    expect(answers).toEqual(['dismiss']);
+    expect(agent.dialogAnswer).toBe('accept');
+  });
+
+  it('keeps answering Cancel after a call that ended early, whose dialog can still come', async () => {
+    const { ops, agent } = setUp((expression) => expression.includes(LOOK) ? { ...spot, sets: true } : new Promise(() => {}));
+    const type = expect(ops.type({ label: 'Role' }, 'Member', { dialogs: 'dismiss' })).rejects.toThrow('The text was sent to the page');
+    await vi.advanceTimersByTimeAsync(45_000);
+    await type;
+    expect(agent.dialogAnswer).toBe('dismiss');
+  });
+
+  it.each([
+    ['as typed', { value: 'hey', length: 3 }, {}, undefined],
+    ['changed by the app', { value: 'HEY', length: 3 }, {}, 'The field now holds "HEY".'],
+    ['empty', { value: '', length: 0 }, {}, 'The field is empty now.'],
+    ['a shorter password', { length: 2 }, {}, 'The field now holds 2 characters, not 3.'],
+    ['an editor with its own spacing', { value: 'hey\n\n', length: 5, loose: true }, {}, undefined],
+    ['added to what was there', { value: 'oldhey', length: 6 }, { clear: false }, undefined],
+  ])('says what a field holds after typing when it is not what was typed: %s', async (_name, holds, opts, note) => {
+    let looked = 0;
+    const { ops } = setUp((expression) => ({ ...spot, description: '<input>', holds: expression.includes(LOOK) && looked++ > 0 ? holds : { value: 'old', length: 3 }, matches: 2 }));
+    const type = ops.type({ label: 'Name' }, 'hey', opts);
+    await vi.advanceTimersByTimeAsync(1000);
+    const [said, next] = (await type).split('\n');
+    expect(said).toBe('Typed "hey" into <input> (the first of 2 matches).');
+    expect(next).toBe(note ?? 'Page: http://localhost:5173/');
+  });
+
+  it('opens the address in a new page when the old one is stuck and keeps it from coming up', async () => {
+    const { ops, wc, agent, internals } = setUp(() => new Promise(() => {}));
+    const freshContents = Object.assign(new EventEmitter(), { ...wc, loadURL: vi.fn(async (_url: string) => {}) });
+    wc.loadURL.mockReturnValue(new Promise(() => {}));
+    const fresh = { ...agent, win: { ...agent.win, webContents: freshContents }, state: { ...agent.state, url: 'http://localhost:5173/b' } };
+    const ensure = vi.spyOn(internals, 'ensureAgentPage').mockImplementation((entry, from) => {
+      if (!from) return agent;
+      entry.agent = fresh;
+      return fresh;
+    });
+    const open = ops.open({ url: 'localhost:5173/b' });
+    await vi.advanceTimersByTimeAsync(25_000);
+    await expect(open).resolves.toMatch(/^Opened http:\/\/localhost:5173\/b at 1280×800\.\nThe page before it had stopped answering/);
+    expect(agent.win.destroy).toHaveBeenCalledOnce();
+    expect(ensure).toHaveBeenLastCalledWith(expect.anything(), agent);
+    expect(freshContents.loadURL).toHaveBeenCalledExactlyOnceWith('http://localhost:5173/b');
+  });
+
+  it('leaves a page that is only slow alone', async () => {
+    const { ops, wc, agent, internals } = setUp(() => 1);
+    vi.spyOn(internals, 'ensureAgentPage').mockReturnValue(agent);
+    wc.loadURL.mockReturnValue(new Promise(() => {}));
+    const open = ops.open({ url: 'localhost:5173/b' });
+    await vi.advanceTimersByTimeAsync(25_000);
+    await expect(open).resolves.toContain('Still loading http://localhost:5173/b after 20s. What it shows so far can be used.');
+    expect(agent.win.destroy).not.toHaveBeenCalled();
+  });
+
+  it('gives a page that takes another\'s place its size, settings and logs', () => {
+    const { internals, agent } = setUp(() => 1);
+    const contents = Object.assign(new EventEmitter(), {
+      setFrameRate: vi.fn(), setAudioMuted: vi.fn(), setWindowOpenHandler: vi.fn(), isDestroyed: () => false, debugger: Object.assign(new EventEmitter(), { isAttached: () => true }),
+    });
+    vi.mocked(BrowserWindow).mockImplementationOnce(function () { return { webContents: contents, on: vi.fn(), isDestroyed: () => false }; });
+    const emulation = { ...DEFAULT_EMULATION, colorScheme: 'dark' as const };
+    const from = { ...agent, network: {}, frameVersion: 7, emulation, state: { ...agent.state, size: { width: 390, height: 844 }, emulation } };
+    const entry = { sessionId: 's1', worktreePath: '', agent: null, user: null };
+    const page = internals.ensureAgentPage(entry, from);
+    expect(vi.mocked(BrowserWindow)).toHaveBeenLastCalledWith(expect.objectContaining({ width: 390, height: 844 }));
+    expect(page).toMatchObject({ frameVersion: 8, emulation, state: { url: '', size: { width: 390, height: 844 }, emulation } });
+    expect((page as typeof from).log).toBe(from.log);
+    expect((page as typeof from).network).toBe(from.network);
   });
 });
 
@@ -495,7 +691,7 @@ describe('PreviewManager: a new agent page\'s first load', () => {
 });
 
 describe('PreviewManager: the agent\'s device settings', () => {
-  type Emulate = (sessionId: string, changes: object) => Promise<string>;
+  type Emulate = (sessionId: string, changes: object, call: PreviewCall) => Promise<string>;
   type Internals = { entries: Map<string, unknown>; window: unknown; agentEmulate: Emulate };
 
   function setUp() {
@@ -517,7 +713,7 @@ describe('PreviewManager: the agent\'s device settings', () => {
       ensureDebugger: vi.fn(),
     };
     internals.entries.set('s1', { sessionId: 's1', worktreePath: path.join(os.tmpdir(), 'wt'), agent, user: null });
-    return { emulate: internals.agentEmulate.bind(m), send, sendCommand };
+    return { emulate: (sessionId: string, changes: object) => internals.agentEmulate.call(m, sessionId, changes, new PreviewCall()), send, sendCommand };
   }
 
   const lastState = (send: ReturnType<typeof vi.fn>) => send.mock.calls.filter((c) => c[2] === 'agent').at(-1)?.[3];

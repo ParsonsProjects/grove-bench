@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Debugger } from 'electron';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { EVAL_TIMEOUT_MS, emulationCommands, evaluateInPage, frameWasUsed, type DevToolsSend } from './preview-devtools.js';
+import { EVAL_TIMEOUT_MS, emulationCommands, evaluateInPage, frameWasUsed, runInPage, type DevToolsSend } from './preview-devtools.js';
 import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
 
 describe('emulationCommands', () => {
@@ -44,6 +44,19 @@ function fakeSend(answers: Record<string, unknown>) {
   });
   return send as typeof send & DevToolsSend;
 }
+
+describe('runInPage', () => {
+  it('returns the value of one of Grove\'s scripts, and says when the page was replaced in the middle of it', async () => {
+    const send = fakeSend({ 'Runtime.evaluate': { result: { type: 'object', value: { ok: true } } } });
+    await expect(runInPage(send, '(1)')).resolves.toEqual({ ok: true });
+    expect(send).toHaveBeenCalledExactlyOnceWith('Runtime.evaluate', { expression: '(1)', returnByValue: true });
+    for (const message of ['Inspected target navigated or closed', 'Execution context was destroyed.', 'Cannot find context with specified id']) {
+      await expect(runInPage(fakeSend({ 'Runtime.evaluate': new Error(message) }), '1')).rejects.toThrow('The page went to another address');
+    }
+    await expect(runInPage(fakeSend({ 'Runtime.evaluate': { result: { type: 'object' }, exceptionDetails: { text: 'Uncaught', exception: { type: 'object', description: 'TypeError: x' } } } }), '1'))
+      .rejects.toThrow("Grove's script failed in the page: TypeError: x");
+  });
+});
 
 describe('evaluateInPage', () => {
   it('runs the script like the console and returns a primitive as JSON', async () => {

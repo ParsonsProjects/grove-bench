@@ -67,8 +67,10 @@ Ask for it in plain words, for example "start the dev server and check the signu
 
 - It only opens local addresses (`localhost`, `127.0.0.1`, `[::1]`) and HTML files in the thread's worktree. Links and redirects to other sites are blocked
 - Opening, screenshots, reading, logs, network requests, hovering and the dark mode and speed settings run without asking. Clicking, typing, pressing keys and running JavaScript ask for permission like other actions, since they can change your app's data. **Always allow** stops asking for that action (for example every click) for the rest of the thread. This holds for every agent, also one that doesn't ask first by itself. If an agent asks and then does something other than what it asked, you are asked again
-- In network requests, sign-in headers, headers that look like they carry a key or token (such as `X-API-Key`) and cookie values are hidden from the agent. Request and response bodies are shown as they are, so a sign-in form's body includes what was typed into it
+- In network requests, sign-in headers, headers that look like they carry a key or token (such as `X-API-Key`) and cookie values are hidden from the agent, which sees the cookies' names. Request and response bodies are shown as they are, so a sign-in form's body includes what was typed into it
 - If the page shows an alert or a confirm box, it's answered OK unless the agent asked for Cancel, and the agent is told what it said
+- Once you press **Stop**, or an action takes too long, nothing more of it goes to the page. The agent is told whether it had been sent already
+- If a page stops answering, the agent's next address opens in a new page with the same size and settings
 - A page can't choose files, print or copy to your clipboard there, as that would open windows on your screen or replace what you copied. The agent is told when a page tries. In your page they work as usual
 - Keys the agent presses there do use your clipboard: `Ctrl+C` and `Ctrl+X` replace what you copied, and `Ctrl+V` pastes it into the page, where the agent can read it. Pressing a key asks first, unless you picked **Always allow** for it
 - Files load only from the thread's worktree, and only web files (HTML, CSS, scripts, images, fonts, media). A link to a page outside the worktree doesn't open in either page

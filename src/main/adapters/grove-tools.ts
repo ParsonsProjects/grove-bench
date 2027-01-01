@@ -429,11 +429,11 @@ export function followUpsServer(ops: FollowUpOperations): GroveServer {
 /** Tool bodies, separate from the tool definitions so they can be tested alone. */
 export function previewToolHandlers(ops: PreviewOperations) {
   return {
-    open: ({ url, width, height }: { url?: string; width?: number; height?: number }) =>
-      guarded(async () => text(await ops.open({ url, width, height }))),
+    open: ({ url, width, height }: { url?: string; width?: number; height?: number }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.open({ url, width, height }, signal))),
 
-    screenshot: () => guarded(async () => {
-      const shot = await ops.screenshot();
+    screenshot: (signal?: AbortSignal) => guarded(async () => {
+      const shot = await ops.screenshot(signal);
       return {
         content: [
           { type: 'text', text: `Screenshot of ${shot.url} (${shot.width}×${shot.height})` },
@@ -442,41 +442,41 @@ export function previewToolHandlers(ops: PreviewOperations) {
       };
     }),
 
-    read: ({ selector, maxChars }: { selector?: string; maxChars?: number }) =>
-      guarded(async () => text(await ops.read({ selector, maxChars }))),
+    read: ({ selector, maxChars }: { selector?: string; maxChars?: number }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.read({ selector, maxChars }, signal))),
 
-    logs: ({ errorsOnly, all }: { errorsOnly?: boolean; all?: boolean }) =>
-      guarded(async () => text(await ops.logs({ errorsOnly, all }))),
+    logs: ({ errorsOnly, all }: { errorsOnly?: boolean; all?: boolean }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.logs({ errorsOnly, all }, signal))),
 
-    click: ({ selector, text: label, dialogs }: { selector?: string; text?: string; dialogs?: 'accept' | 'dismiss' }) => guarded(async () => {
+    click: ({ selector, text: label, dialogs }: { selector?: string; text?: string; dialogs?: 'accept' | 'dismiss' }, signal?: AbortSignal) => guarded(async () => {
       const problem = pickOne({ selector, text: label });
       if (problem) throw new Error(problem);
-      return text(await ops.click({ selector, text: label }, { dialogs }));
+      return text(await ops.click({ selector, text: label }, { dialogs }, signal));
     }),
 
-    type: ({ selector, label, text: value, clear, submit, dialogs }: { selector?: string; label?: string; text: string; clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }) =>
+    type: ({ selector, label, text: value, clear, submit, dialogs }: { selector?: string; label?: string; text: string; clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }, signal?: AbortSignal) =>
       guarded(async () => {
         const problem = pickOne({ selector, label });
         if (problem) throw new Error(problem);
-        return text(await ops.type({ selector, label }, value, { clear, submit, dialogs }));
+        return text(await ops.type({ selector, label }, value, { clear, submit, dialogs }, signal));
       }),
 
-    hover: ({ selector, text: label }: { selector?: string; text?: string }) => guarded(async () => {
+    hover: ({ selector, text: label }: { selector?: string; text?: string }, signal?: AbortSignal) => guarded(async () => {
       const problem = pickOne({ selector, text: label });
       if (problem) throw new Error(problem);
-      return text(await ops.hover({ selector, text: label }));
+      return text(await ops.hover({ selector, text: label }, signal));
     }),
 
-    pressKey: ({ key, dialogs }: { key: string; dialogs?: 'accept' | 'dismiss' }) =>
-      guarded(async () => text(await ops.pressKey(key, { dialogs }))),
+    pressKey: ({ key, dialogs }: { key: string; dialogs?: 'accept' | 'dismiss' }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.pressKey(key, { dialogs }, signal))),
 
-    evaluate: ({ script }: { script: string }) => guarded(async () => text(await ops.evaluate(script))),
+    evaluate: ({ script }: { script: string }, signal?: AbortSignal) => guarded(async () => text(await ops.evaluate(script, signal))),
 
-    network: ({ id, filter, include, limit }: { id?: string; filter?: string; include?: 'api' | 'all'; limit?: number }) =>
-      guarded(async () => text(await ops.network({ id, filter, include, limit }))),
+    network: ({ id, filter, include, limit }: { id?: string; filter?: string; include?: 'api' | 'all'; limit?: number }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.network({ id, filter, include, limit }, signal))),
 
-    emulate: ({ colorScheme, reducedMotion, network, cpuSlowdown }: { colorScheme?: 'light' | 'dark' | 'default'; reducedMotion?: boolean; network?: 'none' | 'fast-4g' | 'slow-4g' | '3g' | 'offline'; cpuSlowdown?: number }) =>
-      guarded(async () => text(await ops.emulate({ colorScheme, reducedMotion, network, cpuSlowdown }))),
+    emulate: ({ colorScheme, reducedMotion, network, cpuSlowdown }: { colorScheme?: 'light' | 'dark' | 'default'; reducedMotion?: boolean; network?: 'none' | 'fast-4g' | 'slow-4g' | '3g' | 'offline'; cpuSlowdown?: number }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.emulate({ colorScheme, reducedMotion, network, cpuSlowdown }, signal))),
   };
 }
 
@@ -576,7 +576,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_screenshot',
         description: 'Take a screenshot of the page open in your Preview browser (see preview_open). Shows the viewport, not the whole scrollable page.',
         shape: {},
-        run: run.screenshot,
+        run: (_args, signal) => run.screenshot(signal),
         searchHint: 'screenshot browser preview page ui',
         annotations: { readOnlyHint: true, openWorldHint: false },
       },

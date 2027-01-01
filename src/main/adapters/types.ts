@@ -233,24 +233,25 @@ export interface PreviewScreenshot {
 
 /** Adapter-agnostic browser operations on the conversation's Preview page for
  *  the agent (its own page, separate from the one the user drives). Text
- *  results are ready to show the agent. Failures throw with a readable message. */
+ *  results are ready to show the agent. Failures throw with a readable message.
+ *  `signal` aborts when the agent stops waiting for the call (Stop). */
 export interface PreviewOperations {
-  open(opts: { url?: string; width?: number; height?: number }): Promise<string>;
-  screenshot(): Promise<PreviewScreenshot>;
-  read(opts: { selector?: string; maxChars?: number }): Promise<string>;
-  logs(opts: { errorsOnly?: boolean; all?: boolean }): Promise<string>;
+  open(opts: { url?: string; width?: number; height?: number }, signal?: AbortSignal): Promise<string>;
+  screenshot(signal?: AbortSignal): Promise<PreviewScreenshot>;
+  read(opts: { selector?: string; maxChars?: number }, signal?: AbortSignal): Promise<string>;
+  logs(opts: { errorsOnly?: boolean; all?: boolean }, signal?: AbortSignal): Promise<string>;
   /** `dialogs`: how to answer an alert or confirm the action opens (default accept). */
-  click(target: PreviewTarget, opts?: { dialogs?: 'accept' | 'dismiss' }): Promise<string>;
-  type(target: PreviewTarget, text: string, opts: { clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }): Promise<string>;
+  click(target: PreviewTarget, opts?: { dialogs?: 'accept' | 'dismiss' }, signal?: AbortSignal): Promise<string>;
+  type(target: PreviewTarget, text: string, opts: { clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }, signal?: AbortSignal): Promise<string>;
   /** Run a script in the page and return its value as text. */
-  evaluate(script: string): Promise<string>;
+  evaluate(script: string, signal?: AbortSignal): Promise<string>;
   /** The page's requests, or with `id` one request in full. */
-  network(opts: { id?: string; filter?: string; include?: 'api' | 'all'; limit?: number }): Promise<string>;
+  network(opts: { id?: string; filter?: string; include?: 'api' | 'all'; limit?: number }, signal?: AbortSignal): Promise<string>;
   /** Change the settings given (colour scheme, reduced motion, network and
    *  CPU speed) and return all of them. */
-  emulate(opts: Partial<PreviewEmulation>): Promise<string>;
-  hover(target: PreviewTarget): Promise<string>;
-  pressKey(key: string, opts?: { dialogs?: 'accept' | 'dismiss' }): Promise<string>;
+  emulate(opts: Partial<PreviewEmulation>, signal?: AbortSignal): Promise<string>;
+  hover(target: PreviewTarget, signal?: AbortSignal): Promise<string>;
+  pressKey(key: string, opts?: { dialogs?: 'accept' | 'dismiss' }, signal?: AbortSignal): Promise<string>;
 }
 
 // ─── Adapter Configuration ───
