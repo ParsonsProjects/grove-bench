@@ -85,10 +85,17 @@
     terminal?.focus();
   }
 
+  /** Output from before is being drawn. */
+  let replaying = false;
+
   function createTerminal() {
     if (!containerEl) return;
 
+    const buildNumber = window.groveBench.windowsBuild();
     terminal = new Terminal({
+      // Without it, making the panel taller loses lines: Windows' console
+      // draws its screen again, and xterm pulls lines back from its history.
+      ...(buildNumber ? { windowsPty: { backend: 'conpty' as const, buildNumber } } : {}),
       cursorBlink: true,
       cursorStyle: 'block',
       fontSize: 13,
@@ -123,6 +130,8 @@
 
     // Forward keystrokes to PTY
     terminal.onData((data) => {
+      // The answers to questions the output asked, which were given then.
+      if (replaying) return;
       terminalStore.write(sessionId, data);
     });
 
@@ -138,7 +147,13 @@
     resizeObserver.observe(containerEl);
 
     // Register data handler to write PTY output to xterm
-    terminalStore.onData(sessionId, (data) => {
+    terminalStore.onData(sessionId, (data, replay) => {
+      if (replay) {
+        // In order with what is waiting to be drawn, which it has too.
+        terminal?.write('', () => { replaying = true; });
+        terminal?.write(`\x1bc${data}`, () => { replaying = false; });
+        return;
+      }
       terminal?.write(data);
     });
 
@@ -151,6 +166,8 @@
   async function ensurePty() {
     const wasAlive = terminalStore.isAlive(sessionId);
     const ok = await terminalStore.ensureAlive(sessionId);
+    // What it printed before this view opened (the thread's agent ended, say).
+    if (ok) terminalStore.replay(sessionId);
     if (ok && !wasAlive && terminal) {
       // Freshly spawned (or first seen): send the current dimensions
       terminalStore.resize(sessionId, terminal.cols, terminal.rows);
@@ -158,7 +175,9 @@
   }
 
   async function handleRestart() {
-    terminal?.clear();
+    // Not clear(), which keeps what the old program left on: a hidden cursor,
+    // mouse reports, its full screen.
+    terminal?.reset();
     const restarted = terminalStore.restart(sessionId);
     // Try again goes as it starts.
     void keepFocus(() => restartButton);
@@ -175,6 +194,7 @@
 
   function handleClear() {
     terminal?.clear();
+    terminalStore.clear(sessionId);
   }
 
   /** Attach the terminal selection (or the tail of the scrollback) to the

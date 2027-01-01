@@ -6,11 +6,25 @@ import { logger } from './logger.js';
 import { killDescendants } from './process-tree.js';
 import type { ShellProgram } from './terminal-shell.js';
 
+/** How much of a shell's output is kept for a view that opens later. */
+const KEPT_CHARS = 500_000;
+
 interface PtySession {
   pty: IPty;
   sessionId: string;
   sender: WebContents;
   cwd: string;
+  /** The end of what it printed since it started or was cleared. */
+  recent: string;
+  /** Printed, and not sent yet. */
+  unsent: string;
+}
+
+/** The last of `text`, from the start of a line. */
+function keptEnd(text: string): string {
+  if (text.length <= KEPT_CHARS) return text;
+  const from = text.length - KEPT_CHARS;
+  return text.slice(text.indexOf('\n', from) + 1 || from);
 }
 
 export class TerminalManager {
@@ -40,26 +54,25 @@ export class TerminalManager {
       const dataChannel = `${IPC.PTY_DATA}:${sessionId}`;
       const exitChannel = `${IPC.PTY_EXIT}:${sessionId}`;
 
+      const session: PtySession = { pty: ptyProcess, sessionId, sender, cwd, recent: '', unsent: '' };
       // Buffer output with 8ms batching to avoid IPC flooding
-      let buffer = '';
       let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
       const flush = () => {
         flushTimer = null;
         // Don't send data if this PTY has been replaced by a new one (restart)
         const current = this.sessions.get(sessionId);
-        if (current?.pty !== ptyProcess) {
-          buffer = '';
-          return;
-        }
+        if (current?.pty !== ptyProcess) return;
         // Drop it when the window is gone too, or a chatty shell (a dev
         // server) would grow it for as long as it runs.
-        if (buffer && !sender.isDestroyed()) sender.send(dataChannel, buffer);
-        buffer = '';
+        if (session.unsent && !sender.isDestroyed()) sender.send(dataChannel, session.unsent);
+        session.unsent = '';
       };
 
       ptyProcess.onData((data: string) => {
-        buffer += data;
+        session.unsent += data;
+        session.recent += data;
+        if (session.recent.length > KEPT_CHARS * 2) session.recent = keptEnd(session.recent);
         if (!flushTimer) {
           flushTimer = setTimeout(flush, 8);
         }
@@ -76,15 +89,14 @@ export class TerminalManager {
         // we must not send stale data or exit events from the old PTY.
         const current = this.sessions.get(sessionId);
         if (current?.pty !== ptyProcess) {
-          buffer = '';
           logger.info(`PTY exited (stale, ignored): session=${sessionId}, code=${exitCode}, signal=${signal}`);
           return;
         }
 
         // Flush remaining data
-        if (buffer && !sender.isDestroyed()) {
-          sender.send(dataChannel, buffer);
-          buffer = '';
+        if (session.unsent && !sender.isDestroyed()) {
+          sender.send(dataChannel, session.unsent);
+          session.unsent = '';
         }
         if (!sender.isDestroyed()) {
           sender.send(exitChannel, exitCode, signal);
@@ -93,7 +105,7 @@ export class TerminalManager {
         logger.info(`PTY exited: session=${sessionId}, code=${exitCode}, signal=${signal}`);
       });
 
-      this.sessions.set(sessionId, { pty: ptyProcess, sessionId, sender, cwd });
+      this.sessions.set(sessionId, session);
       logger.info(`PTY spawned: session=${sessionId}, shell=${shell.file}, cwd=${cwd}`);
       return { ok: true };
     } catch (err) {
@@ -118,6 +130,28 @@ export class TerminalManager {
       session.pty.resize(cols, rows);
     } catch {
       // Ignore resize errors on dead PTY
+    }
+  }
+
+  /** Send what the shell printed so far, for a view that has just opened: a
+   *  thread's goes when its agent ends, and its shell stays. On the channel
+   *  of its output, so nothing is missed or drawn twice. */
+  replay(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.sender.isDestroyed()) return;
+    session.unsent = '';
+    session.sender.send(`${IPC.PTY_DATA}:${sessionId}`, keptEnd(session.recent), true);
+  }
+
+  /** Forget what a cleared terminal showed, in ConPTY too. */
+  clear(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    session.recent = '';
+    try {
+      session.pty.clear();
+    } catch {
+      // Already dead
     }
   }
 

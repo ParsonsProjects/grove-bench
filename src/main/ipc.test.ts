@@ -30,7 +30,7 @@ const m = vi.hoisted(() => {
       'copyConfigFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
-      'remoteHead', 'catchUpWithRemote',
+      'remoteHead', 'catchUpWithRemote', 'fetchBranch',
       'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'unlinkProject',
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads',
     ),
@@ -241,6 +241,7 @@ beforeEach(() => {
 
   vi.mocked(git.validateBranchName).mockResolvedValue(true);
   vi.mocked(git.branchExists).mockResolvedValue(false);
+  vi.mocked(git.git).mockResolvedValue('');
   vi.mocked(git.branchExistsAnywhere).mockResolvedValue(true);
   vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
 });
@@ -556,6 +557,7 @@ describe('SESSION_CREATE', () => {
     await expect(create({ branchName: 'feat' })).rejects.toThrow('already exists');
 
     vi.mocked(git.branchExistsAnywhere).mockResolvedValueOnce(false);
+    m.worktreeManager.fetchBranch.mockResolvedValueOnce("couldn't find remote ref");
     await expect(create({ branchName: 'gone', useExisting: true })).rejects.toThrow('does not exist');
 
     expect(m.worktreeManager.create).not.toHaveBeenCalled();
@@ -581,11 +583,11 @@ describe('SESSION_CREATE', () => {
 
     // A direct thread stops before it is registered.
     let headRead!: (out: string) => void;
-    vi.mocked(git.git).mockReturnValueOnce(new Promise((r) => { headRead = r; }));
+    vi.mocked(git.currentBranch).mockReturnValueOnce(new Promise((r) => { headRead = r; }));
     const direct = create({ id: 'def67890', direct: true });
     await vi.waitFor(() => expect(lastSetup().id).toBe('def67890'));
     lastSetup().abort!.abort();
-    headRead('main\n');
+    headRead('main');
     await expect(direct).rejects.toThrow();
     expect(m.worktreeManager.registerDirect).not.toHaveBeenCalled();
   });
@@ -612,6 +614,17 @@ describe('SESSION_CREATE', () => {
       await expect(create({ branchName: 'hotfix', useExisting: true }))
         .rejects.toThrow('hotfix is checked out at /elsewhere. A branch can only be checked out in one place');
       expect(m.worktreeManager.create).not.toHaveBeenCalled();
+    });
+
+    it('fetches a branch that was pushed since the last fetch, and passes on what its copy lacks', async () => {
+      vi.mocked(git.branchExistsAnywhere).mockResolvedValueOnce(false).mockResolvedValue(true);
+      vi.mocked(git.worktreeBranches).mockResolvedValueOnce(new Map());
+      m.worktreeManager.create.mockImplementationOnce(async (c: { id: string; branchName: string }) => ({ id: c.id, path: wt, branch: c.branchName, repoPath: '/repo', createdAt: 0, notice: 'Your copy is behind.' }));
+      await create({ branchName: 'pr', useExisting: true });
+      await lastSetup().promise;
+      expect(m.worktreeManager.fetchBranch).toHaveBeenCalledWith('/repo', 'pr');
+      const sent = vi.mocked(BrowserWindow.fromWebContents).mock.results.at(-1)?.value?.webContents.send.mock.calls ?? [];
+      expect(JSON.stringify(sent)).toContain('Your copy is behind.');
     });
 
     it('opens a branch nothing has checked out', async () => {
@@ -1011,7 +1024,7 @@ describe('SESSION_CREATE', () => {
 
   it('direct mode runs on the checkout\'s current branch', async () => {
     // Not the default branch ('main'), so using that instead would fail.
-    vi.mocked(git.git).mockResolvedValue('feature/x\n');
+    vi.mocked(git.currentBranch).mockResolvedValueOnce('feature/x');
     m.worktreeManager.registerDirect.mockResolvedValue({ id: 'd1', branch: 'feature/x', path: '/repo' });
 
     expect(await create({ direct: true })).toEqual({ id: 'd1', branch: 'feature/x', agentType: 'claude' });

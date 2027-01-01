@@ -9,6 +9,7 @@ interface MockPty {
   write: ReturnType<typeof vi.fn>;
   resize: ReturnType<typeof vi.fn>;
   kill: ReturnType<typeof vi.fn>;
+  clear: ReturnType<typeof vi.fn>;
   _onDataCb: ((data: string) => void) | null;
   _onExitCb: ((e: { exitCode: number; signal?: number }) => void) | null;
 }
@@ -26,6 +27,7 @@ function makeMockPty(): MockPty {
     write: vi.fn(),
     resize: vi.fn(),
     kill: vi.fn(),
+    clear: vi.fn(),
   };
   spawnedPtys.push(p);
   return p;
@@ -84,6 +86,35 @@ describe('TerminalManager', () => {
       // Opened again (the thread reopened): a new one, the old one still out.
       expect(tm.holdsTicket('s1', tm.openTicket('s1'))).toBe(true);
       expect(tm.holdsTicket('s1', ticket)).toBe(false);
+    });
+  });
+
+  describe('a view that opens later', () => {
+    const sends = () => vi.mocked(sender.send).mock.calls;
+
+    it('gets what the shell printed so far, once, and none of it after a clear', () => {
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
+      ptyAt(0)._onDataCb!('one\r\n');
+      vi.advanceTimersByTime(10);
+      ptyAt(0)._onDataCb!('two');
+      tm.replay('s1');
+      vi.advanceTimersByTime(10);
+      expect(sends()).toEqual([['pty:data:s1', 'one\r\n'], ['pty:data:s1', 'one\r\ntwo', true]]);
+
+      tm.clear('s1');
+      expect(ptyAt(0).clear).toHaveBeenCalledOnce();
+      tm.replay('s1');
+      expect(sends().at(-1)).toEqual(['pty:data:s1', '', true]);
+    });
+
+    it('gets the end of a long output, from the start of a line', () => {
+      tm.spawnPty('s1', '/tmp', sender, SHELL);
+      for (let i = 0; i < 20_000; i++) ptyAt(0)._onDataCb!(`line ${i} ${'x'.repeat(90)}\r\n`);
+      tm.replay('s1');
+      const text = sends().at(-1)![1] as string;
+      expect(text.length).toBeLessThanOrEqual(500_000);
+      expect(text).toMatch(/^line \d+ x/);
+      expect(text).toMatch(/line 19999 x+\r\n$/);
     });
   });
 

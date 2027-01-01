@@ -1112,6 +1112,9 @@ const api: Record<string, unknown> = {
   },
   ptyIsAlive: async () => false,
   ptySpawn: async () => ({ ok: true }),
+  ptyReplay: () => {},
+  ptyClear: () => {},
+  windowsBuild: () => null,
   terminalShells: async () => ['cmd', 'powershell', 'pwsh', 'git-bash', 'wsl'],
   winIsMaximized: async () => false,
   // The MCP settings tab reads `.length` of this list.

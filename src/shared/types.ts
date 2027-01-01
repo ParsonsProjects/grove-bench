@@ -2636,7 +2636,16 @@ export interface GroveBenchAPI {
   ptyIsAlive(sessionId: string): Promise<boolean>;
   /** The shells on this PC, to pick from in Settings. */
   terminalShells(): Promise<TerminalShell[]>;
-  onPtyData(sessionId: string, callback: (data: string) => void): () => void;
+  /** Ask for what the shell printed so far, which onPtyData gets as
+   *  `replay`, in place of anything drawn before it. */
+  ptyReplay(sessionId: string): void;
+  /** The terminal was cleared: Windows' copy of its screen goes too, which
+   *  it could otherwise draw again. */
+  ptyClear(sessionId: string): void;
+  /** Windows' build number, by which xterm knows how its console behaves;
+   *  null elsewhere. */
+  windowsBuild(): number | null;
+  onPtyData(sessionId: string, callback: (data: string, replay?: boolean) => void): () => void;
   onPtyExit(sessionId: string, callback: (exitCode: number, signal?: number) => void): () => void;
 
   // Settings
@@ -3440,11 +3449,12 @@ export interface UpdateInfo {
 export type UpdateStatus =
   | { state: 'checking'; manual: boolean }
   /** Found, waiting for the user to download it (automatic download off). */
-  | { state: 'available'; info: UpdateInfo }
+  | { state: 'available'; info: UpdateInfo; checkError?: string }
   | { state: 'not-available'; manual: boolean }
   | { state: 'downloading'; info: UpdateInfo; percent: number; manual: boolean }
-  /** Ready: installs on the next quit, or now via restartToUpdate(). */
-  | { state: 'downloaded'; info: UpdateInfo }
+  /** Ready: installs on the next quit, or now via restartToUpdate().
+   *  `checkError`, here and above: why the user's last check failed. */
+  | { state: 'downloaded'; info: UpdateInfo; checkError?: string }
   | { state: 'error'; message: string; during: 'check' | 'download'; manual: boolean };
 
 export interface UpdateState {
@@ -3802,6 +3812,8 @@ export const IPC = {
   PTY_KILL: 'pty:kill',
   PTY_IS_ALIVE: 'pty:isAlive',
   PTY_SHELLS: 'pty:shells',
+  PTY_REPLAY: 'pty:replay',
+  PTY_CLEAR: 'pty:clear',
   PTY_DATA: 'pty:data',      // pty:data:{sessionId}
   PTY_EXIT: 'pty:exit',      // pty:exit:{sessionId}
   AGENT_REWIND: 'agent:rewind',
