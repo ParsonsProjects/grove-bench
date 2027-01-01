@@ -144,6 +144,13 @@ describe('AcpAdapter', () => {
     const handle = await adapter.start(config());
     await until(handle, 'system_init');
 
+    // Until the agent reports a cost, there is none to show.
+    handle.sendMessage({ text: 'hello' });
+    const unpriced = (await until(handle, 'result')).at(-1);
+    expect(unpriced).toMatchObject({ type: 'result', isError: false });
+    expect(unpriced).not.toHaveProperty('totalCostUsd');
+    expect(unpriced).not.toHaveProperty('sessionCostUsd');
+
     handle.sendMessage({ text: 'cost' });
     const first = await until(handle, 'result');
     handle.sendMessage({ text: 'cost' });

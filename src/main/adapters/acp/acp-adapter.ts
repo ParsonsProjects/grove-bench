@@ -1305,7 +1305,8 @@ class AcpQuery {
     // from where the conversation had got to, even when the agent's answer
     // to the resume is empty.
     if (fresh) {
-      this.sessionCost = 0;
+      // Not 0: an agent that never reports a cost would seem free.
+      this.sessionCost = undefined;
       this.contextUsed = 0;
       this.runningCost = new RunningCost();
     } else {
