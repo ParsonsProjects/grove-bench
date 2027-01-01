@@ -7,6 +7,7 @@
  * line breaks between blocks that the rendered text nodes don't have.
  */
 import { stripMarkdown } from '../../shared/plain-text.js';
+import { searchPattern } from '../../shared/search-pattern.js';
 import type { TextQuote } from '../../shared/types.js';
 
 /** Characters of context kept either side of a passage. */
@@ -136,30 +137,31 @@ function rangeAt(index: TextIndex, at: number, length: number): Range {
   return range;
 }
 
-/** Where `root` has `phrase`, in any case, as a search matches it. The first
+/** Where `root` has `phrase`, in any case and with or without
+ *  accents, as a search matches it. The first
  *  place spaced as the phrase is, or else the first ("the rapist" is in
  *  "therapist", but so may it be further on). A search finds Markdown as it
  *  is written too, which the row shows without its marks. */
 export function findPhrase(root: Element, phrase: string): Range | null {
   const found = findShown(root, phrase);
   if (found) return found;
-  const plain = stripMarkdown(phrase);
+  const plain = stripMarkdown(phrase, Infinity, true);
   return plain === phrase ? null : findShown(root, plain);
 }
 
 function findShown(root: Element, phrase: string): Range | null {
-  const spaced = phrase.replace(/\s+/g, ' ').trim().toLowerCase();
+  const spaced = phrase.replace(/\s+/g, ' ').trim();
   const needle = stripSpace(spaced);
   if (!needle) return null;
   const index = indexText(root);
-  const lower = index.text.toLowerCase();
-  // A letter whose lower case is longer (İ) moves the rest along.
-  const text = lower.length === index.text.length ? lower : index.text;
+  const pattern = new RegExp(searchPattern(needle), 'gi');
+  const asSpaced = new RegExp(`^${searchPattern(spaced)}$`, 'i');
   let first: Range | null = null;
-  for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + 1)) {
-    const range = rangeAt(index, i, needle.length);
-    if (range.toString().replace(/\s+/g, ' ').toLowerCase() === spaced) return range;
+  for (let m = pattern.exec(index.text); m; m = pattern.exec(index.text)) {
+    const range = rangeAt(index, m.index, m[0].length);
+    if (asSpaced.test(range.toString().replace(/\s+/g, ' '))) return range;
     first ??= range;
+    pattern.lastIndex = m.index + 1;
   }
   return first;
 }

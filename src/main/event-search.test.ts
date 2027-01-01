@@ -150,6 +150,15 @@ describe('searchEvents', () => {
       expect(searchEvents(events, 'use foo only here').map((h) => h.eventIndex)).toEqual([0]);
     });
 
+    it('finds words between underscores, and names with an escaped one', () => {
+      const events = ['This is a _very_ **important** thing', 'Rename foo\\_bar in `a\\_b`', 'Run __init__ and snake_case_name']
+        .map((text, i): AgentEvent => ({ type: 'assistant_text', text, uuid: `a${i}` }));
+      expect(searchEvents(events, 'a very important')[0]?.snippet).toBe('This is a very important thing');
+      expect(searchEvents(events, 'foo_bar')).toHaveLength(1);
+      for (const query of ['_very_', 'a\\_b', '__init__', 'snake_case_name']) expect(searchEvents(events, query)).toHaveLength(1);
+      expect(searchEvents(events, 'a_b')).toHaveLength(0);
+    });
+
     it('still finds the Markdown itself, and nothing twice', () => {
       for (const query of ['Run `npm test` first', '**read**', '](https://x.example/docs)', 'parser', 'npm']) {
         expect(searchEvents(events, query)).toHaveLength(1);
@@ -181,6 +190,15 @@ describe('searchEvents', () => {
       index.append(['call(**kwargs) '.repeat(16_000), '~~x '.repeat(64_000)].map((text) => ({ type: 'assistant_text', text, uuid: '' })));
       expect(performance.now() - start).toBeLessThan(100);
     });
+  });
+
+  it('takes no account of accents or the kind of quote mark', () => {
+    const events: AgentEvent[] = ['the café terrace', 'the cafe\u0301 terrace', 'it\u2019s done'].map((text, i) => ({ type: 'assistant_text', text, uuid: `a${i}` }));
+    for (const query of ['cafe terrace', 'CAFÉ TERRACE', 'cafe\u0301 terrace']) {
+      expect(searchEvents(events, query).map((h) => h.eventIndex)).toEqual([1, 0]);
+      expect(searchEvents(events, query.split(' ').toReversed().join(' '), 10, { mode: 'words' })).toHaveLength(2);
+    }
+    expect(searchEvents(events, "it's done")[0]?.snippet).toBe('it\u2019s done');
   });
 
   it('treats regex characters in the query literally', () => {

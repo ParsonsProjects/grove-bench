@@ -1,3 +1,5 @@
+import { searchPattern } from '../../shared/search-pattern.js';
+
 export interface HighlightSegment {
   text: string;
   match: boolean;
@@ -9,17 +11,16 @@ export interface HighlightSegment {
  * `words` each space-separated term is highlighted wherever it appears.
  */
 export function highlightSegments(text: string, query: string, opts: { words?: boolean } = {}): HighlightSegment[] {
-  const phrase = query.replace(/\s+/g, ' ').trim().toLowerCase();
+  const phrase = query.replace(/\s+/g, ' ').trim();
   const needles = (opts.words ? phrase.split(' ') : [phrase]).filter(Boolean);
   if (needles.length === 0) return [{ text, match: false }];
 
   // Mark every matched char, then group runs, so overlapping terms merge.
-  const lower = text.toLowerCase();
   const marked = new Uint8Array(text.length);
   let found = false;
   for (const needle of needles) {
-    for (let i = lower.indexOf(needle); i >= 0; i = lower.indexOf(needle, i + needle.length)) {
-      marked.fill(1, i, i + needle.length);
+    for (const { 0: match, index } of text.matchAll(new RegExp(searchPattern(needle), 'gi'))) {
+      marked.fill(1, index, index + match.length);
       found = true;
     }
   }

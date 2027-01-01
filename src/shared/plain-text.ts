@@ -6,10 +6,12 @@
  *
  * Deliberately small: underscore emphasis is left alone, because underscores
  * are far more often part of a name (snake_case, __init__.py) than emphasis.
+ * `asShown` takes it out too, and the backslash of an escaped character, for
+ * a search, which looks in the text as written as well.
  * Code, inline or fenced, is kept exactly as written, and so is a line longer
  * than `maxLine`.
  */
-export function stripMarkdown(text: string, maxLine = Infinity): string {
+export function stripMarkdown(text: string, maxLine = Infinity, asShown = false): string {
   // Code is set aside first so no rule below can touch it: each span or
   // fenced line becomes a placeholder, restored at the end.
   const code: string[] = [];
@@ -31,7 +33,7 @@ export function stripMarkdown(text: string, maxLine = Infinity): string {
     return [fence || line.length > maxLine ? hold(line) : line.replace(/`([^`\n]+)`/g, (_, c: string) => hold(c))];
   });
 
-  return lines.join('\n')
+  const plain = lines.join('\n')
     // Table separator rows: only pipes, colons, dashes and spaces, with at
     // least one pipe (|---|:--:|, |-|-|). Horizontal rules: ---, ***, ___.
     .replace(/^(?=[^\n]*\|)(?=[^\n]*-)[ \t|:-]+$/gm, '')
@@ -51,8 +53,17 @@ export function stripMarkdown(text: string, maxLine = Infinity): string {
     // so globs (src/**/*.ts, *.ts|*.js) and maths (2 * 3 * 4) are left alone.
     .replace(/(?<![\w*/])\*\*(?=[\p{L}\p{N}])([^\n]+?)(?<=[^\s*/])\*\*(?![\w*/])/gu, '$1')
     .replace(/~~(?=\S)([^\n]+?)(?<=\S)~~/g, '$1')
-    .replace(/(?<![\w*/])\*(?=[\p{L}\p{N}])([^*\n]+?)(?<=[^\s*/])\*(?![\w*/])/gu, '$1')
+    .replace(/(?<![\w*/])\*(?=[\p{L}\p{N}])([^*\n]+?)(?<=[^\s*/])\*(?![\w*/])/gu, '$1');
+  return (asShown ? withoutUnderscores(plain) : plain)
     .replace(/(\d+)/g, (_, i: string) => code[Number(i)]);
+}
+
+const WORD = '[\\p{L}\\p{N}_]';
+/** Emphasis around whole words, which no name has inside it. */
+const UNDERSCORES = new RegExp(`(?<!${WORD}|\\\\)(__?)(?=[\\p{L}\\p{N}\ue000])((?:[^_\\n]|(?<=${WORD})_(?=${WORD}))+?)(?<![\\s_\\\\])\\1(?!${WORD})`, 'gu');
+
+function withoutUnderscores(text: string): string {
+  return text.replace(UNDERSCORES, '$2').replace(/\\([!-/:-@[-`{-~])/g, '$1');
 }
 
 /** Text as one line: whitespace runs become single spaces, and anything past
