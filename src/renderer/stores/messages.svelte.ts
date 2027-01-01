@@ -4578,6 +4578,17 @@ class MessageStore {
     // (dropAwaitingResponse).
   }
 
+  /** The thread was closed: let go of its messages, which opening it again
+   *  reads from its history. What isn't there stays: its queue, its draft,
+   *  and all of it while a message sent hasn't got to main. */
+  freeMessages(sessionId: string) {
+    if (this.getMessages(sessionId).some(isUnsentPrompt)) return;
+    delete this.messagesBySession[sessionId];
+    delete this.paginationBySession[sessionId];
+    this.sourceIndexBySession.delete(sessionId);
+    this.orphanReplayEvents.delete(sessionId);
+  }
+
   /** Tear down ALL state for a session that is being permanently destroyed.
    *  Unlike clearSession (which clears history for replay but keeps the session
    *  alive), this unsubscribes the IPC listener, cancels pending timers, and

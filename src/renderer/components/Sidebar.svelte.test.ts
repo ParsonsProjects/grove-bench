@@ -388,6 +388,38 @@ describe('Sidebar session rows', () => {
     expect(screen.queryByText('Close thread?')).toBeNull();
   });
 
+  it("lets go of a closed thread's messages once main has closed it, and shows its preview", async () => {
+    messageStore.messagesBySession = { s1: [{ kind: 'user', id: 'u1', text: 'Fix it', uuid: 'a' }, { kind: 'text', id: 't1', text: 'Fixed the tests', uuid: 'b' }] };
+    messageStore.setDraft('s1', 'and then');
+    let closed!: () => void;
+    mockGroveBench.closeSession.mockImplementationOnce(() => new Promise<void>((r) => { closed = r; }));
+    mockGroveBench.getSessionPreviews.mockResolvedValue({ s1: { firstPrompt: 'Fix it', lastText: 'Fixed the tests, all of them' } });
+    render(Sidebar);
+    await fireEvent.click(screen.getByTitle(/^Close thread/));
+    expect(messageStore.getMessages('s1')).toHaveLength(2);
+
+    closed();
+    await waitFor(() => expect(messageStore.getMessages('s1')).toEqual([]));
+    expect(sessionPreviewStore.get('s1')?.lastText).toBe('Fixed the tests, all of them');
+    expect(messageStore.getDraft('s1')).toBe('and then');
+  });
+
+  it('keeps the messages of a thread opened again while it closes, or with one main has not had', async () => {
+    const sent = { kind: 'user' as const, id: 'u1', text: 'Fix it' };
+    messageStore.messagesBySession = { s1: [{ ...sent, uuid: 'a' }] };
+    mockGroveBench.closeSession.mockImplementationOnce(async () => { store.updateStatus('s1', 'running'); });
+    render(Sidebar);
+    await fireEvent.click(screen.getByTitle(/^Close thread/));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(messageStore.getMessages('s1')).toHaveLength(1);
+
+    messageStore.messagesBySession = { s1: [sent] };
+    await fireEvent.click(screen.getByTitle(/^Close thread/));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.sessions[0].status).toBe('stopped');
+    expect(messageStore.getMessages('s1')).toEqual([sent]);
+  });
+
   it('asks before closing a conversation in the middle of a turn', async () => {
     messageStore.setIsRunning('s1', true);
     render(Sidebar);

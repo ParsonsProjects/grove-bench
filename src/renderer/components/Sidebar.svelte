@@ -703,12 +703,18 @@
     // Opening it again shouldn't send its queue.
     messageStore.keepQueuePaused(id);
     terminalStore.markClosed(id);
-    // Refetch this session's preview next time it's needed — the cached one
-    // (if any) predates the conversation that just ended.
-    sessionPreviewStore.invalidate(id);
+    const closes = store.closeCount(id);
     try {
       await window.groveBench.closeSession(id);
     } catch { /* session may already be dead */ }
+    // Its row shows main's preview from here, read now that its history is
+    // whole: the cached one (if any) predates what was just said. Then its
+    // messages can go. Not if it was opened again or deleted meanwhile.
+    const stillClosed = () => store.closeCount(id) === closes && store.sessions.some((s) => s.id === id && !store.isOpenTab(s));
+    sessionPreviewStore.invalidate(id);
+    if (!stillClosed()) return;
+    await sessionPreviewStore.ensure([id]);
+    if (stillClosed() && sessionPreviewStore.get(id)) messageStore.freeMessages(id);
   }
 
   /** What closing does: the quick ✕'s tooltip, and its description for
