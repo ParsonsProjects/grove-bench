@@ -123,7 +123,8 @@ export interface AppState {
    *  and then by the id of each thing they run (project-trust.ts). */
   projectTrust?: Record<string, Record<string, ProjectTrustAnswer>>;
   /** Threads whose worktrees the sweep put in the trash, until their
-   *  folders are deleted (WorktreeManager.purgeTrash). */
+   *  folders are deleted (WorktreeManager.purgeTrash), and those it removed
+   *  as their folders were gone, until the notice is closed. */
   trashedThreads?: TrashedThread[];
 }
 
@@ -270,7 +271,8 @@ const appStateSchema = z.object({
   trashedThreads: z.array(z.object({
     name: z.string(),
     repoPath: z.string(),
-    path: z.string(),
+    path: z.string().optional(),
+    branch: z.string().optional(),
     shownAt: z.number().finite().optional(),
     dismissed: z.boolean().optional(),
   })).optional().catch(undefined),

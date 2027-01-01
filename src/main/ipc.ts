@@ -3240,8 +3240,8 @@ export function registerHandlers() {
   ipcMain.handle(IPC.TRASHED_THREADS_SHOWN, () => worktreeManager.trashedThreadsShown());
   ipcMain.handle(IPC.TRASHED_THREADS_DISMISS, () => worktreeManager.dismissTrashedThreads());
   ipcMain.handle(IPC.TRASHED_THREADS_OPEN, () => {
-    const first = worktreeManager.trashedThreads()[0];
-    if (first) shell.showItemInFolder(first.path);
+    const first = worktreeManager.trashedThreads().find((t) => t.path)?.path;
+    if (first) shell.showItemInFolder(first);
   });
   worktreeManager.onThreadsTrashed = () => {
     for (const w of BrowserWindow.getAllWindows()) {

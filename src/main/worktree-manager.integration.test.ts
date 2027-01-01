@@ -20,7 +20,7 @@ vi.mock('./logger.js', () => ({
 }));
 
 import { WorktreeManager } from './worktree-manager.js';
-import { resetAppStateForTests } from './app-state.js';
+import { loadTrashedThreads, resetAppStateForTests } from './app-state.js';
 import { matchCopyFiles, MAX_COPIED_FILES, unignoredFiles } from './copy-files.js';
 import { getSettings, resetSettingsCache, saveSettings } from './settings.js';
 import { TRASH_RETENTION_MS } from '../shared/types.js';
@@ -818,7 +818,7 @@ describe('a project deleted and cloned again', () => {
     const [thread, ...more] = manager.trashedThreads();
     expect(more).toEqual([]);
     expect(thread).toEqual({ name: 'Add polling', repoPath: repo, path: expect.stringContaining(path.join(root, '.trash')) });
-    expect(fs.readFileSync(path.join(thread.path, 'work.txt'), 'utf8')).toBe('not committed\n');
+    expect(fs.readFileSync(path.join(thread.path!, 'work.txt'), 'utf8')).toBe('not committed\n');
 
     // After a restart too.
     expect(new WorktreeManager().trashedThreads()).toHaveLength(1);
@@ -829,7 +829,7 @@ describe('a project deleted and cloned again', () => {
   it('deletes the files a week after the notice was shown, not a week after they moved', async () => {
     const manager = new WorktreeManager();
     await manager.cleanupOrphans(repo);
-    const { path: files } = manager.trashedThreads()[0];
+    const files = manager.trashedThreads()[0].path!;
     // Shut for a month: nobody has been told yet.
     const back = Date.now() + 30 * 86_400_000;
     expect(await manager.purgeTrash(back)).toBe(0);
@@ -843,5 +843,38 @@ describe('a project deleted and cloned again', () => {
     expect(await manager.purgeTrash(back + TRASH_RETENTION_MS)).toBe(1);
     expect(fs.existsSync(files)).toBe(false);
     expect(manager.trashedThreads()).toEqual([]);
+  });
+});
+
+describe('a worktree folder deleted outside the app', () => {
+  beforeEach(() => resetAppStateForTests());
+  afterEach(() => resetAppStateForTests());
+
+  it('says which thread went and where its commits are, until closed', async () => {
+    // Switched in its own shell: the branch git has it on counts.
+    git(wtPath, 'checkout', '-q', '-b', 'feat/agent');
+    fs.rmSync(wtPath, { recursive: true });
+    const manager = new WorktreeManager();
+    const told = vi.fn();
+    manager.onThreadsTrashed = told;
+
+    expect(await manager.cleanupOrphans(repo)).toBe(1);
+
+    expect(told).toHaveBeenCalledTimes(1);
+    const lost = { name: 'feat-a', repoPath: repo, branch: 'feat/agent' };
+    expect(manager.trashedThreads()).toEqual([lost]);
+    // No folder to wait for: it stays until closed, and then nothing is kept.
+    await manager.purgeTrash(Date.now() + 2 * TRASH_RETENTION_MS);
+    expect(new WorktreeManager().trashedThreads()).toEqual([lost]);
+    manager.dismissTrashedThreads();
+    expect(loadTrashedThreads()).toEqual([]);
+  });
+
+  it('says nothing of a thread being deleted just then', async () => {
+    const manager = new WorktreeManager();
+    await Promise.all([manager.remove(ID, false), manager.cleanupOrphans(repo), manager.cleanupOrphans(repo)]);
+    await manager.backgroundRemovalsDone();
+    expect(manager.trashedThreads()).toEqual([]);
+    expect(readManifest()).toEqual({});
   });
 });

@@ -2354,7 +2354,8 @@ export interface GroveBenchAPI {
   onFollowUpsChanged(callback: (change: FollowUpsChange) => void): () => void;
 
   /** Threads removed because git no longer lists their worktrees, whose
-   *  folders are still in the trash. None once dismissed. */
+   *  folders are still in the trash, or because those folders are gone.
+   *  None once dismissed. */
   getTrashedThreads(): Promise<TrashedThread[]>;
   /** The user can see the notice: their folders' last week starts, for those
    *  not shown before. Returns them as they are now. */
@@ -3548,13 +3549,16 @@ export function isPermissionMode(mode: unknown): mode is PermissionMode {
 
 /** A thread the sweep removed because git no longer lists its worktree (its
  *  project was deleted and cloned again, say), or one that lost a linked
- *  project that way. The files, which may hold work, went to the trash. */
+ *  project that way. The files, which may hold work, went to the trash. Or
+ *  one whose worktree folder is gone, which has no files left. */
 export interface TrashedThread {
   name: string;
   /** The project whose git no longer lists the worktree. */
   repoPath: string;
-  /** Where the files are. */
-  path: string;
+  /** Where the files are. Absent when the folder was gone already. */
+  path?: string;
+  /** Then, the branch its commits are on, if the project has it. */
+  branch?: string;
   /** When the user was first told. The files are deleted TRASH_RETENTION_MS
    *  after that, not before. */
   shownAt?: number;
@@ -3846,9 +3850,9 @@ export const IPC = {
   /** Renderer → main: the user can see the notice now. */
   TRASHED_THREADS_SHOWN: 'trashedThreads:shown',
   TRASHED_THREADS_DISMISS: 'trashedThreads:dismiss',
-  /** Renderer → main: show the first one's folder in File Explorer. */
+  /** Renderer → main: show the first folder there is in File Explorer. */
   TRASHED_THREADS_OPEN: 'trashedThreads:open',
-  /** Main → renderer: the sweep put more there. */
+  /** Main → renderer: the sweep put more there, or removed a thread with none. */
   TRASHED_THREADS_CHANGED: 'trashedThreads:changed',
   FIND_EVENT_INDEX_BY_UUID: 'agent:findEventIndexByUuid',
   MEMORY_LIST: 'memory:list',

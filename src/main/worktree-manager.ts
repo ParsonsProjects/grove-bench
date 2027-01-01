@@ -2425,7 +2425,8 @@ export class WorktreeManager {
     return dest;
   }
 
-  /** Told when the sweep puts a thread's files in the trash. */
+  /** Told when the sweep puts a thread's files in the trash, or removes one
+   *  whose folder is gone. */
   onThreadsTrashed: (() => void) | null = null;
 
   /** Move a thread's worktree to the trash and note it, so the user is told
@@ -2453,7 +2454,8 @@ export class WorktreeManager {
   dismissTrashedThreads(): void {
     // Not one the notice couldn't show: only those in the list now.
     if (!loadTrashedThreads()) return;
-    updateTrashedThreads((all) => all.map((t) => ({ ...t, shownAt: t.shownAt ?? Date.now(), dismissed: true })));
+    // With no folder to delete later, there is nothing more to keep it for.
+    updateTrashedThreads((all) => all.filter((t) => t.path).map((t) => ({ ...t, shownAt: t.shownAt ?? Date.now(), dismissed: true })));
   }
 
   /** Forget the threads whose folders are no longer in the trash. One whose
@@ -2461,9 +2463,9 @@ export class WorktreeManager {
   private async forgetPurged(): Promise<void> {
     const gone = new Set<string>();
     for (const t of loadTrashedThreads() ?? []) {
-      if (!(await pathExists(t.path)) && await pathExists(path.dirname(t.path))) gone.add(t.path);
+      if (t.path && !(await pathExists(t.path)) && await pathExists(path.dirname(t.path))) gone.add(t.path);
     }
-    if (gone.size > 0) updateTrashedThreads((all) => all.filter((t) => !gone.has(t.path)));
+    if (gone.size > 0) updateTrashedThreads((all) => all.filter((t) => !t.path || !gone.has(t.path)));
   }
 
   /** Delete trashed folders older than TRASH_RETENTION_MS, from the trash
@@ -2476,7 +2478,7 @@ export class WorktreeManager {
     const trashed = loadTrashedThreads();
     // Which ones the user was told of can't be read: nothing goes until it can.
     if (!trashed) return 0;
-    const told = new Map(trashed.map((t) => [pathKey(t.path), t.shownAt ?? Infinity]));
+    const told = new Map(trashed.flatMap((t) => (t.path ? [[pathKey(t.path), t.shownAt ?? Infinity] as const] : [])));
     let purged = 0;
     for (const root of this.worktreeRoots(manifest)) {
       const trash = path.join(root, TRASH_DIR);
@@ -2599,6 +2601,8 @@ export class WorktreeManager {
     // so no other change to the manifest waits on this I/O.
     const orphans: string[] = [];
     const gone: string[] = [];
+    /** Those with no folder left, for the notice. */
+    const lost = new Map<string, TrashedThread>();
     for (const [id, entry] of Object.entries(await this.loadManifest())) {
       if (entry.repoPath !== repoPath) continue;
       if (entry.direct) continue; // Direct sessions have no worktree to clean up
@@ -2619,14 +2623,15 @@ export class WorktreeManager {
         dirExists = false;
       }
 
-      let gitKnows: boolean;
+      let block: string | undefined;
       try {
-        gitKnows = (await findListed(gitWorktrees, wtPath)) !== undefined;
+        block = await findListed(gitWorktrees, wtPath);
       } catch (e) {
         logger.warn(`Could not check whether git lists ${wtPath}; leaving it: ${String(e)}`);
         continue;
       }
 
+      const gitKnows = block !== undefined;
       if (!dirExists || !gitKnows) {
         logger.warn(`Found orphan worktree: ${id} (dir=${dirExists}, git=${gitKnows})`);
         // Its linked projects' worktrees go with it, to the trash too: they
@@ -2656,23 +2661,34 @@ export class WorktreeManager {
           }
         }
         // Deleted while its folder is there: unlocked, so git can forget it.
-        if (!dirExists) await this.unlockWorktree(repoPath, wtPath);
+        if (!dirExists) {
+          await this.unlockWorktree(repoPath, wtPath);
+          const branch = block && (/^branch refs\/heads\/(.+)$/m.exec(block)?.[1] ?? entry.branch);
+          lost.set(id, { name: entry.displayName || entry.branch, repoPath, ...(branch ? { branch } : {}) });
+        }
         orphans.push(id);
         gone.push(wtPath);
       }
     }
 
-    const cleaned = await this.withManifest((manifest) => {
-      let count = 0;
+    const dropped: string[] = [];
+    // With the repository's lock: a folder gone because remove() just moved
+    // it is marked as being removed by then, and its thread isn't lost.
+    await this.withRepoLock(repoPath, () => this.withManifest((manifest) => {
       for (const id of orphans) {
         // Removed meanwhile, or being removed (processPendingRemovals' now).
         if (!manifest[id] || manifest[id].pendingRemoval) continue;
         delete manifest[id];
-        count++;
+        dropped.push(id);
         logger.info(`Cleaned orphan: ${id}`);
       }
-      return count;
-    }, (count) => count > 0);
+    }, () => dropped.length > 0));
+    const cleaned = dropped.length;
+    const told = dropped.flatMap((id) => lost.get(id) ?? []);
+    if (told.length > 0) {
+      updateTrashedThreads((all) => [...all, ...told]);
+      this.onThreadsTrashed?.();
+    }
 
     if (cleaned > 0) {
       for (const wtPath of gone) {

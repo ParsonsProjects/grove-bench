@@ -53,6 +53,25 @@ describe('TrashedThreadsToast', () => {
     expect(mockGroveBench.dismissTrashedThreads).not.toHaveBeenCalled();
   });
 
+  it('says where the commits are of threads whose folders were deleted, with no folder to open', async () => {
+    mockGroveBench.trashedThreadsShown.mockResolvedValue([trashed('Fix login', { path: undefined, branch: 'feat-a' })]);
+    const { unmount } = render(TrashedThreadsToast);
+    const toast = await screen.findByTestId('trashed-threads-toast');
+    expect(toast).toHaveTextContent('1 thread lost its worktree');
+    expect(toast).toHaveTextContent('The worktree folder of this thread was deleted outside Grove Bench, so it was removed: Fix login (its commits are on feat-a in shop).');
+    expect(toast).not.toHaveTextContent('the files are deleted');
+    expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull();
+    unmount();
+
+    // With others whose files are in the trash.
+    mockGroveBench.trashedThreadsShown.mockResolvedValue([trashed('Fix login', { path: undefined }), trashed('Tidy up')]);
+    render(TrashedThreadsToast);
+    expect(await screen.findByText('2 threads lost their worktrees')).toBeInTheDocument();
+    expect(screen.getByTestId('trashed-threads-toast')).toHaveTextContent('Thread: Tidy up.');
+    expect(screen.getByTestId('trashed-threads-toast')).toHaveTextContent('Fix login in shop.');
+    expect(screen.getByRole('button', { name: 'Open folder' })).toBeInTheDocument();
+  });
+
   // The week the files are kept starts when the notice is seen.
   it('counts as shown only once the window can be seen', async () => {
     visibility = 'hidden';
