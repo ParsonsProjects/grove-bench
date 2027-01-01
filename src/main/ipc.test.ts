@@ -29,7 +29,7 @@ const m = vi.hoisted(() => {
       'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'defaultCopyPatterns',
       'copyConfigFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
-      'syncBranch', 'list', 'register', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
+      'syncBranch', 'list', 'register', 'clearHalfMadeLinks', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote', 'fetchBranch',
       'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'unlinkProject',
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads',
@@ -2119,7 +2119,36 @@ describe('file handlers', () => {
     });
 
     it('FILE_OPEN_IN_EDITOR opens a file in the linked worktree, and nothing outside it', async () => {
-      await expect(invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', '../wt/a.ts', undefined, { linkedRepo: '/b' })).rejects.toThrow('Path traversal not allowed');
+      await expect(invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', '../wt/a.ts', undefined, { linkedRepo: '/b' })).rejects.toThrow("outside this thread's folders");
+      // Named in full, as the agent does in the thread: no project given.
+      const pay = path.join(linkWt(), 'pay.ts');
+      fs.writeFileSync(pay, 'one\n');
+      vi.mocked(launchEditor).mockReset().mockResolvedValue(true);
+      await invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', pay);
+      expect(launchEditor).toHaveBeenCalledWith('code', pay, undefined);
+      await expect(invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', path.join(tmp, 'other.ts'))).rejects.toThrow("outside this thread's folders");
+      // Nor through a link in it.
+      fs.mkdirSync(path.join(tmp, 'elsewhere'));
+      fs.writeFileSync(path.join(tmp, 'elsewhere', 'a.ts'), '');
+      fs.symlinkSync(path.join(tmp, 'elsewhere'), path.join(linkWt(), 'out'), 'junction');
+      await expect(invoke(IPC.FILE_OPEN_IN_EDITOR, 's1', path.join(linkWt(), 'out', 'a.ts'))).rejects.toThrow("outside this thread's folders");
+      expect(launchEditor).toHaveBeenCalledTimes(1);
+    });
+
+    it("opens, shows and saves the thread's files there, and nothing outside its worktrees", async () => {
+      const notes = path.join(linkWt(), 'notes.md');
+      fs.writeFileSync(notes, '# Hi');
+      fs.writeFileSync(path.join(tmp, 'other.md'), '# Other');
+      expect(await invoke(IPC.WORKTREE_FILE_OPEN, 's1', notes)).toEqual({ kind: 'markdown', content: '# Hi' });
+      expect(await invoke(IPC.WORKTREE_FILE_OPEN, 's1', path.join(tmp, 'other.md'))).toEqual({ kind: 'missing' });
+      expect(await invoke(IPC.WORKTREE_FILE_SHOW_IN_FOLDER, 's1', notes)).toBe(true);
+      expect(await invoke(IPC.WORKTREE_FILE_SHOW_IN_FOLDER, 's1', path.join(tmp, 'other.md'))).toBe(false);
+      // The Preview tab only loads files from the thread's own worktree.
+      const page = path.join(linkWt(), 'report.html');
+      fs.writeFileSync(page, '<p>');
+      vi.mocked(shell.showItemInFolder).mockClear();
+      expect(await invoke(IPC.WORKTREE_FILE_OPEN, 's1', page)).toEqual({ kind: 'shown' });
+      expect(shell.showItemInFolder).toHaveBeenCalledWith(page);
     });
   });
 

@@ -40,7 +40,7 @@ import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
 import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showAttachedFileInFolder, showImageInFolder } from './attachments.js';
-import { locateChangedFile, openWorktreeFile, readForMessage, showWorktreeFileInFolder } from './worktree-files.js';
+import { folderHolding, locateChangedFile, normalizeAgentPath, openWorktreeFile, readForMessage, resolveWorktreeFile, showWorktreeFileInFolder } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
 import { JobAttempts } from './job-attempts.js';
 import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
@@ -92,6 +92,7 @@ import { replaceMisspelling, addWordToDictionary } from './spellcheck.js';
 import crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { pathExists } from './fs-utils.js';
+import { isPathInside } from './agent-utils.js';
 import { isMarkdownFile } from '../shared/attachments.js';
 import * as path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -1562,12 +1563,13 @@ export function registerHandlers() {
   ipcMain.handle(IPC.WORKTREE_FILE_OPEN, async (_event, sessionId: unknown, filePath: unknown): Promise<OpenWorktreeFileResult> => {
     const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
     if (!worktree || typeof filePath !== 'string') return { kind: 'missing' };
-    return openWorktreeFile(worktree.path, filePath);
+    const checkout = folderHolding(worktree, filePath);
+    return openWorktreeFile(checkout.path, filePath, !!checkout.linkedRepo);
   });
 
   ipcMain.handle(IPC.WORKTREE_FILE_SHOW_IN_FOLDER, (_event, sessionId: unknown, filePath: unknown) => {
     const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
-    return worktree && typeof filePath === 'string' ? showWorktreeFileInFolder(worktree.path, filePath) : false;
+    return worktree && typeof filePath === 'string' ? showWorktreeFileInFolder(folderHolding(worktree, filePath).path, filePath) : false;
   });
 
   ipcMain.handle(IPC.WORKTREE_FILE_LOCATE, (_event, sessionId: unknown, filePath: unknown): ChangedFileLocation | null => {
@@ -1576,8 +1578,12 @@ export function registerHandlers() {
   });
 
   // An image in the thread: a saved copy (checked against the stored-name
-  // pattern), or a file in the worktree (checked to be an image inside it).
-  const worktreeOf = (id: string) => worktreeManager.getWorktree(id)?.path;
+  // pattern), or a file in one of the thread's worktrees (checked to be an
+  // image inside it).
+  const worktreeOf = (id: string, filePath: string) => {
+    const worktree = worktreeManager.getWorktree(id);
+    return worktree && folderHolding(worktree, filePath).path;
+  };
   ipcMain.handle(IPC.IMAGE_DOWNLOAD, (_event, sessionId: unknown, source: unknown, name: unknown) => {
     const image = parseImageSource(source);
     return typeof sessionId === 'string' && image
@@ -1964,11 +1970,11 @@ export function registerHandlers() {
   ipcMain.handle(IPC.FILE_OPEN_IN_EDITOR, async (_event, sessionId: string, filePath: string, line?: number, opts?: { linkedRepo?: unknown }) => {
     const worktree = readCheckout(sessionId, opts?.linkedRepo);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
-    const resolved = path.resolve(worktree.path, filePath);
-    const normalizedResolved = path.normalize(resolved);
-    const normalizedWorktree = path.normalize(worktree.path) + path.sep;
-    if (!normalizedResolved.startsWith(normalizedWorktree)) {
-      throw new Error('Path traversal not allowed');
+    // A full path the agent gave can be in a linked project's worktree.
+    const root = opts?.linkedRepo === undefined ? folderHolding(worktree, filePath).path : worktree.path;
+    const resolved = path.resolve(root, normalizeAgentPath(filePath, process.platform) ?? '');
+    if (!isPathInside(root, resolved) || (await pathExists(resolved) && !(await resolveWorktreeFile(root, filePath)))) {
+      throw new Error("Could not open the file: it is outside this thread's folders.");
     }
 
     if (!(await openInEditor(resolved, line))) throw new Error('Could not open the file: it is gone.');

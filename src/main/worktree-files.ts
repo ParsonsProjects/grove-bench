@@ -69,6 +69,18 @@ export function locateChangedFile(
   return found.linkedRepo ? { linkedRepo: found.linkedRepo, path: rel } : { path: rel };
 }
 
+/** The folder of the thread's checkouts to look for `filePath` in: a linked
+ *  project's worktree for a full path into it, else the thread's own. */
+export function folderHolding(
+  checkout: Parameters<typeof locateChangedFile>[0],
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): { path: string; linkedRepo?: string } {
+  const linkedRepo = locateChangedFile(checkout, filePath, platform)?.linkedRepo;
+  const link = checkout.linked?.find((l) => l.repoPath === linkedRepo);
+  return link ? { path: link.path, linkedRepo } : { path: checkout.path };
+}
+
 /**
  * The real path of `filePath` (relative to the worktree, or absolute) when
  * it is an existing file or folder inside the worktree, following symlinks
@@ -132,9 +144,11 @@ const OPENS_IN_APP: ReadonlySet<string> = new Set(['pdf', 'video', 'audio', 'dat
  * spreadsheets, Office documents, raster images) in its default app, a
  * folder in Explorer, any other text file (source code, a script) read-only
  * in the Focus panel (its text is returned), and anything else only shown in
- * its folder, so a click never runs a script.
+ * its folder, so a click never runs a script. `linked`: in a linked
+ * project's worktree, whose web pages are shown in their folder too, as the
+ * Preview tab loads files from the thread's own worktree only.
  */
-export async function openWorktreeFile(worktreePath: string, filePath: string): Promise<OpenWorktreeFileResult> {
+export async function openWorktreeFile(worktreePath: string, filePath: string, linked = false): Promise<OpenWorktreeFileResult> {
   const real = await resolveWorktreeFile(worktreePath, filePath);
   if (!real) return { kind: 'missing' };
   try {
@@ -143,7 +157,7 @@ export async function openWorktreeFile(worktreePath: string, filePath: string): 
       return (await shell.openPath(real)) === '' ? { kind: 'opened' } : { kind: 'missing' };
     }
     const kind = madeFileKind(real);
-    if (kind === 'html') return { kind: 'preview', url: pathToFileURL(real).href };
+    if (kind === 'html' && !linked) return { kind: 'preview', url: pathToFileURL(real).href };
     if (isMarkdownFile(real) && stat.size <= MAX_MARKDOWN_BYTES) {
       return { kind: 'markdown', content: await fs.promises.readFile(real, 'utf8') };
     }

@@ -7,6 +7,7 @@
   import EditPreview from './EditPreview.svelte';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { visibleText } from '../lib/visible-text.js';
+  import { openFileInEditor } from '$lib/worktree-files.js';
   import { approvalRequest, toolLabel } from '$lib/tool-names.js';
   import { focusAfterAnswer, keyboardIn } from '$lib/waiting-request.js';
   import { keepFocus } from '$lib/return-focus.js';
@@ -194,7 +195,7 @@
 
   function openInEditor() {
     if (filePath) {
-      window.groveBench.openInEditor(sessionId, filePath).catch(() => {});
+      openFileInEditor(sessionId, filePath);
     }
   }
 
