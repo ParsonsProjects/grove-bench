@@ -918,6 +918,14 @@ describe('making a repository', () => {
     await expect(ghCreateRepo({ owner: 'me', name: 'app', private: true })).rejects.toThrow('may have been made or not');
   });
 
+  it("gives GitHub's reason when the description is about the network", async () => {
+    const description = 'Retries requests that timed out';
+    const stderr = 'GraphQL: acme does not let you create repositories (createRepository)';
+    mockRun.mockRejectedValueOnce(Object.assign(exited(1, stderr), { message: `Command failed with exit code 1: gh repo create acme/app --private '--description=${description}'\n\n${stderr}` }));
+    await expect(ghCreateRepo({ owner: 'acme', name: 'app', private: true, description })).rejects.toThrow(/^GraphQL: acme does not let you/);
+    expect(ghOffline()).toBe(false);
+  });
+
   it('is found again only while it is empty and as private as asked', async () => {
     const view = (over = {}) => mockRun.mockResolvedValueOnce(printed(JSON.stringify({ url: 'https://github.com/me/app', isEmpty: true, visibility: 'PRIVATE', ...over })));
     view();

@@ -82,7 +82,10 @@ let rateLimitStrikes = 0;
 export function isNetworkError(e: unknown): boolean {
   const err = e as { stderr?: unknown; message?: unknown; code?: unknown; timedOut?: unknown } | null;
   if (err?.timedOut === true) return true;
-  const parts = [err?.stderr, err?.message, err?.code].filter((v) => typeof v === 'string');
+  // The message also holds the command line, and so what the user wrote: a
+  // repository's description may well mention a connection that timed out.
+  const said = typeof err?.stderr === 'string' && err.stderr.trim() ? err.stderr : err?.message;
+  const parts = [said, err?.code].filter((v) => typeof v === 'string');
   // GH_OFFLINE_MESSAGE is in the list so a short-circuited call still reads as
   // a network failure once a caller has wrapped it in its own message.
   return /error connecting to|timed out|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|dial tcp|connection refused|TLS handshake|network is unreachable|GitHub is unreachable/i.test(parts.join('\n'));
