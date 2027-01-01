@@ -397,6 +397,19 @@ describe('PreviewManager: your page\'s life', () => {
     }
   });
 
+  it("says in your page's console which kind of link it blocked, never where a redirect led", () => {
+    const { wc } = setUp();
+    const go = (event: string, url: string) => {
+      const e = { preventDefault: vi.fn(), url, isMainFrame: true };
+      wc.emit(event, e, url, false, true);
+      expect(e.preventDefault).toHaveBeenCalledOnce();
+      return String(wc.mainFrame.executeJavaScript.mock.calls.at(-1)?.[0]);
+    };
+    expect(go('will-navigate', 'mailto:ann@example.com')).toBe('console.warn("Blocked a mailto: link. The Preview opens web pages and files in this thread\'s worktree.")');
+    const outside = go('will-redirect', pathToFileURL(path.resolve('/elsewhere/secret.html')).href);
+    expect(outside).toContain("Blocked a link to a file outside this thread's worktree.");
+    expect(outside).not.toContain('secret');
+  });
 });
 
 describe('PreviewManager: the keyboard and your page', () => {
@@ -988,7 +1001,7 @@ describe('PreviewManager: one store per project', () => {
   }
 
   const contents = (id: number, url = 'http://localhost:3000/') =>
-    ({ id, isDestroyed: () => false, getURL: () => url, reload: vi.fn() });
+    ({ id, isDestroyed: () => false, getURL: () => url, reload: vi.fn(), mainFrame: { executeJavaScript: vi.fn((_code: string) => Promise.resolve()) } });
   const userPage = (id: number, url?: string) => ({ view: { webContents: contents(id, url) } });
   const agentPage = (id: number, url?: string) => ({ win: { isDestroyed: () => false, webContents: contents(id, url) } });
 
@@ -1102,6 +1115,20 @@ describe('PreviewManager: one store per project', () => {
     expect(allowed(2, 'clipboard-sanitized-write')).toBe(false);
     expect(add).toHaveBeenCalledExactlyOnceWith({ kind: 'page', level: 'warning', text: KEPT_SHUT.copy });
     for (const id of [1, 2]) expect(allowed(id, 'clipboard-read')).toBe(false);
+  });
+
+  it("says in your page's console what it may not use, and leaves the agent's page's alone", () => {
+    const entry = internals.ensureEntry('s1', wt1, repo);
+    entry.user = userPage(1);
+    entry.agent = { ...agentPage(2), log: { add: vi.fn() } };
+    const ask = ses.setPermissionRequestHandler.mock.calls[0][0] as (wc: unknown, permission: string, callback: (ok: boolean) => void) => void;
+    const [mine, agents] = [contents(1), contents(2)];
+    const callback = vi.fn();
+    ask(mine, 'geolocation', callback);
+    ask(agents, 'geolocation', callback);
+    expect(callback.mock.calls).toEqual([[false], [false]]);
+    expect(mine.mainFrame.executeJavaScript.mock.calls[0][0]).toContain('Grove Bench refused this page \\"geolocation\\"');
+    expect(agents.mainFrame.executeJavaScript).not.toHaveBeenCalled();
   });
 
   it('closing a thread keeps the project\'s sign-ins', () => {

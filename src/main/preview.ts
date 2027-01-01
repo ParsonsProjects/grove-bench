@@ -436,6 +436,7 @@ export class PreviewManager {
       const copies = permission === 'clipboard-sanitized-write';
       const agent = this.agentPageFor(wc?.id);
       if (copies) agent?.log.add({ kind: 'page', level: 'warning', text: KEPT_SHUT.copy });
+      else if (wc && this.ownerOf(wc.id)?.kind === 'user') noteInConsole(wc, `Grove Bench refused this page "${permission}". Pages in the Preview can't use the camera, microphone, location, notifications, full screen and the like. Open it in your system browser for that.`);
       callback(copies && !agent);
     });
     ses.setPermissionCheckHandler((wc, permission) => permission === 'clipboard-sanitized-write' && !this.agentPageFor(wc?.id));
@@ -667,6 +668,8 @@ export class PreviewManager {
       if (check.ok) return;
       event.preventDefault();
       log('warning', `Blocked navigation to ${url}: ${check.reason}`);
+      // Only its kind: after a redirect the page would learn where it led.
+      if (kind === 'user') noteInConsole(wc, url.startsWith('file:') ? "Blocked a link to a file outside this thread's worktree." : `Blocked a ${/^[a-z][a-z0-9+.-]*:/i.exec(url)?.[0] ?? ''} link. The Preview opens web pages and files in this thread's worktree.`);
       logger.info(`[preview] ${kind} page of ${entry.sessionId} blocked navigation to ${url}`);
     };
 

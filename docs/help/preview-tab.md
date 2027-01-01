@@ -28,7 +28,7 @@ Pop-ups, and links that ask for a new tab, open in the same page. One from an em
 
 When a site asks for a name and password the browser's own way, the tab asks you for them. Grove Bench doesn't save them, and they work until it closes or you use **Clear sign-ins**. Only the page's own site can ask. A picture or script from another site goes without.
 
-`prompt()` boxes don't open. Alert and confirm boxes do, but only while the page is on screen. In another thread an alert is skipped and a confirm is answered Cancel.
+A page can't use your camera, microphone, location, notifications or full screen, lock the mouse, or read your clipboard. The console in **Developer tools** says when one tries. `prompt()` boxes don't open either. Alert and confirm boxes do, but only while the page is on screen. In another thread an alert is skipped and a confirm is answered Cancel.
 
 The toolbar has back, forward, reload, **Go to page**, **Open in system browser**, **Developer tools** and **Clear sign-ins**. Right-click the page for copy, paste, back, reload and **Inspect Element**.
 
