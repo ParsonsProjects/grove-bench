@@ -71,6 +71,27 @@ export type ThreadGroup =
   | { kind: 'rows'; id: string; msgs: ChatMessage[] }
   | { kind: 'turn'; turn: Turn };
 
+/** How a turn ended, and what it took and cost. */
+type TurnFigures = Pick<Turn, 'result' | 'durationMs' | 'costUsd'>;
+
+function addResult(turn: TurnFigures, msg: ResultMessage): void {
+  turn.result = msg;
+  if (msg.durationMs !== undefined) turn.durationMs = (turn.durationMs ?? 0) + msg.durationMs;
+  if (msg.totalCostUsd !== undefined) turn.costUsd = (turn.costUsd ?? 0) + msg.totalCostUsd;
+}
+
+/** The figures of the thread's latest turn that has ended, as its summary
+ *  line has them. A result before the first prompt stands alone, as there. */
+export function lastTurnFigures(thread: readonly ChatMessage[]): TurnFigures {
+  const figures: TurnFigures = {};
+  const end = thread.findLastIndex((m) => m.kind === 'result');
+  const prompt = thread.findLastIndex((m, i) => i < end && isPrompt(m));
+  for (const msg of thread.slice(prompt < 0 ? Math.max(end, 0) : prompt, end + 1)) {
+    if (msg.kind === 'result') addResult(figures, msg);
+  }
+  return figures;
+}
+
 /**
  * The drawn messages in turns. `continuesTurn`: the first of them comes after
  * a prompt that isn't drawn, so they open with the rest of that turn.
@@ -92,11 +113,7 @@ export function groupTurns(drawn: readonly ChatMessage[], continuesTurn: boolean
     }
     if (turn) {
       turn.msgs.push(msg);
-      if (msg.kind === 'result') {
-        turn.result = msg;
-        if (msg.durationMs !== undefined) turn.durationMs = (turn.durationMs ?? 0) + msg.durationMs;
-        if (msg.totalCostUsd !== undefined) turn.costUsd = (turn.costUsd ?? 0) + msg.totalCostUsd;
-      }
+      if (msg.kind === 'result') addResult(turn, msg);
       continue;
     }
     if (!rows) {

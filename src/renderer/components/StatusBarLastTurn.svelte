@@ -17,6 +17,8 @@
   import { formatUsd } from '../../shared/limits.js';
   import { formatTokens } from '../lib/context-usage.js';
   import { coveredByPlan } from '../lib/plan-cost.svelte.js';
+  import { threadMessages } from '../lib/message-view.js';
+  import { lastTurnFigures } from '../lib/turns.js';
   import type { ThreadUsage } from '../../shared/types.js';
   import { Button } from '$lib/components/ui/button/index.js';
 
@@ -33,17 +35,20 @@
     onclose?: () => void;
   } = $props();
 
-  let lastResult = $derived(messageStore.lastResult(sessionId));
+  let turn = $derived(lastTurnFigures(threadMessages(messageStore.getMessages(sessionId))));
+  // On their own, so only a turn's end runs the effects below, not each message.
+  let endId = $derived(turn.result?.id);
+  let costUsd = $derived(turn.costUsd);
 
   /** On a plan the cost is left out (coveredByPlan). */
   let onPlan = $derived(coveredByPlan(sessionId));
   // A restored conversation can have a cost before anything asked for plan
   // usage: ask (the store throttles and shares it across conversations).
   $effect(() => {
-    if (lastResult?.totalCostUsd !== undefined && onPlan === null) void untrack(() => usageStore.refresh(sessionId).catch(() => {}));
+    if (costUsd !== undefined && onPlan === null) void untrack(() => usageStore.refresh(sessionId).catch(() => {}));
   });
   let lastTurnCost = $derived.by(() => {
-    const usd = lastResult?.totalCostUsd;
+    const usd = costUsd;
     return usd === undefined || onPlan !== false ? '' : formatUsd(usd);
   });
   /** Claude Code's figure is list price; other agents pass on what their
@@ -53,11 +58,11 @@
     return agentsStore.get(agentType)?.capabilities.usage !== false;
   });
   /** How long the last turn took, as "18.4s". */
-  let took = $derived(lastResult?.durationMs !== undefined ? `${(lastResult.durationMs / 1000).toFixed(1)}s` : '');
+  let took = $derived(turn.durationMs !== undefined ? `${(turn.durationMs / 1000).toFixed(1)}s` : '');
   /** A turn has ended, with something to say about it. */
-  let hasLastTurn = $derived(!!lastTurnCost || lastResult?.durationMs !== undefined);
+  let hasLastTurn = $derived(!!lastTurnCost || turn.durationMs !== undefined);
   let lastTurnTitle = $derived.by(() => {
-    const usd = lastResult?.totalCostUsd;
+    const usd = costUsd;
     const tookText = took ? `took ${took}` : '';
     const basis = reportsPlanUsage ? 'at list price (an estimate)' : 'as the agent reported it';
     if (lastTurnCost && usd !== undefined) return `Last turn: $${usd.toFixed(4)} ${basis}${tookText ? `, ${tookText}` : ''}`;
@@ -80,7 +85,7 @@
       todayUsd = null;
       return;
     }
-    void lastResult?.id;
+    void endId;
     const withCost = !!lastTurnCost;
     const ask = ++asking;
     const settle = <T,>(set: (value: Asked<T>) => void) => [
