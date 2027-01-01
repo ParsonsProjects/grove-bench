@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import { checkpointStore, FULL_THREAD_UUID, type CheckpointDiffMode } from '../stores/checkpoints.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
@@ -169,6 +169,11 @@
 
   /** By turn is on screen. */
   let active = $derived(sessionStore.activeSessionId === sessionId && messageStore.getActiveTab(sessionId) === 'checkpoints');
+  // Opening the tab reads the list (WorkspacePane); this covers it showing
+  // without that (its thread is opened again), so it can't sit on Loading.
+  $effect(() => {
+    if (active) return untrack(() => checkpointStore.watch(sessionId));
+  });
   // Its git status is read again whenever its files may have changed (a tool
   // or a turn that ended, a command in the terminal, the window back in
   // focus, the thread back on screen, another thread in the folder), so this
@@ -203,14 +208,6 @@
         : files?.scopeError
           ?? (isFullThread ? 'No file changes in this thread' : diffMode === 'turn' ? `No file changes in ${alsoCovers > 0 ? 'these turns' : 'this turn'}` : 'No file changes since this checkpoint'),
   );
-
-  // Opening the tab reads the list (WorkspacePane); this covers the panel
-  // showing without that, so it can't sit on Loading.
-  // Not while a read is out: one that started before this mounted (the
-  // tab's code can take longer than the throttle) would be read twice.
-  onMount(() => {
-    if (!checkpointStore.hasLoaded(sessionId) && !checkpointStore.isLoading(sessionId)) void checkpointStore.refresh(sessionId);
-  });
 </script>
 
 {#snippet retry()}

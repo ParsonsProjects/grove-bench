@@ -81,6 +81,10 @@
   let changedCount = $derived(gitStatusStore.getChanged(sessionId).length + linkedStore.uncommitted(sessionId));
   let terminalRunning = $derived(terminalStore.isAlive(sessionId));
   let checkpointCount = $derived(checkpointStore.getCheckpoints(sessionId).filter((c) => !c.missing).length);
+  // Beside Overall, in the switch to By turn, which reads its own.
+  $effect(() => {
+    if (!noGit && activeTab === 'changes' && store.activeSessionId === sessionId) return untrack(() => checkpointStore.watchCount(sessionId));
+  });
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
   let previewVisible = $derived(activeTab === 'preview' && dockShowing === 'work' && store.activeSessionId === sessionId);

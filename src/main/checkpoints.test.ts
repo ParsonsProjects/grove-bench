@@ -1112,6 +1112,22 @@ describe('CheckpointManager', () => {
       expect(second).toEqual(first);
     });
 
+    it('keeps the counts of a thread of many hundreds of turns', async () => {
+      const mgr = new CheckpointManager();
+      const refs = Array.from({ length: 700 }, (_, i) =>
+        `refs/grove/checkpoints/sess1/turn/${i + 1}${SEP}grove checkpoint turn=${i + 1} uuid=u${i + 1}${SEP}${SEP}oid${i + 1}`).join('\n');
+      const counted = async (tree: string) => {
+        mockGit.mockClear();
+        mockGit.mockImplementation(async (args: string[]) => (args[0] === 'for-each-ref' ? refs : ''));
+        mockWorkingTree(tree);
+        await mgr.history('sess1', '/repo');
+        return mockGit.mock.calls.filter((c) => c[0][0] === 'diff').length;
+      };
+      expect(await counted('tree0')).toBe(701);
+      // Each later message: the last turn and the total.
+      for (let i = 1; i <= 5; i++) expect(await counted(`tree${i}`)).toBe(2);
+    });
+
     it('recomputes only the working-tree pairs when the tree changes', async () => {
       const mgr = new CheckpointManager();
       mockGit.mockResolvedValueOnce(REFS_WITH_OIDS);

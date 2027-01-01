@@ -34,6 +34,44 @@ class CheckpointStore {
   /** The same for the selected comparison's files. */
   private filesSeq = new Map<string, number>();
 
+  /** The threads whose By turn is on screen, and those with only its count
+   *  on screen (beside Overall). Counting what each turn changed takes git a
+   *  while in a long thread, so nothing is read for the others: they are
+   *  `behind`, and read once they show. */
+  private shown = new Set<string>();
+  private countShown = new Set<string>();
+  private behind = new Set<string>();
+
+  /** By turn is on screen until the returned function is called. Reads what
+   *  it lacks. Not while a first read is out: one that started before the
+   *  tab mounted (its code can take longer than the throttle) would be read
+   *  twice. */
+  watch(sessionId: string): () => void {
+    this.shown.add(sessionId);
+    if (this.behind.has(sessionId) || (!this.hasLoaded(sessionId) && !this.isLoading(sessionId))) void this.refresh(sessionId);
+    return () => { this.shown.delete(sessionId); };
+  }
+
+  /** The same for how many there are. */
+  watchCount(sessionId: string): () => void {
+    this.countShown.add(sessionId);
+    if (this.behind.has(sessionId) || !this.hasLoaded(sessionId)) void this.readCount(sessionId);
+    return () => { this.countShown.delete(sessionId); };
+  }
+
+  private async readCount(sessionId: string): Promise<void> {
+    // The rest of it is still to read.
+    this.behind.add(sessionId);
+    const seq = this.requestSeq.get(sessionId);
+    try {
+      const list = await window.groveBench.listCheckpoints(sessionId);
+      // Not over a read of it all that began since.
+      if (this.requestSeq.get(sessionId) === seq) this.checkpointsBySession = { ...this.checkpointsBySession, [sessionId]: list };
+    } catch (e) {
+      console.warn('Failed to count checkpoints:', e);
+    }
+  }
+
   getCheckpoints(sessionId: string): CheckpointListItem[] {
     return this.checkpointsBySession[sessionId] ?? [];
   }
@@ -106,11 +144,12 @@ class CheckpointStore {
     const now = Date.now();
     const wait = (this.lastFetch.get(sessionId) ?? 0) + THROTTLE_MS - now;
     if (wait > 0) {
-      if (!this.pendingTimeout.has(sessionId)) this.scheduleRefresh(sessionId, wait);
+      if (!this.pendingTimeout.has(sessionId)) this.runLater(sessionId, () => this.reload(sessionId), wait);
       return;
     }
 
     this.lastFetch.set(sessionId, now);
+    this.behind.delete(sessionId);
     await Promise.all([this.readList(sessionId), this.loadFiles(sessionId)]);
   }
 
@@ -156,14 +195,25 @@ class CheckpointStore {
     return this.refresh(sessionId);
   }
 
+  /** Something changed what it shows: read it again soon, or once it's on
+   *  screen. */
   scheduleRefresh(sessionId: string, delayMs = 500): void {
+    this.runLater(sessionId, () => {
+      if (this.shown.has(sessionId)) return this.reload(sessionId);
+      if (this.countShown.has(sessionId)) return this.readCount(sessionId);
+      this.behind.add(sessionId);
+    }, delayMs);
+  }
+
+  private runLater(sessionId: string, run: () => Promise<void> | undefined, delayMs: number): void {
     const existing = this.pendingTimeout.get(sessionId);
     if (existing) clearTimeout(existing);
 
     this.pendingTimeout.set(
       sessionId,
       setTimeout(() => {
-        void this.reload(sessionId);
+        this.pendingTimeout.delete(sessionId);
+        void run();
       }, delayMs),
     );
   }
@@ -242,6 +292,7 @@ class CheckpointStore {
     if (timeout) clearTimeout(timeout);
     this.pendingTimeout.delete(sessionId);
     this.lastFetch.delete(sessionId);
+    this.behind.delete(sessionId);
     // Bumped, not deleted: a read still in flight then sees it is stale.
     this.requestSeq.set(sessionId, (this.requestSeq.get(sessionId) ?? 0) + 1);
     const { [sessionId]: _c, ...restCheckpoints } = this.checkpointsBySession;

@@ -18,6 +18,7 @@ import { linkedStore } from '../stores/linked.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
+import { checkpointStore } from '../stores/checkpoints.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { dockStore } from '../stores/dock.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
@@ -114,6 +115,16 @@ describe('WorkspacePane in a conversation without git', () => {
     expect(document.querySelector('[data-thread]')).not.toHaveClass('hidden');
     expect(screen.queryByTitle('Back to the thread (Alt+1)')).toBeNull();
   });
+});
+
+it('counts the turns beside Overall, without working out what each changed', async () => {
+  store.sessions = [{ id: 'n1', branch: 'feat', repoPath: '/notes', status: 'running' }] as any;
+  messageStore.setActiveTab('n1', 'changes');
+  mockGroveBench.listCheckpoints.mockResolvedValueOnce([{ uuid: 'u2', turn: 2, ref: 'r2' }, { uuid: 'u1', turn: 1, ref: 'r1' }]);
+  render(WorkspacePane, { sessionId: 'n1' });
+  await waitFor(() => expect(screen.getByTitle(/What each turn changed/)).toHaveTextContent('By turn2'));
+  expect(mockGroveBench.getDiffHistory).not.toHaveBeenCalled();
+  checkpointStore.clear('n1');
 });
 
 describe('WorkspacePane thread view picker', () => {

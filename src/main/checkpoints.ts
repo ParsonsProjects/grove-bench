@@ -226,19 +226,29 @@ interface CheckpointRef {
 }
 
 /** What `make` gives for `key`, made once. One that failed is made again. */
-function remembered<T>(cache: Map<string, Promise<T>>, key: string, make: () => Promise<T>): Promise<T> {
-  const hit = cache.get(key);
-  if (hit) return hit;
-  const made = make();
-  if (cache.size >= NUMSTAT_CACHE_MAX) cache.clear();
-  cache.set(key, made);
+function remembered<T>(cache: Map<string, Promise<T>>, key: string, turns: number, make: () => Promise<T>): Promise<T> {
+  const made = cache.get(key) ?? make();
+  keepLast(cache, key, made, turns);
   made.catch(() => { if (cache.get(key) === made) cache.delete(key); });
   return made;
 }
 
-/** Bound on cached numstat results per session — one entry per (from, to)
- *  pair, so this is only reached after hundreds of turns. */
-const NUMSTAT_CACHE_MAX = 500;
+/** Least a thread's caches hold: small results, one for each pair of
+ *  snapshots compared. */
+const CACHE_MIN = 500;
+
+/** Put `key` in `cache` as the one used last, and drop those not used for
+ *  longest. Always with room for one of each of the thread's `turns` and
+ *  then some: a history goes over them all, so with less each would be gone
+ *  by the time it's asked for again. */
+function keepLast<T>(cache: Map<string, T>, key: string, value: T, turns: number): void {
+  cache.delete(key);
+  cache.set(key, value);
+  for (const oldest of cache.keys()) {
+    if (cache.size <= Math.max(CACHE_MIN, 2 * turns)) break;
+    cache.delete(oldest);
+  }
+}
 
 interface SessionCheckpoints {
   turnCount: number;
@@ -817,7 +827,7 @@ export class CheckpointManager {
       await this.waitForPending(sessionId);
       const refs = await this.listRefs(sessionId, cwd);
       if (refs.length === 0) return null;
-      return this.ownRange(sessionId, cwd, refs[0], await this.writeWorkingTree(sessionId, cwd, reuseRecent), await headMoves(cwd));
+      return this.ownRange(sessionId, cwd, refs[0], await this.writeWorkingTree(sessionId, cwd, reuseRecent), await headMoves(cwd), refs.length);
     }
     const ref = await this.resolveRef(sessionId, cwd, uuid);
     if (!ref) return null;
@@ -827,13 +837,13 @@ export class CheckpointManager {
     const next = idx >= 0 ? refs[idx + 1] : undefined;
     const to = next ?? await this.writeWorkingTree(sessionId, cwd, reuseRecent);
     if (idx < 0) return { from: ref, to: typeof to === 'string' ? to : to.ref };
-    return this.ownRange(sessionId, cwd, refs[idx], to, await headMoves(cwd));
+    return this.ownRange(sessionId, cwd, refs[idx], to, await headMoves(cwd), refs.length);
   }
 
   /** From a checkpoint to a later one, or to a tree of the files as they are
    *  now, without what git brought in meanwhile. */
   private async ownRange(
-    sessionId: string, cwd: string, from: CheckpointRef, to: CheckpointRef | string, moves: readonly HeadMove[],
+    sessionId: string, cwd: string, from: CheckpointRef, to: CheckpointRef | string, moves: readonly HeadMove[], turns: number,
   ): Promise<{ from: string; to: string; broughtIn?: number }> {
     const toRef = typeof to === 'string' ? to : to.ref;
     const since = from.at / 1000;
@@ -846,8 +856,8 @@ export class CheckpointManager {
     const key = `${sinceKey} ${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
     let found: BroughtIn | null = null;
     try {
-      const own = () => remembered(ownTrees, key, async () =>
-        withBrought(cwd, from.ref, toRef, await remembered(cameIn, sinceKey, () => filesBrought(cwd, from.ref, meanwhile, since))));
+      const own = () => remembered(ownTrees, key, turns, async () =>
+        withBrought(cwd, from.ref, toRef, await remembered(cameIn, sinceKey, turns, () => filesBrought(cwd, from.ref, meanwhile, since))));
       const known = ownTrees.has(key);
       found = await own();
       // No ref holds the tree, so git may have cleaned it up since.
@@ -960,14 +970,10 @@ export class CheckpointManager {
     // and the working tree's tree oid only matches while nothing on disk moved.
     const moves = await headMoves(cwd);
     const numstat = async (first: CheckpointRef, to: CheckpointRef | string): Promise<DiffStats> => {
-      const { from, to: toRef } = await this.ownRange(sessionId, cwd, first, to, moves);
+      const { from, to: toRef } = await this.ownRange(sessionId, cwd, first, to, moves, refs.length);
       const key = `${from === first.ref ? (first.oid ?? from) : from}..${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
-      const hit = cache.get(key);
-      if (hit) return hit;
-      const out = await git(['diff', '--numstat', from, toRef, '--', '.'], cwd);
-      const stats = parseNumstat(out);
-      if (cache.size >= NUMSTAT_CACHE_MAX) cache.clear();
-      cache.set(key, stats);
+      const stats = cache.get(key) ?? parseNumstat(await git(['diff', '--numstat', from, toRef, '--', '.'], cwd));
+      keepLast(cache, key, stats, refs.length);
       return stats;
     };
 
