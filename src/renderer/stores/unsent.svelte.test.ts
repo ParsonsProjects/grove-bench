@@ -48,7 +48,7 @@ afterEach(() => {
 
 describe('what is typed elsewhere in a thread, with no room to save it', () => {
   it('is said once in its message box: a comment, a linked project\'s too, an answer and a commit message', async () => {
-    const { unsentStore } = await import('./unsent.svelte.js');
+    const { unsentStore } = await start();
     const { reviewStore, linkedReviewKey } = await import('./review.svelte.js');
     const { threadCommentStore } = await import('./threadComments.svelte.js');
     const { COMMIT_MESSAGE, saveTyped } = await import('../lib/typed-text.js');
