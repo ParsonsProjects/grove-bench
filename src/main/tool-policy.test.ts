@@ -328,6 +328,45 @@ describe("decideToolCall with a thread's linked projects", () => {
   });
 });
 
+describe("the user's rules in a thread's linked projects", () => {
+  const linkedWt = path.resolve('/wt/b1');
+  const decide = (tool: 'Read' | 'Write', file: string, extra: Partial<PolicyContext>) =>
+    decideToolCall(claude(tool, { file_path: file, content: '' }), ctx({ linkedWorktrees: [linkedWt], ...extra })).behavior;
+
+  it("deny in each linked worktree as in the thread's own, its subagents' worktrees too", () => {
+    const toolDenyRules = [{ pattern: 'edit(src/**)' }, { pattern: 'read(.env)' }];
+    expect(decide('Write', path.join(linkedWt, 'src', 'a.ts'), { toolDenyRules, toolAllowRules: [{ pattern: 'edit' }] })).toBe('deny');
+    expect(decide('Write', path.join(linkedWt, '.claude', 'worktrees', 'x', 'src', 'a.ts'), { toolDenyRules })).toBe('deny');
+    expect(decide('Read', path.join(linkedWt, '.env'), { toolDenyRules })).toBe('deny');
+    expect(decide('Write', path.join(linkedWt, 'docs', 'src', 'a.ts'), { toolDenyRules })).toBe('ask');
+    expect(decide('Write', path.resolve('/elsewhere/src/a.ts'), { toolDenyRules })).toBe('ask');
+  });
+
+  it('allow nothing more there', () => {
+    expect(decide('Write', path.join(linkedWt, 'src', 'a.ts'), { toolAllowRules: [{ pattern: 'edit(src/**)' }] })).toBe('ask');
+    expect(decide('Read', path.join(linkedWt, 'src', 'a.ts'), { toolAllowRules: [{ pattern: 'read(src/**)' }], toolDenyRules: [{ pattern: 'read(.env)' }] })).toBe('ask');
+  });
+
+  it('deny through a link, from one worktree into the other too', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-rules-'));
+    try {
+      for (const dir of ['a/secrets', 'b/secrets', 'out']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+      const [a, b] = [path.join(root, 'a'), path.join(root, 'b')];
+      fs.symlinkSync(path.join(b, 'secrets'), path.join(b, 'notes'), 'junction');
+      fs.symlinkSync(path.join(b, 'secrets'), path.join(a, 'theirs'), 'junction');
+      fs.symlinkSync(path.join(a, 'secrets'), path.join(b, 'theirs'), 'junction');
+      fs.symlinkSync(path.join(root, 'out'), path.join(b, 'out'), 'junction');
+      const read = (file: string, pattern: string) => decide('Read', file, { cwd: a, linkedWorktrees: [b], toolDenyRules: [{ pattern }] });
+      for (const file of [path.join(b, 'notes', 'k'), path.join(a, 'theirs', 'k'), path.join(b, 'theirs', 'k')]) expect(read(file, 'read(secrets/**)'), file).toBe('deny');
+      const out = fs.realpathSync.native(path.join(root, 'out')).split(path.sep).join('/');
+      expect(read(path.join(b, 'out', 'k'), `read(${out}/**)`)).toBe('deny');
+      expect(read(path.join(b, 'out', 'k'), 'read(secrets/**)')).toBe('ask');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('readsAttachedFiles / editsInsideWorktree', () => {
   it("needs a path, and doesn't let one climb out", () => {
     expect(readsAttachedFiles({ kind: 'read', path: path.join(att, '..', 's2', 'a.pdf') }, cwd, att)).toBe(false);
