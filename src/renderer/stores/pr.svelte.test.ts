@@ -519,6 +519,20 @@ describe('multiple PRs per session', () => {
     expect(prStore.getPr(SID)?.number).toBe(60);
     expect(prStore.getPrs(SID).map((p) => p.number)).toEqual([60, 50, 41]);
   });
+
+  it('reads the pull requests again when making one, or an action on one, fails', async () => {
+    await refreshWith(open());
+    mockGroveBench.getPrs.mockClear();
+    mockGroveBench.createPr.mockRejectedValueOnce(new Error('timed out'));
+    await expect(prStore.createPr(SID, { title: 't', body: 'b', base: 'main' })).rejects.toThrow('timed out');
+    await vi.waitFor(() => expect(mockGroveBench.getPrs).toHaveBeenCalledTimes(1));
+
+    const closing = { from: 'menu', label: 'Closing', doing: 'Closing…', left: () => false } as const;
+    expect(await prStore.runPrAction(SID, closing, () => Promise.reject(new Error('no answer')))).toBe(false);
+    await vi.waitFor(() => expect(mockGroveBench.getPrs).toHaveBeenCalledTimes(2));
+    expect(prStore.prActionBySession[SID].error).toContain('no answer');
+  });
+
 });
 
 describe('a comment edited since it was sent or dismissed', () => {

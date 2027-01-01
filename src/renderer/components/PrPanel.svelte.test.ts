@@ -946,6 +946,19 @@ describe('The Branch button and tab', () => {
     expect(screen.getByRole('button', { name: 'Create PR' })).toBeEnabled();
   });
 
+  it('keeps why a merge was refused when the next step is another by then', async () => {
+    await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
+    await openBranch();
+    await fireEvent.click(await within(nextNotice()).findByRole('button', { name: 'Squash and merge' }));
+    vi.mocked(window.groveBench.mergePr).mockRejectedValueOnce(new Error('A required check failed'));
+    vi.mocked(window.groveBench.getPrs).mockResolvedValue([pr({ mergeState: 'blocked', headSha: 'abc1234', checks: { total: 2, passed: 1, failed: 1, pending: 0 } })]);
+    await fireEvent.click(await confirmed('Squash and merge'));
+    await waitFor(() => expect(within(nextNotice()).getByText('1 of 2 checks failed')).toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent('A required check failed');
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it("opens the PR on GitHub when the next step can't be taken here", async () => {
     vi.mocked(window.groveBench.getPrActionOptions).mockResolvedValue({ ...OPTIONS, canUpdateBranch: false });
     await renderWithPrs(pr({ reviewDecision: 'APPROVED', mergeState: 'behind' }));

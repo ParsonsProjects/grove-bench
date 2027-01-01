@@ -24,6 +24,7 @@
   import PrNext from './PrNext.svelte';
   import NextStep from './NextStep.svelte';
   import PushUnderWay from './PushUnderWay.svelte';
+  import { onDestroy } from 'svelte';
 
   /** Next steps PrNext handles: PR actions the app takes itself. */
   const PR_ACTIONS = new Set<ShipAction>(['merge', 'mark-ready', 'auto-merge', 'disable-auto-merge', 'update-branch', 'tidy']);
@@ -87,6 +88,17 @@
   let creatingPr = $derived(prStore.isUnderWay(id, 'create'));
   let createState = $derived(prStore.askState(id, 'create-pr'));
 
+  /** PrNext draws the next step: a PR action the app takes itself, or a
+   *  merge offered beside another step. */
+  let isPrAction = $derived(!!next && !!prInfo && (!!next.canMerge || (!!next.action && PR_ACTIONS.has(next.action))));
+  /** Why the last PR action here failed, once it isn't the next step any
+   *  more. PrNext says it until then. */
+  let actionError = $derived.by(() => {
+    const last = prStore.prActionBySession[id];
+    return !isPrAction && last?.from === 'next' ? last.error : null;
+  });
+  onDestroy(() => prStore.clearPrAction(id, 'next')); // read, unless it's still running
+
   function openPr() {
     if (prInfo) void window.groveBench.openExternal(prInfo.url);
   }
@@ -139,7 +151,7 @@
   {/if}
 {/snippet}
 
-{#if next || pushing || pushError || humanAlert || notice || fetchFailed || showCreatePr}
+{#if next || pushing || actionError || pushError || humanAlert || notice || fetchFailed || showCreatePr}
 <div class="shrink-0 border-t border-border bg-card {prInfo ? '' : 'border-b'}" data-testid="pr-foot">
 <div class="mx-auto flex max-w-3xl flex-col gap-2 px-4 py-3">
   {#if fetchFailed}
@@ -164,12 +176,16 @@
       <Button variant="quiet" size="2xs" onclick={() => { prStore.dismissPushError(id); onlost(); }} disabled={retrying}>Dismiss</Button>
     </div>
   {/if}
+  {#if actionError}
+    <div class="flex items-start gap-1">
+      <p class="min-w-0 flex-1 text-red-400" role="alert">{actionError}</p>
+      <Button variant="quiet" size="2xs" onclick={() => { prStore.clearPrAction(id, 'next'); onlost(); }}>Dismiss</Button>
+    </div>
+  {/if}
   {#if pushing}<PushUnderWay {id} />{/if}
   {#if notice}<p class="text-amber-500" role="status">{notice}</p>{/if}
 
-  <!-- A PR action the app takes itself has its own (PrNext), as does a
-       merge offered beside another step. -->
-  {#if next && prInfo && (next.canMerge || (next.action && PR_ACTIONS.has(next.action)))}
+  {#if next && prInfo && isPrAction}
     <PrNext {id} {next} {prInfo} {tone} {onlost} step={next.canMerge ? nextActions : undefined} />
   {:else if next}
     <NextStep

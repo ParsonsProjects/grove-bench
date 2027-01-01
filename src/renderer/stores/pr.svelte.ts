@@ -942,6 +942,9 @@ class PrStore {
     } catch (e) {
       const error = prActionError(e, label);
       settle({ from, busy: null, error, note: null });
+      // Why it was refused may be news here, and one that got no answer in
+      // time may have gone through.
+      void this.refresh(sessionId, true);
       if (left()) sessionStore.setError(`#${number}: ${error}`);
       return false;
     }
