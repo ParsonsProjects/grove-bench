@@ -3189,6 +3189,22 @@ describe('read-safe sandbox warning', () => {
     await sessionManager.destroySession('test-rs-switch');
   });
 
+  it('says it once, however often the mode goes round to read-safe', async () => {
+    const win = makeMockWindow();
+    await sessionManager.createSession({
+      id: 'test-rs-round', branch: 'main', cwd: '/repo', repoPath: '/repo', window: win, adapterType: 'mock',
+    });
+    await vi.waitFor(() => expect(sessionManager.getSession('test-rs-round')?.queryHandle).toBeTruthy());
+    await sessionManager.setMode('test-rs-round', 'readSafe');
+    const first = warnings(win);
+    expect(first.length).toBeGreaterThan(0);
+
+    await sessionManager.setMode('test-rs-round', 'default');
+    await sessionManager.setMode('test-rs-round', 'readSafe');
+    expect(warnings(win)).toEqual(first);
+    await sessionManager.destroySession('test-rs-round');
+  });
+
   it('says there is no sandbox at all for an agent Grove can\'t sandbox', async () => {
     (mockAdapter.capabilities as Record<string, boolean>).sandbox = false;
     const win = makeMockWindow();

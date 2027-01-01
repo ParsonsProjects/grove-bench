@@ -105,6 +105,9 @@ type RunError = {
  *  working. Windows gives an app about 5 s before it calls it unresponsive. */
 const SESSION_END_WRITE_MS = 2_000;
 
+/** Said when a running agent goes into Read-safe mode. */
+const READ_SAFE_BEFORE_RESTART = 'Read-safe mode on: read-only tool calls run without asking. The sandbox only applies once the agent restarts, and may not start at all on this machine.';
+
 /** A steer's uuid, as the renderer makes it (crypto.randomUUID). */
 const STEER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -2235,12 +2238,9 @@ class AgentSessionManager {
     // An agent Grove can't sandbox never gets one, restart or not.
     if (mode === 'readSafe' && prevMode !== 'readSafe' && session.queryHandle && !session.sandbox) {
       const canSandbox = session.adapter.capabilities.sandbox === true;
-      if (canSandbox) {
-        session.emit?.({
-          type: 'status',
-          level: 'warning',
-          message: 'Read-safe mode on: read-only tool calls run without asking. The sandbox only applies once the agent restarts, and may not start at all on this machine.',
-        });
+      // Once: the mode can go round many times.
+      if (canSandbox && !session.eventHistory.some((e) => e.type === 'status' && e.message === READ_SAFE_BEFORE_RESTART)) {
+        session.emit?.({ type: 'status', level: 'warning', message: READ_SAFE_BEFORE_RESTART });
       }
       if (!hasSandboxWarning(session.eventHistory)) {
         session.emit?.({ type: 'status', level: 'warning', message: readSafeWarning(canSandbox) });
