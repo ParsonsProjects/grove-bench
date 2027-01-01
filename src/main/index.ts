@@ -338,11 +338,11 @@ app.on('will-quit', () => {
 
 /** Nothing running: no live conversation, none being set up, none still
  *  closing (one closed just before quitting), no project being added to one,
- *  no terminal, no clone. */
+ *  no terminal, no clone, and no thread with messages still to be saved. */
 function nothingRunning(): boolean {
   // Nor a commit or a push from the window.
   if (gitUnderway()) return false;
-  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && linksUnderway().length === 0 && terminalManager.count === 0 && !cloneRunning();
+  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && !sessionManager.threadsUnsaved && linksUnderway().length === 0 && terminalManager.count === 0 && !cloneRunning();
 }
 
 let shutdownDone: Promise<void> | null = null;

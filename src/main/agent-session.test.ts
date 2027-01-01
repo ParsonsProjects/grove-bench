@@ -4800,6 +4800,37 @@ describe('AgentSessionManager.closeAll()', () => {
     expect(JSON.parse(String(named)).message).toMatch(/doesn't work in web, docs yet: to add them, .* Add a project…$/);
   });
 
+  it.each(['quits', 'is ended by Windows'])("writes what a closed thread's log still lacks when Grove Bench %s", async (how) => {
+    const id = `test-left-${how === 'quits' ? 'quit' : 'windows'}`;
+    await sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const written: string[] = [];
+    const open = vi.mocked(fs.promises.open);
+    const before = open.getMockImplementation();
+    let locked = true;
+    open.mockImplementation((file) => (locked
+      ? Promise.reject(Object.assign(new Error('locked'), { code: 'EBUSY' }))
+      : Promise.resolve({ stat: async () => ({ size: 0 }), appendFile: async (data: string) => { written.push(`${String(file)} ${data}`); }, close: async () => {} })) as never);
+    vi.mocked(fs.appendFileSync).mockClear();
+    try {
+      await sessionManager.closeSession(id);
+      expect(sessionManager.threadsUnsaved).toBe(true);
+      locked = false;
+      if (how === 'quits') {
+        await sessionManager.closeAll();
+      } else {
+        sessionManager.endWithWindows();
+        written.push(...vi.mocked(fs.appendFileSync).mock.calls.map(([file, data]) => `${String(file)} ${String(data)}`));
+      }
+      expect(written.filter((w) => w.includes(id))).toHaveLength(1);
+      expect(sessionManager.threadsUnsaved).toBe(false);
+    } finally {
+      open.mockImplementation(before!);
+    }
+  });
+
   it('stops every live agent on quit and keeps their checkpoints', async () => {
     const sessions = [];
     for (const id of ['test-quit-a', 'test-quit-b']) {

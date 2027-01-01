@@ -400,6 +400,45 @@ describe('SessionEventStore', () => {
     expect(logLines('sync-part-under-way')).toEqual([text('two'), text('one'), text('three')]);
   });
 
+  it('writes what closed threads still lack on the way out, and waits no longer than it may', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const [a, b] = [liveSession('left-a'), liveSession('left-b')];
+    const spy = failAppends(1000);
+    for (const s of [a, b]) store.append(s, text(s.id));
+    await Promise.all([store.closeLog(a), store.closeLog(b)]);
+    expect(store.lacksSome).toBe(true);
+    // The lock stays.
+    await store.writeLeft(20);
+    store.writeLeftSync(Date.now() - 1);
+    expect(store.lacksSome).toBe(true);
+
+    spy.mockRestore();
+    await store.writeLeft(5_000);
+    expect(store.lacksSome).toBe(false);
+    for (const s of [a, b]) expect(logLines(s.id)).toEqual([text(s.id)]);
+  });
+
+  it('writes what closed threads still lack before Windows may end it', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const [a, b] = [liveSession('end-a'), liveSession('end-b')];
+    store.append(b, text('cut'));
+    await store.flush(b);
+    const write = vi.spyOn(fs.promises, 'writeFile').mockRejectedValue(Object.assign(new Error('full'), { code: 'ENOSPC' }));
+    const spy = failAppends(1000);
+    store.append(a, text('one'));
+    void store.replace(b, [text('kept')]);
+    await Promise.all([store.closeLog(a), store.closeLog(b)]);
+
+    store.writeLeftSync(Date.now() + 5_000);
+    expect(store.lacksSome).toBe(false);
+    expect(logLines('end-a')).toEqual([text('one')]);
+    expect(logLines('end-b')).toEqual([text('kept')]);
+    write.mockRestore();
+    spy.mockRestore();
+  });
+
   it('tries again by itself, and tells of it once while it lasts and once it is over', async () => {
     vi.useFakeTimers();
     const store = new TestStore();

@@ -16,6 +16,7 @@ import { perfLine } from './perf-log.js';
 import { SearchIndexCache, type EventSearchIndex, type EventSearchHit, type EventSearchOptions } from './event-search.js';
 import { SavedPreviews, threadPreview } from './session-previews.js';
 import type { ManagedSession } from './session-types.js';
+import { within } from './within.js';
 
 // Shared with the renderer, which reconciles live events with replayed ones.
 export { TRANSIENT_EVENT_TYPES } from '../shared/live-events.js';
@@ -295,14 +296,7 @@ export class SessionEventStore {
     if (!known) this.unwritten.set(file, rest);
     this.takeQueued(rest, session);
     try {
-      if (rest.whole) {
-        // Windows may not let an open file be replaced: the handle closes
-        // while the write waits to try again.
-        void this.closeHandle(file);
-        writeFileAtomicSync(file, this.wholeLog(rest));
-      } else {
-        this.appendSync(file, rest);
-      }
+      this.writeOutSync(file, rest);
     } catch (e) {
       if (known?.writing) {
         // Queued again as if never tried, so without what landed.
@@ -318,6 +312,17 @@ export class SessionEventStore {
       return;
     }
     if (!known?.writing) this.written(file, rest);
+  }
+
+  private writeOutSync(file: string, rest: Unwritten): void {
+    if (rest.whole) {
+      // Windows may not let an open file be replaced: the handle closes
+      // while the write waits to try again.
+      void this.closeHandle(file);
+      writeFileAtomicSync(file, this.wholeLog(rest));
+    } else {
+      this.appendSync(file, rest);
+    }
   }
 
   private appendSync(file: string, rest: Unwritten): void {
@@ -353,13 +358,49 @@ export class SessionEventStore {
     return this.write(file, async (label) => {
       label('event log close');
       this.closedLogs.add(session);
-      for (const ms of CLOSE_RETRY_MS) {
-        if (!this.unwritten.has(file)) break;
-        await new Promise((r) => setTimeout(r, ms));
-        await this.writeOut(file, () => {}, { now: true });
-      }
+      await this.retry(file, CLOSE_RETRY_MS);
       await this.closeHandle(file);
     });
+  }
+
+  /** Try to write what a log lacks after each of these waits, until it's in.
+   *  One of the file's writes. */
+  private async retry(file: string, waitsMs: readonly number[]): Promise<void> {
+    for (const ms of waitsMs) {
+      if (!this.unwritten.has(file)) break;
+      await new Promise((r) => setTimeout(r, ms));
+      await this.writeOut(file, () => {}, { now: true });
+    }
+  }
+
+  /** Whether any log still lacks something. */
+  get lacksSome(): boolean {
+    return this.unwritten.size > 0;
+  }
+
+  /** Write what logs still lack, closed threads' too, as the app quits: their
+   *  next try may be a minute away. Takes `maxMs` at most, so a lock that
+   *  stays doesn't hold up the quit. */
+  async writeLeft(maxMs: number): Promise<void> {
+    await within(Promise.all([...this.unwritten.keys()].map((file) => this.write(file, async () => {
+      await this.retry(file, [0, ...CLOSE_RETRY_MS]);
+      await this.closeHandle(file);
+    }))), maxMs);
+  }
+
+  /** writeLeft, but done when it returns, as flushSync is. One try for each
+   *  log, and none begun after `until`. */
+  writeLeftSync(until: number): void {
+    for (const [file, rest] of [...this.unwritten]) {
+      if (Date.now() > until) return;
+      if (rest.writing || this.deletedLogs.has(file)) continue;
+      try {
+        this.writeOutSync(file, rest);
+        this.written(file, rest);
+      } catch (e) {
+        this.writeFailed(file, rest, e);
+      }
+    }
   }
 
   /** Replace a live session's history (rewind, /clear) and rewrite its log

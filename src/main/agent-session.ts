@@ -106,6 +106,9 @@ type RunError = {
  *  working. Windows gives an app about 5 s before it calls it unresponsive. */
 const SESSION_END_WRITE_MS = 2_000;
 
+/** How long a quit goes on trying to write what closed threads' logs lack. */
+const QUIT_WRITE_MS = 2_000;
+
 /** Said when a running agent goes into Read-safe mode. */
 const READ_SAFE_BEFORE_RESTART = 'Read-safe mode on: read-only tool calls run without asking. The sandbox only applies once the agent restarts, and may not start at all on this machine.';
 
@@ -3774,6 +3777,8 @@ class AgentSessionManager {
       closeSessions();
       await links;
       await this.waitForCloses();
+      // Threads closed earlier too, while their logs were locked.
+      await this.events.writeLeft(QUIT_WRITE_MS);
     } finally {
       this.quitting = false;
     }
@@ -3839,6 +3844,8 @@ class AgentSessionManager {
       if (Date.now() - started > SESSION_END_WRITE_MS) break;
       this.events.flushSync(session);
     }
+    // And what closed ones' logs lack.
+    this.events.writeLeftSync(started + SESSION_END_WRITE_MS);
   }
 
   /** Dismiss the turn this thread had cut off (cut-off.ts): logged, so it
@@ -4563,6 +4570,12 @@ class AgentSessionManager {
   /** Conversations still shutting down after closeSession(). */
   get closingCount(): number {
     return this.closing.size;
+  }
+
+  /** Whether some thread's log, a closed one's too, still lacks something: a
+   *  quit tries to write it (closeAll). */
+  get threadsUnsaved(): boolean {
+    return this.events.lacksSome;
   }
 
   /** Setups still in flight: threads about to have an agent. */
