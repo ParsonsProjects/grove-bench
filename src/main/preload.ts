@@ -5,6 +5,18 @@ import { IPC } from '../shared/types.js';
 const api: GroveBenchAPI = {
   // Repo operations
   addRepo: () => ipcRenderer.invoke(IPC.REPO_SELECT),
+  cloneProject: (opts: import('../shared/types.js').CloneProjectOpts) => ipcRenderer.invoke(IPC.REPO_CLONE, opts),
+  stopClone: () => ipcRenderer.invoke(IPC.REPO_CLONE_STOP),
+  onCloneProgress: (callback: (progress: import('../shared/new-project.js').CloneProgress) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: import('../shared/new-project.js').CloneProgress) => callback(progress);
+    ipcRenderer.on(IPC.REPO_CLONE_PROGRESS, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.REPO_CLONE_PROGRESS, handler);
+    };
+  },
+  createProject: (opts: import('../shared/types.js').NewProjectOpts) => ipcRenderer.invoke(IPC.REPO_CREATE, opts),
+  newProjectParent: () => ipcRenderer.invoke(IPC.REPO_NEW_PARENT),
+  pickProjectParent: (from: string) => ipcRenderer.invoke(IPC.REPO_PICK_PARENT, from),
   removeRepo: (repoPath: string) => ipcRenderer.invoke(IPC.REPO_REMOVE, repoPath),
   validateRepo: (path: string) => ipcRenderer.invoke(IPC.REPO_VALIDATE, path),
   repoKind: (path: string) => ipcRenderer.invoke(IPC.REPO_KIND, path),

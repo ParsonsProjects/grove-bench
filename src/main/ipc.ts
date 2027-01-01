@@ -31,6 +31,7 @@ import { validateBranchName, branchExists, branchExistsAnywhere, worktreeBranche
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { bringOver, leftBehind } from './moved-project.js';
 import { projectPickerStart } from './folder-picker.js';
+import { cloneProject, createProject, stopClone } from './new-project.js';
 import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
 import { displayTextFromSent } from '../shared/prompt-text.js';
@@ -374,6 +375,39 @@ export function registerHandlers() {
     }
 
     return picked;
+  });
+
+  ipcMain.handle(IPC.REPO_CLONE, async (event, opts: unknown) => {
+    const { address, parent, name } = (opts ?? {}) as Record<string, unknown>;
+    if (typeof address !== 'string' || typeof parent !== 'string' || typeof name !== 'string') throw new Error('Needs an address and a folder');
+    const cloned = await cloneProject({ address, parent, name }, (progress) => {
+      if (!event.sender.isDestroyed()) event.sender.send(IPC.REPO_CLONE_PROGRESS, progress);
+    });
+    if (cloned) rememberProject(cloned.path);
+    return cloned;
+  });
+
+  ipcMain.handle(IPC.REPO_CLONE_STOP, () => stopClone());
+
+  ipcMain.handle(IPC.REPO_CREATE, async (_event, opts: unknown) => {
+    const { parent, name } = (opts ?? {}) as Record<string, unknown>;
+    if (typeof parent !== 'string' || typeof name !== 'string') throw new Error('Needs a folder');
+    const created = await createProject({ parent, name });
+    rememberProject(created.path);
+    return created;
+  });
+
+  ipcMain.handle(IPC.REPO_NEW_PARENT, () => projectPickerStart(lastAddedProject(), app.getPath('home')));
+
+  ipcMain.handle(IPC.REPO_PICK_PARENT, async (event, from: unknown) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win) return null;
+    const result = await dialog.showOpenDialog(win, {
+      properties: ['openDirectory', 'createDirectory'],
+      title: 'Select the folder the project goes in',
+      ...(typeof from === 'string' && from ? { defaultPath: from } : {}),
+    });
+    return result.canceled ? null : result.filePaths[0] ?? null;
   });
 
   ipcMain.handle(IPC.REPO_VALIDATE, async (_event, repoPath: string) => {

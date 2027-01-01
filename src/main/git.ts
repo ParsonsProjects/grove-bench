@@ -183,7 +183,9 @@ export async function branchExistsAnywhere(cwd: string, branch: string): Promise
 
 /** The repository's default branch (what origin/HEAD points at), falling back
  *  to `main`/`master` when the remote HEAD is unknown (no remote, or never
- *  fetched with set-head). Offline-safe — never touches the network. */
+ *  fetched with set-head), then to the name the user's settings give new
+ *  repositories, then to the branch checked out. Offline-safe: never touches
+ *  the network. */
 export async function getDefaultBranch(cwd: string): Promise<string> {
   try {
     const ref = (await git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], cwd)).trim();
@@ -195,7 +197,11 @@ export async function getDefaultBranch(cwd: string): Promise<string> {
   for (const name of ['main', 'master']) {
     if (await branchExistsAnywhere(cwd, name)) return name;
   }
-  return 'main';
+  try {
+    const own = (await git(['config', 'init.defaultBranch'], cwd)).trim();
+    if (own && await branchExistsAnywhere(cwd, own)) return own;
+  } catch { /* not set */ }
+  return await currentBranch(cwd).catch(() => null) ?? 'main';
 }
 
 export async function listBranches(cwd: string, opts: { fetch?: boolean } = {}): Promise<string[]> {

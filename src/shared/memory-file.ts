@@ -3,10 +3,10 @@
 /** Characters Windows doesn't allow in a file name. A colon is the worst: it
  *  writes a hidden stream on another file, so the note never shows up. */
 // eslint-disable-next-line no-control-regex -- control characters are what it looks for
-const FORBIDDEN = /[<>:"|?*\u0000-\u001f]/;
+export const FORBIDDEN = /[<>:"|?*\u0000-\u001f]/;
 
 /** Names Windows keeps for devices, with or without an extension. */
-const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i;
+export const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i;
 
 /** Longest name for one file or folder. NTFS allows 255; an archived note's
  *  name also carries a timestamp and its folder. */

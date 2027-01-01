@@ -8,7 +8,7 @@
   import { followUpsStore } from '../stores/followUps.svelte.js';
   import { trackEvent } from '../lib/analytics.js';
   import { getRepoColor } from '../lib/repo-colors.js';
-  import { addProject } from '../lib/add-project.js';
+  import { addProjectStore } from '../stores/addProject.svelte.js';
   import { backgroundAgentRunning } from '../lib/thread-working.js';
   import { backgroundShells, describeShells } from '../lib/background-shells.js';
   import { draftStore } from '../stores/draft.svelte.js';
@@ -2132,7 +2132,7 @@
         <button type="button" class={menuItem()} onclick={() => { close(); bookmarkStore.toggleDrawer(); }} title="Messages you bookmarked" data-menu-row>
           <BookmarkIcon /><span class="flex-1">Bookmarks</span><Kbd keys="Ctrl+B" />
         </button>
-        <button type="button" class={menuItem()} onclick={() => { close(); void addProject(); }} data-menu-row><FolderPlusIcon />Add a project</button>
+        <button type="button" class={menuItem()} onclick={() => { close(); addProjectStore.show(); }} data-menu-row><FolderPlusIcon />Add a project</button>
         <button type="button" class={menuItem()} onclick={() => { close(); groupStore.nameRequest = { kind: 'new' }; }} title="Threads in different projects that belong to one piece of work" data-menu-row>
           <LayersIcon />New group
         </button>
@@ -2335,7 +2335,7 @@
       {#if view.groupBy === 'project' || store.repos.length === 0}
         <button
           type="button"
-          onclick={addProject}
+          onclick={() => addProjectStore.show()}
           class="w-full flex items-center gap-2 pl-4 pr-2 py-1.5 mt-1 text-left text-xs text-muted-foreground transition-colors hover:text-foreground hover:bg-sidebar-accent/50"
           data-add-project
         >

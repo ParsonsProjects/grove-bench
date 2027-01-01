@@ -5,8 +5,12 @@ import { flushSync, tick } from 'svelte';
 import { IDLE_TURN, mockGroveBench } from '../__mocks__/setup.js';
 import type { ThreadTurnState } from '../../shared/types.js';
 import WorkspacePane from './WorkspacePane.svelte';
-// The pane loads it on demand: still loading as the last test ends, it fails the run.
+// The pane loads its tabs on demand: one still loading as the last test ends fails the run.
+import './ChangesReviewPanel.svelte';
+import './CheckpointsPanel.svelte';
+import './FilesPanel.svelte';
 import './PreviewPanel.svelte';
+import './PrPanel.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
@@ -17,6 +21,10 @@ import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { dockStore } from '../stores/dock.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
+
+// xterm can't draw in jsdom, and nothing here looks at the terminal. Imported
+// for real, it fails the run whether it loads in time or not.
+vi.mock('./TerminalPanel.svelte', () => ({ default: () => {} }));
 
 const agents = { 'claude-code': { available: true, authenticated: true } };
 

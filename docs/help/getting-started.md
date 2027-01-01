@@ -4,7 +4,7 @@ Grove Bench lets you run several AI coding threads with Claude Code at the same 
 
 ## Quick Start
 
-1. **Add a project**: click **Add a project** on the first screen (or **Add a project** in the sidebar's view menu) and pick your project's folder.
+1. **Add a project**: click **Add a project** on the first screen (or **Add a project** in the sidebar's view menu) and pick your project's folder, clone a repository, or make a new project.
 2. **Start a thread**: click **Start a thread**, or **New** in the sidebar.
 3. **Sign in, the first time only**: the new thread asks for Claude credentials if it can't find any (see below).
 4. **Say what to work on** and press `Enter`.
@@ -35,7 +35,17 @@ When an agent turns the sign-in down, the thread shows the agent's own reason, a
 
 ## Adding a Project
 
-Click **Add** beside the project tiles at the top of the sidebar, or **Add a project** in its view menu. Browse to your project's folder and select it. The project will appear in the sidebar, ready for new threads. Pick a folder inside a git repository and the repository's top-level folder is added.
+Click **Add** beside the project tiles at the top of the sidebar, or **Add a project** in its view menu, then say where it comes from:
+
+- **A folder on this computer**: browse to your project's folder and select it. Pick a folder inside a git repository and the repository's top-level folder is added.
+- **Clone a repository**: paste its address, or `owner/repo` for one on GitHub. A link to one of its pages on GitHub or GitLab works too, and so does a whole `git clone` line with nothing after the address.
+- **A new project**: an empty folder with git set up and a first commit, which threads branch from. Git needs your name and email for that commit.
+
+The project then appears in the sidebar, ready for new threads. **Clone a repository** and **New project** are in the [command palette](keyboard-shortcuts.md#command-palette) too, and both need git.
+
+A clone or a new project always gets a folder of its own: pick its name and the folder it goes in. One that exists already is never written to. A clone can take a while. Close the dialog and it carries on, and a message at the bottom right says how far it is, with **Stop**. A clone that fails or is stopped is deleted, and a message says where its folder is if it couldn't be. One that has downloaded but has files Windows can't write, such as one with a name Windows doesn't allow, is kept and added, and a message names them. An empty repository gets a first commit, as threads need one to branch from; it stays on this computer until you push it.
+
+Git can't ask for a password in Grove Bench. It uses the sign-in it already has, or its credential manager's own window. If a private repository fails, sign in from a terminal first (for GitHub, `gh auth login`), then try again. With SSH, connect to the server once in a terminal, so it's a known host.
 
 A folder that isn't a git repository (or any folder, when git isn't installed) is added as it is. Each thread in it works in the folder itself: there is no separate copy and no branch, the agent edits your files in place, and its edits can't be rewound. The **Changes** tab says it needs git, and rewinding a message only resets the thread. To get separate copies, branches and rewinding, run `git init` in the folder and make a first commit; the next thread you start there uses git. Threads that already exist keep running without it.
 

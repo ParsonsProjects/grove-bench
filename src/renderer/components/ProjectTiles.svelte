@@ -12,7 +12,7 @@
   import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { tileName } from '../lib/tile-name.js';
-  import { addProject } from '../lib/add-project.js';
+  import { addProjectStore } from '../stores/addProject.svelte.js';
   import { triageForSprite } from '../lib/session-triage.js';
   import { sessionSpriteState } from '../lib/session-sprite-state.js';
   import { Logo } from '$lib/components/ui/logo/index.js';
@@ -86,7 +86,7 @@
         {/if}
       </button>
     {/each}
-    <button type="button" class="{tile} w-10 {look(false)}" onclick={addProject} title="Add a project" aria-label="Add a project" data-project-tile="add">
+    <button type="button" class="{tile} w-10 {look(false)}" onclick={() => addProjectStore.show()} title="Add a project" aria-label="Add a project" data-project-tile="add">
       <span class="flex size-6 items-center justify-center border border-dashed border-muted-foreground/60"><PlusIcon class="size-3" aria-hidden="true" /></span>
       <span class="text-micro">Add</span>
     </button>

@@ -24,6 +24,8 @@ src/
     background-work.ts # Marks the app's own polling (git status, PR status) so its git never runs in the main process
     process-host*.ts   # Utility processes git, gh and the agents' programs (claude, ACP agents) launch from, so launches can't freeze the window (3rd Vite entry)
     worktree-manager.ts
+    new-project.ts     # Adds a project that isn't on this PC yet: a clone, or an empty one with git and a first commit
+    unattended-git.ts  # git that goes to the network with nobody to answer it: no prompts, stopped once it goes quiet (clones, submodules)
     worktree-submodules.ts # Checks out a new worktree's submodules, which git worktree add leaves empty, and counts the commits only they have before a worktree is deleted
     copy-files.ts      # Which untracked files (.env) a new worktree gets from the project folder: Grove's list or the project's own
     linked-projects.ts # A thread's other projects, each a worktree on its branch: the folders, protected roots and instruction files the agent gets (docs/linked-projects-plan.md)
@@ -161,6 +163,7 @@ Use the user-facing words in any new UI text, help page or doc. See `docs/projec
 
 - **Sidebar** (`Sidebar.svelte`): an inbox. `ProjectTiles` over it filter the list, the board and new threads to one project (`pickedProject.svelte.ts`); `ViewBar` picks the saved view, with Filter and Display in its menu. Opening the board folds the sidebar to its rail
 - **A thread** (`WorkspacePane.svelte`): `ThreadHeader` (the title, the project's name, which lists, adds and removes the thread's linked projects (`ThreadProjects`), Done, Changes, Branch, Terminal, Preview, Files once it has some (those five go while the panel beside it, which has them as tabs, is open), and a ⋯ menu with the view, MCP, skills and the sidebar row's actions), the chat, with the queue (`MessageQueue`) stacked at its end, then the message box (`PromptEditor`, with `WhatNext` above it and `StatusBar` as its foot)
+- **Adding a project** (`AddProjectDialog.svelte`, `addProjectStore`): a folder, a clone or a new one. A clone goes on with the dialog closed, in `AddProjectToast`
 - **Beside it** (`SideDock.svelte`): one panel at a time, for Changes, Branch, Terminal, Preview and Files or for the Focus panel, a subagent and bookmarks. Under 760px, or at full width, it covers the chat
 - **The Branch tab** (`PrPanel.svelte`): the branch (switched at the top) and under it its pull request, from push to merged, for the thread's project or a linked one (`ProjectSwitch`, shared with Changes). `PrCheckout` draws one: the checks (`PrChecks`) and the comments to read and send to the agent (`PrComments`) scroll; the next step stays at the foot (`PrFoot`). Asks to the agent (`AgentAsk`) queue while it works. The header's `PrButton` opens it and keeps every project's PR polled. `prStore` and main's PR and push calls are keyed by checkout id (`src/shared/checkout-id.ts`): the thread's id, or that and the linked project's folder
 - **The Files tab** (`FilesPanel.svelte`): the files you attached, the agent made and tools returned (`threadItemsStore`). The activity popup's Files row opens it

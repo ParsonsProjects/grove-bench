@@ -230,7 +230,8 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [ ] Issue trackers: an Issues view (GitHub first, then Linear and GitLab), link an issue to a thread, start a thread from one, and agent tools to create, link and close issues. Today follow-ups are a local list only (`follow-ups.ts`)
 - [ ] Git hosts other than GitHub (GitLab, Bitbucket, Azure DevOps, Forgejo/Gitea). PR and CI features work only through `gh` today
 - [ ] Projects with several repositories: a worktree per repository on one branch, with diffs and git actions per repository (Goal 2 in `docs/projects-plan.md`)
-- [ ] New project from scratch or from a clone URL, and publish a local project to GitHub. There is no clone or `gh repo create` in `src` today
+- [x] New project from scratch or from a clone URL: **Add a project** takes a folder, an address to clone or a name for an empty one (`src/main/new-project.ts`, `AddProjectDialog.svelte`)
+- [ ] Publish a local project to GitHub. There is no `gh repo create` in `src` today
 - [ ] Keep the base branch current: an optional fetch and fast-forward of the default branch on a timer. Today `pullBaseBranch` runs only when a worktree is created
 
 ### Configuration

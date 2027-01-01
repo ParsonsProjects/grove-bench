@@ -1,7 +1,7 @@
 <script lang="ts">
   import { store } from '../stores/sessions.svelte.js';
   import { draftStore } from '../stores/draft.svelte.js';
-  import { addProject } from '../lib/add-project.js';
+  import { addProjectStore } from '../stores/addProject.svelte.js';
   import { helpStore } from '../stores/help.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import GitNotice from './GitNotice.svelte';
@@ -24,7 +24,7 @@
     A project is a folder on this computer, ideally a git repository. With git, each thread works in its own copy
     (a git worktree), so the agent's changes stay apart from yours until you merge them.
   </p>
-  <Button class="mt-4" size="sm" onclick={addProject}>Add a project</Button>
+  <Button class="mt-4" size="sm" onclick={() => addProjectStore.show()}>Add a project</Button>
 {:else}
   <p class="text-sm mb-2 text-foreground/80">No threads yet</p>
   <p class="text-xs text-muted-foreground max-w-sm">

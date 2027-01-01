@@ -21,8 +21,9 @@ vi.mock('./process-host.js', async () => {
 });
 
 import {
-  commandLine, GitOutput, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleEnv, SUBMODULE_IDLE_MS,
+  commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleEnv,
 } from './worktree-submodules.js';
+import { GIT_IDLE_MS, GitOutput } from './unattended-git.js';
 
 /** A running `git submodule update`, driven by the test as the host would
  *  drive it, and what it was sent once `connect`ed. */
@@ -159,7 +160,7 @@ describe('initSubmodules', () => {
     // Stream data comes on the next tick, as from the host.
     await new Promise((r) => setImmediate(r));
     git.exit(128);
-    await expect(done).rejects.toMatchObject({ name: 'SubmoduleSetupError', exitCode: 128, message: "fatal: repository 'https://example.com/lib.git/' not found" });
+    await expect(done).rejects.toMatchObject({ name: 'UnattendedGitError', exitCode: 128, message: "fatal: repository 'https://example.com/lib.git/' not found" });
   });
 
   it('kills the whole tree on abort, and rejects at once', async () => {
@@ -183,11 +184,11 @@ describe('initSubmodules', () => {
     const failed = expect(done).rejects.toThrow(/wrote nothing for 5 minutes, so it was stopped\.\nfatal: early hang up/);
 
     // Waiting for the host doesn't count.
-    await vi.advanceTimersByTimeAsync(SUBMODULE_IDLE_MS);
+    await vi.advanceTimersByTimeAsync(GIT_IDLE_MS);
     git.started();
-    await vi.advanceTimersByTimeAsync(SUBMODULE_IDLE_MS - 1000);
+    await vi.advanceTimersByTimeAsync(GIT_IDLE_MS - 1000);
     git.stderr('fatal: early hang up\nReceiving objects:  10% (1/12)\r');
-    await vi.advanceTimersByTimeAsync(SUBMODULE_IDLE_MS - 1000);
+    await vi.advanceTimersByTimeAsync(GIT_IDLE_MS - 1000);
     expect(git.sent).toEqual([]);
 
     await vi.advanceTimersByTimeAsync(1000);
