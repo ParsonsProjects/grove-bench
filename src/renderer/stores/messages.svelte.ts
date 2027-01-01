@@ -18,7 +18,7 @@ import { previewStore } from './preview.svelte.js';
 import { prerequisitesStore } from './prerequisites.svelte.js';
 import { attachmentPayload, base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
 import { unsentStore, type Unsent } from './unsent.svelte.js';
-import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue, type QueueSaved } from '../lib/queue-storage.js';
+import { forgetFirstMessage, forgetQueue, loadQueues, saveFirstMessage, saveQueue, type QueueSaved } from '../lib/queue-storage.js';
 import { forgetAllTyped, forgetAnswers, forgetTyped } from '../lib/typed-text.js';
 import { buildRefTags, composeMessage, extractAtRefs, withRefTags } from '../lib/prompt-file-refs.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
@@ -3089,6 +3089,15 @@ class MessageStore {
     this.pauseQueue(sessionId);
   }
 
+  /** A new thread is made, and its first message goes to main: it is kept with
+   *  what main hasn't logged from here on, no longer apart, so that closing
+   *  the thread puts it in the queue as it does any other. */
+  keepFirstUntilLogged(sessionId: string, msg: Omit<QueuedMessage, 'id' | 'first'>) {
+    // First, so there is room for the other copy.
+    forgetFirstMessage(sessionId);
+    this.keepUntilLogged(sessionId, { ...msg, first: true });
+  }
+
   /** The threads whose first message waits in the queue. */
   threadsWithFirstMessage(): string[] {
     return Object.keys(this.queuedBySession).filter((id) => this.getQueue(id).some((m) => m.first));
@@ -3285,7 +3294,11 @@ class MessageStore {
           ...(event.auth ? { auth: true } : {}),
         });
         if (event.undelivered && this._replayBuffer === null) {
+          // The thread may never have been set up: its first message is then
+          // what a restart brings back (draftStore.recoverUnstarted).
+          const first = this.notLogged[sessionId]?.find((m) => m.first && m.sentAs === event.uuid);
           if (event.uuid) this.forgetNotLogged(sessionId, event.uuid);
+          if (first) saveFirstMessage(sessionId, first);
           const about = this.workingOnBySession[sessionId] ?? [];
           delete this.workingOnBySession[sessionId];
           if (about.length > 0) this.onAbout?.(about, 'undelivered');

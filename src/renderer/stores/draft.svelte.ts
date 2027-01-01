@@ -1106,6 +1106,7 @@ class DraftStore {
       // for a thread closed or deleted meanwhile: main closes that one once
       // it's up. The message waits in its queue, should it be opened again.
       if (sent && this.stillOpen(id)) {
+        messageStore.keepFirstUntilLogged(id, sent);
         window.groveBench.sendMessage(id, sent.outgoing, sent.images, sent.files, { uuid });
         // Stopped before main had it to stop: main puts it in the history,
         // and doesn't give it to the agent.
