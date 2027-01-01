@@ -262,8 +262,19 @@ function readInPage(spec: { selector?: string; maxChars: number }) {
     for (const el of all) {
       if (el.shadowRoot) {
         const inside = el.shadowRoot;
-        // Of an element that isn't drawn, innerText is all its text.
-        texts.push(...Array.from(inside.children).filter((c) => !c.matches('style, script, template') && (shown(c) || getComputedStyle(c).display === 'contents')).map(textOf));
+        for (const c of Array.from(inside.childNodes)) {
+          // By type, not instanceof: one in a frame is of that frame's classes.
+          if (c.nodeType === Node.TEXT_NODE) {
+            // Text straight in it is drawn as its host is.
+            const range = el.ownerDocument.createRange();
+            range.selectNodeContents(c);
+            if (range.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible') texts.push((c.textContent ?? '').replace(/\s+/g, ' ').trim());
+          } else if (c.nodeType === Node.ELEMENT_NODE) {
+            const child = c as Element;
+            // Of an element that isn't drawn, innerText is all its text.
+            if (!child.matches('style, script, template') && (shown(child) || getComputedStyle(child).display === 'contents')) texts.push(textOf(child));
+          }
+        }
         parts.push({ scope: inside, where: where || ' (in a web component)' });
         lookInside(inside, where || ' (in a web component)');
       } else if (el.matches('iframe, frame') && shown(el)) {

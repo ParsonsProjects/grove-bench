@@ -17,6 +17,11 @@ beforeEach(() => {
   });
   Element.prototype.scrollIntoView = vi.fn();
   document.elementFromPoint = vi.fn((_x: number, _y: number) => topElement?.() ?? null);
+  // Text straight in an element has a box unless that is marked not drawn.
+  Range.prototype.getClientRects = function () {
+    const host = (this.startContainer.getRootNode() as Partial<ShadowRoot>).host;
+    return (host?.hasAttribute('data-off') ? [] : [{}]) as unknown as DOMRectList;
+  };
 });
 
 describe('locateInPage', () => {
@@ -256,6 +261,14 @@ describe('readInPage', () => {
     expect(res.controls).toEqual(['[button] "Checkout" (in a web component)', '[button] "Retry" (in a frame)']);
     expect(res).toMatchObject({ inner: true, otherFrames: 1 });
     expect(readInPage({ selector: 'h1', maxChars: 100 })).toMatchObject({ text: 'Shop', inner: false, otherFrames: 0 });
+  });
+
+  it('reads text that is straight in a web component, when the component is shown', () => {
+    document.body.innerHTML = '<x-count></x-count><x-off data-off></x-off><x-hidden style="visibility: hidden"></x-hidden>';
+    for (const el of document.body.children) el.attachShadow({ mode: 'open' }).innerHTML = `<style>b { color: red }</style>${el.tagName}: 5 <button>+</button> items`;
+    const { text } = readInPage({ maxChars: 1000 });
+    expect(text).toContain('X-COUNT: 5\n\n+\n\nitems');
+    expect(text).not.toMatch(/X-OFF|X-HIDDEN|color/);
   });
 
   it('truncates long text', () => {
