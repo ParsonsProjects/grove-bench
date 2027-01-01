@@ -8,7 +8,7 @@
  */
 import { stripVTControlCharacters } from 'node:util';
 import { projectSettings } from '../shared/project-settings.js';
-import { decodeConsoleOutput } from './console-output.js';
+import { decodeConsoleOutput, unfinishedChar } from './console-output.js';
 import { logger } from './logger.js';
 import { spawnProcess } from './process-host.js';
 import { getSettings } from './settings.js';
@@ -72,9 +72,22 @@ export async function runSetupCommand(command: string, cwd: string, signal: Abor
   proc.stdin.on('error', () => { /* it ended without reading it */ });
   proc.stdin.end();
   let output = '';
-  const keep = (chunk: string) => { output = (output + chunk).slice(-MAX_ERROR_BYTES); };
-  proc.stdout.on('data', keep);
-  proc.stderr.on('data', keep);
+  let cut = false;
+  const add = (chunk: string) => {
+    output += chunk;
+    cut ||= output.length > MAX_ERROR_BYTES;
+    output = output.slice(-MAX_ERROR_BYTES);
+  };
+  // The start of a character waits for the rest of it, as the other output
+  // may write in between.
+  const held = { stdout: '', stderr: '' };
+  for (const from of ['stdout', 'stderr'] as const) {
+    proc[from].on('data', (chunk: string) => {
+      const all = held[from] + chunk;
+      held[from] = unfinishedChar(all);
+      add(all.slice(0, all.length - held[from].length));
+    });
+  }
 
   const ended: { code: number | null; exited: boolean; leftRunning: boolean; timedOut: boolean; stopFailed: boolean; startError?: Error } =
     { code: null, exited: false, leftRunning: false, timedOut: false, stopFailed: false };
@@ -112,6 +125,7 @@ export async function runSetupCommand(command: string, cwd: string, signal: Abor
   const how = timedOut ? `hadn't finished after ${SETUP_LIMIT_MS / 60_000} minutes and ${stopped}`
     : closed?.aborted ? `${stopFailed ? stopped : 'was stopped when the thread was closed, so'}`
     : code === null ? 'was stopped, so' : `failed with exit code ${code}, so`;
-  const said = lastLines(await decodeConsoleOutput(output));
+  add(held.stdout + held.stderr);
+  const said = lastLines(await decodeConsoleOutput(output, { cut }));
   throw new Error(`${how} the worktree may not be fully set up${said ? `:\n${said}` : '.'}`);
 }

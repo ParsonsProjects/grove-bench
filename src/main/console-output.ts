@@ -35,20 +35,58 @@ const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 /**
  * `output` holds a byte per character (SpawnRequest.encoding 'latin1'). Each
  * line that isn't UTF-8 is read in the PC's console code page, or when that
- * isn't known as UTF-8 all the same.
+ * isn't known as UTF-8 all the same. `cut`: it is the end of a longer one,
+ * so may start inside a character.
  */
-export async function decodeConsoleOutput(output: string): Promise<string> {
-  const lines = output.split('\n').map((line) => {
-    const bytes = Buffer.from(line, 'latin1');
-    try {
-      return strictUtf8.decode(bytes);
-    } catch {
-      return bytes;
-    }
-  });
-  if (lines.every((line) => typeof line === 'string')) return lines.join('\n');
+export async function decodeConsoleOutput(output: string, { cut = false } = {}): Promise<string> {
+  const bytes = output.split('\n');
+  const lines = bytes.map(utf8);
+  // Cut inside a character of UTF-8: that one goes.
+  if (cut) lines[0] ??= utf8(bytes[0].replace(/^[\x80-\xbf]{1,3}/, ''));
+  if (lines.every((line) => line !== null)) return lines.join('\n');
   const codePage = await consoleCodePage();
-  return lines.map((line) => (typeof line === 'string' ? line : decodeIn(codePage, line))).join('\n');
+  // In a code page only what follows a space or the like surely starts a character.
+  if (cut) bytes[0] = bytes[0].slice(Math.max(0, bytes[0].search(/[^\x30-\xff]/)));
+  return lines.map((line, i) => line ?? decodeMixed(codePage, bytes[i])).join('\n');
+}
+
+function utf8(line: string): string | null {
+  try {
+    return strictUtf8.decode(Buffer.from(line, 'latin1'));
+  } catch {
+    return null;
+  }
+}
+
+/** A character of UTF-8 that isn't ASCII, a byte per character. */
+const UTF8_CHAR = '(?:[\\xc2-\\xdf][\\x80-\\xbf]|\\xe0[\\xa0-\\xbf][\\x80-\\xbf]|[\\xe1-\\xec\\xee\\xef][\\x80-\\xbf]{2}|\\xed[\\x80-\\x9f][\\x80-\\xbf]'
+  + '|\\xf0[\\x90-\\xbf][\\x80-\\xbf]{2}|[\\xf1-\\xf3][\\x80-\\xbf]{3}|\\xf4[\\x80-\\x8f][\\x80-\\xbf]{2})';
+const UTF8_CHARS = new RegExp(`(${UTF8_CHAR}+)`);
+const UNFINISHED = new RegExp(`(?:^|[^\\x80-\\xff])${UTF8_CHAR}*([\\xc2-\\xf4]|[\\xe0-\\xf4][\\x80-\\xbf]|[\\xf0-\\xf4][\\x80-\\xbf]{2})$`);
+
+/** The start of a character of UTF-8 that `chunk` ends with, or ''. */
+export const unfinishedChar = (chunk: string): string => UNFINISHED.exec(chunk)?.[1] ?? '';
+
+/** The code pages whose text hardly ever has bytes that could be UTF-8: in
+ *  Latin letters, two with accents seldom meet. */
+const LATIN = new Set([437, 775, 850, 852, 857]);
+
+/**
+ * A line that isn't all UTF-8. One that nearly is got a few bytes from
+ * another program: only those are in the code page. Else all of it is. In
+ * Chinese or Russian, say, many bytes could be UTF-8 by chance, in a short
+ * line six for each that couldn't: it takes more than that there.
+ */
+function decodeMixed(codePage: number | null, line: string): string {
+  // Every other part is UTF-8.
+  const parts = line.split(UTF8_CHARS);
+  const count = (from: number) => parts.filter((_, i) => i % 2 === from).join('').replace(/[^\x80-\xff]/g, '').length;
+  const nearly = codePage !== null && count(1) >= count(0) * (LATIN.has(codePage) ? 2 : 8);
+  if (!nearly) return decodeIn(codePage, Buffer.from(line, 'latin1'));
+  return parts.map((part, i) => {
+    const bytes = Buffer.from(part, 'latin1');
+    return i % 2 === 1 ? bytes.toString('utf-8') : decodeIn(codePage, bytes);
+  }).join('');
 }
 
 function decodeIn(codePage: number | null, bytes: Buffer): string {
