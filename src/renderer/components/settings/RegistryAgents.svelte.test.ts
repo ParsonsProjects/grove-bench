@@ -33,6 +33,18 @@ describe('RegistryAgents', () => {
     expect(onUse).toHaveBeenCalledWith({ name: 'Codex', command: 'npx', args: ['-y', '@zed-industries/codex-acp@0.9.0'] });
   });
 
+  it("says when the list couldn't be downloaded", async () => {
+    mockGroveBench.listRegistryAgents.mockResolvedValue(AGENTS);
+    render(RegistryAgents, { props: { onUse: vi.fn() } });
+    const check = await screen.findByRole('button', { name: /Check for new agents/ });
+    mockGroveBench.refreshCatalogs.mockResolvedValueOnce({ fetchedAt: 1 });
+    await fireEvent.click(check);
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't download the list");
+    mockGroveBench.refreshCatalogs.mockResolvedValueOnce({ fetchedAt: Date.now() + 1000 });
+    await fireEvent.click(check);
+    await vi.waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
   it('says a built-in agent is already there, and offers a download for one without a package', async () => {
     mockGroveBench.listRegistryAgents.mockResolvedValue(AGENTS);
     const onUse = vi.fn();

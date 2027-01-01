@@ -18,6 +18,7 @@
   let agents = $state<RegistryAgentSummary[]>([]);
   let loaded = $state(false);
   let refreshing = $state(false);
+  let failed = $state(false);
   let query = $state('');
   let icons = $state<Record<string, string | null>>({});
   let open = $state<string | null>(null);
@@ -44,9 +45,15 @@
 
   async function refresh() {
     refreshing = true;
+    failed = false;
+    const asked = Date.now();
     try {
-      await window.groveBench.refreshCatalogs();
+      // A list that couldn't be fetched leaves the last one, and its date.
+      const { fetchedAt } = await window.groveBench.refreshCatalogs();
+      failed = (fetchedAt ?? 0) < asked;
       await load();
+    } catch {
+      failed = true;
     } finally {
       refreshing = false;
     }
@@ -64,6 +71,9 @@
       </Button>
     {/if}
   </div>
+  {#if failed}
+    <p class="text-xs text-destructive" role="alert">Couldn't download the list. Check your connection, then try again.</p>
+  {/if}
   {#if !loaded}
     <p class="text-xs text-muted-foreground">Loading…</p>
   {:else if agents.length === 0}
