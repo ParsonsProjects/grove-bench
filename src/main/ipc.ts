@@ -29,7 +29,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, isPushRefused, fetchAfterStop, remoteTrackingRef, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
+import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, knownDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, isPushRefused, fetchAfterStop, remoteTrackingRef, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { bringOver, leftBehind } from './moved-project.js';
 import { projectPickerStart } from './folder-picker.js';
@@ -49,7 +49,7 @@ import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } fro
 import { threadReference } from './thread-reference.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, KeptBranch, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
+import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, GitOpResult, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, KeptBranch, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { shouldAnnounce, showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
@@ -84,7 +84,7 @@ import { perfLogPath } from './perf-log.js';
 import { mayUseProjectSettings, trustOwnChange } from './project-trust.js';
 import { matchCopyFiles, unignoredFiles } from './copy-files.js';
 import { ignoredFiles, measureTree, refilledFolders } from './disk-usage.js';
-import { branchNamingRule } from '../shared/project-settings.js';
+import { branchNamingRule, chosenBaseBranch } from '../shared/project-settings.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
 import { applyAttentionBadge } from './attention-badge.js';
@@ -2418,25 +2418,40 @@ export function registerHandlers() {
     }
   });
 
+  /** These rewrite files an agent there may be editing. The dialog waits for
+   *  it too, but one can have started since. */
+  async function checkoutBusy(sessionId: string): Promise<GitOpResult | null> {
+    const sharers = await worktreeManager.checkoutSharers(sessionId);
+    return [sessionId, ...sharers].some((id) => sessionManager.isWorking(id))
+      ? { success: false, error: 'An agent is working in this checkout. Wait for it to finish, then try again.' } : null;
+  }
+
   ipcMain.handle(IPC.GIT_REBASE, async (_event, sessionId: string, onto: string) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     if (typeof onto !== 'string' || !onto.trim() || onto.startsWith('-')) return { success: false, error: 'Pick a branch to rebase onto.' };
     logger.info(`Rebasing session ${sessionId} (${worktree.branch}) onto ${onto}`);
     const branch = onto.trim();
-    return rebaseOnto(worktree.path, branch, async () => {
-      // Only one origin has: a commit, a tag or a branch of your own is as it is.
-      const name = branch.replace(/^origin\//, '');
-      if (await remoteTrackingRef(worktree.repoPath, name) !== `origin/${name}`) return null;
-      return worktreeManager.fetchBranch(worktree.repoPath, name);
-    });
+    const { repoPath } = worktree;
+    // A branch checked out in a worktree is as it is there: what it lacks of
+    // origin's can have been dropped on purpose. Not so the base branch,
+    // which the project folder often has checked out and behind.
+    const takeOrigins = branch === chosenBaseBranch(settings.getSettings(), repoPath)
+      || branch === await knownDefaultBranch(repoPath) || !(await worktreeBranches(repoPath)).has(branch);
+    // Fetched only when origin has it: a commit, a tag or a branch of your own is as it is.
+    const name = branch.replace(/^origin\//, '');
+    const failed = takeOrigins && await remoteTrackingRef(repoPath, name) === `origin/${name}`
+      ? await worktreeManager.fetchBranch(repoPath, name) : null;
+    return await checkoutBusy(sessionId)
+      // Deleted there, once merged: what was last fetched is all there is.
+      ?? rebaseOnto(worktree.path, branch, { takeOrigins, fetchFailed: !!failed && !/couldn't find remote ref/i.test(failed) });
   });
 
   ipcMain.handle(IPC.GIT_CHERRY_PICK, async (_event, sessionId: string, sha: string) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     logger.info(`Cherry-picking ${sha} into session ${sessionId} (${worktree.branch})`);
-    return cherryPick(worktree.path, typeof sha === 'string' ? sha.trim() : '');
+    return await checkoutBusy(sessionId) ?? cherryPick(worktree.path, typeof sha === 'string' ? sha.trim() : '');
   });
 
   ipcMain.handle(IPC.GIT_SQUASH, async (_event, sessionId: string, base: string, message: string) => {
@@ -2444,7 +2459,7 @@ export function registerHandlers() {
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     if (typeof base !== 'string' || !base.trim() || base.startsWith('-')) return { success: false, error: 'Pick a base branch.' };
     logger.info(`Squashing session ${sessionId} (${worktree.branch}) since ${base}`);
-    return squashSince(worktree.path, base.trim(), typeof message === 'string' ? message : '');
+    return await checkoutBusy(sessionId) ?? squashSince(worktree.path, base.trim(), typeof message === 'string' ? message : '');
   });
 
   ipcMain.handle(IPC.GIT_BRANCH_COMMITS, async (_event, sessionId: string, base: string, opts?: { timeout?: unknown; merged?: unknown; asPr?: unknown }): Promise<BranchCommitsResult> => {

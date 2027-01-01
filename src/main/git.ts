@@ -322,12 +322,11 @@ export async function isWorkingTreeClean(cwd: string, opts: { ignoreUntracked?: 
 const DIRTY_TREE_ERROR = 'The working tree has uncommitted changes. Commit or stash them first.';
 
 /** Shared guard for history-rewriting operations. One already under way is
- *  refused too: between a rebase's steps the tree is clean, and the abort
- *  that unwinds a failed operation (failedOp) would unwind that one. */
+ *  refused too: between a rebase's steps the tree is clean. */
 async function requireReadyTree(cwd: string): Promise<GitOpResult | null> {
   try {
     const op = await gitOperation(cwd);
-    if (op) return { success: false, error: `A ${op.kind} is already in progress. Finish or abort it in the Changes tab first.` };
+    if (op) return alreadyUnderWay(op);
     if (!(await isWorkingTreeClean(cwd))) return { success: false, error: DIRTY_TREE_ERROR };
   } catch (e) {
     const err = e as GitError | null;
@@ -336,43 +335,63 @@ async function requireReadyTree(cwd: string): Promise<GitOpResult | null> {
   return null;
 }
 
+const alreadyUnderWay = (op: GitOperation): GitOpResult =>
+  ({ success: false, error: `A ${op.kind} is already in progress. Finish or abort it in the Changes tab first.` });
+
 /** Turn a failed operation into a GitOpResult: conflicts when git left the
- *  tree mid-operation (which `abortArgs` then unwinds), otherwise the error. */
-async function failedOp(cwd: string, opErr: unknown, abortArgs: string[]): Promise<GitOpResult> {
+ *  tree mid-operation (which is then unwound), otherwise the error. `isOurs`:
+ *  whether the one under way is what the failed command started. An agent can
+ *  start one just before it, and that is never touched. */
+async function failedOp(cwd: string, opErr: unknown, isOurs: (op: GitOperation) => boolean): Promise<GitOpResult> {
+  const op = await gitOperation(cwd).catch(() => null);
+  if (op && !isOurs(op)) return alreadyUnderWay(op);
   const err = opErr as GitError | null;
   const errMsg = err?.stderr || err?.message || String(opErr);
   const looksLikeConflict = /CONFLICT|could not apply|conflict/i.test(errMsg);
-  const conflicts = looksLikeConflict ? await detectConflicts(cwd, opErr) : [];
+  const conflicts = op && looksLikeConflict ? await detectConflicts(cwd, opErr) : [];
   // Always unwind so the worktree is usable again; the user can redo the
   // operation in the terminal if they want to resolve by hand.
-  await git(abortArgs, cwd).catch(() => {});
-  if (conflicts.length > 0 && looksLikeConflict) return { success: false, conflicts };
+  if (op) await git([op.kind, '--abort'], cwd).catch(() => {});
+  if (conflicts.length > 0) return { success: false, conflicts };
   return { success: false, error: errMsg.trim().slice(0, 500) };
 }
 
-/** Where to rebase onto: origin's copy of a local branch that is strictly
- *  behind it, as the base branch checked out in the project folder often is. */
-async function newestOf(cwd: string, onto: string): Promise<string> {
-  const local = await branchRef(cwd, onto);
+/** Where to rebase onto: the local branch, or what `onto` names by itself (a
+ *  tag, a commit, origin/main), or else origin's copy of it. With
+ *  `takeOrigins`, origin's copy of a local branch that is strictly behind it
+ *  too, as the base branch checked out in the project folder often is. */
+async function rebaseTarget(cwd: string, onto: string, takeOrigins: boolean): Promise<string> {
+  const there = async (ref: string) => (await gitExit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd)).exitCode === 0;
   const copy = `refs/remotes/origin/${onto}`;
-  if (local === onto || (await gitExit(['rev-parse', '--verify', '--quiet', copy], cwd)).exitCode !== 0) return local;
-  return await isAncestor(cwd, local, copy) ? copy : local;
+  if (await localBranchExists(cwd, onto)) {
+    const local = localRef(onto);
+    return takeOrigins && await there(copy) && await isAncestor(cwd, local, copy) ? copy : local;
+  }
+  return !(await there(onto)) && await there(copy) ? copy : onto;
 }
 
-/** Rebase the current branch onto `onto`, once `fetchFirst` has brought what
- *  origin has of it: that says what went wrong, or null. Conflicts abort the
+/** Rebase the current branch onto `onto` (rebaseTarget). `fetchFailed`: what
+ *  origin has of it couldn't be fetched before this. Conflicts abort the
  *  rebase. */
-export async function rebaseOnto(cwd: string, onto: string, fetchFirst?: () => Promise<string | null>): Promise<GitOpResult> {
-  const notReady = await requireReadyTree(cwd);
-  if (notReady) return notReady;
-  const notFetched = !!(await fetchFirst?.());
+export async function rebaseOnto(cwd: string, onto: string, { takeOrigins = false, fetchFailed = false } = {}): Promise<GitOpResult> {
   const head = async () => (await git(['rev-parse', 'HEAD'], cwd)).trim();
   try {
+    const target = await rebaseTarget(cwd, onto, takeOrigins);
+    // Right before the rebase: an agent can start on the files at any time.
+    const notReady = await requireReadyTree(cwd);
+    if (notReady) return notReady;
     const before = await head();
-    await git(['rebase', await newestOf(cwd, onto)], cwd);
-    return { success: true, ...(await head() === before ? { upToDate: true } : {}), ...(notFetched ? { notFetched } : {}) };
+    await git(['rebase', target], cwd);
+    return {
+      success: true,
+      ...(await head() === before ? { upToDate: true } : {}),
+      // A local branch taken over origin's copy isn't what may be behind.
+      ...(fetchFailed && target !== localRef(onto) ? { notFetched: true } : {}),
+    };
   } catch (e) {
-    return failedOp(cwd, e, ['rebase', '--abort']);
+    // git exits with 1 when its rebase stops part way, and with 128 when it
+    // won't start one because another is under way.
+    return failedOp(cwd, e, (op) => op.kind === 'rebase' && (e as { exitCode?: number }).exitCode === 1);
   }
 }
 
@@ -385,13 +404,14 @@ export async function cherryPick(cwd: string, sha: string): Promise<GitOpResult>
     await git(['cherry-pick', sha], cwd);
     return { success: true };
   } catch (e) {
+    const isOurs = (op: GitOperation | null) => op?.kind === 'cherry-pick' && !!op.commit?.startsWith(sha.slice(0, 7).toLowerCase());
     // Stopped with nothing to commit. Git's words for it speak of a conflict.
-    const empty = (await gitOperation(cwd).catch(() => null))?.kind === 'cherry-pick' && await isWorkingTreeClean(cwd).catch(() => false);
+    const empty = isOurs(await gitOperation(cwd).catch(() => null)) && await isWorkingTreeClean(cwd).catch(() => false);
     if (empty) {
       await git(['cherry-pick', '--abort'], cwd).catch(() => {});
       return { success: false, error: 'that commit changes nothing here, as this branch already has what it does.' };
     }
-    return failedOp(cwd, e, ['cherry-pick', '--abort']);
+    return failedOp(cwd, e, isOurs);
   }
 }
 

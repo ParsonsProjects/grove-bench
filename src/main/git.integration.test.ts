@@ -130,17 +130,44 @@ describe('rebaseOnto a base branch origin is ahead of', () => {
     return theirs;
   }
 
-  it('fetches first, and takes origin\'s copy of a local base that is behind it', async () => {
+  it('takes origin\'s copy of a local base that is behind it', async () => {
     const theirs = behindOrigin();
-    const fetch = async () => { run('update-ref', 'refs/remotes/origin/main', theirs); return null; };
-    expect(await rebaseOnto(repo, 'main', fetch)).toEqual({ success: true });
+    run('update-ref', 'refs/remotes/origin/main', theirs);
+    expect(await rebaseOnto(repo, 'main', { takeOrigins: true })).toEqual({ success: true });
     expect(run('rev-parse', 'HEAD~1')).toBe(theirs);
-    expect(await rebaseOnto(repo, 'main', fetch)).toEqual({ success: true, upToDate: true });
+    expect(await rebaseOnto(repo, 'main', { takeOrigins: true })).toEqual({ success: true, upToDate: true });
   });
 
-  it('says when it could not fetch', async () => {
+  it('says when it could not fetch, unless the local branch is what it used', async () => {
     run('update-ref', 'refs/remotes/origin/main', behindOrigin());
-    expect(await rebaseOnto(repo, 'main', async () => 'could not resolve host')).toEqual({ success: true, notFetched: true });
+    expect(await rebaseOnto(repo, 'main', { takeOrigins: true, fetchFailed: true })).toEqual({ success: true, notFetched: true });
+    run('checkout', '-q', '-B', 'main', 'origin/main');
+    commit('local.txt', 'only here');
+    run('checkout', '-q', 'feat');
+    expect(await rebaseOnto(repo, 'main', { takeOrigins: true, fetchFailed: true })).toEqual({ success: true });
+  });
+
+  it("keeps to another thread's branch, without a commit it dropped after pushing", async () => {
+    run('checkout', '-q', '-b', 'other');
+    const kept = commit('kept.txt', 'kept');
+    run('update-ref', 'refs/remotes/origin/other', commit('dropped.txt', 'dropped'));
+    run('reset', '-q', '--hard', kept);
+    run('checkout', '-q', '-b', 'feat', 'main');
+    commit('mine.txt', 'mine');
+    expect(await rebaseOnto(repo, 'other')).toEqual({ success: true });
+    expect(run('rev-parse', 'HEAD~1')).toBe(kept);
+  });
+
+  it('takes a base branch only origin has, but a tag of that name before it', async () => {
+    run('update-ref', 'refs/remotes/origin/develop', behindOrigin());
+    expect(await rebaseOnto(repo, 'develop')).toEqual({ success: true });
+    expect(run('rev-parse', 'HEAD~1')).toBe(run('rev-parse', 'refs/remotes/origin/develop'));
+
+    run('reset', '-q', '--hard', 'main');
+    const mine = commit('mine.txt', 'mine');
+    run('tag', 'develop', 'main');
+    expect(await rebaseOnto(repo, 'develop')).toEqual({ success: true, upToDate: true });
+    expect(run('rev-parse', 'HEAD')).toBe(mine);
   });
 
   it('keeps to the local base when it has commits origin lacks', async () => {
@@ -149,7 +176,7 @@ describe('rebaseOnto a base branch origin is ahead of', () => {
     run('checkout', '-q', 'main');
     const local = commit('local.txt', 'only here');
     run('checkout', '-q', 'feat');
-    expect(await rebaseOnto(repo, 'main')).toEqual({ success: true });
+    expect(await rebaseOnto(repo, 'main', { takeOrigins: true })).toEqual({ success: true });
     expect(run('rev-parse', 'HEAD~1')).toBe(local);
   });
 });
@@ -1210,6 +1237,50 @@ describe('a merge, rebase, cherry-pick or revert stopped part way', () => {
 
     expect(await gitOperation(repo)).toBeNull();
     expect(run('rev-parse', 'feat')).toBe(head);
+    expect(run('status', '--porcelain')).toBe('');
+  });
+
+  it('leaves alone a rebase or pick an agent starts just before its own', async () => {
+    diverge();
+    const other = run('rev-parse', 'main');
+    const real = processHost.runProcess;
+    /** Runs as git is about to start the first `op`. */
+    const justBefore = (op: string, act: () => void) => {
+      let done = false;
+      vi.spyOn(processHost, 'runProcess').mockImplementation(((file: string, args: string[], options: object) => {
+        if (args[0] === op && !done) { done = true; act(); }
+        return real(file, args, options);
+      }) as never);
+    };
+    const resolves = (...args: string[]) => () => { tryRun(...args); write('base.txt', 'resolved by the agent\n'); run('add', 'base.txt'); };
+    const underWay = async (kind: string) => {
+      expect(await gitOperation(repo)).toMatchObject({ kind });
+      expect(fs.readFileSync(path.join(repo, 'base.txt'), 'utf8')).toBe('resolved by the agent\n');
+    };
+    try {
+      justBefore('rebase', resolves('rebase', 'main'));
+      expect(await rebaseOnto(repo, 'main')).toEqual({ success: false, error: 'A rebase is already in progress. Finish or abort it in the Changes tab first.' });
+      await underWay('rebase');
+      run('rebase', '--abort');
+
+      justBefore('cherry-pick', resolves('cherry-pick', other));
+      expect(await cherryPick(repo, run('rev-parse', 'HEAD~1'))).toEqual({ success: false, error: 'A cherry-pick is already in progress. Finish or abort it in the Changes tab first.' });
+      await underWay('cherry-pick');
+    } finally {
+      vi.mocked(processHost.runProcess).mockRestore();
+    }
+  });
+
+  it('still unwinds a pick of its own that a hook refuses', async () => {
+    diverge();
+    run('branch', '-q', 'extra', 'HEAD~1');
+    run('checkout', '-q', 'extra');
+    const picked = commit('extra.txt', 'extra');
+    run('checkout', '-q', 'feat');
+    fs.mkdirSync(path.join(repo, '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.git', 'hooks', 'prepare-commit-msg'), '#!/bin/sh\necho no >&2\nexit 1\n', { mode: 0o755 });
+    expect(await cherryPick(repo, picked)).toMatchObject({ success: false, error: expect.stringContaining('no') });
+    expect(await gitOperation(repo)).toBeNull();
     expect(run('status', '--porcelain')).toBe('');
   });
 

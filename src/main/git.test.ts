@@ -1030,14 +1030,30 @@ describe('branch operations', () => {
     .mockResolvedValueOnce(printed('.git')) // rev-parse --git-dir
     .mockResolvedValueOnce(printed(status));
   const clean = () => tree('');
+  /** A folder where `git <op>`, as scripted, stops on a conflict: `file` is what git leaves. */
+  function stopsIn(op: string, file: string, text = '') {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-stops-'));
+    const left = path.join(dir, '.git', file);
+    fs.mkdirSync(path.join(dir, '.git'));
+    const scripted = mockExeca.getMockImplementation() as unknown as (cmd: string, args: string[]) => unknown;
+    mockExeca.mockImplementation(((cmd: string, args: string[]) => {
+      if (args[0] === op && args[1] !== '--abort') {
+        fs.mkdirSync(path.dirname(left), { recursive: true });
+        fs.writeFileSync(left, text);
+      }
+      if (args.join(' ') === 'status --porcelain' && fs.existsSync(left)) return Promise.resolve(printed('UU a.ts'));
+      return scripted(cmd, args);
+    }) as never);
+    return dir;
+  }
 
   describe('rebaseOnto()', () => {
     it('refuses on a dirty tree without running rebase', async () => {
-      tree(' M src/a.ts');
+      scriptGit({ 'status --porcelain': ' M src/a.ts' });
       const r = await rebaseOnto('/repo', 'main');
       expect(r.success).toBe(false);
       expect(r.error).toMatch(/uncommitted/);
-      expect(mockExeca).toHaveBeenCalledTimes(2);
+      expect(mockExeca.mock.calls.map(([, args]) => (args as unknown as string[])[0])).not.toContain('rebase');
     });
 
     it('rebases a clean tree', async () => {
@@ -1056,14 +1072,15 @@ describe('branch operations', () => {
       scriptGit({
         'status --porcelain -z': 'UU src/a.ts\0UU src/b.ts\0',
         'rebase --abort': '',
-        'rebase': Object.assign(new Error('rebase failed'), { stderr: 'CONFLICT (content): Merge conflict in src/a.ts' }),
+        'rebase': Object.assign(new Error('rebase failed'), { exitCode: 1, stderr: 'CONFLICT (content): Merge conflict in src/a.ts' }),
       });
-      const r = await rebaseOnto('/repo', 'main');
+      const dir = stopsIn('rebase', 'rebase-merge/msgnum', '1');
+      const r = await rebaseOnto(dir, 'main');
       expect(r).toEqual({ success: false, conflicts: ['src/a.ts', 'src/b.ts'] });
-      expect(mockExeca).toHaveBeenCalledWith('git', ['rebase', '--abort'], { cwd: '/repo' });
+      expect(mockExeca).toHaveBeenCalledWith('git', ['rebase', '--abort'], { cwd: dir });
     });
 
-    it('reports a non-conflict failure as an error and still unwinds', async () => {
+    it('reports a non-conflict failure as an error', async () => {
       scriptGit({
         'show-ref': new Error('exit 1'), // not a local branch
         'rebase --abort': new Error('no rebase in progress'),
@@ -1097,9 +1114,10 @@ describe('branch operations', () => {
         'cherry-pick --abort': '',
         'cherry-pick': Object.assign(new Error('x'), { stderr: 'error: could not apply abc1234... subject\nCONFLICT (content): Merge conflict in src/c.ts' }),
       });
-      const r = await cherryPick('/repo', 'abc1234');
+      const dir = stopsIn('cherry-pick', 'CHERRY_PICK_HEAD', 'abc1234'.padEnd(40, '0'));
+      const r = await cherryPick(dir, 'abc1234');
       expect(r).toEqual({ success: false, conflicts: ['src/c.ts'] });
-      expect(mockExeca).toHaveBeenCalledWith('git', ['cherry-pick', '--abort'], { cwd: '/repo' });
+      expect(mockExeca).toHaveBeenCalledWith('git', ['cherry-pick', '--abort'], { cwd: dir });
     });
   });
 

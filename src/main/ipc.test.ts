@@ -117,7 +117,7 @@ vi.mock('./git.js', async (importOriginal) => {
     'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'fileDiff',
     'fileDiffBetween', 'imageAt', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
     'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'commitsSince', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick', 'remoteTrackingRef', 'fetchAfterStop',
-    'squashSince', 'currentBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
+    'squashSince', 'currentBranch', 'knownDefaultBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
     'gitOperation', 'continueGitOperation', 'abortGitOperation',
   ];
   return { ...actual, ...Object.fromEntries(runsGit.map((n) => [n, vi.fn()])) };
@@ -2333,17 +2333,57 @@ describe('git handlers', () => {
     expect(git.squashSince).not.toHaveBeenCalled();
   });
 
-  it('GIT_REBASE fetches the branch first when origin has it', async () => {
-    vi.mocked(git.rebaseOnto).mockImplementation(async (_cwd, _onto, fetchFirst) => ({ success: true, notFetched: !!(await fetchFirst?.()) }));
-    m.worktreeManager.fetchBranch.mockClear();
-    vi.mocked(git.remoteTrackingRef).mockResolvedValueOnce('origin/main');
-    m.worktreeManager.fetchBranch.mockResolvedValueOnce('could not resolve host');
-    expect(await invoke(IPC.GIT_REBASE, 's1', 'main')).toEqual({ success: true, notFetched: true });
-    expect(m.worktreeManager.fetchBranch).toHaveBeenCalledWith('/repo', 'main');
+  describe('GIT_REBASE', () => {
+    beforeEach(() => {
+      m.worktreeManager.checkoutSharers.mockResolvedValue(['s1']);
+      vi.mocked(git.rebaseOnto).mockResolvedValue({ success: true });
+      vi.mocked(git.knownDefaultBranch).mockResolvedValue('main');
+      vi.mocked(git.remoteTrackingRef).mockImplementation(async (_cwd, branch) => `origin/${branch}`);
+      // main is checked out in the project folder, as it often is.
+      vi.mocked(git.worktreeBranches).mockResolvedValue(new Map([['main', '/repo'], ['next', '/wt/n'], ['other', '/wt/o']]));
+    });
+    const onto = async (branch: string) => {
+      await invoke(IPC.GIT_REBASE, 's1', branch);
+      return vi.mocked(git.rebaseOnto).mock.lastCall;
+    };
 
-    vi.mocked(git.remoteTrackingRef).mockResolvedValueOnce(null);
-    await invoke(IPC.GIT_REBASE, 's1', 'grove/ab12');
-    expect(m.worktreeManager.fetchBranch).toHaveBeenCalledTimes(1);
+    it('fetches the branch first when origin has it', async () => {
+      m.worktreeManager.fetchBranch.mockResolvedValueOnce('could not resolve host');
+      expect(await onto('main')).toEqual([wt, 'main', { takeOrigins: true, fetchFailed: true }]);
+      expect(m.worktreeManager.fetchBranch).toHaveBeenCalledExactlyOnceWith('/repo', 'main');
+
+      vi.mocked(git.remoteTrackingRef).mockResolvedValueOnce(null);
+      expect(await onto('grove/ab12')).toEqual([wt, 'grove/ab12', { takeOrigins: true, fetchFailed: false }]);
+      expect(m.worktreeManager.fetchBranch).toHaveBeenCalledTimes(1);
+    });
+
+    it("takes origin's copy of the base branch, and not of one another worktree has checked out", async () => {
+      m.settings.getSettings.mockReturnValue({ projectSettings: { '/repo': { baseBranch: 'next' } } });
+      expect(await onto('next')).toEqual([wt, 'next', { takeOrigins: true, fetchFailed: false }]);
+      m.worktreeManager.fetchBranch.mockClear();
+      expect(await onto('other')).toEqual([wt, 'other', { takeOrigins: false, fetchFailed: false }]);
+      expect(m.worktreeManager.fetchBranch).not.toHaveBeenCalled();
+    });
+
+    it('takes a branch that is gone from origin for no failed fetch', async () => {
+      m.worktreeManager.fetchBranch.mockResolvedValueOnce("fatal: couldn't find remote ref refs/heads/done");
+      expect(await onto('done')).toEqual([wt, 'done', { takeOrigins: true, fetchFailed: false }]);
+    });
+
+    it('waits, as a squash and a pick do, for an agent there that started during the fetch', async () => {
+      m.worktreeManager.checkoutSharers.mockResolvedValue(['s1', 's2']);
+      m.worktreeManager.fetchBranch.mockImplementationOnce(async () => {
+        m.sessionManager.isWorking.mockImplementation((id: string) => id === 's2');
+        return null;
+      });
+      const busy = { success: false, error: 'An agent is working in this checkout. Wait for it to finish, then try again.' };
+      expect(await invoke(IPC.GIT_REBASE, 's1', 'main')).toEqual(busy);
+      expect(await invoke(IPC.GIT_SQUASH, 's1', 'main', 'msg')).toEqual(busy);
+      expect(await invoke(IPC.GIT_CHERRY_PICK, 's1', 'abc1234')).toEqual(busy);
+      expect(git.rebaseOnto).not.toHaveBeenCalled();
+      expect(git.squashSince).not.toHaveBeenCalled();
+      expect(git.cherryPick).not.toHaveBeenCalled();
+    });
   });
 
   it('GIT_STATUS branch scope explains a missing base or merge base', async () => {
