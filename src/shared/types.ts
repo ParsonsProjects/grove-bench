@@ -553,8 +553,10 @@ export type AgentEvent =
   | { type: 'task_notification'; taskId: string; toolUseId?: string; taskStatus: 'completed' | 'failed' | 'stopped'; summary: string; outputFile: string; totalTokens?: number; toolUses?: number; durationMs?: number }
   /** Authoritative list of every live background task (replace semantics).
    *  Foreground tasks, which the turn waits on, aren't in it. `at`: when the
-   *  agent sent it (epoch ms), which main adds (see openCutOff). */
-  | { type: 'background_tasks_changed'; tasks: LiveBackgroundTask[]; at?: number }
+   *  agent sent it (epoch ms), which main adds (see openCutOff). `restarted`:
+   *  main's own, empty, as a new agent process starts: the tasks that ran
+   *  went with the last one. */
+  | { type: 'background_tasks_changed'; tasks: LiveBackgroundTask[]; at?: number; restarted?: true }
   /** Every prompt the agent has scheduled for itself and that is still to
    *  run (replace semantics). Kept in the history, so main knows which of
    *  them the agent brings back when it starts again. */

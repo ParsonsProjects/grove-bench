@@ -1093,7 +1093,7 @@ class AgentSessionManager {
     setBackgroundTasks(session, []);
     session.backgroundTasksEndedAt = undefined;
     session.scheduledPrompts = scheduledPrompts;
-    if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [] });
+    if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [], restarted: true });
     // Only a resumed conversation can turn out to be missing.
     session.promptsBeforeInit = resumingProviderSession ? { handle, prompts: [] } : null;
     this.applyPicksSince(session, handle, given);

@@ -304,8 +304,14 @@ describe('backgroundTaskStore', () => {
     });
 
     it('counts one as stopped when the app went without a word and the agent started again', () => {
-      live(start('tu-1'), listed(1, 'a1'), listed(undefined));
+      live(start('tu-1'), listed(1, 'a1'), { type: 'background_tasks_changed', tasks: [], restarted: true });
       expect(ended()).toBe('stopped');
+    });
+
+    it("doesn't take an empty list an older version saved, with no time, for the agent starting again", () => {
+      live(start('tu-1'), listed(undefined, 'a1'), listed(undefined));
+      expect(ended()).toBeUndefined();
+      expect(running()).toBe(false);
     });
 
     it("doesn't guess for one that left the list without a word while the agent went on", () => {

@@ -57,8 +57,7 @@ function taskNote(event: AgentEvent): TaskNote | null {
     case 'task_notification':
       return { kind: 'end', id: event.taskId, call: event.toolUseId, status: event.taskStatus };
     case 'background_tasks_changed':
-      // Main's own, as a new agent process starts, has no time.
-      return event.tasks.length === 0 && event.at === undefined ? { kind: 'gone' } : { kind: 'live', ids: event.tasks.map((t) => t.taskId) };
+      return event.restarted ? { kind: 'gone' } : { kind: 'live', ids: event.tasks.map((t) => t.taskId) };
     case 'process_exit':
       return { kind: 'gone' };
     default:
