@@ -1,9 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { PassThrough } from 'node:stream';
 import { execa } from 'execa';
 import {
   isHostReply, isHostRequest, isHostStarted, isSpawnEvent, isSpawnRequest, isStdioRequest, reviveError, runRequest,
   serializeError, serializeResult, type HostReply, type SerializedError,
 } from './process-host-protocol.js';
+import { LEFTOVER_LIMIT_MS, LEFTOVER_QUIET_MS } from './process-host-leftover.js';
 
 /** A clock the fake exec moves by hand. */
 function clock() {
@@ -110,6 +112,89 @@ describe('runRequest', () => {
     if (process.platform === 'win32') expect(missing).toMatchObject({ error: { exitCode: 1, stderr: expect.stringContaining('not recognized') } });
     else expect(missing).toMatchObject({ error: { code: 'ENOENT' } });
   });
+});
+
+describe('a command that leaves a program running with its output open', () => {
+  const execaRun = (file: string, args: string[], options?: object) => execa(file, args, options);
+  /** A command that writes, starts a program that holds its output for 20 s,
+   *  prints that program's pid and exits. */
+  const leaves = (then: string) => `
+    const left = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+    left.unref();
+    process.stderr.write('hook ran\\n');
+    process.stdout.write(left.pid + '\\n', () => { ${then} });`;
+  const left: number[] = [];
+  afterEach(() => { vi.useRealTimers(); for (const pid of left.splice(0)) { try { process.kill(pid); } catch { /* it has gone */ } } });
+
+  it('is answered with its exit code and output soon after it exits, and the program runs on', async () => {
+    const startedAt = Date.now();
+    const reply = await runRequest({ id: 1, file: process.execPath, args: ['-e', leaves('process.exit(0)')], options: { timeout: 15_000 } }, execaRun);
+    if (!reply.ok) throw new Error(reply.error.message);
+    left.push(Number(reply.result.stdout));
+    expect(reply.result).toMatchObject({ stdout: expect.stringMatching(/^\d+$/), stderr: 'hook ran', exitCode: 0, failed: false, timedOut: false });
+    expect(Date.now() - startedAt).toBeLessThan(LEFTOVER_LIMIT_MS);
+    expect(() => process.kill(left[0], 0)).not.toThrow();
+  }, 20_000);
+
+  it('fails as execa fails it, or resolves as failed when it is not to reject', async () => {
+    const args = ['-e', leaves('process.exit(3)')];
+    const [thrown, returned] = await Promise.all([
+      runRequest({ id: 1, file: process.execPath, args }, execaRun),
+      runRequest({ id: 2, file: process.execPath, args, options: { reject: false } }, execaRun),
+    ]);
+    if (thrown.ok || !returned.ok) throw new Error('expected the first to fail only');
+    left.push(Number(thrown.error.stdout), Number(returned.result.stdout));
+    expect(thrown.error).toMatchObject({ exitCode: 3, failed: true, timedOut: false, stderr: 'hook ran' });
+    expect(thrown.error.message).toContain('hook ran');
+    expect(returned.result).toMatchObject({ exitCode: 3, failed: true, stderr: 'hook ran' });
+  }, 20_000);
+
+  it('is timed out when that is why it ended', async () => {
+    const reply = await runRequest({ id: 1, file: process.execPath, args: ['-e', leaves('setInterval(() => {}, 1000)')], options: { timeout: 2_000 } }, execaRun);
+    if (reply.ok) throw new Error('expected it to time out');
+    left.push(Number(reply.error.stdout));
+    expect(reply.error).toMatchObject({ timedOut: true, stderr: 'hook ran' });
+  }, 20_000);
+
+  it('answers a command that outlives its time limit and cannot be killed', async () => {
+    vi.useFakeTimers();
+    const kill = vi.fn(() => false);
+    const stuck = Object.assign(new Promise(() => {}), { pid: 4242, once: vi.fn(), kill, killed: false, stdout: new PassThrough(), stderr: new PassThrough() });
+    const exec = vi.fn(() => stuck as never);
+    const killTree = vi.fn(() => Promise.resolve('taskkill 4242 failed'));
+    const reply = runRequest({ id: 1, file: 'git', args: ['status'], options: { cwd: '/r', timeout: 300_000 } }, exec, undefined, undefined, undefined, killTree);
+    stuck.stderr.write('warning: slow\n');
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(killTree).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1 + LEFTOVER_QUIET_MS);
+    expect(await reply).toMatchObject({ ok: false, error: { timedOut: true, stderr: 'warning: slow', shortMessage: 'Command timed out after 300000 milliseconds: git status' } });
+    expect(killTree).toHaveBeenCalledExactlyOnceWith(4242);
+    expect(kill).toHaveBeenCalled();
+    // The limit is kept here: execa's would kill git alone.
+    expect(exec).toHaveBeenCalledWith('git', ['status'], { cwd: '/r' });
+  });
+
+  it('says that it timed out when it is not to reject, though the kill left it an exit code', async () => {
+    vi.useFakeTimers();
+    let end!: (result: object) => void;
+    const running = Object.assign(new Promise((resolve) => { end = resolve; }), { pid: 4242, once: vi.fn(), kill: vi.fn(() => true), killed: false, stdout: new PassThrough(), stderr: new PassThrough() });
+    // taskkill ends it with 1, and execa, without the limit, sees only that.
+    const killTree = vi.fn(async () => { end({ stdout: 'half', stderr: '', exitCode: 1, failed: true, timedOut: false }); return undefined; });
+    const reply = runRequest({ id: 1, file: 'git', args: ['cat-file', '-e', 'x'], options: { timeout: 300_000, reject: false } }, () => running, undefined, undefined, undefined, killTree);
+    running.stdout.write('half');
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(await reply).toEqual({
+      id: 1, ok: true, launchMs: expect.any(Number),
+      result: { stdout: 'half', stderr: '', failed: true, timedOut: true, command: 'git cat-file -e x' },
+    });
+  });
+
+  it('gives bytes as bytes', async () => {
+    const reply = await runRequest({ id: 1, file: process.execPath, args: ['-e', leaves('process.exit(0)')], options: { encoding: 'buffer', stripFinalNewline: false } }, execaRun);
+    if (!reply.ok) throw new Error(reply.error.message);
+    left.push(Number(Buffer.from(reply.result.stdout as Uint8Array).toString()));
+    expect(Array.from(reply.result.stderr as Uint8Array)).toEqual([...Buffer.from('hook ran\n')]);
+  }, 20_000);
 });
 
 describe('serializing', () => {

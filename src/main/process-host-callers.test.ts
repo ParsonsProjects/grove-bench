@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } 
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
-import { HOST_READY, type HostRequest, type ProcessResult, type SerializedError, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
+import { HOST_ALIVE, HOST_PING, HOST_READY, type HostRequest, type ProcessResult, type SerializedError, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
 
 const mockExeca = vi.hoisted(() => vi.fn());
 vi.mock('execa', () => ({ execa: mockExeca }));
@@ -23,13 +23,16 @@ vi.mock('./credentials.js', () => ({ getApiKey: vi.fn(() => null) }));
 // Which host a gh call that failed was for is git's to say, in the process host.
 vi.mock('./pr-heads.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./pr-heads.js')>()), remoteHost: async () => 'github.com' }));
 
-import { DEADLINE_MARGIN_MS, HOST_STOPPED_MESSAGE, RESTART_DELAY_MS, spawnProcess, startProcessHost, stopProcessHost } from './process-host.js';
+import { BACKGROUND_LIMIT_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS, HOST_STOPPED_MESSAGE, RESTART_DELAY_MS, spawnProcess, startProcessHost, stopProcessHost } from './process-host.js';
+import { inBackground } from './background-work.js';
 import { freezeLog } from './freeze-log.js';
 import { killDescendants, listProcesses } from './process-tree.js';
 import { launchEditor } from './editor-launch.js';
 import { installDependencies } from './deps-install.js';
 import { ClaudeCodeAdapter } from './adapters/claude-code.js';
-import { git } from './git.js';
+import { FETCH_TIMEOUT_MS, git, listBranches } from './git.js';
+import { checkNewBranch } from './new-branch.js';
+import { worktreeManager } from './worktree-manager.js';
 import { GH_TIMEOUT_MS, ghAuthenticated, ghVersion, prCreate, prStatus, prSubmitReview, resetGhOfflineCooldownForTests } from './gh.js';
 import { measureProcesses, resetForTests, typeperfArgs, PROCESS_V2, TYPEPERF_TIMEOUT_MS } from './process-memory.js';
 
@@ -43,6 +46,10 @@ class FakeUtilityProcess extends EventEmitter {
     super();
   }
   postMessage(message: unknown): void {
+    if (message === HOST_PING) {
+      queueMicrotask(() => this.emit('message', HOST_ALIVE));
+      return;
+    }
     const arrived = structuredClone(message);
     this.sent.push(arrived);
     queueMicrotask(() => this.answer(arrived, this));
@@ -53,17 +60,18 @@ class FakeUtilityProcess extends EventEmitter {
   }
 }
 
-/** What the process host's commands print, by command, and whether one
- *  goes unanswered (`hold`) until the test answers it (`heldCommands`). */
-let respond: (request: HostRequest) => Partial<ProcessResult> & { hold?: boolean } = () => ({});
+/** What the process host's commands print, by command, whether one fails
+ *  (`fail`), and whether one goes unanswered (`hold`) until the test answers
+ *  it (`heldCommands`). */
+let respond: (request: HostRequest) => Partial<ProcessResult> & { hold?: boolean; fail?: boolean } = () => ({});
 /** Answers a held command. */
 const heldCommands: (() => void)[] = [];
 
 /** A process host that answers each command with `respond`. */
 const newProcessHost = () => new FakeUtilityProcess(5150, (message, host) => {
   const request = message as HostRequest;
-  const { hold, ...printed } = respond(request);
-  const answer = () => host.emit('message', {
+  const { hold, fail, ...printed } = respond(request);
+  const answer = () => host.emit('message', fail ? { id: request.id, ok: false, launchMs: 1, error: { name: 'ExecaError', message: 'Command failed', exitCode: 1 } } : {
     id: request.id,
     ok: true,
     launchMs: 1,
@@ -99,7 +107,7 @@ const newAgentHost = () => new FakeUtilityProcess(5151, (message, host) => {
     host.emit('message', { type: 'close', id });
     return;
   }
-  host.emit('message', { type: 'spawned', id, pid: 999, launchMs: 1 });
+  host.emit('message', { type: 'spawned', id, pid: 999, program: `${request.file}.exe`, launchMs: 1 });
   if (stdout) host.emit('message', { type: 'stdout', id, data: stdout });
   if (stderr) host.emit('message', { type: 'stderr', id, data: stderr });
   const finish = (exitCode: number) => {
@@ -148,6 +156,14 @@ beforeAll(() => {
   processHost.emit('message', HOST_READY);
   agentHost.emit('message', HOST_READY);
 });
+
+/** A host dies, having run long enough not to count as failing in a row:
+ *  the third such failure would wait longer before it restarts. */
+function dies(host: FakeUtilityProcess): void {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + HEALTHY_UPTIME_MS);
+  host.emit('exit', 1);
+  clock.mockRestore();
+}
 
 afterAll(() => {
   stopProcessHost();
@@ -205,6 +221,13 @@ describe('commands the main process runs start in the process host', () => {
     }
   });
 
+  it('git the app runs on its own, for a limited time; a limit of its own stays, and the rest have none', async () => {
+    await inBackground(() => git(['status'], '/repo'), { repo: '/repo' });
+    await inBackground(() => git(['status'], '/repo', { timeout: 15_000 }), { repo: '/repo', awaited: true });
+    await git(['status'], '/repo');
+    expect(commands().map(({ options }) => options)).toEqual([{ cwd: '/repo', timeout: BACKGROUND_LIMIT_MS }, { cwd: '/repo', timeout: 15_000 }, { cwd: '/repo' }]);
+  });
+
   // In Grove's own folder, with NO_CWD_LOOKUP left out.
   const editorOptions = { cwd: path.dirname(process.execPath), env: { NoDefaultCurrentDirectoryInExePath: undefined } };
 
@@ -220,7 +243,7 @@ describe('commands the main process runs start in the process host', () => {
     let opened: Promise<boolean>;
     let killed: Promise<number[]>;
     try {
-      processHost.emit('exit', 1);
+      dies(processHost);
       processHost = newProcessHost();
       opened = launchEditor('code', '/repo/src/a.ts', 7);
       // Killing can't wait: the terminal's processes keep running until then.
@@ -343,7 +366,7 @@ describe('the claude CLI starts in the agent host, its lookup in the process hos
     // comes back.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      processHost.emit('exit', 1);
+      dies(processHost);
       processHost = newProcessHost();
       vi.advanceTimersByTime(RESTART_DELAY_MS);
       processHost.emit('message', HOST_READY);
@@ -439,6 +462,39 @@ describe('npm install starts in the agent host', () => {
     expect(agentHost.sent).toEqual([
       { type: 'spawn', id: expect.any(Number), file: 'npm', args: ['install', '--prefer-offline', '--no-audit', '--no-fund'], cwd: '/wt', findCommand: true, stdout: 'ignore' },
     ]);
+  });
+});
+
+describe('git that asks origin starts in the agent host, never in the process host with the rest of git', () => {
+  it('to fetch a branch or all of them, or to ask whether origin has one', async () => {
+    // login is only where origin had it at the last fetch.
+    respond = ({ args }) => ({ stdout: args[0] === 'remote' ? 'origin\n' : '', fail: args[0] === 'rev-parse' && args.includes('login') });
+    // 2: origin answered, and hasn't the branch.
+    respondSpawn = ({ args }) => (args[0] === 'ls-remote' ? { code: 2 } : {});
+    expect(await worktreeManager.fetchBranch('/repo', 'main')).toBeNull();
+    await listBranches('/repo');
+    await checkNewBranch('/repo', 'login', 'main');
+    expect(spawns().map(({ file, args }) => [file, ...args].join(' '))).toEqual([
+      'git fetch origin refs/heads/main',
+      'git fetch --prune',
+      'git ls-remote --exit-code origin refs/heads/login',
+    ]);
+  });
+
+  it('a fetch that hangs is killed at its time limit with all it started, and says so', async () => {
+    setPlatform('win32');
+    respondSpawn = () => ({ hold: true });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fetched = worktreeManager.fetchBranch('/repo', 'main');
+      await vi.advanceTimersByTimeAsync(FETCH_TIMEOUT_MS);
+      expect(await fetched).toBe('Command timed out after 30000 milliseconds: git fetch origin refs/heads/main');
+      expect(treeKills()).toEqual([{ type: 'kill-tree', id: spawns()[0].id }]);
+      expect(commands()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      for (const finish of held.splice(0)) finish(1);
+    }
   });
 });
 
@@ -539,7 +595,7 @@ describe('gh starts in the agent host, never in the process host with git', () =
     respondSpawn = () => ({ hold: true });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      agentHost.emit('exit', 1);
+      dies(agentHost);
       agentHost = newAgentHost();
       let settled = false;
       const status = prStatus('/repo', 'feat/x').finally(() => { settled = true; }).catch((e: unknown) => e);
@@ -565,8 +621,7 @@ describe('gh starts in the agent host, never in the process host with git', () =
   });
 
   it('a call that only reads runs again if the agent host dies under it; one that writes fails', async () => {
-    // The dead host's processes are stopped by pid: not really, here.
-    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    setPlatform('win32');
     let views = 0;
     respondSpawn = ({ args }) => (args[1] === 'view' && ++views > 1
       ? { stdout: JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', state: 'OPEN' }) }
@@ -580,21 +635,42 @@ describe('gh starts in the agent host, never in the process host with git', () =
       const [view, create] = spawns();
       expect([view.args.slice(0, 2), create.args.slice(0, 2)]).toEqual([['pr', 'view'], ['pr', 'create']]);
 
-      agentHost.emit('exit', 1);
+      dies(agentHost);
       agentHost = newAgentHost();
       await vi.advanceTimersByTimeAsync(RESTART_DELAY_MS);
       agentHost.emit('message', HOST_READY);
 
       expect(await status).toMatchObject({ number: 7 });
       expect(await created).toMatchObject({ message: expect.stringContaining(`${HOST_STOPPED_MESSAGE}: gh pr create`) });
-      expect(kill).toHaveBeenCalledWith(999);
       // Only the view, again, as it was.
       expect(spawns()).toEqual([{ ...view, id: expect.any(Number) }]);
-      expect(commands()).toEqual([]);
+      // What the dead host left is stopped with its tree, from the other one.
+      expect(commands().map(({ args }) => args)).toEqual(Array(2).fill(['/IM', 'gh.exe', '/FI', 'PID eq 999', '/T', '/F']));
     } finally {
       vi.useRealTimers();
-      kill.mockRestore();
       held.splice(0);
+    }
+  });
+
+  it('what the git host was running when it died is stopped with its tree from the agent host, not from here', async () => {
+    setPlatform('win32');
+    respond = () => ({ hold: true });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const commit = git(['commit', '-m', 'x'], '/wt').catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(0);
+      processHost.emit('message', { type: 'started', id: (processHost.sent[0] as HostRequest).id, pid: 700, program: 'git.exe' });
+      dies(processHost);
+      expect(await commit).toMatchObject({ message: expect.stringContaining(HOST_STOPPED_MESSAGE) });
+      expect(spawns().map(({ file, args }) => [file, ...args])).toEqual([
+        [expect.stringMatching(/\\System32\\taskkill\.exe$/i), '/IM', 'git.exe', '/FI', 'PID eq 700', '/T', '/F'],
+      ]);
+      processHost = newProcessHost();
+      vi.advanceTimersByTime(RESTART_DELAY_MS);
+      processHost.emit('message', HOST_READY);
+    } finally {
+      vi.useRealTimers();
+      heldCommands.splice(0);
     }
   });
 });

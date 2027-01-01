@@ -20,6 +20,7 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { onDestroy, onMount } from 'svelte';
+  import { ipcErrorText } from '../lib/mcp-errors.js';
   import { keepFocus } from '../lib/return-focus.js';
   import { keepPanelFocus } from '../lib/panel-focus.svelte.js';
   import { prStore, updateBranchNote } from '../stores/pr.svelte.js';
@@ -250,8 +251,12 @@
   }
 
   async function createPrWithAgent() {
-    const result = await prStore.runOnce(id, 'ask', () => prStore.createPrWithAgent(id));
-    if (result !== undefined) asked(result);
+    try {
+      const result = await prStore.runOnce(id, 'ask', () => prStore.createPrWithAgent(id));
+      if (result !== undefined) asked(result);
+    } catch (e) {
+      notice = ipcErrorText(e);
+    }
   }
 
   function ask(what: AskAction) {

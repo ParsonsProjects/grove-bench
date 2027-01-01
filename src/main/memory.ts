@@ -7,6 +7,7 @@ import { FRONTMATTER, memoryPathProblem } from '../shared/memory-file.js';
 import { repoKey, samePath } from '../shared/project-path.js';
 import { withLockRetrySync, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
+import { removeFolder } from './remove-tree-walk.js';
 
 // ─── Types ───
 
@@ -292,7 +293,7 @@ export function moveMemory(from: string, to: string): void {
   try {
     writeIndex(source, { createdAt: new Date().toISOString(), ...readIndex(source), repoPath: from, movingTo: to });
     // Without files (hasMemory): only the folders and index it starts with
-    fs.rmSync(target, { recursive: true, force: true });
+    removeFolder(target, { maxRetries: 0, retryDelay: 0 });
     withLockRetrySync(() => fs.renameSync(source, target));
   } catch (err) {
     logger.warn(`[memory] could not move ${source} to ${target}:`, err);

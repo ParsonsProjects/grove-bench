@@ -53,6 +53,49 @@ export function isCovered(
   return false;
 }
 
+/** What the app's menus, popovers and lists are drawn on (the kit's menuPanel
+ *  and Select). Notices have it too, but the page makes room for those. */
+const FLOATING = '.bg-popover';
+
+/**
+ * True when a menu or popover lies over the box. Small ones fall between
+ * isCovered's points, so this asks at points of their own.
+ */
+export function popupCovers(bounds: PreviewBounds, doc: Document): boolean {
+  for (const el of Array.from(doc.querySelectorAll(FLOATING))) {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0 || !overlaps(bounds, r) || el.closest('[data-notice]')) continue;
+    const x = Math.max(bounds.x, r.left);
+    const y = Math.max(bounds.y, r.top);
+    const shared = {
+      x, y, width: Math.min(bounds.x + bounds.width, r.right) - x, height: Math.min(bounds.y + bounds.height, r.bottom) - y,
+    };
+    // Cut off by what it is in, or in a hidden thread, it isn't on top anywhere.
+    if (samplePoints(shared, 3, 3, 2).some(([px, py]) => el.contains(doc.elementFromPoint(px, py)))) return true;
+  }
+  return false;
+}
+
+const NOTICE_GAP = 8;
+/** The least of the page worth showing beside a notice, in pixels. */
+const LEAST_HEIGHT = 100;
+
+/**
+ * The box with its bottom above any notice (`data-notice`) in it. A notice
+ * comes by itself, so the page makes room for it and stays usable: hiding it
+ * would take the keyboard from someone typing in it. Null when that leaves too
+ * little of the page to use (a small window, a stack of notices).
+ */
+export function aboveNotices(box: PreviewBounds, doc: Document): PreviewBounds | null {
+  let bottom = box.y + box.height;
+  for (const el of Array.from(doc.querySelectorAll('[data-notice]'))) {
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0 && overlaps(box, r)) bottom = Math.min(bottom, Math.floor(r.top) - NOTICE_GAP);
+  }
+  const height = bottom - box.y;
+  return height < Math.min(box.height, LEAST_HEIGHT) ? null : { ...box, height };
+}
+
 /** True when two boxes share any area. */
 export function overlaps(a: PreviewBounds, b: { left: number; top: number; right: number; bottom: number }): boolean {
   return b.left < a.x + a.width && b.right > a.x && b.top < a.y + a.height && b.bottom > a.y;

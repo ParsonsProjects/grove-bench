@@ -219,7 +219,8 @@ describe('a push that fails or is stopped', () => {
 
   it('stops with the hook it runs, and reads where origin has the branch then', async () => {
     const started = path.join(repo, '.git', 'hook-started');
-    hook(`echo $$ > "${started}"; exec sleep 600`);
+    // $$ is a number of Git's own shell on Windows, which also has Windows'.
+    hook(`if [ -r /proc/$$/winpid ]; then cat /proc/$$/winpid; else echo $$; fi > "${started}"; sleep 600`);
     const stop = new AbortController();
     const pushed = push(repo, 'feat', stop.signal);
     pushed.catch(() => {});

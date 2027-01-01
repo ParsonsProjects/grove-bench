@@ -113,6 +113,10 @@ export class JsonRpcConnection {
 
   private receive(chunk: string): void {
     this.buffer += chunk;
+    // Nothing to look for yet. Looking anyway reads the whole line again for
+    // every chunk of it, which for an image of 20 MB held the window for
+    // seconds.
+    if (!chunk.includes('\n')) return;
     let nl: number;
     while ((nl = this.buffer.indexOf('\n')) >= 0) {
       const line = this.buffer.slice(0, nl).trim();

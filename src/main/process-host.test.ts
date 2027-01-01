@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import {
-  createProcessHost, isReadOnly, type ProcessHostDeps, BACKGROUND_WAIT_MS, BACKOFF_RESTART_DELAY_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS,
-  HOST_START_TIMEOUT_MS, HOST_STOPPED_MESSAGE, HOST_WAIT_MS, MAX_BACKGROUND_IN_HOST, MAX_FAILURES, RESTART_DELAY_MS, SLOW_HOSTED_LAUNCH_MS,
+  createProcessHost, isReadOnly, isSkipped, type ProcessHostDeps, BACKGROUND_LIMIT_MS, BACKGROUND_WAIT_MS, BACKOFF_RESTART_DELAY_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS,
+  HOST_START_TIMEOUT_MS, HOST_STOPPED_MESSAGE, HOST_WAIT_MS, MAX_BACKGROUND_IN_HOST, MAX_BACKGROUND_PER_REPO, MAX_FAILURES, MAX_UNANSWERED_PINGS, PING_EVERY_MS, RESTART_DELAY_MS, runProcess, SLOW_HOSTED_LAUNCH_MS,
   type HostedOptions, type HostProcess,
 } from './process-host.js';
-import { HOST_READY, type HostReply, type HostRequest, type SpawnEvent, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
+import { HOST_ALIVE, HOST_PING, HOST_READY, type HostReply, type HostRequest, type SpawnEvent, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
 import { createSpawnRunner, type HostedProcess } from './process-host-spawn.js';
 
 /** A stand-in for the utility process: keeps what it was sent. */
@@ -31,6 +31,8 @@ function setup(extra: Partial<ProcessHostDeps> = {}) {
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const notes: string[] = [];
   const killed: number[] = [];
+  /** Those of them killed with their tree, and the program each was. */
+  const trees: [number, string | undefined][] = [];
   let t = 0;
   const runHere = vi.fn(async (file: string, args: string[]) => ({ stdout: `here: ${file} ${args.join(' ')}` }));
   /** Spawns started in this process: what each was asked, and how to report back. */
@@ -44,6 +46,7 @@ function setup(extra: Partial<ProcessHostDeps> = {}) {
       return { handle: (request) => { runner.requests.push(request); } };
     },
     killPid: (pid) => killed.push(pid),
+    killOrphanTree: async (pid, program) => { killed.push(pid); trees.push([pid, program]); return undefined; },
     now: () => t,
     setTimer: (fn, ms) => { const timer = { fn, ms, cleared: false, unref: () => {} }; timers.push(timer); return timer; },
     clearTimer: (timer) => { if (timer) (timer as { cleared: boolean }).cleared = true; },
@@ -54,7 +57,7 @@ function setup(extra: Partial<ProcessHostDeps> = {}) {
   const fire = (ms: number) => {
     for (const t of timers.filter((x) => x.ms === ms && !x.cleared)) { t.cleared = true; t.fn(); }
   };
-  return { host, hosts, runHere, local, notes, killed, fire, advance: (ms: number) => { t += ms; }, latest: () => hosts[hosts.length - 1] };
+  return { host, hosts, runHere, local, notes, killed, trees, fire, advance: (ms: number) => { t += ms; }, latest: () => hosts[hosts.length - 1] };
 }
 
 /** What a process reports, in order. */
@@ -990,6 +993,76 @@ describe('process host: commands safe to repeat, in flight when it dies', () => 
   });
 });
 
+describe('process host: asked whether it is there while commands wait', () => {
+  const pings = (h: FakeHost) => (h.sent as unknown[]).filter((m) => m === HOST_PING).length;
+
+  it('is restarted once it says nothing for long, and only what is safe to repeat runs again', async () => {
+    const { host, hosts, fire, notes, runHere, latest } = setup();
+    host.start();
+    latest().ready();
+    const commit = host.run('git', ['commit', '-m', 'x']);
+    const head = host.run('git', ['rev-parse', 'HEAD']);
+    for (let i = 0; i < MAX_UNANSWERED_PINGS; i++) fire(PING_EVERY_MS);
+    expect(pings(latest())).toBe(MAX_UNANSWERED_PINGS);
+    expect(latest().killed).toBe(false);
+
+    fire(PING_EVERY_MS);
+    expect(latest().killed).toBe(true);
+    expect(notes).toEqual(['process host has said nothing for 5 min, with 2 commands waiting; restarting it']);
+    latest().exit(1);
+    await expect(commit).rejects.toThrow(`${HOST_STOPPED_MESSAGE}: git commit`);
+
+    fire(RESTART_DELAY_MS);
+    latest().ready();
+    expect(hosts).toHaveLength(2);
+    expect(latest().sent.map((r) => r.args[0])).toEqual(['rev-parse']);
+    latest().reply(ok(latest().sent[0].id, 'abc123'));
+    await expect(head).resolves.toMatchObject({ stdout: 'abc123' });
+    expect(runHere).not.toHaveBeenCalled();
+  });
+
+  it('keeps running, however long its command takes, while it answers or does anything else', () => {
+    const { host, fire, latest } = setup();
+    host.start();
+    latest().ready();
+    void host.run('git', ['commit', '-m', 'x']);
+    for (let i = 0; i < 3 * MAX_UNANSWERED_PINGS; i++) {
+      fire(PING_EVERY_MS);
+      // A launch held it up for a while; then it caught up.
+      if (i % 10 === 9) latest().emit('message', i % 20 === 9 ? HOST_ALIVE : { type: 'started', id: 1, pid: 7 });
+    }
+    expect(latest().killed).toBe(false);
+  });
+
+  it('is not taken for hung when a command goes overdue, since it answered', async () => {
+    const { host, fire, latest } = setup();
+    host.start();
+    latest().ready();
+    const late = host.run('git', ['add', '-A'], { timeout: 1000 });
+    fire(PING_EVERY_MS);
+    latest().emit('message', HOST_ALIVE);
+    fire(1000 + DEADLINE_MARGIN_MS);
+    await expect(late).rejects.toMatchObject({ timedOut: true });
+    expect(latest().killed).toBe(false);
+  });
+
+  it('is left alone while nothing waits', () => {
+    const { host, fire, latest } = setup();
+    host.start();
+    latest().ready();
+    fire(PING_EVERY_MS);
+    expect(pings(latest())).toBe(0);
+    void host.run('git', ['status']);
+    latest().reply(ok(1, 'clean'));
+    for (let i = 0; i < 3; i++) fire(PING_EVERY_MS);
+    expect(pings(latest())).toBe(0);
+    // And asked again from the next command on.
+    void host.run('git', ['status']);
+    fire(PING_EVERY_MS);
+    expect(pings(latest())).toBe(1);
+  });
+});
+
 describe('process host: urgent commands', () => {
   const taskkill = 'C:\\Windows\\System32\\taskkill.exe';
   const kill = ['/PID', '4242', '/T', '/F'];
@@ -1444,17 +1517,23 @@ describe('process host: spawned processes', () => {
   });
 
   it('stops and ends its processes when the host dies', async () => {
-    const { host, notes, killed, latest } = setup();
+    const { host, notes, trees, latest } = setup();
     host.start();
     latest().ready();
     const proc = host.spawn('C:\\sdk\\claude.exe', []);
     const seen = watch(proc);
-    latest().emit('message', { type: 'spawned', id: 1, pid: 42, launchMs: 5 });
+    latest().emit('message', { type: 'spawned', id: 1, pid: 42, program: 'claude.exe', launchMs: 5 });
+    // It exited, and something it started holds its output: its pid may be
+    // another process's by now.
+    const gone = host.spawn('C:\\sdk\\claude.exe', []);
+    latest().emit('message', { type: 'spawned', id: 2, pid: 43, program: 'claude.exe', launchMs: 5 });
+    latest().emit('message', { type: 'exit', id: 2, code: 0, signal: null });
+    expect(gone.exitCode).toBe(0);
 
     latest().exit(1);
     await settle();
 
-    expect(killed).toEqual([42]);
+    expect(trees).toEqual([[42, 'claude.exe']]);
     expect(seen).toEqual(['exit null SIGKILL', 'close', 'out end']);
     expect(notes).toContain('claude.exe stopped with the process host');
     // Input for it goes nowhere now.
@@ -1684,6 +1763,75 @@ describe('process host: background commands', () => {
     latest().reply(ok(latest().sent[0].id, 'clean'));
     expect(latest().sent.at(-1)?.options?.cwd).toBe(`/${MAX_BACKGROUND_IN_HOST}`);
   });
+});
+
+describe('process host: background commands of a project that does not answer', () => {
+  /** A host that is up, and a run of `git status` in a worktree of `repo`. */
+  function up() {
+    const s = setup();
+    s.host.start();
+    s.latest().ready();
+    const status = (repo: string, cwd: string, awaited = false) =>
+      s.host.run('git', ['status'], { cwd, background: true, repo, awaited, timeout: BACKGROUND_LIMIT_MS });
+    return { ...s, status, sent: () => s.latest().sent.map((r) => r.options?.cwd) };
+  }
+
+  it(`take ${MAX_BACKGROUND_PER_REPO} places at most, whatever worktrees they run in, so other projects get theirs`, () => {
+    const { status, sent, latest } = up();
+    for (let i = 0; i < 4; i++) void status('/stuck', `/stuck-${i}`);
+    void status('/fine', '/fine-0');
+    expect(sent()).toEqual(['/stuck-0', '/stuck-1', '/fine-0']);
+    expect(latest().sent[0].options).toEqual({ cwd: '/stuck-0', timeout: BACKGROUND_LIMIT_MS });
+    // One that ends makes room for the next of the same project.
+    latest().reply(ok(1, 'clean'));
+    expect(sent()).toEqual(['/stuck-0', '/stuck-1', '/fine-0', '/stuck-2']);
+  });
+
+  it("don't hold up one someone waits on, even with every place taken", () => {
+    const { status, sent } = up();
+    for (let i = 0; i < MAX_BACKGROUND_IN_HOST; i++) void status(`/stuck-${i}`, `/stuck-${i}`);
+    void status('/fine', '/polled');
+    void status('/fine', '/opened', true);
+    void status('/stuck-0', '/opened-too', true);
+    expect(sent().slice(MAX_BACKGROUND_IN_HOST)).toEqual(['/opened', '/opened-too']);
+  });
+
+  it('fail those waiting behind them once stopped at the limit, and no others', async () => {
+    const { status, sent, latest } = up();
+    const runs = ['/0', '/1', '/2', '/3'].map((cwd) => status('/stuck', cwd).then(() => 'read', (e: unknown) => [(e as { timedOut?: boolean }).timedOut, isSkipped(e)]));
+    for (const cwd of ['/4', '/5']) void status('/fine', cwd);
+    void status('/last', '/6');
+    latest().reply({ id: 1, ok: false, launchMs: 1, error: { name: 'Error', message: 'Command timed out', timedOut: true } });
+    expect(await Promise.all([runs[0], runs[2], runs[3]])).toEqual(Array(3).fill([true, true]));
+    expect(sent()).toEqual(['/0', '/1', '/4', '/5', '/6']);
+  });
+
+  it('fail at the limit though they are not to reject, as how they exited is no answer', async () => {
+    const { host, latest } = up();
+    const run = (timeout: number) => host.run('git', ['cat-file', '-e', 'x'], { cwd: '/stuck', background: true, reject: false, timeout });
+    const stopped = { stdout: '', stderr: '', failed: true, timedOut: true };
+    const polled = run(BACKGROUND_LIMIT_MS);
+    latest().reply({ id: 1, ok: true, launchMs: 1, result: stopped });
+    const error = await polled.catch((e: unknown) => e);
+    expect(error).toMatchObject({ message: 'Command timed out after 300000 milliseconds: git cat-file', timedOut: true });
+    expect(isSkipped(error)).toBe(true);
+    // A limit of its caller's own is for the caller to read.
+    const timed = run(15_000);
+    latest().reply({ id: 2, ok: true, launchMs: 1, result: stopped });
+    await expect(timed).resolves.toEqual(stopped);
+  });
+});
+
+describe('runProcess in the main process', () => {
+  it("isn't held up by a program the command left running with its output open", async () => {
+    const script = `
+      const left = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+      left.unref();
+      process.stdout.write(left.pid + '\\n', () => process.exit(0));`;
+    const { stdout, exitCode } = await runProcess(process.execPath, ['-e', script]);
+    process.kill(Number(stdout));
+    expect(exitCode).toBe(0);
+  }, 15_000);
 });
 
 describe('isReadOnly', () => {

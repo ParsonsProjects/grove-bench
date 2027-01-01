@@ -16,6 +16,17 @@ export function loadErrorHint(error: { code: number; description: string }): str
     case 'ERR_CERT_COMMON_NAME_INVALID':
     case 'ERR_CERT_DATE_INVALID':
       return "The site's certificate isn't trusted.";
+    case 'ERR_HTTP_RESPONSE_CODE_FAILURE':
+      return 'The server answered with an error (such as 401, 404 or 500) and no page.';
+    case 'ERR_SSL_PROTOCOL_ERROR':
+      return "That server doesn't answer over https. Put http:// before the address.";
+    case 'ERR_CONNECTION_TIMED_OUT':
+    case 'ERR_TIMED_OUT':
+      return 'The server took too long to answer. Check the address, and that the server is running.';
+    case 'ERR_TOO_MANY_REDIRECTS':
+      return 'The page keeps sending you on to another address. Clear sign-ins may fix it.';
+    case 'ERR_ADDRESS_UNREACHABLE':
+      return "That computer can't be reached. Check the address and your network.";
     case 'ERR_FILE_NOT_FOUND':
       return "That file doesn't exist.";
     case 'ERR_UNSAFE_PORT':

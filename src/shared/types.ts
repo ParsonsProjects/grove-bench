@@ -493,8 +493,9 @@ export type AgentEvent =
   | { type: 'tool_update'; toolUseId: string; toolName?: string; toolInput?: unknown; toolCategory?: ToolCategory; toolView?: ToolView }
   | { type: 'tool_result'; toolUseId: string; content: string; isError?: boolean; images?: StoredImage[]; parentToolUseId?: string }
   /** Files the agent made during the turn, sent just before its result.
-   *  `more`: how many others were left off the list. */
-  | { type: 'files_made'; files: MadeFile[]; more?: number }
+   *  `more`: how many others were left off the list. `incomplete`: too much
+   *  changed at once to see every file, so there may be others. */
+  | { type: 'files_made'; files: MadeFile[]; more?: number; incomplete?: boolean }
   /** Restoring files kept a copy (`copy`, a commit) of the ones it replaced:
    *  after a rewind, after bringing a copy back, or when a restore failed
    *  partway (`unfinished`). The thread offers it back (bringBackFiles). `at`: when
@@ -841,6 +842,9 @@ export interface GitStatusOptions {
   /** Kill each git command after this many ms, answering with `error`: for
    *  a check the user waits on (the delete and remove-project dialogs). */
   timeout?: number;
+  /** Someone waits on this read (Changes opened, a tab picked, Try again),
+   *  so it doesn't wait its turn behind the other projects' reads. */
+  waiting?: boolean;
   /** Read the thread's worktree of this linked project instead of its own.
    *  A git operation stopped part way there isn't reported: the Changes tab
    *  only finishes or aborts the thread's own. */
@@ -2112,6 +2116,8 @@ export interface PreviewPageState {
   error: { code: number; description: string; url: string } | null;
   /** The page's process died. Reload to recover. */
   crashed: boolean;
+  /** Your page only: a site asks for a name and password (HTTP Basic). */
+  login?: PreviewLogin | null;
   /** The agent's page only: its last action and when it happened. */
   lastAction?: { text: string; at: number } | null;
   /** The agent's page only: viewport size in CSS pixels. */
@@ -2119,6 +2125,19 @@ export interface PreviewPageState {
   /** The agent's page only: the device settings preview_emulate changed.
    *  Absent or null while the page runs as normal. */
   emulation?: PreviewEmulation | null;
+}
+
+/** A site asking your page for a name and password. */
+export interface PreviewLogin {
+  id: number;
+  /** Host, with its port. */
+  site: string;
+  /** What the site calls what it guards. Its own words, maybe ''. */
+  realm: string;
+  /** https, or this computer: nobody can read the password on its way. */
+  encrypted: boolean;
+  /** The last name and password didn't work. */
+  failed: boolean;
 }
 
 export type PreviewCommand = 'back' | 'forward' | 'reload' | 'hardReload' | 'stop' | 'devtools';
@@ -2129,8 +2148,12 @@ export interface PreviewFound {
   of: number;
 }
 
-/** A key pressed in your page that Grove should handle. */
+/** What your page hands to Grove: a key pressed in it that Grove should
+ *  handle, the keyboard as the page is hidden under it (`left`), or that you
+ *  clicked in it (`clicked`). */
 export type PreviewKeyForward =
+  | { action: 'left' }
+  | { action: 'clicked' }
   | { action: 'focusAddress' }
   | { action: 'find' }
   | { action: 'key'; key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
@@ -2660,8 +2683,14 @@ export interface GroveBenchAPI {
    *  readable reason when the URL isn't allowed there. */
   previewNavigate(sessionId: string, page: PreviewPageKind, url: string): Promise<void>;
   previewCommand(sessionId: string, page: PreviewPageKind, command: PreviewCommand): Promise<void>;
-  /** Show your page at these bounds, or hide it (null). */
-  previewSetViewport(sessionId: string, bounds: PreviewBounds | null): void;
+  /** Show your page at these bounds, or hide it (null). `giveBack`: nothing
+   *  was pressed in Grove since it was hidden, so it gets the keyboard again
+   *  if it had it. */
+  previewSetViewport(sessionId: string, bounds: PreviewBounds | null, giveBack?: boolean): void;
+  /** Close your page, which frees its memory. Sign-ins stay. */
+  previewClosePage(sessionId: string): Promise<void>;
+  /** Answer your page's `login`; null cancels it. */
+  previewAnswerLogin(sessionId: string, id: number, signIn: { username: string; password: string } | null): Promise<void>;
   /** A picture of your page (JPEG data URL), shown while an overlay covers it. */
   previewSnapshot(sessionId: string): Promise<string | null>;
   /** Put the keyboard in your page. False when it isn't on screen. */
@@ -3965,6 +3994,8 @@ export const IPC = {
   PREVIEW_NAVIGATE: 'preview:navigate',
   PREVIEW_COMMAND: 'preview:command',
   PREVIEW_SET_VIEWPORT: 'preview:setViewport',
+  PREVIEW_CLOSE_PAGE: 'preview:closePage',
+  PREVIEW_ANSWER_LOGIN: 'preview:answerLogin',
   PREVIEW_SNAPSHOT: 'preview:snapshot',
   PREVIEW_FOCUS: 'preview:focus',
   PREVIEW_FIND: 'preview:find',

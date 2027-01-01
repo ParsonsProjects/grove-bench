@@ -5,7 +5,7 @@ vi.mock('execa', () => ({
   execa: vi.fn(),
 }));
 
-// push runs in the agent host.
+// What goes to origin runs in the agent host.
 vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 
 import { execa } from 'execa';
@@ -21,6 +21,7 @@ import {
   branchExists,
   branchExistsAnywhere,
   getDefaultBranch,
+  hashWorkingFiles,
   listBranches,
   validateBranchName,
   mergeNoCommit,
@@ -103,6 +104,24 @@ describe('gitExit', () => {
     vi.mocked(execa).mockImplementationOnce((() => { throw new Error('the host stopped'); }));
     await expect(gitExit(['ls-files'], '/repo')).rejects.toThrow('the host stopped');
   });
+
+  it('throws when git was stopped at its time limit, which is no answer', async () => {
+    mockExeca.mockResolvedValueOnce({ stdout: '', stderr: '', failed: true, timedOut: true } as GitResult);
+    await expect(gitExit(['cat-file', '-e', 'abc'], '/repo', { timeout: 15_000 })).rejects.toMatchObject({ message: 'git cat-file timed out', timedOut: true });
+  });
+});
+
+describe('hashWorkingFiles', () => {
+  it('stops at the first try that runs out of time, with what was hashed by then', async () => {
+    const hash = 'a'.repeat(40);
+    mockExeca.mockResolvedValueOnce({ stdout: hash, failed: true, timedOut: true } as GitResult);
+    expect(await hashWorkingFiles('/repo', ['a.ts', 'b.ts'], { timeout: 15_000 })).toEqual(new Map([['a.ts', hash]]));
+    // At the limit for background work it rejects, `reject: false` or not.
+    mockExeca.mockResolvedValueOnce({ stdout: hash, failed: true, timedOut: false } as GitResult);
+    mockExeca.mockRejectedValueOnce(Object.assign(new Error('Command timed out'), { timedOut: true, skipped: true }));
+    expect(await hashWorkingFiles('/repo', ['a.ts', 'gone.ts', 'b.ts'])).toEqual(new Map([['a.ts', hash]]));
+    expect(mockExeca).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('git()', () => {
@@ -177,6 +196,11 @@ describe('isGitRepo()', () => {
     mockExeca.mockRejectedValue(new Error('not a repo'));
     expect(await isGitRepo('/not-a-repo')).toBe(false);
     expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', '--git-dir'], { cwd: '/not-a-repo' });
+  });
+
+  it("doesn't take a check that was skipped for a folder that isn't a repository", async () => {
+    mockExeca.mockRejectedValue(Object.assign(new Error('git rev-parse was skipped rather than run in the main process'), { skipped: true }));
+    await expect(isGitRepo('/repo')).rejects.toMatchObject({ skipped: true });
   });
 });
 
@@ -256,6 +280,17 @@ describe('getDefaultBranch()', () => {
     expect(await getDefaultBranch('/repo')).toBe('trunk');
   });
 
+  it('throws when git runs out of time at any step, rather than guess', async () => {
+    const steps = ['symbolic-ref --quiet --short', 'rev-parse --verify main', 'branch -r', 'config init.defaultBranch', 'symbolic-ref --quiet HEAD'];
+    for (const step of steps) {
+      mockExeca.mockImplementation((async (_cmd: string, args: string[]) => {
+        throw args.join(' ').startsWith(step) ? Object.assign(new Error('Command timed out'), { timedOut: true }) : new Error('no');
+      }) as never);
+      await expect(getDefaultBranch('/repo', { timeout: 300_000 }), step).rejects.toThrow('Command timed out');
+      expect(mockExeca).toHaveBeenLastCalledWith('git', expect.arrayContaining([step.split(' ')[0]]), { cwd: '/repo', timeout: 300_000 });
+    }
+  });
+
   it('returns main when nothing can be detected', async () => {
     mockExeca.mockRejectedValue(new Error('fail'));
     expect(await getDefaultBranch('/repo')).toBe('main');
@@ -265,8 +300,8 @@ describe('getDefaultBranch()', () => {
 describe('listBranches()', () => {
   beforeEach(() => {
     // Default: fetch succeeds, remotes returns "origin", branch -a returns some branches
+    vi.mocked(runInAgentHost).mockReset().mockResolvedValue(printed('') as never);
     mockExeca
-      .mockResolvedValueOnce(printed('')) // fetch --prune (via git())
       .mockResolvedValueOnce(printed('origin')) // remote (via git())
       .mockResolvedValueOnce(printed('refs/heads/main\nrefs/heads/feat/foo\nrefs/remotes/origin/main\nrefs/remotes/origin/feat/bar\nrefs/remotes/origin/HEAD')); // branch -a (via git())
   });
@@ -292,7 +327,7 @@ describe('listBranches()', () => {
 
   it('caps the fetch so a dead network cannot hang it', async () => {
     await listBranches('/repo');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', '--prune'], { cwd: '/repo', timeout: 30_000 });
+    expect(runInAgentHost).toHaveBeenCalledExactlyOnceWith('git', ['fetch', '--prune'], { cwd: '/repo', env: { GIT_TERMINAL_PROMPT: '0' }, timeout: 30_000 });
   });
 
   it('skips the fetch when asked', async () => {
@@ -302,13 +337,13 @@ describe('listBranches()', () => {
       .mockResolvedValueOnce(printed('refs/heads/main\nrefs/remotes/origin/dev')); // branch -a
     const branches = await listBranches('/repo', { fetch: false });
     expect(branches).toEqual(['main', 'dev']);
-    expect(mockExeca).not.toHaveBeenCalledWith('git', ['fetch', '--prune'], expect.anything());
+    expect(runInAgentHost).not.toHaveBeenCalled();
   });
 
   it('handles fetch failure gracefully', async () => {
     mockExeca.mockReset();
+    vi.mocked(runInAgentHost).mockRejectedValueOnce(new Error('offline')); // fetch fails
     mockExeca
-      .mockRejectedValueOnce(new Error('offline')) // fetch fails
       .mockResolvedValueOnce(printed('')) // remote
       .mockResolvedValueOnce(printed('refs/heads/main\nrefs/heads/dev')); // branch -a
     const branches = await listBranches('/repo');

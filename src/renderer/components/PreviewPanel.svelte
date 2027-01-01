@@ -10,6 +10,7 @@
   import BotIcon from '@lucide/svelte/icons/bot';
   import GlobeIcon from '@lucide/svelte/icons/globe';
   import LogOutIcon from '@lucide/svelte/icons/log-out';
+  import SquareXIcon from '@lucide/svelte/icons/square-x';
   import KeyboardIcon from '@lucide/svelte/icons/keyboard';
   import { previewStore, type PreviewMode } from '../stores/preview.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
@@ -17,18 +18,20 @@
   import FindBar from './FindBar.svelte';
   import GroveEmptyState from './GroveEmptyState.svelte';
   import { conversationAgent } from '$lib/session-sprite-state.js';
-  import { isCovered, sameBounds, toBounds, tooltipCovers } from '$lib/preview-viewport.js';
+  import { aboveNotices, isCovered, popupCovers, sameBounds, toBounds, tooltipCovers } from '$lib/preview-viewport.js';
   import { loadErrorHint } from '$lib/preview-text.js';
   import { ipcErrorText } from '$lib/mcp-errors.js';
   import { findIsFor, matchesKey, modalOpen } from '$lib/keyboard-shortcuts.js';
-  import { keepFocus } from '$lib/return-focus.js';
+  import { keepFocus, notPressedSince } from '$lib/return-focus.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { keepPanelFocus } from '$lib/panel-focus.svelte.js';
   import { formatAge } from '../../shared/format-age.js';
   import { emulationBadges } from '../../shared/preview-emulation.js';
   import type { PreviewBounds, PreviewCommand } from '../../shared/types.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
+  import { normalizeTypedUrl } from '../../shared/preview-url.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Input } from '$lib/components/ui/input/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
@@ -50,11 +53,16 @@
   let address = $state('');
   /** You are typing in the address bar, so it doesn't follow the page. */
   let addressEditing = $state(false);
+  /** The address just opened, until the page is on one: the box shows it. */
+  let goingTo = $state<string | null>(null);
   let addressEl: HTMLInputElement | undefined = $state();
   let panelEl: HTMLDivElement | undefined = $state();
   let enterEl = $state<HTMLElement | null>(null);
-  /** An address was opened with Enter: the keyboard goes on into the page
-   *  once it is on screen, unless you do something else first. */
+  let retryEl = $state<HTMLElement | null>(null);
+  let usernameEl = $state<HTMLInputElement | null>(null);
+  /** An address was opened with Enter, tried again or signed in to: the
+   *  keyboard goes on into the page once it is on screen, unless you do
+   *  something else first, or come back out of the page. */
   let enterWhenShown = false;
   let navError = $state('');
   /** Shown for a few seconds after Clear sign-ins. */
@@ -63,6 +71,12 @@
   let hostEl: HTMLDivElement | undefined = $state();
   /** Picture of your page shown in its place while an overlay covers it. */
   let snapshot = $state<string | null>(null);
+  /** As tall as the page was: shorter than its place while it makes room for a notice. */
+  let snapshotHeight = $state(0);
+  /** Whether nothing was pressed in Grove since your page was last hidden. */
+  let untouched: (() => boolean) | null = null;
+  /** What in Grove got the keyboard when it last left your page. */
+  let leftAt: Element | null = null;
   let agentFrame = $state<string | null>(null);
   /** Re-render "3s ago" labels. */
   let now = $state(Date.now());
@@ -70,9 +84,15 @@
   let canOpenExternally = $derived(!!page?.url && /^https?:/i.test(page.url));
 
   // Keep the address bar on the page's URL unless the user is editing it.
+  let pageUrl = $derived(page?.url ?? '');
   $effect(() => {
-    const url = page?.url ?? '';
+    const url = goingTo ?? pageUrl;
     if (!addressEditing) address = url === 'about:blank' ? '' : url;
+  });
+  $effect(() => {
+    void mode;
+    void pageUrl;
+    goingTo = null;
   });
 
   $effect(() => {
@@ -82,13 +102,17 @@
   });
 
   $effect(() => previewStore.onFocusAddress(sessionId, () => {
+    enterWhenShown = false;
     addressEl?.focus();
     addressEl?.select();
   }));
 
   // As the keyboard leaves your page it lands here: on the way back in.
   $effect(() => previewStore.onLeavePage(sessionId, () => {
-    if (!panelEl?.contains(document.activeElement)) (enterEl ?? addressEl)?.focus();
+    enterWhenShown = false;
+    // A dialog that opened by itself keeps it.
+    if (!panelEl?.contains(document.activeElement) && !modalOpen()) (enterEl ?? usernameEl ?? retryEl ?? addressEl)?.focus();
+    leftAt = document.activeElement;
   }));
 
   keepPanelFocus(
@@ -100,7 +124,8 @@
 
   // ─── Your page: keep the native view over the content area ───
 
-  let userShowable = $derived(!!user?.url && !user.error && !user.crashed);
+  let login = $derived(user?.login ?? null);
+  let userShowable = $derived(!!user?.url && !user.error && !user.crashed && !login);
   let showUserView = $derived(active && mode === 'user' && userShowable);
 
   $effect(() => {
@@ -110,9 +135,13 @@
     let raf = 0;
     /** What the main process is showing: bounds, or null for hidden. */
     let shown: PreviewBounds | null = null;
-    let lastBounds: PreviewBounds | null = null;
+    let lastBox: PreviewBounds | null = null;
+    /** Where the page goes: its box, above any notice. */
+    let bounds: PreviewBounds | null = null;
     let hiding = false;
     let covered = false;
+    /** A notice left too little room for the page. */
+    let crowded = false;
     let coverDirty = true;
     let lastCoverCheck = 0;
 
@@ -123,8 +152,17 @@
       attributeFilter: ['class', 'style', 'hidden', 'open', 'data-state'],
     });
 
+    const hide = () => {
+      // A notice can hide the page while you type in it. What you typed on
+      // went nowhere, so it only counts if the keyboard moved since.
+      if (shown) untouched = crowded ? () => document.activeElement === leftAt : notPressedSince();
+      window.groveBench.previewSetViewport(sessionId, null);
+      shown = null;
+    };
+
     const hideWithSnapshot = async () => {
       hiding = true;
+      snapshotHeight = shown?.height ?? 0;
       const url = await window.groveBench.previewSnapshot(sessionId).catch(() => null);
       if (disposed) return;
       if (url) {
@@ -138,38 +176,41 @@
         await new Promise((r) => requestAnimationFrame(() => r(null)));
         if (disposed) return;
       }
-      window.groveBench.previewSetViewport(sessionId, null);
-      shown = null;
+      hide();
       hiding = false;
     };
 
     const frame = (time: number) => {
       raf = requestAnimationFrame(frame);
       if (hiding) return;
-      if (enterWhenShown && shown) {
+      // With another app in front, it waits until you're back.
+      if (enterWhenShown && shown && document.hasFocus()) {
         enterWhenShown = false;
-        if (document.activeElement === addressEl) enterPage();
+        if (panelEl?.contains(document.activeElement)) enterPage();
       }
-      const bounds = toBounds(host.getBoundingClientRect());
-      const moved = !sameBounds(bounds, lastBounds);
-      lastBounds = bounds;
-      if (bounds && (moved || (coverDirty && time - lastCoverCheck > 60))) {
-        covered = isCovered(bounds, host, (x, y) => document.elementFromPoint(x, y)) || tooltipCovers(bounds, document);
+      const box = toBounds(host.getBoundingClientRect());
+      const moved = !sameBounds(box, lastBox);
+      lastBox = box;
+      if (!box) bounds = null;
+      else if (moved || (coverDirty && time - lastCoverCheck > 60)) {
+        const room = aboveNotices(box, document);
+        crowded = !room;
+        bounds = room ?? box;
+        covered = crowded || isCovered(bounds, host, (x, y) => document.elementFromPoint(x, y)) || popupCovers(bounds, document) || tooltipCovers(bounds, document);
         coverDirty = false;
         lastCoverCheck = time;
       }
       const want = bounds && !covered ? bounds : null;
       if (sameBounds(want, shown)) return;
       if (want) {
-        window.groveBench.previewSetViewport(sessionId, want);
+        window.groveBench.previewSetViewport(sessionId, want, !shown && !!untouched?.());
         shown = want;
         // Drop the stand-in picture once the page is back on top of it.
         setTimeout(() => { if (!disposed && shown) snapshot = null; }, 150);
       } else if (shown && covered) {
         void hideWithSnapshot();
       } else {
-        window.groveBench.previewSetViewport(sessionId, null);
-        shown = null;
+        hide();
       }
     };
     raf = requestAnimationFrame(frame);
@@ -178,7 +219,7 @@
       disposed = true;
       cancelAnimationFrame(raf);
       observer.disconnect();
-      window.groveBench.previewSetViewport(sessionId, null);
+      hide();
       snapshot = null;
     };
   });
@@ -221,10 +262,16 @@
 
   async function go(target: PreviewMode, url: string) {
     navError = '';
+    if (target === mode) {
+      const full = normalizeTypedUrl(url);
+      // As typed, not with an https:// put before it: it may name a file (main looks).
+      goingTo = full?.startsWith('https:') && !/^https:/i.test(url.trim()) ? url.trim() : full ?? url.trim();
+    }
     try {
       await previewStore.navigate(sessionId, target, url);
       return true;
     } catch (err) {
+      goingTo = null;
       navError = ipcErrorText(err);
       return false;
     }
@@ -243,6 +290,7 @@
 
   /** Esc: the page's own address again, still in the box, as browsers do. */
   async function undoAddress() {
+    goingTo = null;
     addressEditing = false;
     await tick();
     addressEl?.select();
@@ -252,6 +300,15 @@
    *  Tab doesn't get there. */
   function enterPage() {
     window.groveBench.previewFocus(sessionId).catch(() => { /* page may be gone */ });
+  }
+
+  /** Go to page: its own tooltip may still hide the page, so then once it shows. */
+  function goToPage() {
+    window.groveBench.previewFocus(sessionId).then((there) => {
+      if (there) return;
+      enterWhenShown = true;
+      untouched = null;
+    }, () => { /* page may be gone */ });
   }
 
   // ─── Find (Ctrl+F) in your page ───
@@ -280,7 +337,10 @@
     if (findFrom) void keepFocus(() => findFrom, () => enterEl);
     else enterPage();
   }
-  $effect(() => previewStore.onFind(sessionId, () => void openFind(null)));
+  $effect(() => previewStore.onFind(sessionId, () => {
+    enterWhenShown = false;
+    void openFind(null);
+  }));
 
   function setMode(next: PreviewMode) {
     previewStore.setMode(sessionId, next);
@@ -314,7 +374,40 @@
     }
   }
 
+  /** Close page: the empty tab comes back, with the addresses seen. */
+  function closePage() {
+    findOpen = false;
+    navError = '';
+    window.groveBench.previewClosePage(sessionId).catch((err: unknown) => { navError = ipcErrorText(err); });
+  }
+
+  function retry() {
+    enterWhenShown = true;
+    cmd('reload');
+  }
+
+  // ─── A site asks for a name and password ───
+
+  let username = $state('');
+  let password = $state('');
+  let loginId = $derived(login?.id);
+  $effect(() => {
+    // Another question, or none: what was typed isn't for it.
+    void loginId;
+    password = '';
+    // On from the address it was opened from. Elsewhere, typing goes on.
+    if (loginId !== undefined && enterWhenShown && panelEl?.contains(document.activeElement)) usernameEl?.focus();
+  });
+
+  function answerLogin(signIn: { username: string; password: string } | null) {
+    if (!login) return;
+    enterWhenShown = true;
+    window.groveBench.previewAnswerLogin(sessionId, login.id, signIn).catch((err: unknown) => { navError = ipcErrorText(err); });
+  }
+
   function cmd(command: PreviewCommand) {
+    // Stop leaves what you typed in the box; the others go elsewhere.
+    if (command !== 'stop') goingTo = null;
     previewStore.command(sessionId, mode, command);
   }
 
@@ -351,19 +444,23 @@
   }
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={handleWindowKeydown} onpointerdown={() => { enterWhenShown = false; }} />
+
+{#snippet seenAddresses(urls: string[])}
+  <SectionLabel class="mb-2">Seen in this thread</SectionLabel>
+  <div class="flex flex-col gap-1 items-stretch">
+    {#each [...urls].reverse() as url (url)}
+      <button onclick={() => go('user', url)} class="px-3 py-1 text-xs font-mono border border-border bg-card hover:border-primary/60 hover:text-foreground truncate">
+        {url}
+      </button>
+    {/each}
+  </div>
+{/snippet}
 
 {#snippet userEmptyText()}
   <p class="text-xs mb-4">Open a local dev server, any web address, or an HTML file in this worktree.</p>
   {#if detected.length > 0}
-    <SectionLabel class="mb-2">Seen in this thread</SectionLabel>
-    <div class="flex flex-col gap-1 items-stretch">
-      {#each [...detected].reverse() as url (url)}
-        <button onclick={() => go('user', url)} class="px-3 py-1 text-xs font-mono border border-border bg-card hover:border-primary/60 hover:text-foreground truncate">
-          {url}
-        </button>
-      {/each}
-    </div>
+    {@render seenAddresses(detected)}
   {:else}
     <p class="text-xs">Start a dev server, or ask the agent to, and its address will show up here.</p>
   {/if}
@@ -448,7 +545,7 @@
     </form>
 
     {#if showUserView}
-      <Button bind:ref={enterEl} size="icon-xs" variant="quiet" onclick={enterPage} data-region-focus title="Put the keyboard in the page. F6 leaves it, and Ctrl+L goes to the address" aria-label="Go to page">
+      <Button bind:ref={enterEl} size="icon-xs" variant="quiet" onclick={goToPage} data-region-focus title="Put the keyboard in the page. F6 leaves it, and Ctrl+L goes to the address" aria-label="Go to page">
         <KeyboardIcon />
       </Button>
     {/if}
@@ -466,6 +563,11 @@
     <Button size="icon-xs" variant="quiet" onclick={clearSignIns} disabled={clearing} title="Clear sign-ins: sign out of every site in this project's Preview, in every thread" aria-label="Clear sign-ins">
       <LogOutIcon />
     </Button>
+    {#if mode === 'user'}
+      <Button size="icon-xs" variant="quiet" onclick={closePage} disabled={!user} title="Close page: free its memory and stop its sound. Sign-ins stay" aria-label="Close page">
+        <SquareXIcon />
+      </Button>
+    {/if}
   </div>
 
   {#if navError}
@@ -493,7 +595,32 @@
   <div class="flex-1 min-h-0 relative">
     {#if mode === 'user'}
       <div bind:this={hostEl} class="absolute inset-0 overflow-hidden bg-background">
-        {#if !user?.url && user?.loading}
+        {#if login}
+          <div class="h-full flex p-6 overflow-auto">
+            <form
+              aria-label="Sign in to {login.site}"
+              class="m-auto w-full max-w-sm flex flex-col gap-3 text-xs"
+              onsubmit={(e) => { e.preventDefault(); answerLogin({ username, password }); }}
+            >
+              <div>
+                <p class="text-sm text-foreground mb-1 break-words"><span class="font-mono">{login.site}</span> asks for a name and password</p>
+                {#if login.realm}<p class="text-muted-foreground break-words">The site says: <span dir="auto">"{login.realm}"</span></p>{/if}
+              </div>
+              {#if login.failed}
+                <Notice tone="danger"><p>That name and password didn't work.</p></Notice>
+              {/if}
+              {#if !login.encrypted}
+                <Notice tone="warning"><p>This connection isn't encrypted. Others on the network could read the password.</p></Notice>
+              {/if}
+              <Input bind:ref={usernameEl} bind:value={username} aria-label="Name" placeholder="Name" autocomplete="off" spellcheck={false} />
+              <Input bind:value={password} type="password" aria-label="Password" placeholder="Password" autocomplete="off" />
+              <div class="flex justify-end gap-2">
+                <Button size="xs" variant="subtle" onclick={() => answerLogin(null)}>Cancel</Button>
+                <Button size="xs" type="submit">Sign in</Button>
+              </div>
+            </form>
+          </div>
+        {:else if !user?.url && user?.loading}
           <div class="h-full flex items-center justify-center text-xs text-muted-foreground">Loading…</div>
         {:else if !user?.url}
           <!-- m-auto rather than centring the flex box, so a long list still
@@ -520,18 +647,24 @@
             <div class="max-w-md">
               <p class="text-sm text-foreground mb-1">The page stopped working.</p>
               <p class="text-xs text-muted-foreground mb-3 break-all">{user.url}</p>
-              <Button size="xs" onclick={() => cmd('reload')}>Reload</Button>
+              <Button bind:ref={retryEl} size="xs" onclick={retry}>Reload</Button>
             </div>
           </div>
         {:else if user.error}
-          <div class="h-full flex items-center justify-center p-6 text-center">
-            <div class="max-w-md">
+          {@const failed = URL.parse(user.error.url)?.origin}
+          {@const others = detected.filter((url) => URL.parse(url)?.origin !== failed)}
+          <div class="h-full flex p-6 text-center overflow-auto">
+            <div class="m-auto max-w-md">
               <p class="text-sm text-foreground mb-1">Couldn't load the page</p>
               <p class="text-xs text-muted-foreground mb-1 break-all font-mono">{user.error.url}</p>
               <p class="text-xs text-muted-foreground mb-3">{loadErrorHint(user.error)}</p>
-              <Button size="xs" onclick={() => cmd('reload')} disabled={user.loading}>
+              <Button bind:ref={retryEl} size="xs" onclick={retry} disabled={user.loading}>
                 {user.loading ? 'Loading…' : 'Try again'}
               </Button>
+              {#if others.length > 0}
+                <!-- A server started again often takes another port. -->
+                <div class="mt-5 text-muted-foreground">{@render seenAddresses(others)}</div>
+              {/if}
             </div>
           </div>
         {:else if user.loading}
@@ -542,7 +675,7 @@
           <div class="h-full flex items-center justify-center text-xs text-muted-foreground">Loading…</div>
         {/if}
         {#if snapshot}
-          <img src={snapshot} alt="" class="absolute inset-0 w-full h-full" draggable="false" />
+          <img src={snapshot} alt="" class="absolute top-0 left-0 w-full" style:height="{snapshotHeight}px" draggable="false" />
         {/if}
       </div>
     {:else}

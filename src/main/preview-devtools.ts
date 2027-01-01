@@ -37,6 +37,31 @@ export function emulationCommands(e: PreviewEmulation): Array<{ method: string; 
   ];
 }
 
+// ─── Grove's own scripts (preview-scripts.ts) ───
+
+/**
+ * Run one of Grove's scripts in the page's main world and return its value.
+ * Not webContents.executeJavaScript, which waits for the page to finish
+ * loading: one that never does (an image that doesn't arrive) would take
+ * every tool with it.
+ */
+export async function runInPage<T>(send: DevToolsSend, expression: string): Promise<T> {
+  let res: EvaluateResult;
+  try {
+    res = await send('Runtime.evaluate', { expression, returnByValue: true }) as EvaluateResult;
+  } catch (e) {
+    if (!WENT_ELSEWHERE.test((e as Error | null)?.message ?? '')) throw e;
+    throw new Error(PAGE_LEFT, { cause: e });
+  }
+  if (res.exceptionDetails) throw thrown(res.exceptionDetails, 'Grove\'s script failed in the page');
+  return res.result.value as T;
+}
+
+export const PAGE_LEFT = 'The page went to another address in the middle of this. Look at it before you try again.';
+
+/** What Chromium says of a script whose page is replaced. */
+const WENT_ELSEWHERE = /navigated or closed|context was destroyed|cannot find (?:default execution )?context/i;
+
 // ─── preview_eval ───
 
 /** Stops a script that runs this long without yielding (an endless loop). */

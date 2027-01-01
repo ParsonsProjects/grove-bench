@@ -35,7 +35,7 @@ const m = vi.hoisted(() => {
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads', 'threadLabels',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
-    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage', 'find'),
+    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage', 'find', 'closeUserPage', 'answerLogin'),
     adapterRegistry: fns('get', 'getDefault', 'getBuiltInDefault', 'list'),
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut', 'forgetProjectSettings'),
@@ -167,7 +167,7 @@ import { applyAttentionBadge } from './attention-badge.js';
 import { namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { generateCommitMessage } from './commit-message.js';
 import { registerHandlers, IDLE_LOG_MAX_CHARS } from './ipc.js';
-import { isBackground } from './background-work.js';
+import { backgroundFor, isBackground } from './background-work.js';
 
 // ─── Harness ───
 
@@ -1262,6 +1262,24 @@ describe('conversation lifecycle', () => {
     expect(m.previewManager.focusPage).toHaveBeenCalledWith('s1');
     expect(() => invoke(IPC.PREVIEW_FOCUS, { id: 's1' })).toThrow('Invalid preview request');
     expect(m.previewManager.focusPage).toHaveBeenCalledOnce();
+  });
+
+  it('PREVIEW_CLOSE_PAGE closes the thread\'s page, and takes only a thread id', () => {
+    invoke(IPC.PREVIEW_CLOSE_PAGE, 's1');
+    expect(() => invoke(IPC.PREVIEW_CLOSE_PAGE, null)).toThrow('Invalid preview request');
+    expect(m.previewManager.closeUserPage).toHaveBeenCalledExactlyOnceWith('s1');
+  });
+
+  it('PREVIEW_ANSWER_LOGIN passes a name and password on, or a Cancel, and takes nothing else', () => {
+    const signIn = { username: 'ann', password: '' };
+    invoke(IPC.PREVIEW_ANSWER_LOGIN, 's1', 3, { ...signIn, more: 1 });
+    expect(m.previewManager.answerLogin).toHaveBeenLastCalledWith('s1', 3, signIn);
+    invoke(IPC.PREVIEW_ANSWER_LOGIN, 's1', 3, null);
+    expect(m.previewManager.answerLogin).toHaveBeenLastCalledWith('s1', 3, null);
+    for (const bad of [[1, 3, null], ['s1', '3', null], ['s1', 3, undefined], ['s1', 3, { username: 'ann' }]]) {
+      expect(() => invoke(IPC.PREVIEW_ANSWER_LOGIN, ...bad)).toThrow('Invalid preview request');
+    }
+    expect(m.previewManager.answerLogin).toHaveBeenCalledTimes(2);
   });
 
   it('PREVIEW_FIND finds text in the page, or closes the search, and takes nothing else', () => {
@@ -2480,6 +2498,31 @@ describe('git handlers', () => {
     expect(git.git).toHaveBeenCalledWith(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=untracked'], wt, { optionalLocks: false });
   });
 
+  it('GIT_STATUS says git was stopped for taking too long, never that there is nothing', async () => {
+    m.worktreeManager.getWorktree.mockReturnValue({ path: '/wt', repoPath: '/repo' });
+    const seen: unknown[] = [];
+    vi.mocked(git.git).mockImplementation(async (_args, _cwd, { timeout } = {}) => {
+      seen.push(backgroundFor());
+      throw Object.assign(new Error(`Command timed out after ${timeout ?? 300_000} milliseconds: git status`), { timedOut: true, skipped: !timeout });
+    });
+    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [], error: "git was still reading after 5 minutes, so it was stopped. The project's drive may be slow or not answering." });
+    await invoke(IPC.GIT_STATUS, 's1', { waiting: true });
+    // A check with its own limit is one someone waits on, and says so itself.
+    expect(await invoke(IPC.GIT_STATUS, 's1', { timeout: 15_000 })).toMatchObject({ error: expect.stringContaining('timed out') });
+    expect(seen).toEqual([{ repo: '/repo', awaited: false }, { repo: '/repo', awaited: true }, { repo: '/repo', awaited: true }]);
+  });
+
+  it('BRANCH_DEFAULT stops when the status would, and says the same', async () => {
+    const stopped = Object.assign(new Error('Command timed out'), { timedOut: true });
+    for (const [channel, read] of [[IPC.BRANCH_DEFAULT, git.getDefaultBranch], [IPC.BRANCH_DEFAULT_KNOWN, git.knownDefaultBranch]] as const) {
+      vi.mocked(read).mockRejectedValueOnce(stopped);
+      await expect(invoke(channel, '/repo')).rejects.toThrow(/^git was still reading after 5 minutes, so it was stopped\./);
+      expect(read).toHaveBeenLastCalledWith('/repo', { timeout: 300_000 });
+      vi.mocked(read).mockResolvedValueOnce('develop');
+      expect(await invoke(channel, '/repo')).toBe('develop');
+    }
+  });
+
   it("GIT_STATUS lists what is uncommitted when the commits can't be read, but keeps the last status when git was skipped", async () => {
     vi.mocked(git.git).mockImplementation(async (args: string[]) => (args[0] === 'status' ? '?? new.ts\0' : ''));
     vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map());
@@ -3430,7 +3473,10 @@ describe('renderer input checks', () => {
     invoke(IPC.PREVIEW_SET_VIEWPORT, 's1', { x: 0, y: 0, width: Number.NaN, height: 10 });
     expect(m.previewManager.setViewport).not.toHaveBeenCalled();
     invoke(IPC.PREVIEW_SET_VIEWPORT, 's1', null);
-    expect(m.previewManager.setViewport).toHaveBeenCalledWith('s1', null);
+    expect(m.previewManager.setViewport).toHaveBeenLastCalledWith('s1', null, false);
+    const bounds = { x: 0, y: 0, width: 10, height: 10 };
+    invoke(IPC.PREVIEW_SET_VIEWPORT, 's1', bounds, true);
+    expect(m.previewManager.setViewport).toHaveBeenLastCalledWith('s1', bounds, true);
   });
 
   it('preview: Clear sign-ins clears the thread\'s project, and refuses anything else', async () => {

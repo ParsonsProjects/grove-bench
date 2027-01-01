@@ -22,20 +22,25 @@ function fakeOps(overrides: Partial<PreviewOperations> = {}): PreviewOperations 
 }
 
 describe('previewToolHandlers', () => {
+  /** Aborts when the agent stops waiting: every operation gets it. */
+  const { signal } = new AbortController();
+
   it('passes open arguments through and returns the text', async () => {
     const ops = fakeOps();
-    const res = await previewToolHandlers(ops).open({ url: 'localhost:5173', width: 390, height: 844 });
-    expect(ops.open).toHaveBeenCalledWith({ url: 'localhost:5173', width: 390, height: 844 });
+    const res = await previewToolHandlers(ops).open({ url: 'localhost:5173', width: 390, height: 844 }, signal);
+    expect(ops.open).toHaveBeenCalledWith({ url: 'localhost:5173', width: 390, height: 844 }, signal);
     expect(res).toEqual({ content: [{ type: 'text', text: 'Opened http://localhost:5173/' }] });
   });
 
   it('returns a screenshot as a caption and a base64 image', async () => {
-    const res = await previewToolHandlers(fakeOps()).screenshot();
+    const ops = fakeOps();
+    const res = await previewToolHandlers(ops).screenshot(signal);
     expect(res.content).toEqual([
       { type: 'text', text: 'Screenshot of http://localhost:5173/ (1280×800)' },
       { type: 'image', data: Buffer.from('png-bytes').toString('base64'), mimeType: 'image/png' },
     ]);
     expect(res.isError).toBeUndefined();
+    expect(ops.screenshot).toHaveBeenCalledWith(signal);
   });
 
   it('turns a thrown error into a tool error', async () => {
@@ -49,25 +54,25 @@ describe('previewToolHandlers', () => {
     const run = previewToolHandlers(ops);
     expect(await run.click({})).toMatchObject({ isError: true, content: [{ text: 'Give one of: selector, text.' }] });
     expect(await run.click({ selector: '#a', text: 'Save' })).toMatchObject({ isError: true, content: [{ text: 'Give only one of: selector, text.' }] });
-    expect(await run.click({ selector: '  ', text: 'Save' })).toMatchObject({ content: [{ text: 'Clicked <button> "save".' }] });
+    expect(await run.click({ selector: '  ', text: 'Save' }, signal)).toMatchObject({ content: [{ text: 'Clicked <button> "save".' }] });
     expect(ops.click).toHaveBeenCalledTimes(1);
-    expect(ops.click).toHaveBeenCalledWith({ selector: '  ', text: 'Save' }, { dialogs: undefined });
-    await run.click({ text: 'Delete', dialogs: 'dismiss' });
-    expect(ops.click).toHaveBeenLastCalledWith({ selector: undefined, text: 'Delete' }, { dialogs: 'dismiss' });
+    expect(ops.click).toHaveBeenCalledWith({ selector: '  ', text: 'Save' }, { dialogs: undefined }, signal);
+    await run.click({ text: 'Delete', dialogs: 'dismiss' }, signal);
+    expect(ops.click).toHaveBeenLastCalledWith({ selector: undefined, text: 'Delete' }, { dialogs: 'dismiss' }, signal);
   });
 
   it('needs exactly one field target for typing and passes options', async () => {
     const ops = fakeOps();
     const run = previewToolHandlers(ops);
     expect(await run.type({ text: 'x' })).toMatchObject({ isError: true });
-    await run.type({ label: 'Email', text: 'a@b.c', submit: true });
-    expect(ops.type).toHaveBeenCalledWith({ selector: undefined, label: 'Email' }, 'a@b.c', { clear: undefined, submit: true, dialogs: undefined });
+    await run.type({ label: 'Email', text: 'a@b.c', submit: true }, signal);
+    expect(ops.type).toHaveBeenCalledWith({ selector: undefined, label: 'Email' }, 'a@b.c', { clear: undefined, submit: true, dialogs: undefined }, signal);
   });
 
   it('passes log options through', async () => {
     const ops = fakeOps();
-    await previewToolHandlers(ops).logs({ errorsOnly: true });
-    expect(ops.logs).toHaveBeenCalledWith({ errorsOnly: true, all: undefined });
+    await previewToolHandlers(ops).logs({ errorsOnly: true }, signal);
+    expect(ops.logs).toHaveBeenCalledWith({ errorsOnly: true, all: undefined }, signal);
   });
 
   it('needs exactly one hover target', async () => {
@@ -76,21 +81,21 @@ describe('previewToolHandlers', () => {
     expect(await run.hover({})).toMatchObject({ isError: true, content: [{ text: 'Give one of: selector, text.' }] });
     expect(await run.hover({ selector: '#m', text: 'Menu' })).toMatchObject({ isError: true });
     expect(ops.hover).not.toHaveBeenCalled();
-    expect(await run.hover({ text: 'Menu' })).toEqual({ content: [{ type: 'text', text: 'The mouse is over <button> "Menu".' }] });
-    expect(ops.hover).toHaveBeenCalledWith({ selector: undefined, text: 'Menu' });
+    expect(await run.hover({ text: 'Menu' }, signal)).toEqual({ content: [{ type: 'text', text: 'The mouse is over <button> "Menu".' }] });
+    expect(ops.hover).toHaveBeenCalledWith({ selector: undefined, text: 'Menu' }, signal);
   });
 
   it('passes key presses, scripts, network and device settings through', async () => {
     const ops = fakeOps();
     const run = previewToolHandlers(ops);
-    await run.pressKey({ key: 'Escape', dialogs: 'dismiss' });
-    expect(ops.pressKey).toHaveBeenCalledWith('Escape', { dialogs: 'dismiss' });
-    expect(await run.evaluate({ script: 'document.title' })).toEqual({ content: [{ type: 'text', text: 'Result: "Home"' }] });
-    expect(ops.evaluate).toHaveBeenCalledWith('document.title');
-    await run.network({ id: '12' });
-    expect(ops.network).toHaveBeenCalledWith({ id: '12', filter: undefined, include: undefined, limit: undefined });
-    await run.emulate({ colorScheme: 'dark', network: 'slow-4g' });
-    expect(ops.emulate).toHaveBeenCalledWith({ colorScheme: 'dark', reducedMotion: undefined, network: 'slow-4g', cpuSlowdown: undefined });
+    await run.pressKey({ key: 'Escape', dialogs: 'dismiss' }, signal);
+    expect(ops.pressKey).toHaveBeenCalledWith('Escape', { dialogs: 'dismiss' }, signal);
+    expect(await run.evaluate({ script: 'document.title' }, signal)).toEqual({ content: [{ type: 'text', text: 'Result: "Home"' }] });
+    expect(ops.evaluate).toHaveBeenCalledWith('document.title', signal);
+    await run.network({ id: '12' }, signal);
+    expect(ops.network).toHaveBeenCalledWith({ id: '12', filter: undefined, include: undefined, limit: undefined }, signal);
+    await run.emulate({ colorScheme: 'dark', network: 'slow-4g' }, signal);
+    expect(ops.emulate).toHaveBeenCalledWith({ colorScheme: 'dark', reducedMotion: undefined, network: 'slow-4g', cpuSlowdown: undefined }, signal);
   });
 
   it('reports a script error as a tool error', async () => {

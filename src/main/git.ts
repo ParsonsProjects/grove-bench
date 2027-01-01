@@ -63,8 +63,13 @@ export async function git(args: string[], cwd: string, opts?: GitOptions): Promi
   return result.stdout;
 }
 
+/** Whether git gave no answer, rather than failed: it was skipped, or stopped
+ *  at its time limit. */
+const noAnswer = (e: unknown): boolean => isSkipped(e) || (e as { timedOut?: unknown } | null)?.timedOut === true;
+
 /** `git <args>`'s exit code and error output, without throwing on a non-zero
- *  exit: for commands whose exit code is the answer (merge-base --is-ancestor). */
+ *  exit: for commands whose exit code is the answer (merge-base --is-ancestor).
+ *  One stopped at its time limit has none, so that throws. */
 export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<{ exitCode: number; stderr: string }> {
   let result: ProcessResult;
   try {
@@ -75,6 +80,7 @@ export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOption
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     return { exitCode: -1, stderr: 'git was not found' };
   }
+  if (result.timedOut) throw Object.assign(new Error(`git ${args[0]} timed out`), { timedOut: true });
   return { exitCode: result.exitCode ?? -1, stderr: withoutUrlSignIns(String(result.stderr ?? '')) };
 }
 
@@ -141,7 +147,8 @@ export async function isGitRepo(path: string): Promise<boolean> {
   try {
     await runProcess('git', ['rev-parse', '--git-dir'], { cwd: path });
     return true;
-  } catch {
+  } catch (e) {
+    if (isSkipped(e)) throw e;
     return false;
   }
 }
@@ -165,29 +172,31 @@ export async function branchRef(cwd: string, name: string): Promise<string> {
   return (await localBranchExists(cwd, name)) ? localRef(name) : name;
 }
 
-export async function branchExists(cwd: string, branch: string): Promise<boolean> {
+export async function branchExists(cwd: string, branch: string, opts?: Pick<GitOptions, 'timeout'>): Promise<boolean> {
   try {
-    await runProcess('git', ['rev-parse', '--verify', branch], { cwd });
+    await runProcess('git', ['rev-parse', '--verify', branch], { cwd, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
     return true;
-  } catch {
+  } catch (e) {
+    if (noAnswer(e)) throw e;
     return false;
   }
 }
 
 /** Check if a branch exists locally OR as a remote-tracking ref. */
-export async function branchExistsAnywhere(cwd: string, branch: string): Promise<boolean> {
+export async function branchExistsAnywhere(cwd: string, branch: string, opts?: Pick<GitOptions, 'timeout'>): Promise<boolean> {
   // Check local first
-  if (await branchExists(cwd, branch)) return true;
+  if (await branchExists(cwd, branch, opts)) return true;
   // Check remote-tracking refs (e.g. origin/feat/API-1388)
   try {
-    const output = await runProcess('git', ['branch', '-r', '--format=%(refname:short)'], { cwd });
+    const output = await runProcess('git', ['branch', '-r', '--format=%(refname:short)'], { cwd, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
     const remotes = output.stdout.split('\n').map(l => l.trim()).filter(Boolean);
     return remotes.some(ref => {
       // Strip remote name prefix (e.g. "origin/feat/foo" → "feat/foo")
       const slash = ref.indexOf('/');
       return slash !== -1 && ref.slice(slash + 1) === branch;
     });
-  } catch {
+  } catch (e) {
+    if (noAnswer(e)) throw e;
     return false;
   }
 }
@@ -196,35 +205,42 @@ export async function branchExistsAnywhere(cwd: string, branch: string): Promise
  *  to `main`/`master` when the remote HEAD is unknown (no remote, or never
  *  fetched with set-head), then to the name the user's settings give new
  *  repositories, then to the branch checked out. Offline-safe: never touches
- *  the network. */
-export async function getDefaultBranch(cwd: string): Promise<string> {
-  return await knownDefaultBranch(cwd) ?? await currentBranch(cwd).catch(() => null) ?? 'main';
+ *  the network. Throws when git gives no answer, as any of those would then
+ *  be a guess. `timeout` is for each git command. */
+export async function getDefaultBranch(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string> {
+  return await knownDefaultBranch(cwd, opts) ?? await currentBranch(cwd, opts) ?? 'main';
 }
 
 /** The default branch by what the repository or the user's settings say, or
  *  null: the one checked out is only a guess, and can be a thread's. */
-export async function knownDefaultBranch(cwd: string): Promise<string | null> {
+export async function knownDefaultBranch(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string | null> {
   try {
-    const ref = (await git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], cwd)).trim();
+    const ref = (await git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], cwd, opts)).trim();
     // "origin/main" → "main"
     const slash = ref.indexOf('/');
     if (slash !== -1) return ref.slice(slash + 1);
     if (ref) return ref;
-  } catch { /* origin/HEAD not set */ }
+  } catch (e) {
+    if (noAnswer(e)) throw e;
+    // origin/HEAD not set
+  }
   for (const name of ['main', 'master']) {
-    if (await branchExistsAnywhere(cwd, name)) return name;
+    if (await branchExistsAnywhere(cwd, name, opts)) return name;
   }
   try {
-    const own = (await git(['config', 'init.defaultBranch'], cwd)).trim();
-    if (own && await branchExistsAnywhere(cwd, own)) return own;
-  } catch { /* not set */ }
+    const own = (await git(['config', 'init.defaultBranch'], cwd, opts)).trim();
+    if (own && await branchExistsAnywhere(cwd, own, opts)) return own;
+  } catch (e) {
+    if (noAnswer(e)) throw e;
+    // not set
+  }
   return null;
 }
 
 export async function listBranches(cwd: string, opts: { fetch?: boolean } = {}): Promise<string[]> {
   // Fetch latest remote refs (non-blocking — proceed with local cache on failure)
   if (opts.fetch !== false) {
-    try { await git(['fetch', '--prune'], cwd, { timeout: FETCH_TIMEOUT_MS }); } catch { /* offline or no remote */ }
+    try { await gitToOrigin(['fetch', '--prune'], cwd, { timeout: FETCH_TIMEOUT_MS }); } catch { /* offline or no remote */ }
   }
 
   // Get remote names so we can strip their prefix from remote-tracking branches
@@ -723,9 +739,15 @@ export async function hashWorkingFiles(cwd: string, relPaths: string[], opts?: P
   const hashes = new Map<string, string>();
   let left = relPaths.filter((p) => !/^"|[\r\n]/.test(p));
   for (let failures = 0; left.length > 0 && failures < MAX_UNREADABLE; failures++) {
-    const { stdout, failed, timedOut } = await runProcess('git', ['hash-object', '--stdin-paths'], {
+    const result = await runProcess('git', ['hash-object', '--stdin-paths'], {
       cwd, input: left.join('\n') + '\n', reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+    }).catch((e: unknown) => {
+      // Stopped at the limit for background work.
+      if ((e as { timedOut?: unknown } | null)?.timedOut === true) return null;
+      throw e;
     });
+    if (!result) break;
+    const { stdout, failed, timedOut } = result;
     const read = parseHashObjectOutput(stdout, left);
     for (const [file, hash] of read) hashes.set(file, hash);
     if (!failed || timedOut) break;
@@ -1054,7 +1076,9 @@ async function keepHookStaging(cwd: string, env: Record<string, string>, tree: s
 
 /** A git command that origin answers and the user can stop (`signal`). In the
  *  agent host: a hook or a sign-in can keep it waiting for ever, which there
- *  holds no other git up. Nobody sees a terminal to answer in, but the windows
+ *  holds no other git up, and at its time limit all of it is killed. In the
+ *  git host only git itself would be, which on Windows is often a wrapper:
+ *  the git it started would go on waiting, and hold the answer up. Nobody sees a terminal to answer in, but the windows
  *  git's credential manager and ssh ask in still show. */
 export async function gitToOrigin(args: string[], cwd: string, opts?: Pick<AgentHostRunOptions, 'timeout' | 'signal' | 'keepLastChars'>): Promise<string> {
   const { stdout } = await runInAgentHost('git', args, { cwd, env: { GIT_TERMINAL_PROMPT: '0' }, ...opts }).catch(throwWithoutSignIns);
@@ -1296,7 +1320,7 @@ export async function currentBranch(cwd: string, opts?: Pick<GitOptions, 'timeou
     const ref = (await git(['symbolic-ref', '--quiet', 'HEAD'], cwd, opts)).trim();
     return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null;
   } catch (e) {
-    if (isSkipped(e)) throw e;
+    if (noAnswer(e)) throw e;
     return null;
   }
 }

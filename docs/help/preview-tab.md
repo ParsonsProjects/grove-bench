@@ -20,13 +20,19 @@ Every page in a project shares one set of cookies and site storage: both pages o
 
 ## Opening a page
 
-- Type in the address bar (`Ctrl+L`). `3000` opens `http://localhost:3000/`, `localhost:5173/login` works without `http://`, and a Windows path like `C:\repo\index.html` opens the file
+- Type in the address bar (`Ctrl+L`). `3000` opens `http://localhost:3000/`, `localhost:5173/login` works without `http://`, and a Windows path like `C:\repo\index.html` opens the file, with quotes around it or not. So does the name of a file in the thread's worktree, such as `dist/index.html`. An address with a port opens with `http://` unless you type `https://`
 - Click a localhost link in the thread (in agent output, markdown or the Terminal tab). `Ctrl+click` opens it in your system browser instead
-- When a dev server prints its address in the Terminal tab or in the agent's output, the address shows up in the empty Preview tab. Click it to open it
+- When a dev server prints its address in the Terminal tab or in the agent's output, or the agent writes it in a reply, the address shows up in the empty Preview tab, one for each server. Click it to open it. When a page can't load, the others are listed there too
 
-Pop-ups, and links that ask for a new tab, open in the same page. One from an embedded frame is blocked when Grove Bench can tell you didn't click in that frame, as is an address the page can't open. The console in **Developer tools** says so.
+Pop-ups, and links that ask for a new tab, open in the same page. One from an embedded frame is blocked when Grove Bench can tell you didn't click in that frame, as is an address the page can't open. So is one a page opens empty to fill in later, such as a print view. The console in **Developer tools** says so. For those, use **Open in system browser**.
 
-The toolbar has back, forward, reload, **Go to page**, **Open in system browser**, **Developer tools** and **Clear sign-ins**. Right-click the page for copy, paste, back, reload and **Inspect Element**.
+When a site asks for a name and password the browser's own way, the tab asks you for them. Grove Bench doesn't save them, and they work until it closes or you use **Clear sign-ins**. Only the page's own site can ask. A picture or script from another site goes without.
+
+A page can't use your camera, microphone, location, notifications or full screen, lock the mouse, or read your clipboard. The console in **Developer tools** says when one tries. `prompt()` boxes don't open either. Alert and confirm boxes do, but only while the page is on screen. In another thread an alert is skipped and a confirm is answered Cancel.
+
+When a page opens one box after another, you can tick **Don't let this page show more boxes**. From then on that site's alerts are skipped and its confirms are answered Cancel, so a button that asks first seems to do nothing. **Reload** doesn't bring the boxes back. **Close page** does: open the address again after it.
+
+The toolbar has back, forward, reload, **Go to page**, **Open in system browser**, **Developer tools**, **Clear sign-ins** and **Close page**. **Close page** frees the page's memory and stops its sound. Your sign-ins stay, and the tab lists the addresses seen in the thread again. Right-click the page for copy, paste, back, reload and **Inspect Element**.
 
 When a page can't load, the tab says why. For example, a refused connection usually means the dev server isn't running.
 
@@ -67,8 +73,12 @@ Ask for it in plain words, for example "start the dev server and check the signu
 
 - It only opens local addresses (`localhost`, `127.0.0.1`, `[::1]`) and HTML files in the thread's worktree. Links and redirects to other sites are blocked
 - Opening, screenshots, reading, logs, network requests, hovering and the dark mode and speed settings run without asking. Clicking, typing, pressing keys and running JavaScript ask for permission like other actions, since they can change your app's data. **Always allow** stops asking for that action (for example every click) for the rest of the thread. This holds for every agent, also one that doesn't ask first by itself. If an agent asks and then does something other than what it asked, you are asked again
-- In network requests, sign-in headers, headers that look like they carry a key or token (such as `X-API-Key`) and cookie values are hidden from the agent. Request and response bodies are shown as they are, so a sign-in form's body includes what was typed into it
+- In network requests, sign-in headers, headers that look like they carry a key or token (such as `X-API-Key`) and cookie values are hidden from the agent, which sees the cookies' names. Request and response bodies are shown as they are, so a sign-in form's body includes what was typed into it
 - If the page shows an alert or a confirm box, it's answered OK unless the agent asked for Cancel, and the agent is told what it said
+- Once you press **Stop**, or an action takes too long, nothing more of it goes to the page. The agent is told whether it had been sent already
+- While a page loads, the agent's next step waits a few seconds for it. A page that still loads then can be used as it is, and the agent is told when it reads it. A slow server only takes longer: the agent can look again once it has answered
+- If a page stops answering, the agent's next address opens in a new page with the same size and settings
+- A click on something that lets the mouse through, such as an icon in a button, goes to what is around it, as yours would. The agent is told what got the click
 - A page can't choose files, print or copy to your clipboard there, as that would open windows on your screen or replace what you copied. The agent is told when a page tries. In your page they work as usual
 - Keys the agent presses there do use your clipboard: `Ctrl+C` and `Ctrl+X` replace what you copied, and `Ctrl+V` pastes it into the page, where the agent can read it. Pressing a key asks first, unless you picked **Always allow** for it
 - Files load only from the thread's worktree, and only web files (HTML, CSS, scripts, images, fonts, media). A link to a page outside the worktree doesn't open in either page
@@ -79,4 +89,4 @@ Ask for it in plain words, for example "start the dev server and check the signu
 
 Turn the agent's browser off under **Settings → Agents (Grovekeepers) → Let the agent use the Preview browser**. The change applies to agents started after it.
 
-Pages show on screen only while the Preview tab is open. When a Grove Bench menu or dialog opens over your page, a still picture of the page stands in until it closes.
+Pages show on screen only while the Preview tab is open. When a Grove Bench menu or dialog opens over your page, a still picture of the page stands in until it closes. The page gets the keyboard back then, unless you pressed something in Grove Bench in between. For a notice, the page gets shorter so you can see both. In a small window that can leave too little of the page, and then the picture stands in until the notice goes.

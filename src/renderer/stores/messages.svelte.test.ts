@@ -13,6 +13,7 @@ import { backgroundTaskStore } from './backgroundTask.svelte.js';
 import { rateLimitStore } from './rateLimit.svelte.js';
 import { usageStore } from './usage.svelte.js';
 import { settingsStore } from './settings.svelte.js';
+import { previewStore } from './preview.svelte.js';
 import { promptStash } from './promptStash.svelte.js';
 import { unsentStore } from './unsent.svelte.js';
 import type { AgentEvent } from '../../shared/types.js';
@@ -355,6 +356,13 @@ describe('ingestEvent — text streaming', () => {
     messageStore.ingestEvent(SID, { type: 'partial_text', text: 'buffered' });
     messageStore.ingestEvent(SID, { type: 'activity', activity: 'generating' });
     expect(messageStore.getStreamingText(SID)).toBe('buffered');
+  });
+
+  it('offers a local address the agent wrote in the Preview tab', () => {
+    previewStore.forget(SID);
+    messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'It runs at **http://localhost:5173/**.', uuid: 'u1' });
+    expect(previewStore.getDetected(SID)).toEqual(['http://localhost:5173/']);
+    previewStore.forget(SID);
   });
 
   it('drops buffered text deltas superseded by the finalized assistant_text', () => {
@@ -728,12 +736,12 @@ describe('ingestEvent: files_made', () => {
       { path: 'shots/home.png', kind: 'image' as const, size: 70, image: { file: 'c'.repeat(32) + '.png' } },
       { path: 'report.pdf', kind: 'pdf' as const, size: 9 },
     ];
-    messageStore.ingestEvent(SID, { type: 'files_made', files, more: 2 });
+    messageStore.ingestEvent(SID, { type: 'files_made', files, more: 2, incomplete: true });
     messageStore.ingestEvent(SID, { type: 'result', subtype: 'success', isError: false });
 
     const msgs = messageStore.getMessages(SID);
     expect(msgs.map((m) => m.kind)).toEqual(['text', 'files_made', 'result']);
-    expect(msgs[1]).toMatchObject({ kind: 'files_made', files, more: 2 });
+    expect(msgs[1]).toMatchObject({ kind: 'files_made', files, more: 2, incomplete: true });
   });
 });
 

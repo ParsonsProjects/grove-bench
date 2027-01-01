@@ -54,6 +54,8 @@ class GitStatusStore {
   private shown = new Map<string, number>();
   /** Reads that haven't asked git yet. Whoever asks for one meanwhile shares it. */
   private starting = new Map<string, Promise<ReadStatus | null>>();
+  /** Checkouts whose next read someone waits on (GitStatusOptions.waiting). */
+  private awaited = new Set<string>();
   private pendingTimeout = new Map<string, ReturnType<typeof setTimeout>>();
   /** Each session's repo default branch, looked up once. */
   private detectedBases = new Map<string, Promise<string>>();
@@ -114,7 +116,7 @@ class GitStatusStore {
 
   /** What to compare with: the open PR's base branch (so Committed is the
    *  PR's diff), else the one in Settings (the project's own first), else the
-   *  repo's default branch. */
+   *  repo's default branch. Rejects when git can't say which that is. */
   private async baseOf(id: string): Promise<Base> {
     const prBase = this.prBase?.(id);
     if (prBase) return { base: prBase, asPr: true };
@@ -130,8 +132,10 @@ class GitStatusStore {
     if (!repoPath) return { base: 'main' };
     let lookup = this.detectedBases.get(id);
     if (!lookup) {
-      lookup = window.groveBench.getDefaultBranch(repoPath).then((b) => b?.trim() || 'main', () => 'main');
-      this.detectedBases.set(id, lookup);
+      const asked = window.groveBench.getDefaultBranch(repoPath).then((b) => b?.trim() || 'main');
+      this.detectedBases.set(id, lookup = asked);
+      // Asked again by the next read, rather than taken for 'main' from now on.
+      asked.catch(() => { if (this.detectedBases.get(id) === asked) this.detectedBases.delete(id); });
     }
     return { base: await lookup };
   }
@@ -167,6 +171,7 @@ class GitStatusStore {
     const status = this.statusBySession[sessionId];
     const known = !!status && status.error === undefined;
     if (auto) this.opening.set(sessionId, known);
+    this.awaited.add(sessionId);
     const next = auto && known ? openingScope(status, !!this.prBase?.(sessionId)) : scope;
     if (next !== scope) void this.showScope(sessionId, next);
     else void this.refresh(sessionId);
@@ -199,6 +204,7 @@ class GitStatusStore {
   async reload(sessionId: string): Promise<ReadStatus | null> {
     clearTimeout(this.pendingTimeout.get(sessionId));
     this.pendingTimeout.delete(sessionId);
+    this.awaited.add(sessionId);
     return this.readAndShare(sessionId);
   }
 
@@ -220,6 +226,15 @@ class GitStatusStore {
       if (this.starting.get(id) !== read) return null; // cleared
       this.starting.delete(id);
       return this.askGit(id, base);
+    }, (e: unknown) => {
+      if (this.starting.get(id) !== read) return null; // cleared
+      this.starting.delete(id);
+      this.awaited.delete(id);
+      const number = ++this.lastRead;
+      this.latest.set(id, number);
+      this.readFailed(id, number, this.getScope(id), e);
+      this.loadingBySession = { ...this.loadingBySession, [id]: false };
+      return null;
     });
     this.starting.set(id, read);
     return read;
@@ -230,8 +245,9 @@ class GitStatusStore {
     this.latest.set(id, number);
     const { scope, commit } = this.getScope(id);
     const { threadId, linkedRepo } = parseCheckoutId(id);
+    const waiting = this.awaited.delete(id);
     try {
-      const result = await window.groveBench.getGitStatus(threadId, { scope, ...base, ...(scope === 'branch' && commit ? { commit } : {}), ...(linkedRepo ? { linkedRepo } : {}) });
+      const result = await window.groveBench.getGitStatus(threadId, { scope, ...base, ...(waiting ? { waiting } : {}), ...(scope === 'branch' && commit ? { commit } : {}), ...(linkedRepo ? { linkedRepo } : {}) });
       // Cleared meanwhile, or a later read was faster.
       if (number < (this.shown.get(id) ?? 0)) return this.statusBySession[id] ?? null;
       // A failed read doesn't say whether the branch still has the commit.
@@ -250,24 +266,28 @@ class GitStatusStore {
         const next = picked && filesIn(result, scope) ? scope : openingScope(result, !!this.prBase?.(id));
         if (next !== scope && this.getScope(id).auto) {
           this.scopeBySession = { ...this.scopeBySession, [id]: { scope: next, auto: true } };
+          this.awaited.add(id);
           return await this.read(id);
         }
       }
       this.show(id, status, number);
       return status;
     } catch (e) {
-      console.error('Failed to fetch git status:', e);
-      // The last status stays (it was right a moment ago), but with none
-      // yet the tab would wait on it for good: say why there isn't one.
-      if (this.latest.get(id) === number && !this.getEntries(id)) {
-        this.statusBySession = { ...this.statusBySession, [id]: { ...this.getStatus(id), entries: [], error: ipcErrorText(e), scope, commit } };
-      }
+      this.readFailed(id, number, { scope, commit }, e);
       return null;
     } finally {
       if (this.latest.get(id) === number && !this.starting.has(id)) {
         this.loadingBySession = { ...this.loadingBySession, [id]: false };
       }
     }
+  }
+
+  /** The last status stays (it was right a moment ago), but with none yet the
+   *  tab would wait on it for good: say why there isn't one. */
+  private readFailed(id: string, number: number, { scope, commit }: ScopeState, e: unknown): void {
+    console.error('Failed to fetch git status:', e);
+    if (this.latest.get(id) !== number || this.getEntries(id)) return;
+    this.statusBySession = { ...this.statusBySession, [id]: { ...this.getStatus(id), entries: [], error: ipcErrorText(e), scope, commit } };
   }
 
   private show(id: string, status: ReadStatus, number: number): void {
@@ -313,7 +333,7 @@ class GitStatusStore {
       sessionId,
       setTimeout(() => {
         this.pendingTimeout.delete(sessionId);
-        void this.reload(sessionId);
+        void this.readAndShare(sessionId);
       }, delayMs),
     );
   }
@@ -343,6 +363,11 @@ class GitStatusStore {
 
   // ── Git write actions (proxy the CLI via IPC, then refresh status) ──
 
+  private refreshAfterAction(sessionId: string): void {
+    this.awaited.add(sessionId);
+    this.scheduleRefresh(sessionId, 100);
+  }
+
   /** Revert a file via git checkout, or undo a rename (`renamedFrom`, its old
    *  path). `shownDeleted`: its row said deleted, so main refuses if it no
    *  longer is. */
@@ -352,20 +377,20 @@ class GitStatusStore {
     try {
       await window.groveBench.revertFile(sessionId, filePath, staged, renamedFrom, shownDeleted);
     } finally {
-      this.scheduleRefresh(sessionId, 100);
+      this.refreshAfterAction(sessionId);
     }
   }
 
   /** Stage a file (git add) */
   async stageFile(sessionId: string, filePath: string): Promise<void> {
     await window.groveBench.stageFile(sessionId, filePath);
-    this.scheduleRefresh(sessionId, 100);
+    this.refreshAfterAction(sessionId);
   }
 
   /** Unstage a file (git reset HEAD) */
   async unstageFile(sessionId: string, filePath: string): Promise<void> {
     await window.groveBench.unstageFile(sessionId, filePath);
-    this.scheduleRefresh(sessionId, 100);
+    this.refreshAfterAction(sessionId);
   }
 
   /** Commit what the list shows as staged. Main commits nothing when that
@@ -380,7 +405,7 @@ class GitStatusStore {
       await this.reload(sessionId);
       throw e;
     }
-    this.scheduleRefresh(sessionId, 100);
+    this.refreshAfterAction(sessionId);
     return note;
   }
 
@@ -421,6 +446,7 @@ class GitStatusStore {
     this.detectedBases.delete(id);
     this.suppressedSessions.delete(id);
     this.opening.delete(id);
+    this.awaited.delete(id);
     const { [id]: _s, ...restStatus } = this.statusBySession;
     this.statusBySession = restStatus;
     const { [id]: _l, ...restLoading } = this.loadingBySession;

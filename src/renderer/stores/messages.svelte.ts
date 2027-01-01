@@ -238,12 +238,14 @@ export interface ChatLimitMessage {
 }
 
 /** The files the agent made in a turn, listed just before its result
- *  (FilesMadeBlock). `more`: how many others weren't listed. */
+ *  (FilesMadeBlock). `more`: how many others weren't listed. `incomplete`:
+ *  there may be others nobody saw. */
 export interface ChatFilesMadeMessage {
   kind: 'files_made';
   id: string;
   files: MadeFile[];
   more?: number;
+  incomplete?: boolean;
 }
 
 /** A restore kept a copy of the files it replaced (FilesKeptBlock): after a
@@ -3040,6 +3042,8 @@ class MessageStore {
         // assistant_text is the finalized version of what partial_text was streaming.
         // Clear streaming text (it was a preview) and show the finalized message.
         this.showReply(sessionId, event);
+        // The agent often says where the server it started is.
+        if (this.sideEffects) previewStore.noteText(sessionId, event.text);
         break;
 
       case 'partial_text':
@@ -3149,6 +3153,7 @@ class MessageStore {
           id: nextId(),
           files: event.files,
           ...(event.more ? { more: event.more } : {}),
+          ...(event.incomplete ? { incomplete: true } : {}),
         });
         break;
 

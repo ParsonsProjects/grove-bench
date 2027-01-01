@@ -7,7 +7,8 @@
  * stream their input and output through a second host of their own, the agent host
  * (process-host-spawn.ts), and the commands that can run long or hang
  * (runInAgentHost, process-host-run.ts): the claude CLI's auth, mcp and
- * plugin calls, and gh, which waits on the network. Kept apart because the
+ * plugin calls, and gh and the git that asks origin (gitToOrigin, git.ts),
+ * which wait on the network. Kept apart because the
  * git host is restarted when a command goes unanswered, and a restart stops
  * whatever the host started.
  *
@@ -32,7 +33,11 @@
  * host has been started, unless it has given up for good: where another
  * command would run here, they wait for the host (BACKGROUND_WAIT_MS at
  * most, none while it waits out a back-off) and fail if it isn't up by then.
- * At most MAX_BACKGROUND_IN_HOST of them run in the host at once.
+ * At most MAX_BACKGROUND_IN_HOST of them run in the host at once,
+ * MAX_BACKGROUND_PER_REPO for one project, and none for longer than
+ * BACKGROUND_LIMIT_MS: a project on a drive that has stopped answering holds
+ * each read of it for ever. Those someone waits on (`awaited`) don't wait
+ * behind the rest.
  *
  * A command asked for while the host starts, or restarts after a crash or a
  * kill, waits for it (in order) rather than run here: at launch the app
@@ -43,8 +48,8 @@
  * the host's answer, count from when it is sent, not from when it was asked
  * for, so it can take up to HOST_WAIT_MS longer than its timeout.
  *
- * When the host dies with commands in flight, their processes are stopped
- * (their execa timeouts died with the host). Read-only ones and those marked
+ * When the host dies with commands in flight, their processes are stopped,
+ * with all they started (their timeouts died with the host). Read-only ones and those marked
  * safe to run again (`idempotent`) were never answered, so they wait for the
  * restart as new commands do, ahead of them, and run here only as those
  * would (it isn't up in time, its start fails, or it has given up), or if a
@@ -55,9 +60,11 @@
  * command that found it out fails as timed out, unless it is idempotent. One
  * that has answered other commands since that one was sent is slow, not
  * hung (a busy PC can take seconds to start each process): the command
- * fails the same way, but the host keeps running what it has. A
+ * fails the same way, but the host keeps running what it has. While commands
+ * wait it is also asked whether it is there, as most have no timeout to find
+ * out by; one that says nothing for MAX_UNANSWERED_PINGS is restarted too. A
  * spawned process can't outlive the host either (its pipes were the
- * host's): it is stopped and reported as exited.
+ * host's): it is stopped, with all it started, and reported as exited.
  *
  * A command marked `urgent` (taskkill) never waits for the host: when it
  * isn't up, or dies under it, the command runs here at once.
@@ -72,17 +79,18 @@ import { utilityProcess } from 'electron';
 import { execa } from 'execa';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isBackground } from './background-work.js';
+import { backgroundFor } from './background-work.js';
 import { freezeLog, launchLabel } from './freeze-log.js';
 import { logger } from './logger.js';
 import { perfLine } from './perf-log.js';
 import {
-  HOST_READY, isHostReply, isHostStarted, isSpawnEvent, reviveError, serializeError,
-  type HostedOptions, type HostReply, type HostRequest, type ProcessResult, type SpawnEvent, type SpawnRequest,
+  HOST_ALIVE, HOST_PING, HOST_READY, isHostReply, isHostStarted, isSpawnEvent, reviveError, serializeError,
+  type HostedOptions, type HostReply, type HostRequest, type ProcessResult, type SerializedError, type SpawnEvent, type SpawnRequest,
 } from './process-host-protocol.js';
 import { findOnPathOnly } from './process-host-launch.js';
+import { settledAfterExit } from './process-host-leftover.js';
 import { createSpawnRunner, HostedProcess, type KillTree, type SpawnRunner } from './process-host-spawn.js';
-import { killTreeWith, type RunCommand } from './process-tree-kill.js';
+import { killOrphanTreeWith, killTreeWith, type RunCommand } from './process-tree-kill.js';
 
 export type { HostedOptions, ProcessResult } from './process-host-protocol.js';
 export type { HostedProcess } from './process-host-spawn.js';
@@ -139,6 +147,13 @@ export const BACKGROUND_WAIT_MS = 30_000;
  *  a dozen threads end their turns together, their git status refreshes
  *  don't all start at once on a PC that is already busy. */
 export const MAX_BACKGROUND_IN_HOST = 4;
+/** Of those, the most for one project, so one that is slow or doesn't answer
+ *  leaves room for the others. */
+export const MAX_BACKGROUND_PER_REPO = 2;
+/** The longest a background command runs, unless its caller sets a limit: it
+ *  is then stopped and fails as timed out. Long enough for the first
+ *  `git status` of a huge project, read from a cold disk. */
+export const BACKGROUND_LIMIT_MS = 5 * 60_000;
 /** A host that ran this long before failing was healthy: its failure starts
  *  a new count, so crashes days apart don't add up to giving up. */
 export const HEALTHY_UPTIME_MS = 10 * 60_000;
@@ -156,6 +171,16 @@ export const DEADLINE_MARGIN_MS = 60_000;
  *  rather than the host being taken for hung. On 9 Oct a `gh pr` deadline
  *  fired the moment the computer woke and the host was restarted. */
 export const LATE_DEADLINE_MS = 30_000;
+/** How often the host is asked whether it is still there (HOST_PING), while
+ *  commands wait for it. Most git commands have no timeout, so no deadline
+ *  would find out that it has stopped. */
+export const PING_EVERY_MS = 15_000;
+/** This many pings in a row with nothing at all from the host mean it has
+ *  stopped, and it is restarted: after five minutes. Well past the longest
+ *  launch seen to hold it (50 s, with an antivirus), and a debugger's short
+ *  stop. Counted in pings, not time: a PC that slept, or a main process that
+ *  froze, has sent none meanwhile. */
+export const MAX_UNANSWERED_PINGS = 20;
 /** A launch in the host this slow is noted in the logs: it would have
  *  frozen the window for that long. */
 export const SLOW_HOSTED_LAUNCH_MS = 1_000;
@@ -202,7 +227,10 @@ export interface ProcessHostDeps {
    *  host down), or one whose host doesn't answer a tree kill in time
    *  (HostedProcess.killTree). By default with runHere. */
   killTreeHere?: KillTree;
-  /** Stop a process the host started, once the host is gone. */
+  /** Kill the tree of a process the host started, once the host has died
+   *  (killOrphanTreeWith). By default with runHere. */
+  killOrphanTree?: (pid: number, program: string | undefined) => Promise<string | undefined>;
+  /** Stop a process the host started, at quit: at once, as the app is going. */
   killPid?: (pid: number) => void;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => Timer;
@@ -231,6 +259,11 @@ interface Pending {
   urgent: boolean;
   /** Never runs here once the host is started (HostedOptions.background). */
   background: boolean;
+  /** The project a background command reads (HostedOptions.repo), or the
+   *  folder it runs in. */
+  repo?: string;
+  /** Someone waits on this background command (HostedOptions.awaited). */
+  awaited: boolean;
   /** Ends its wait for a host that is down (BACKGROUND_WAIT_MS). */
   heldTimer?: unknown;
   /** How many answers the host had given when it was sent: one since means
@@ -240,8 +273,10 @@ interface Pending {
   requeued?: boolean;
   /** Captured when the command was asked for: errors keep the caller's stack. */
   origin: Error;
-  /** The command's process, once the host says it has started. */
+  /** The command's process, once the host says it has started, and the
+   *  program it runs. */
   pid?: number;
+  program?: string;
   deadline?: unknown;
   /** When the deadline was set (now()). */
   deadlineSetAt?: number;
@@ -264,6 +299,8 @@ export function createProcessHost(deps: ProcessHostDeps) {
   const timeOutput = deps.timeOutput ?? ((_chars: number, deliver: () => void) => deliver());
   const killTreeHere = deps.killTreeHere
     ?? ((pid: number) => killTreeWith(pid, (file, args, options) => deps.runHere(file, args, options) as Promise<ProcessResult>));
+  const killOrphanTree = deps.killOrphanTree
+    ?? ((pid: number, program: string | undefined) => killOrphanTreeWith(pid, program, (file, args, options) => deps.runHere(file, args, options) as Promise<ProcessResult>));
 
   let state: State = 'idle';
   let host: HostProcess | null = null;
@@ -298,12 +335,15 @@ export function createProcessHost(deps: ProcessHostDeps) {
   /** Waiting out BACKOFF_RESTART_DELAY_MS: commands run here meanwhile,
    *  rather than wait, as when it has given up. */
   let backingOff = false;
-  /** Answers the host has given (replies, and notices of a start). */
+  /** Answers the host has given (replies, notices of a start, and to pings). */
   let answers = 0;
+  let pingTimer: unknown = null;
+  /** Pings sent since the host was last heard from. */
+  let unansweredPings = 0;
   /** Background commands waiting for a host that is down, never run here. */
   const held: Pending[] = [];
-  /** Background commands the host is up for, waiting for one of the
-   *  MAX_BACKGROUND_IN_HOST running there to finish. Not sent. */
+  /** Background commands the host is up for, waiting for one running there
+   *  to finish (hasRoom). Not sent. */
   const backlog: Pending[] = [];
 
   function start(): void {
@@ -335,6 +375,11 @@ export function createProcessHost(deps: ProcessHostDeps) {
     startTimer = timer;
     child.on('message', (message) => {
       if (host !== child) return;
+      unansweredPings = 0;
+      if (message === HOST_ALIVE) {
+        answers++;
+        return;
+      }
       if (message === HOST_READY) {
         if (state !== 'starting') return;
         clearTimer(startTimer);
@@ -352,7 +397,10 @@ export function createProcessHost(deps: ProcessHostDeps) {
       if (isHostStarted(message)) {
         answers++;
         const waiting = pending.get(message.id);
-        if (waiting) waiting.pid = message.pid;
+        if (waiting) {
+          waiting.pid = message.pid;
+          waiting.program = message.program;
+        }
         return;
       }
       if (isHostReply(message)) {
@@ -568,19 +616,46 @@ export function createProcessHost(deps: ProcessHostDeps) {
     else proc.receive(event);
   }
 
+  /** Stop a process the host started, now that it is gone, with everything
+   *  that one started: on Windows, and for a git run by a wrapper, those
+   *  would go on without it. At quit, what runs for a thread has been stopped
+   *  with its tree already, and there is no time to wait for taskkill. */
+  function stopOrphan({ pid, program, label }: Pick<Pending, 'pid' | 'program' | 'label'>): void {
+    if (pid === undefined) return;
+    if (state === 'stopped') {
+      killPid(pid);
+      return;
+    }
+    killOrphanTree(pid, program).then(
+      (failure) => { if (failure !== undefined) note(`couldn't stop ${label}, left by the ${name}: ${failure}`); },
+      (e: unknown) => note(`couldn't stop ${label}, left by the ${name}: ${e instanceof Error ? e.message : String(e)}`),
+    );
+  }
+
   /** The host is gone, and the processes it started can't go on without
    *  their pipes: stop them, and end them here. */
   function loseSpawned(): void {
     const lost = [...spawned.values()];
     spawned.clear();
     for (const proc of lost) {
-      if (proc.pid !== undefined) killPid(proc.pid);
+      // One that has exited left its pid to whoever Windows gives it next.
+      if (proc.exitCode === null && proc.signalCode === null) stopOrphan(proc);
       if (state !== 'stopped') note(`${proc.label} stopped with the ${name}`);
       proc.lost(state !== 'stopped');
     }
   }
 
   function settle(reply: HostReply): void {
+    const stuck = pending.get(reply.id);
+    const timeout = stuck?.options?.timeout ?? 0;
+    if (stuck?.background && (reply.ok ? reply.result : reply.error).timedOut && timeout >= BACKGROUND_LIMIT_MS) {
+      // One with `reject: false` rejects too: its caller reads how it exited.
+      const error = reply.ok ? { name: 'Error', message: `Command timed out after ${timeout} milliseconds: ${stuck.label}`, ...reply.result } : reply.error;
+      failWaitingFor(stuck, error);
+      take(reply.id);
+      stuck.reject(fromCaller(noAnswer(error), stuck.origin));
+      return;
+    }
     const waiting = take(reply.id);
     if (!waiting) return;
     if (reply.launchMs >= SLOW_HOSTED_LAUNCH_MS) {
@@ -588,6 +663,17 @@ export function createProcessHost(deps: ProcessHostDeps) {
     }
     if (reply.ok) waiting.resolve(reply.result);
     else waiting.reject(fromCaller(reviveError(reply.error), waiting.origin));
+  }
+
+  /** A background command had all of BACKGROUND_LIMIT_MS and got nowhere:
+   *  those waiting their turn for the same project would only do the same,
+   *  one after the other, so they fail as it did. */
+  function failWaitingFor(stuck: Pending, error: SerializedError): void {
+    for (let i = backlog.length - 1; i >= 0; i--) {
+      if (backlog[i].repo !== stuck.repo) continue;
+      const [command] = backlog.splice(i, 1);
+      command.reject(fromCaller(noAnswer(error), command.origin));
+    }
   }
 
   /** Remove a command from the waiting list, with its deadline. A background
@@ -601,19 +687,20 @@ export function createProcessHost(deps: ProcessHostDeps) {
     return waiting;
   }
 
-  /** Background commands running in the host. */
-  function backgroundInHost(): number {
-    let count = 0;
-    for (const p of pending.values()) if (p.background) count++;
-    return count;
+  /** Whether a background command can go to the host now. One someone waits
+   *  on only waits for others like it, of the same project. */
+  function hasRoom({ repo, awaited }: Pending): boolean {
+    const alike = [...pending.values()].filter((p) => p.background && p.awaited === awaited);
+    const sameRepo = alike.filter((p) => p.repo === repo).length;
+    return awaited ? sameRepo < MAX_BACKGROUND_IN_HOST : alike.length < MAX_BACKGROUND_IN_HOST && sameRepo < MAX_BACKGROUND_PER_REPO;
   }
 
-  /** Send background commands waiting their turn, while there is room. */
+  /** Send the background commands waiting their turn that there is room
+   *  for, the longest waiting first. */
   function sendBacklog(): void {
     const child = state === 'ready' ? host : null;
-    while (child && backlog.length > 0 && backgroundInHost() < MAX_BACKGROUND_IN_HOST) {
-      send(backlog.shift()!, child);
-    }
+    if (!child) return;
+    for (const command of backlog.splice(0)) send(command, child);
   }
 
   /** The host is gone: stop what it started, and fail the commands it was
@@ -629,7 +716,7 @@ export function createProcessHost(deps: ProcessHostDeps) {
     const waiting = [...pending.keys()].map(take).filter((p): p is Pending => !!p);
     const again: Pending[] = [];
     for (const p of waiting) {
-      if (p.pid !== undefined) killPid(p.pid);
+      stopOrphan(p);
       if (p.hostOnly || !(p.idempotent || (rerun && isReadOnly(p.file, p.args)))) {
         p.reject(fromCaller(new Error(`${HOST_STOPPED_MESSAGE}: ${p.label}`), p.origin));
       } else if (p.urgent || p.requeued) {
@@ -643,6 +730,40 @@ export function createProcessHost(deps: ProcessHostDeps) {
       }
     }
     if (again.length > 0) wait(again, true);
+  }
+
+  /** Ask the host whether it is there every PING_EVERY_MS, for as long as
+   *  commands wait for it. */
+  function keepAsking(): void {
+    if (pingTimer !== null) return;
+    unansweredPings = 0;
+    const ask = () => {
+      pingTimer = null;
+      const child = host;
+      if (!child || state !== 'ready' || pending.size === 0) return;
+      if (unansweredPings >= MAX_UNANSWERED_PINGS) {
+        note(`${name} has said nothing for ${Math.round(MAX_UNANSWERED_PINGS * PING_EVERY_MS / 60_000)} min, with ${countOf(pending.size)} waiting; restarting it`);
+        restart(child);
+        return;
+      }
+      unansweredPings++;
+      try { child.postMessage(HOST_PING); } catch { /* the host is going */ }
+      schedule();
+    };
+    const schedule = () => {
+      const timer = setTimer(ask, PING_EVERY_MS);
+      timer.unref?.();
+      pingTimer = timer;
+    };
+    schedule();
+  }
+
+  /** Kill a host that has stopped answering. Its exit says what becomes of
+   *  its commands (abandonPending), and starts the next. */
+  function restart(child: HostProcess): void {
+    // Before anyone can retry: until the exit, `host` is still this one.
+    state = 'stopping';
+    child.kill();
   }
 
   /** Fail a command as timed out if it gets no answer long after its timeout. */
@@ -674,9 +795,7 @@ export function createProcessHost(deps: ProcessHostDeps) {
         note(`${waiting.label} got no answer in time, but the ${name} answered others meanwhile; leaving it running`);
       } else {
         note(`${name} stopped answering (${waiting.label}); restarting it`);
-        // Before anyone can retry: until the exit, `host` is still this one.
-        state = 'stopping';
-        child.kill();
+        restart(child);
       }
     }
     if (waiting.idempotent && !waiting.hostOnly) {
@@ -693,12 +812,12 @@ export function createProcessHost(deps: ProcessHostDeps) {
   function run(file: string, args: string[], hostedOptions: HostedOptions | undefined, hostOnly: boolean): Promise<unknown> {
     const up = state === 'ready' ? host : null;
     const label = launchLabel(file, [file, ...args]);
-    // `idempotent`, `urgent` and `background` stay here; execa gets the rest.
-    const { idempotent = false, urgent = false, background = false, ...rest } = hostedOptions ?? {};
+    // These stay here; execa gets the rest.
+    const { idempotent = false, urgent = false, background = false, repo = hostedOptions?.cwd, awaited = false, ...rest } = hostedOptions ?? {};
     const options = hostedOptions === undefined ? undefined : rest;
     const origin = new Error();
     return new Promise((resolve, reject) => {
-      const command: Pending = { file, args, options, label, hostOnly, idempotent, urgent, background, origin, resolve, reject };
+      const command: Pending = { file, args, options, label, hostOnly, idempotent, urgent, background, repo, awaited, origin, resolve, reject };
       if (up) send(command, up);
       else if (!urgent && comingUp()) wait([command]);
       else fallBack(command);
@@ -708,7 +827,7 @@ export function createProcessHost(deps: ProcessHostDeps) {
   /** Send a command to the host. Its deadline counts from now, as its
    *  timeout does in the host. */
   function send(command: Pending, child: HostProcess): void {
-    if (command.background && backgroundInHost() >= MAX_BACKGROUND_IN_HOST) {
+    if (command.background && !hasRoom(command)) {
       backlog.push(command);
       return;
     }
@@ -726,6 +845,7 @@ export function createProcessHost(deps: ProcessHostDeps) {
       fallBack(command);
       return;
     }
+    keepAsking();
     const timeout = options?.timeout;
     if (timeout && timeout > 0) setDeadline(id, command, timeout);
   }
@@ -838,9 +958,16 @@ function fromCaller(error: Error, origin: Error): Error {
   return error;
 }
 
+/** The error of a background command stopped at BACKGROUND_LIMIT_MS, which is
+ *  no more of an answer than one that was skipped (isSkipped). */
+function noAnswer(error: SerializedError): Error {
+  return Object.assign(reviveError(error), { skipped: true });
+}
+
 /** Whether a background command failed because it was skipped, its host
- *  down, rather than run: its caller keeps what it showed rather than read
- *  the failure as an answer (no upstream, no branch, no changes). */
+ *  down, or stopped at BACKGROUND_LIMIT_MS, rather than run: its caller keeps
+ *  what it showed rather than read the failure as an answer (no upstream, no
+ *  branch, no changes). */
 export function isSkipped(e: unknown): boolean {
   return e instanceof Error && (e as { skipped?: unknown }).skipped === true;
 }
@@ -915,13 +1042,27 @@ findOnPathOnly();
 /** Run a command in the main process. The whole call is timed for the freeze
  *  log: execa's PATH search runs before the launch it already times. */
 function runInMain(file: string, args: string[], options?: HostedOptions): Promise<unknown> {
-  return freezeLog.timeWork(`${launchLabel(file, [file, ...args])} setup and start`, () =>
+  const running = freezeLog.timeWork(`${launchLabel(file, [file, ...args])} setup and start`, () =>
     options === undefined ? execa(file, args) : execa(file, args, options));
+  return settledAfterExit(running, file, args, options);
 }
 
 const processHost = createProcessHost({
   fork: () => utilityProcess.fork(hostScriptPath(), [], { serviceName: 'Grove process host' }),
   runHere: runInMain,
+  // Not from here, where each launch would hold the window up: there can be
+  // dozens of commands in flight.
+  killOrphanTree: (pid, program) => killOrphanTreeWith(pid, program, runInAgentHostToKill),
+});
+
+/** Run taskkill (or ps) in the agent host, for what the git host left. */
+const runInAgentHostToKill: RunCommand = (file, args) => new Promise((resolve, reject) => {
+  const proc = agentHost.spawn(file, args, { agentOutput: false });
+  const output = { stdout: '', stderr: '' };
+  proc.stdout.on('data', (text: string) => { output.stdout += text; });
+  proc.stderr.on('data', (text: string) => { output.stderr += text; });
+  proc.once('error', reject);
+  proc.once('close', (code: number | null) => resolve({ ...output, exitCode: code ?? undefined, failed: code !== 0, timedOut: false }));
 });
 
 /** Run taskkill (or ps, off Windows) to kill a process tree
@@ -939,6 +1080,7 @@ const agentHost = createProcessHost({
   // answer a tree kill in time, has its tree killed from here: taskkill (ps
   // off Windows) in the git host, as for a terminal (process-tree.ts).
   killTreeHere: (pid) => killTreeWith(pid, runToKill),
+  killOrphanTree: (pid, program) => killOrphanTreeWith(pid, program, runToKill),
   name: 'agent host',
   runs: 'agents',
   timeOutput: freezeLog.timeAgentOutput,
@@ -963,13 +1105,15 @@ const withGroveEnv = (options: SpawnProcessOptions | undefined): SpawnProcessOpt
  * once it is when it's starting (for HOST_WAIT_MS at most).
  * Resolves with execa's result fields, or rejects with an error that carries
  * them (`stderr`, `exitCode`, `timedOut`, `code`). Inside `inBackground`
- * (background-work.ts), it is a background command (HostedOptions.background).
+ * (background-work.ts), it is a background command (HostedOptions.background),
+ * stopped after BACKGROUND_LIMIT_MS unless it has a timeout of its own.
  */
 export function runProcess(file: string, args: string[], options: HostedOptions & { encoding: 'buffer' }): Promise<ProcessResult<Uint8Array>>;
 export function runProcess(file: string, args: string[], options?: HostedOptions): Promise<ProcessResult>;
 export function runProcess(file: string, args: string[], options?: HostedOptions): Promise<unknown> {
   const withPath = withGrovePath(options);
-  return processHost.run(file, args, isBackground() ? { ...withPath, background: true } : withPath);
+  const background = backgroundFor();
+  return processHost.run(file, args, background ? { ...withPath, ...background, background: true, timeout: withPath?.timeout ?? BACKGROUND_LIMIT_MS } : withPath);
 }
 
 /**

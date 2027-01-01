@@ -192,7 +192,8 @@ vi.mock('./attachments.js', () => attachments);
 // The worktree watch for the files a turn makes: each test sets what a turn finds.
 const turnFiles = vi.hoisted(() => ({
   found: [] as { path: string; absPath: string; kind: string; size: number }[],
-  instances: [] as { root: string; closed: boolean; finished: boolean; edited: string[] }[],
+  incomplete: false,
+  instances: [] as { root: string; closed: boolean; toList: boolean; finished: boolean; edited: string[] }[],
   /** When set, listing a turn's files waits on it (a slow disk). */
   listing: null as Promise<void> | null,
   /** When set, a watch stopping waits on it (the watcher thread busy). */
@@ -201,11 +202,14 @@ const turnFiles = vi.hoisted(() => ({
 vi.mock('./turn-files.js', () => ({
   TurnFiles: class {
     closed = false;
+    /** What the first stop said: later ones change nothing. */
+    toList = false;
     finished = false;
     edited: string[] = [];
     constructor(public root: string) { turnFiles.instances.push(this); }
     noteEdited(p: string) { this.edited.push(p); }
-    close() {
+    close(list = false) {
+      if (!this.closed) this.toList = list;
       this.closed = true;
       return turnFiles.stopping ?? Promise.resolve();
     }
@@ -213,7 +217,7 @@ vi.mock('./turn-files.js', () => ({
       this.finished = true;
       await this.close();
       await turnFiles.listing;
-      return { files: turnFiles.found, more: 0 };
+      return { files: turnFiles.found, more: 0, incomplete: turnFiles.incomplete };
     }
   },
 }));
@@ -429,6 +433,7 @@ beforeEach(() => {
   extraAdapters = {};
   vi.clearAllMocks();
   turnFiles.found = [];
+  turnFiles.incomplete = false;
   turnFiles.instances = [];
   turnFiles.listing = null;
   turnFiles.stopping = null;
@@ -9666,6 +9671,7 @@ describe('AgentSessionManager files a turn makes', () => {
   it('watches the worktree from the prompt and lists what it made just before the result', async () => {
     const { win, session } = await startSession('files-made');
     turnFiles.found = [{ path: 'shots/home.png', absPath: '/repo/shots/home.png', kind: 'image', size: 70 }];
+    turnFiles.incomplete = true;
 
     await sessionManager.sendMessage('files-made', 'take a screenshot');
     expect(turnFiles.instances).toHaveLength(1);
@@ -9680,8 +9686,9 @@ describe('AgentSessionManager files a turn makes', () => {
     const types = eventsSent(win).map((e: AgentEvent) => e.type);
     expect(types.indexOf('files_made')).toBe(types.indexOf('result') - 1);
     expect(eventsSent(win).find((e: AgentEvent) => e.type === 'files_made')).toEqual({
-      type: 'files_made', files: [{ path: 'shots/home.png', kind: 'image', size: 70 }],
+      type: 'files_made', files: [{ path: 'shots/home.png', kind: 'image', size: 70 }], incomplete: true,
     });
+    expect(turnFiles.instances[0].toList).toBe(true);
     expect(attachments.storeMadeFiles).toHaveBeenCalledWith('files-made', turnFiles.found);
     expect(turnFiles.instances[0].finished).toBe(true);
     expect(session.turnFiles).toBeNull();
@@ -9689,6 +9696,17 @@ describe('AgentSessionManager files a turn makes', () => {
     expect(sessionManager.getEventHistory('files-made').some((e) => e.type === 'files_made')).toBe(true);
 
     await sessionManager.destroySession('files-made');
+  });
+
+  it('says so when it found none but may have missed some', async () => {
+    const { win } = await startSession('files-missed');
+    turnFiles.incomplete = true;
+    await sessionManager.sendMessage('files-missed', 'install it');
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(eventsSent(win).some((e: AgentEvent) => e.type === 'result')).toBe(true));
+
+    expect(eventsSent(win).find((e: AgentEvent) => e.type === 'files_made')).toEqual({ type: 'files_made', files: [], incomplete: true });
+    await sessionManager.destroySession('files-missed');
   });
 
   it('sends nothing for a turn that made no files', async () => {

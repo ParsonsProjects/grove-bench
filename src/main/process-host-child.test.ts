@@ -5,7 +5,7 @@
  * execa: real here, its calls recorded.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { HOST_READY, isSpawnEvent, type SpawnEvent } from './process-host-protocol.js';
+import { HOST_ALIVE, HOST_PING, HOST_READY, isSpawnEvent, type SpawnEvent } from './process-host-protocol.js';
 import { isRunning, TREE_SCRIPT } from './__mocks__/process-trees.js';
 
 const execaCalls = vi.hoisted(() => [] as unknown[][]);
@@ -51,6 +51,14 @@ describe('process host (its own process)', () => {
     expect(posted).toEqual([HOST_READY]);
   });
 
+  it('says it is there when asked, with a command running', async () => {
+    const host = await startHost();
+    host.send({ id: 1, file: process.execPath, args: ['-e', 'setTimeout(() => {}, 300)'], options: { env: { ELECTRON_RUN_AS_NODE: '1' } } });
+    host.send(HOST_PING);
+    expect(host.posted).toContain(HOST_ALIVE);
+    await vi.waitFor(() => expect(host.posted).toContainEqual(expect.objectContaining({ id: 1, ok: true })), { timeout: 10_000 });
+  }, 15_000);
+
   it('finds commands on PATH only, on Windows: one that is not there never starts', async () => {
     const PATH = process.platform === 'win32' ? '' : process.env.PATH;
     const host = await startHost();
@@ -59,6 +67,18 @@ describe('process host (its own process)', () => {
     await vi.waitFor(() => expect(host.posted).toContainEqual(expect.objectContaining({ id: 1 })));
     expect(host.posted.at(-1)).toMatchObject({ id: 1, ok: false, error: { code: 'ENOENT', message: 'spawn node ENOENT' } });
   });
+
+  it('stops a command at its time limit with the process it started, and answers that it timed out', async () => {
+    const host = await startHost();
+    host.send({ id: 1, file: process.execPath, args: ['-e', TREE_SCRIPT], options: { timeout: 4_000, env: { ELECTRON_RUN_AS_NODE: '1' } } });
+    await vi.waitFor(() => expect(host.posted).toContainEqual(expect.objectContaining({ id: 1, ok: false })), { timeout: 20_000 });
+    const { error } = host.posted.at(-1) as { error: { timedOut: boolean; stdout: string } };
+    const grandchild = Number(error.stdout);
+    expect(grandchild).toBeGreaterThan(0);
+    startedPids.push(grandchild);
+    expect(error.timedOut).toBe(true);
+    await expect.poll(() => isRunning(grandchild), { timeout: 5_000 }).toBe(false);
+  }, 30_000);
 
   it('kills a process it started, and the process that one started, from here, before the close', async () => {
     const host = await startHost();

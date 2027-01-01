@@ -26,6 +26,7 @@ import {
   type SpawnProcessOptions,
 } from './process-host.js';
 import { isBackground } from './background-work.js';
+import { commandFailure, onceQuiet, stripFinalNewline, throwAway } from './process-host-leftover.js';
 import { logger } from './logger.js';
 
 /** The execa options runInAgentHost takes, read as execa reads them, and
@@ -64,8 +65,9 @@ class HostLostError extends Error {}
 /**
  * Run `file` with `args` like execa, in the agent host (spawnProcess: here
  * when it's down, unless `hostOnly`; after it when it's starting). Resolves
- * with its output, final newline stripped, when it exits with 0; otherwise
- * rejects as execa does, with `exitCode`, `stdout`, `stderr` and
+ * with its output, final newline stripped, when it exits with 0 (not held up
+ * by what it left running: process-host-leftover.ts); otherwise rejects as
+ * execa does, with `exitCode`, `stdout`, `stderr` and
  * `timedOut`. Its `timeout` counts from when it has started (within
  * START_WAIT_MS). Its output isn't counted as an agent's (`agentOutput`).
  * One marked `idempotent` runs once more if the host dies under it (not at
@@ -105,16 +107,16 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
     proc.stdin.end(input);
   }
   const output = { stdout: '', stderr: '' };
+  /** Waits for the last of its output, once it has exited. */
+  let quiet: ReturnType<typeof onceQuiet> | undefined;
   const ended = (['stdout', 'stderr'] as const).map((name) => new Promise<void>((resolve) => {
     proc[name].on('data', (chunk: string) => {
       output[name] += chunk;
+      quiet?.heard();
       // Trimmed once it is twice the size kept, so each chunk isn't a copy.
       if (name === 'stdout' && keepLastChars && output.stdout.length > keepLastChars * 2) output.stdout = output.stdout.slice(-keepLastChars);
     });
-    proc[name].once('end', () => {
-      if (name === 'stdout' && keepLastChars && output.stdout.length > keepLastChars) output.stdout = output.stdout.slice(-keepLastChars);
-      resolve();
-    });
+    proc[name].once('end', resolve);
   }));
   let startError: Error | undefined;
   proc.on('error', (e: Error) => { startError ??= e; });
@@ -131,7 +133,7 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
       clearTimeout(waitTimer);
       timer = setTimeout(() => {
         void stopTree(proc);
-        reject(failure(`Command timed out after ${timeout} milliseconds`, command, output, { timedOut: true }));
+        reject(commandFailure(`Command timed out after ${timeout} milliseconds`, command, output, { timedOut: true }));
       }, timeout);
     };
     if (timeout) {
@@ -144,15 +146,16 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
           // Still waiting for the host, it never starts; started there, it
           // is killed with its tree.
           void stopTree(proc);
-          reject(failure(`Command didn't start within ${START_WAIT_MS / 1000} s`, command, output, {}));
+          reject(commandFailure(`Command didn't start within ${START_WAIT_MS / 1000} s`, command, output, {}));
         }, START_WAIT_MS);
       }
     }
     // Once the tree is gone, as what it left running can hold the pipes.
     const onStop = () => void stopTree(proc).then(() => { if (proc.exitCode !== 0) reject(stop?.reason as Error); });
     stop?.addEventListener('abort', onStop, { once: true });
-    // Its output, all of it, once it has closed.
-    void Promise.all([closed, ...ended]).then(([[code, signal]]) => {
+    const settle = (code: number | null, signal: NodeJS.Signals | null) => {
+      quiet?.stop();
+      if (keepLastChars && output.stdout.length > keepLastChars) output.stdout = output.stdout.slice(-keepLastChars);
       clearTimeout(waitTimer);
       clearTimeout(timer);
       stop?.removeEventListener('abort', onStop);
@@ -160,8 +163,19 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
       else if (startError) reject(startError);
       else if (proc.hostDied) reject(new HostLostError(`${HOST_STOPPED_MESSAGE}: ${command}`));
       else if (code === 0) resolve({ stdout: stripFinalNewline(output.stdout), stderr: stripFinalNewline(output.stderr), exitCode: 0, failed: false, timedOut: false, command });
-      else if (code !== null) reject(failure(`Command failed with exit code ${code}`, command, output, { exitCode: code }));
-      else reject(failure(`Command was killed with ${signal ?? 'a signal'}`, command, output, signal ? { signal } : {}));
+      else if (code !== null) reject(commandFailure(`Command failed with exit code ${code}`, command, output, { exitCode: code }));
+      else reject(commandFailure(`Command was killed with ${signal ?? 'a signal'}`, command, output, signal ? { signal } : {}));
+    };
+    // Its output, all of it, once it has closed.
+    void Promise.all([closed, ...ended]).then(([[code, signal]]) => settle(code, signal));
+    // Or what it wrote, when something it started keeps its output open.
+    proc.once('exit', (code: number | null, signal: NodeJS.Signals | null) => {
+      clearTimeout(timer);
+      quiet = onceQuiet(() => {
+        throwAway(proc.stdout);
+        throwAway(proc.stderr);
+        settle(code, signal);
+      });
     });
   });
 }
@@ -174,21 +188,6 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
  *  not its arguments, which can hold a key (`claude mcp add`). */
 function stopTree(proc: HostedProcess): Promise<void> {
   return proc.killTree().then(() => {}, (e: unknown) => logger.warn(`[process-host] couldn't stop ${proc.label}:`, e));
-}
-
-/** An error shaped like execa's: what went wrong, then stderr and stdout. */
-function failure(prefix: string, command: string, output: { stdout: string; stderr: string }, fields: Partial<ProcessResult>): Error {
-  const stdout = stripFinalNewline(output.stdout);
-  const stderr = stripFinalNewline(output.stderr);
-  const shortMessage = `${prefix}: ${command}`;
-  return Object.assign(new Error([shortMessage, stderr, stdout].filter(Boolean).join('\n\n')), {
-    shortMessage, command, stdout, stderr, failed: true, timedOut: false, ...fields,
-  });
-}
-
-/** What execa's stripFinalNewline does: one trailing newline goes. */
-function stripFinalNewline(text: string): string {
-  return text.replace(/\r?\n$/, '');
 }
 
 // ─── The commands' pids, for the health line ───

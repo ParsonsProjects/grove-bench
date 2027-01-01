@@ -83,7 +83,31 @@ describe('normalizeTypedUrl', () => {
   });
 });
 
+describe('normalizeTypedUrl: paths and ports', () => {
+  it('takes a Windows path as Copy as path gives it, in quotes', () => {
+    expect(normalizeTypedUrl('"C:\\repo\\my app\\index.html"')).toBe('file:///C:/repo/my%20app/index.html');
+  });
+
+  it("keeps a # in a folder's name, and an anchor after a page", () => {
+    expect(normalizeTypedUrl('C:\\C#\\app\\index.html')).toBe('file:///C:/C%23/app/index.html');
+    expect(normalizeTypedUrl('C:\\C#\\app\\index.html#top')).toBe('file:///C:/C%23/app/index.html#top');
+    expect(normalizeTypedUrl('C:\\a.html#b\\index.html')).toBe('file:///C:/a.html%23b/index.html');
+  });
+
+  it('opens a host with a port over http, as dev servers answer, unless the port is for https', () => {
+    expect(normalizeTypedUrl('mypc:3000/a')).toBe('http://mypc:3000/a');
+    expect(normalizeTypedUrl('app.test:8080')).toBe('http://app.test:8080/');
+    expect(normalizeTypedUrl('app.test:8443')).toBe('https://app.test:8443/');
+    expect(normalizeTypedUrl('mypc')).toBeNull();
+  });
+});
+
 describe('findLocalUrls', () => {
+  it('leaves out the markup around an address', () => {
+    expect(findLocalUrls('**http://localhost:5173/** <b>http://localhost:3000/a</b> "http://localhost:4000/b\\n"'))
+      .toEqual(['http://localhost:5173/', 'http://localhost:3000/a', 'http://localhost:4000/b']);
+  });
+
   it('finds URLs in Vite output with ANSI colour on the port', () => {
     const out = '  \x1b[32m➜\x1b[39m  \x1b[1mLocal\x1b[22m:   \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m\n';
     expect(findLocalUrls(out)).toEqual(['http://localhost:5173/']);

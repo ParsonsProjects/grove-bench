@@ -429,11 +429,11 @@ export function followUpsServer(ops: FollowUpOperations): GroveServer {
 /** Tool bodies, separate from the tool definitions so they can be tested alone. */
 export function previewToolHandlers(ops: PreviewOperations) {
   return {
-    open: ({ url, width, height }: { url?: string; width?: number; height?: number }) =>
-      guarded(async () => text(await ops.open({ url, width, height }))),
+    open: ({ url, width, height }: { url?: string; width?: number; height?: number }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.open({ url, width, height }, signal))),
 
-    screenshot: () => guarded(async () => {
-      const shot = await ops.screenshot();
+    screenshot: (signal?: AbortSignal) => guarded(async () => {
+      const shot = await ops.screenshot(signal);
       return {
         content: [
           { type: 'text', text: `Screenshot of ${shot.url} (${shot.width}×${shot.height})` },
@@ -442,41 +442,41 @@ export function previewToolHandlers(ops: PreviewOperations) {
       };
     }),
 
-    read: ({ selector, maxChars }: { selector?: string; maxChars?: number }) =>
-      guarded(async () => text(await ops.read({ selector, maxChars }))),
+    read: ({ selector, maxChars }: { selector?: string; maxChars?: number }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.read({ selector, maxChars }, signal))),
 
-    logs: ({ errorsOnly, all }: { errorsOnly?: boolean; all?: boolean }) =>
-      guarded(async () => text(await ops.logs({ errorsOnly, all }))),
+    logs: ({ errorsOnly, all }: { errorsOnly?: boolean; all?: boolean }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.logs({ errorsOnly, all }, signal))),
 
-    click: ({ selector, text: label, dialogs }: { selector?: string; text?: string; dialogs?: 'accept' | 'dismiss' }) => guarded(async () => {
+    click: ({ selector, text: label, dialogs }: { selector?: string; text?: string; dialogs?: 'accept' | 'dismiss' }, signal?: AbortSignal) => guarded(async () => {
       const problem = pickOne({ selector, text: label });
       if (problem) throw new Error(problem);
-      return text(await ops.click({ selector, text: label }, { dialogs }));
+      return text(await ops.click({ selector, text: label }, { dialogs }, signal));
     }),
 
-    type: ({ selector, label, text: value, clear, submit, dialogs }: { selector?: string; label?: string; text: string; clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }) =>
+    type: ({ selector, label, text: value, clear, submit, dialogs }: { selector?: string; label?: string; text: string; clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }, signal?: AbortSignal) =>
       guarded(async () => {
         const problem = pickOne({ selector, label });
         if (problem) throw new Error(problem);
-        return text(await ops.type({ selector, label }, value, { clear, submit, dialogs }));
+        return text(await ops.type({ selector, label }, value, { clear, submit, dialogs }, signal));
       }),
 
-    hover: ({ selector, text: label }: { selector?: string; text?: string }) => guarded(async () => {
+    hover: ({ selector, text: label }: { selector?: string; text?: string }, signal?: AbortSignal) => guarded(async () => {
       const problem = pickOne({ selector, text: label });
       if (problem) throw new Error(problem);
-      return text(await ops.hover({ selector, text: label }));
+      return text(await ops.hover({ selector, text: label }, signal));
     }),
 
-    pressKey: ({ key, dialogs }: { key: string; dialogs?: 'accept' | 'dismiss' }) =>
-      guarded(async () => text(await ops.pressKey(key, { dialogs }))),
+    pressKey: ({ key, dialogs }: { key: string; dialogs?: 'accept' | 'dismiss' }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.pressKey(key, { dialogs }, signal))),
 
-    evaluate: ({ script }: { script: string }) => guarded(async () => text(await ops.evaluate(script))),
+    evaluate: ({ script }: { script: string }, signal?: AbortSignal) => guarded(async () => text(await ops.evaluate(script, signal))),
 
-    network: ({ id, filter, include, limit }: { id?: string; filter?: string; include?: 'api' | 'all'; limit?: number }) =>
-      guarded(async () => text(await ops.network({ id, filter, include, limit }))),
+    network: ({ id, filter, include, limit }: { id?: string; filter?: string; include?: 'api' | 'all'; limit?: number }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.network({ id, filter, include, limit }, signal))),
 
-    emulate: ({ colorScheme, reducedMotion, network, cpuSlowdown }: { colorScheme?: 'light' | 'dark' | 'default'; reducedMotion?: boolean; network?: 'none' | 'fast-4g' | 'slow-4g' | '3g' | 'offline'; cpuSlowdown?: number }) =>
-      guarded(async () => text(await ops.emulate({ colorScheme, reducedMotion, network, cpuSlowdown }))),
+    emulate: ({ colorScheme, reducedMotion, network, cpuSlowdown }: { colorScheme?: 'light' | 'dark' | 'default'; reducedMotion?: boolean; network?: 'none' | 'fast-4g' | 'slow-4g' | '3g' | 'offline'; cpuSlowdown?: number }, signal?: AbortSignal) =>
+      guarded(async () => text(await ops.emulate({ colorScheme, reducedMotion, network, cpuSlowdown }, signal))),
   };
 }
 
@@ -576,7 +576,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_screenshot',
         description: 'Take a screenshot of the page open in your Preview browser (see preview_open). Shows the viewport, not the whole scrollable page.',
         shape: {},
-        run: run.screenshot,
+        run: (_args, signal) => run.screenshot(signal),
         searchHint: 'screenshot browser preview page ui',
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
@@ -584,7 +584,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_read',
         description: 'Read the visible text of the page open in your Preview browser, plus a list of its links, buttons and form fields '
           + 'with their labels and current values. Cheaper than a screenshot for checking content or finding what to click. '
-          + 'Pass a CSS selector to read one part of the page.',
+          + 'Pass a CSS selector to read one part of the page. Includes web components and frames of the page\'s own site, and says what it left out.',
         shape: {
           selector: z.string().optional().describe('CSS selector of the element to read. Omit for the whole page.'),
           maxChars: z.number().int().min(500).max(100000).optional().describe('Maximum characters of text to return (default 20000).'),
@@ -609,7 +609,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_click',
         description: 'Click an element in the page open in your Preview browser with a real mouse click. Target it with a CSS selector, '
           + 'or with the visible text of a button, link or other clickable element (exact match preferred, then partial). '
-          + 'Fails if the element is hidden or covered by something else. Returns the page URL afterwards and any new errors. '
+          + 'Fails if the element is hidden, disabled or covered by something else, and says so when what is around it got the click. Returns the page URL afterwards and any new errors. '
           + 'An alert or confirm dialog it opens is answered OK unless dialogs is "dismiss"; the result says what it showed.',
         shape: {
           selector: z.string().optional().describe('CSS selector of the element.'),
@@ -624,12 +624,13 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_type',
         description: 'Type into a form field in the page open in your Preview browser: an input, textarea or editable element, '
           + 'or choose an option in a <select> by its text. Target the field with a CSS selector, or with its label, '
-          + 'placeholder, aria-label or name. Replaces the current value unless clear is false.',
+          + 'placeholder, aria-label or name. Replaces the current value unless clear is false. Dates, times, colours and sliders take their value '
+          + 'as an input holds it (2024-05-31, 14:30, #ff8800, 40). Says what the field holds when that isn\'t what you typed.',
         shape: {
           selector: z.string().optional().describe('CSS selector of the field.'),
           label: z.string().optional().describe('Label, placeholder, aria-label or name of the field, e.g. "Email".'),
           text: z.string().describe('Text to type, or the option to choose in a <select>. Empty clears the field.'),
-          clear: z.boolean().optional().describe('Replace the current value (default true). False appends at the cursor.'),
+          clear: z.boolean().optional().describe('Replace the current value (default true). False adds to the end.'),
           submit: z.boolean().optional().describe('Press Enter afterwards, e.g. to submit a form.'),
           dialogs: z.enum(['accept', 'dismiss']).optional().describe('How to answer an alert or confirm this opens: accept (OK, default) or dismiss (Cancel).'),
         },
@@ -669,7 +670,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         description: 'The network requests of the page open in your Preview browser, oldest first: method, URL, status, type, size and time. '
           + 'Lists page loads, fetch/XHR, WebSocket and EventSource requests and anything that failed; include "all" adds scripts, styles, images and fonts. '
           + 'Pass id to see one request in full: request and response headers and bodies (sign-in, key and token headers and cookie values are hidden). '
-          + 'Use it to check what the app sent to its API and what came back. It keeps the last 300 requests.',
+          + 'Use it to check what the app sent to its API and what came back. It keeps the last 300 requests. Ones that web workers and service workers make themselves aren\'t listed.',
         shape: {
           id: z.string().optional().describe('A request\'s number from the list, e.g. "12", to see it in full.'),
           filter: z.string().optional().describe('Only requests whose URL contains this, e.g. "/api/".'),

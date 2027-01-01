@@ -55,6 +55,12 @@ describe('setLogLevel', () => {
     return ['a debug line', 'an info line', 'a warning', 'an error'].filter((m) => fs.readFileSync(appLogPath(), 'utf8').includes(m));
   }
 
+  it('heads the file with the version of the app', async () => {
+    vi.mocked(app.getVersion).mockReturnValueOnce('9.8.7');
+    await written('debug');
+    expect(fs.readFileSync(appLogPath(), 'utf8').split('\n')[0]).toMatch(/Grove Bench 9\.8\.7$/);
+  });
+
   it('writes that level and worse from then on', async () => {
     expect(await written('debug')).toHaveLength(4);
     expect(await written('info')).toEqual(['an info line', 'a warning', 'an error']);

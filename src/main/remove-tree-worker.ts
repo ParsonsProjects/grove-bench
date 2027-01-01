@@ -14,15 +14,15 @@
  * Only Node here: a worker thread has no Electron `app`, so the main
  * process's modules (the logger, settings) can't load in it.
  */
-import fs from 'node:fs';
 import { parentPort } from 'node:worker_threads';
-import { handleRemoveRequest, isRemoveRequest, RM_OPTIONS } from './remove-tree-protocol.js';
+import { handleRemoveRequest, isRemoveRequest } from './remove-tree-protocol.js';
+import { removeFolder } from './remove-tree-walk.js';
 
 (process as { noAsar?: boolean }).noAsar = true;
 
 if (parentPort) {
   const port = parentPort;
   port.on('message', (data: unknown) => {
-    if (isRemoveRequest(data)) port.postMessage(handleRemoveRequest(data, (dir) => fs.rmSync(dir, RM_OPTIONS)));
+    if (isRemoveRequest(data)) port.postMessage(handleRemoveRequest(data, (dir) => removeFolder(dir)));
   });
 }

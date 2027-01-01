@@ -860,6 +860,8 @@ describe('App unread flag', () => {
       const toast = await screen.findByTestId('cut-off-toast', {}, { timeout: 5000 });
 
       expect(toast).toHaveTextContent('2 turns were cut off');
+      // The page in the Preview makes room for what has this.
+      expect(toast.closest('[data-notice]')).not.toBeNull();
       expect(toast).toHaveTextContent('feat-cut-b');
       expect(toast).not.toHaveTextContent('feat-cut-closed');
       expect(mockGroveBench.setAttentionBadge).toHaveBeenLastCalledWith(2, null, 2);

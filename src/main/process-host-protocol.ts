@@ -5,6 +5,7 @@
  * Node; nothing here may touch Electron's `app`, which a utility process
  * doesn't have.
  */
+import { settledAfterExit } from './process-host-leftover.js';
 
 /** The execa options a hosted command may use. Each is plain data, so it
  *  survives being posted to another process. */
@@ -48,9 +49,14 @@ export interface HostedOptions {
    *  (background-work.ts): never runs in the main process once the host has
    *  been started, unless it has given up for good. While the host is down
    *  it waits for it (BACKGROUND_WAIT_MS at most) or fails, and at most
-   *  MAX_BACKGROUND_IN_HOST run in the host at once. runProcess sets it
-   *  inside `inBackground`. Kept by the main process, like `idempotent`. */
+   *  MAX_BACKGROUND_IN_HOST run in the host at once, MAX_BACKGROUND_PER_REPO
+   *  of them for one project. runProcess sets it inside `inBackground`. Kept
+   *  by the main process, like `idempotent`. */
   background?: boolean;
+  /** For a background command: the project it reads, and whether someone
+   *  waits on it (BackgroundFor). Kept by the main process too. */
+  repo?: string;
+  awaited?: boolean;
 }
 
 /** The fields of an execa result (or error) that callers read. */
@@ -105,7 +111,18 @@ export interface HostStarted {
   type: 'started';
   id: number;
   pid: number;
+  program?: string;
 }
+
+/** The file name of the program a process was started as: git.exe, or
+ *  cmd.exe for a .cmd shim. Once its host has died, it tells the process from
+ *  another that got its pid. */
+export const programOf = (child: { spawnfile?: string }): string | undefined => child.spawnfile?.split(/[\\/]/).pop();
+
+/** Asks the host whether it is still there, while commands wait for it. Its
+ *  event loop answers HOST_ALIVE, whatever its commands are doing. */
+export const HOST_PING = 'grove-process-host-ping';
+export const HOST_ALIVE = 'grove-process-host-alive';
 
 /** The first message the host posts, once it can take requests. */
 export const HOST_READY = 'grove-process-host-ready';
@@ -157,7 +174,7 @@ export type StdioRequest =
  *  when the kill failed. `close` comes last, once the process has exited,
  *  its output has ended and a tree kill asked for has finished. */
 export type SpawnEvent =
-  | { type: 'spawned'; id: number; pid: number; launchMs: number; findMs?: number }
+  | { type: 'spawned'; id: number; pid: number; program?: string; launchMs: number; findMs?: number }
   | { type: 'stdout' | 'stderr'; id: number; data: string }
   | { type: 'stdout-end' | 'stderr-end'; id: number }
   | { type: 'stdin-error' | 'error'; id: number; error: SerializedError }
@@ -223,21 +240,25 @@ export function reviveError(data: SerializedError): Error {
 
 /** execa, or a stand-in: the running command, with its process id once
  *  the OS has created it. */
-export type Exec = (file: string, args: string[], options?: HostedOptions) => Promise<unknown> & { pid?: number };
+export type Exec = (file: string, args: string[], options?: HostedOptions) => Promise<unknown> & { pid?: number; spawnfile?: string };
 
 /**
  * Run one request with `exec` (execa) and say how it went. `launchMs` is how
  * long the call held this process before it started waiting: execa's PATH
  * search plus the OS creating the process. `takeFindMs` (timeFinds(),
  * process-host-launch.ts) gives the part that was the search, sent as
- * `findMs`. `onStarted` gets the process id as soon as there is one.
+ * `findMs`. `onStarted` gets the process id as soon as there is one. A
+ * command that has exited isn't held up by what it left running, and with
+ * `killTree` one that reaches its timeout is killed with all it started
+ * (settledAfterExit).
  */
 export async function runRequest(
   request: HostRequest,
   exec: Exec,
   now: () => number = () => performance.now(),
-  onStarted?: (pid: number) => void,
+  onStarted?: (pid: number, program?: string) => void,
   takeFindMs?: () => number | undefined,
+  killTree?: (pid: number) => Promise<unknown>,
 ): Promise<HostReply> {
   // From zero: a parse before this call isn't this launch's.
   takeFindMs?.();
@@ -245,13 +266,14 @@ export async function runRequest(
   let launchMs: number | null = null;
   let findMs: number | undefined;
   try {
+    const { timeout, ...untimed } = request.options ?? {};
     const running = request.options === undefined
       ? exec(request.file, request.args)
-      : exec(request.file, request.args, request.options);
+      : exec(request.file, request.args, killTree && timeout ? untimed : request.options);
     launchMs = now() - start;
     findMs = takeFindMs?.();
-    if (typeof running.pid === 'number') onStarted?.(running.pid);
-    return { id: request.id, ok: true, result: serializeResult(await running), launchMs, ...found(findMs) };
+    if (typeof running.pid === 'number') onStarted?.(running.pid, programOf(running));
+    return { id: request.id, ok: true, result: serializeResult(await settledAfterExit(running, request.file, request.args, request.options, killTree)), launchMs, ...found(findMs) };
   } catch (e) {
     findMs ??= takeFindMs?.();
     return { id: request.id, ok: false, error: serializeError(e), launchMs: launchMs ?? now() - start, ...found(findMs) };

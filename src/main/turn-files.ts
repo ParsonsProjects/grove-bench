@@ -23,18 +23,19 @@ import { freezeLog } from './freeze-log.js';
 import { git } from './git.js';
 import { logger } from './logger.js';
 import {
-  MAX_CANDIDATES, createWatchService, isListable, isWatchMessage, type WatchMessage, type WatchRequest,
+  CLOCK_SLACK_MS, MAX_CANDIDATES, changedSince, createWatchService, isListable, isWatchMessage, type WatchMessage, type WatchRequest,
 } from './turn-files-watcher.js';
 import { within } from './within.js';
 
 /** How many files a turn lists; the rest are counted. */
 export const MAX_LISTED = 24;
-/** File times can trail the clock: FAT keeps them to 2 seconds. */
-const CLOCK_SLACK_MS = 2000;
 
 /** Watch `root` for a turn. `close` stops it, and settles once every change
- *  seen before has reached `onChange`. */
-export type WatchFn = (root: string, onChange: (relPath: string) => void, onError: (err: unknown) => void) => { close(): void | Promise<void> };
+ *  seen before has reached `onChange`. With `list`, changes the watch has no
+ *  names for are looked for first. `onMissed`: there may be others still. */
+export type WatchFn = (
+  root: string, onChange: (relPath: string) => void, onError: (err: unknown) => void, onMissed: () => void,
+) => { close(list?: boolean): void | Promise<void> };
 type StatFn = (p: string) => Promise<Pick<fs.Stats, 'isFile' | 'size' | 'mtimeMs' | 'birthtimeMs'>>;
 
 /** The watcher thread's file name next to the main bundle (vite.main.config.mjs). */
@@ -43,7 +44,8 @@ export const WORKER_BUNDLE_NAME = 'turn-files-worker.js';
  *  the main process for the rest of the run. */
 export const MAX_THREAD_FAILURES = 3;
 /** The longest the end of a turn waits for the watcher thread to send the
- *  paths it still holds for it. It sends them within BATCH_MS. */
+ *  paths it still holds for it. It sends them within BATCH_MS, or
+ *  SCAN_MAX_MS when it has to look for some. */
 export const UNWATCH_WAIT_MS = 2_000;
 /** A watcher thread that hasn't loaded in this long won't: it is stopped,
  *  and the watches run in the main process. It loads in well under a second. */
@@ -104,6 +106,7 @@ export function createWatchClient({
     root: string;
     onChange: (relPath: string) => void;
     onError: (err: unknown) => void;
+    onMissed: () => void;
     /** Set once close is asked for: settles when the watch answers. */
     closing?: Promise<void>;
     unwatched?: () => void;
@@ -140,6 +143,7 @@ export function createWatchClient({
     const w = watches.get(message.id);
     if (!w) return;
     watches.delete(message.id);
+    if (message.type === 'unwatched' && message.incomplete) w.onMissed();
     w.unwatched?.();
     if (message.type === 'error') w.onError(new Error(message.message));
   }
@@ -203,19 +207,21 @@ export function createWatchClient({
     }
   }
 
-  return (root, onChange, onError) => {
+  return (root, onChange, onError, onMissed) => {
     const id = nextId++;
-    const watch: ClientWatch = { root, onChange, onError };
+    const watch: ClientWatch = { root, onChange, onError, onMissed };
     watches.set(id, watch);
     port().postMessage({ type: 'watch', id, root });
     return {
-      close: () => {
+      close: (list = false) => {
         // Answered already: it failed, or its thread stopped.
         if (!watches.has(id)) return Promise.resolve();
         watch.closing ??= (async () => {
           const answered = new Promise<void>((resolve) => { watch.unwatched = resolve; });
-          port().postMessage({ type: 'unwatch', id });
-          if (!(await within(answered, unwatchWaitMs))) watches.delete(id);
+          port().postMessage({ type: 'unwatch', id, ...(list && { list }) });
+          if (await within(answered, unwatchWaitMs)) return;
+          watches.delete(id);
+          onMissed();
         })();
         return watch.closing;
       },
@@ -234,11 +240,17 @@ export interface FoundFile {
   size: number;
 }
 
+/** Where builds copy a project's static files (its logo, its PDFs), which
+ *  keep their dates: those aren't the turn's. What is written there is. */
+const COPIED_BY_BUILDS = /(^|[\\/])(build|out)[\\/]/i;
+
 export class TurnFiles {
   private readonly candidates = new Set<string>();
   /** Files the agent edited in place, keyed by caseKey. */
   private readonly edited = new Set<string>();
   private watcher: ReturnType<WatchFn> | null = null;
+  /** The turn may have changed files that aren't in `candidates`. */
+  private incomplete = false;
   /** The watch stopping (see close). */
   private stopped: Promise<void> = Promise.resolve();
   private readonly stat: StatFn;
@@ -254,8 +266,9 @@ export class TurnFiles {
     try {
       this.watcher = (opts.watch ?? watchInThread)(root, (rel) => this.note(rel), (err) => {
         logger.debug(`[turn-files] stopped watching ${root}:`, err);
+        this.incomplete = true;
         void this.close();
-      });
+      }, () => { this.incomplete = true; });
     } catch (err) {
       // No list this turn (the folder is gone, or the OS refused the watch).
       logger.debug(`[turn-files] could not watch ${root}:`, err);
@@ -268,8 +281,10 @@ export class TurnFiles {
   }
 
   private note(relPath: string): void {
-    if (this.candidates.size >= MAX_CANDIDATES || !isListable(relPath)) return;
-    this.candidates.add(path.normalize(relPath));
+    if (!isListable(relPath)) return;
+    const rel = path.normalize(relPath);
+    if (this.candidates.size < MAX_CANDIDATES) this.candidates.add(rel);
+    else if (!this.candidates.has(rel)) this.incomplete = true;
   }
 
   /** A file the agent edited in place (Edit, not Write), so it was there
@@ -279,24 +294,26 @@ export class TurnFiles {
   }
 
   /** Stop watching. Settles once every change seen before is noted and the
-   *  watch has let go of the folder; called again, with the same stop. */
-  close(): Promise<void> {
+   *  watch has let go of the folder; called again, with the same stop. With
+   *  `list`, for a turn whose files are wanted (finish). */
+  close(list = false): Promise<void> {
     const watcher = this.watcher;
     this.watcher = null;
-    if (watcher) this.stopped = Promise.resolve(watcher.close());
+    if (watcher) this.stopped = Promise.resolve(watcher.close(list));
     return this.stopped;
   }
 
   /**
    * Stop watching, and return the files the turn made: still there, not
-   * empty, and written since it began (watchers also report files only
-   * read). A web page counts only when it is new this turn and wasn't
+   * empty, and written or created since it began (watchers also report files
+   * only read). A web page counts only when it is new this turn and wasn't
    * edited in place, so editing a site's pages doesn't list them. Nor do
    * files git wrote, not the agent (see broughtIn). Images come first, then
-   * by path; past MAX_LISTED they're counted in `more`.
+   * by path; past MAX_LISTED they're counted in `more`. `incomplete` when
+   * there may be others nobody saw.
    */
-  async finish(): Promise<{ files: FoundFile[]; more: number }> {
-    await this.close();
+  async finish(): Promise<{ files: FoundFile[]; more: number; incomplete: boolean }> {
+    await this.close(true);
     const since = this.startedAt - CLOCK_SLACK_MS;
     let found: FoundFile[] = [];
     await Promise.all([...this.candidates].map(async (rel) => {
@@ -304,7 +321,8 @@ export class TurnFiles {
       const kind = madeFileKind(rel);
       try {
         const st = await this.stat(absPath);
-        if (!kind || !st.isFile() || st.size === 0 || st.mtimeMs < since) return;
+        if (!kind || !st.isFile() || st.size === 0 || !changedSince(st, since)) return;
+        if (st.mtimeMs < since && COPIED_BY_BUILDS.test(rel)) return;
         if (kind === 'html' && (this.edited.has(this.caseKey(absPath)) || !(st.birthtimeMs >= since))) return;
         found.push({ path: rel.split(path.sep).join('/'), absPath, kind, size: st.size });
       } catch { /* gone again: a temp file */ }
@@ -313,7 +331,7 @@ export class TurnFiles {
     const fromGit = found.length > 0 ? await this.broughtIn(found.map((f) => f.path)) : null;
     if (fromGit) found = found.filter((f) => !fromGit.has(f.path));
     found.sort((a, b) => Number(b.kind === 'image') - Number(a.kind === 'image') || a.path.localeCompare(b.path));
-    return { files: found.slice(0, MAX_LISTED), more: Math.max(0, found.length - MAX_LISTED) };
+    return { files: found.slice(0, MAX_LISTED), more: Math.max(0, found.length - MAX_LISTED), incomplete: this.incomplete };
   }
 
   /**

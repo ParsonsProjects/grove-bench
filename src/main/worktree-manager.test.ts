@@ -22,9 +22,12 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 // Mock git functions to avoid real git calls
+// (gitToOrigin, for origin, is scripted with git).
+const mockGit = vi.hoisted(() => vi.fn<typeof import('./git.js').git>());
 vi.mock('./git.js', () => ({
   FETCH_TIMEOUT_MS: 30_000,
-  git: vi.fn(),
+  git: mockGit,
+  gitToOrigin: mockGit,
   excludeFromGit: vi.fn(),
   isGitRepo: vi.fn().mockResolvedValue(true),
   gitExit: vi.fn().mockResolvedValue({ exitCode: 0, stderr: '' }),
@@ -67,15 +70,13 @@ const mockRemoveTree = vi.hoisted(() => vi.fn((dir: string) => mockFsUtils.remov
 vi.mock('./remove-tree.js', () => ({ removeTree: mockRemoveTree }));
 
 import {
-  git, excludeFromGit, branchExists, branchHasRemote, getGitIdentity, getDefaultBranch, validateBranchName, currentBranch,
+  excludeFromGit, branchExists, branchHasRemote, getGitIdentity, getDefaultBranch, validateBranchName, currentBranch,
   localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch,
 } from './git.js';
 import * as appState from './app-state.js';
 import { WorktreeManager } from './worktree-manager.js';
 import { checkoutId } from '../shared/checkout-id.js';
 import { adapterRegistry } from './adapters/index.js';
-
-const mockGit = vi.mocked(git);
 
 let manager: WorktreeManager;
 let savedManifest: Record<string, unknown>;
@@ -748,6 +749,47 @@ describe('remove, moving the folder aside', () => {
     expect(mockFsUtils.removeDirectory).toHaveBeenCalledTimes(1); // the background delete only
     finishDelete();
     await manager.backgroundRemovalsDone();
+  });
+
+  describe('a folder a quit left in .removing', () => {
+    const moved = path.join(root, '.removing', `wt-a~${Date.now().toString(36)}`);
+    beforeEach(() => {
+      mockFs.readFile.mockResolvedValue(JSON.stringify({
+        ...manifest, 'wt-a': { ...manifest['wt-a'], pendingRemoval: true, removingPath: moved },
+      }));
+      mockFsUtils.pathExists.mockImplementation(async (p: string) => p === moved);
+    });
+
+    it("the sweep deletes it without holding up the project's other threads", async () => {
+      const sweep = manager.processPendingRemovals();
+      await vi.waitFor(() => expect(mockRemoveTree).toHaveBeenCalledWith(moved));
+      const finishSweep = finishDelete;
+
+      // Takes the project's lock, and is done with it before the files are gone.
+      void manager.remove('wt-b');
+      await vi.waitFor(() => expect(savedManifest['wt-b']).toMatchObject({ pendingRemoval: true }));
+      expect(mockGit).not.toHaveBeenCalledWith(forget(wtPath), '/repo');
+
+      finishSweep();
+      expect(await sweep).toBe(1);
+      expect(mockGit).toHaveBeenCalledWith(forget(wtPath), '/repo');
+      expect(savedManifest).not.toHaveProperty('wt-a');
+      finishDelete();
+      await manager.backgroundRemovalsDone();
+    });
+
+    it('a sweep leaves alone what another finished while it deleted the files', async () => {
+      const finishes: Array<() => void> = [];
+      mockFsUtils.removeDirectory.mockImplementation(() => new Promise<void>((resolve) => { finishes.push(resolve); }));
+      const sweeps = [manager.processPendingRemovals(), manager.processPendingRemovals()];
+      await vi.waitFor(() => expect(finishes).toHaveLength(2));
+      finishes[0]();
+      expect(await sweeps[0]).toBe(1);
+      mockGit.mockClear();
+      finishes[1]();
+      expect(await sweeps[1]).toBe(0);
+      expect(mockGit).not.toHaveBeenCalled();
+    });
   });
 });
 

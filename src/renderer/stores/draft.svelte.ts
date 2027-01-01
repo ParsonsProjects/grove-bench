@@ -759,7 +759,8 @@ class DraftStore {
   private async prefillBaseBranch(repo: string): Promise<void> {
     // A folder without git has no branches to start from.
     if (sessionStore.isFolderProject(repo)) return;
-    const base = await resolveBaseBranch(repo);
+    // Left empty when git can't say: looked up again on send, which says why.
+    const base = await resolveBaseBranch(repo).catch(() => '');
     const d = this.draft;
     if (d && d.repoPath === repo && d.start.kind === 'new' && !d.start.baseBranch) {
       d.start = { ...d.start, baseBranch: base };

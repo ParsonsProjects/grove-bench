@@ -7,8 +7,10 @@
  * single styled tooltip instead. A title is only put back once the pointer has
  * left it, so the native tooltip never gets a gap to appear in. Keyboard focus
  * shows the same tooltip without blanking anything, since the native one only
- * follows the pointer. Away from the pointer, the DOM (and tests using
- * `getByTitle`) looks the same as before.
+ * follows the pointer. Focus that only comes back with the window doesn't:
+ * nobody moved to that control, and nothing would take the tooltip away.
+ * Away from the pointer, the DOM (and tests using `getByTitle`) looks the same
+ * as before.
  *
  * Styles live in `styles/globals.css` under `.grove-tooltip`.
  */
@@ -124,6 +126,9 @@ export function installTooltips(doc: Document = document, options: TooltipOption
   let text = '';
   // Hidden by a click, Escape or scroll: stays hidden until another element is claimed.
   let suppressed = false;
+  // The keyboard left the window (for another app, or the Preview's page), and
+  // no key has been pressed in it since.
+  let away = false;
   let visible = false;
   let showTimer: ReturnType<typeof setTimeout> | undefined;
   let warmUntil = 0;
@@ -292,7 +297,7 @@ export function installTooltips(doc: Document = document, options: TooltipOption
 
   const onFocusIn = (e: FocusEvent) => {
     const from = e.target;
-    if (!(from instanceof Element) || isTextEntry(from) || !isFocusVisible(from)) return;
+    if (away || !(from instanceof Element) || isTextEntry(from) || !isFocusVisible(from)) return;
     const el = findTitled(from);
     if (!el) return;
     focusEl = el;
@@ -305,7 +310,13 @@ export function installTooltips(doc: Document = document, options: TooltipOption
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    away = false;
     if (e.key === 'Escape') dismiss();
+  };
+
+  const onBlur = () => {
+    away = true;
+    dismiss();
   };
 
   const onScroll = (e: Event) => {
@@ -322,10 +333,11 @@ export function installTooltips(doc: Document = document, options: TooltipOption
   doc.addEventListener('pointerdown', dismiss, true);
   // Covers Enter/Space on a focused control, which fires click without pointerdown.
   doc.addEventListener('click', dismiss, true);
-  doc.addEventListener('keydown', onKeyDown, true);
+  // On the window, where shortcuts pressed in the Preview's page are replayed.
+  win.addEventListener('keydown', onKeyDown, true);
   doc.addEventListener('scroll', onScroll, true);
   // The titles stay blank: the pointer may still be over them when the window comes back.
-  win.addEventListener('blur', dismiss);
+  win.addEventListener('blur', onBlur);
   win.addEventListener('resize', dismiss);
   titleObserver.observe(doc.body, { subtree: true, attributes: true, attributeFilter: ['title'] });
 
@@ -341,9 +353,9 @@ export function installTooltips(doc: Document = document, options: TooltipOption
     doc.removeEventListener('focusout', onFocusOut, true);
     doc.removeEventListener('pointerdown', dismiss, true);
     doc.removeEventListener('click', dismiss, true);
-    doc.removeEventListener('keydown', onKeyDown, true);
+    win.removeEventListener('keydown', onKeyDown, true);
     doc.removeEventListener('scroll', onScroll, true);
-    win.removeEventListener('blur', dismiss);
+    win.removeEventListener('blur', onBlur);
     win.removeEventListener('resize', dismiss);
     tip.remove();
   };

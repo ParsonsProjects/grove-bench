@@ -1662,16 +1662,16 @@ class AgentSessionManager {
     if (!turnFiles) return;
     // The watch runs in the watcher thread, so it stops a moment later;
     // kept so a shutdown can wait for it to let go of the folder.
-    session.turnFilesStopped = turnFiles.close();
+    session.turnFilesStopped = turnFiles.close(!!emit);
     if (!emit) {
       await session.turnFilesStopped;
       return;
     }
     try {
-      const { files, more } = await turnFiles.finish();
-      if (files.length === 0) return;
+      const { files, more, incomplete } = await turnFiles.finish();
+      if (files.length === 0 && !incomplete) return;
       const made = await storeMadeFiles(session.id, files);
-      emit({ type: 'files_made', files: made, ...(more > 0 && { more }) });
+      emit({ type: 'files_made', files: made, ...(more > 0 && { more }), ...(incomplete && { incomplete }) });
     } catch (err) {
       logger.warn(`[turn-files] session=${session.id} could not list the turn's files:`, err);
     }

@@ -16,7 +16,11 @@
  * change for the freeze log.
  *
  * Turns in the same folder (threads in the project's own checkout) share one
- * watch. Only Node here: a worker thread has no Electron `app`, so the logger
+ * watch. When changes come faster than it can take them, Windows drops some
+ * and reports one change with no name instead. Turns it was watching for then
+ * have their folder looked through as they end (findChangedSince).
+ *
+ * Only Node here: a worker thread has no Electron `app`, so the logger
  * and the freeze log can't load in it.
  */
 import fs from 'node:fs';
@@ -38,6 +42,17 @@ export const MAX_CANDIDATES = 2000;
 /** How long changes gather before they are sent, as one message. */
 export const BATCH_MS = 100;
 
+/** File times can trail the clock: FAT keeps them to 2 seconds. */
+export const CLOCK_SLACK_MS = 2000;
+
+/** Limits on looking through a folder at the end of a turn. Well under
+ *  UNWATCH_WAIT_MS, the longest the turn waits for its list. */
+export const SCAN_MAX_MS = 1_200;
+const SCAN_MAX_ENTRIES = 100_000;
+/** How long the scan runs at a time. Changes other turns' watches have waiting
+ *  are taken in between, or theirs would be dropped too. */
+const SCAN_SLICE_MS = 10;
+
 /** Whether a changed path is one a turn's list could hold: a kind it shows,
  *  outside the skipped folders. */
 export function isListable(relPath: string): boolean {
@@ -46,23 +61,69 @@ export function isListable(relPath: string): boolean {
   return !dirs.some((d) => SKIPPED_DIRS.has(d.toLowerCase()));
 }
 
-/** What the main process asks: watch `root` for a turn, or stop. */
+/** Written since then, or created: a copy can keep the date of its original. */
+export const changedSince = (st: Pick<fs.Stats, 'mtimeMs' | 'birthtimeMs'>, since: number) =>
+  Math.max(st.mtimeMs, st.birthtimeMs) >= since;
+
+/** The listable files under `root` changed since then, without following
+ *  links. Not `complete` when it reached a limit first. Reads synchronously:
+ *  the main process shares its libuv threads with this one. */
+export async function findChangedSince(
+  root: string, since: number, { maxMs = SCAN_MAX_MS, maxEntries = SCAN_MAX_ENTRIES } = {},
+): Promise<{ paths: string[]; complete: boolean }> {
+  const paths: string[] = [];
+  const dirs = [''];
+  const deadline = Date.now() + maxMs;
+  let pauseAt = Date.now() + SCAN_SLICE_MS;
+  let left = maxEntries;
+  // Grows as it goes: the folders nearest the top come first.
+  for (const dir of dirs) {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
+    } catch {
+      continue; // gone again, or not ours to read
+    }
+    for (const entry of entries) {
+      const now = Date.now();
+      if (left-- <= 0 || now >= deadline || paths.length >= MAX_CANDIDATES) return { paths, complete: false };
+      if (now >= pauseAt) {
+        await new Promise((resolve) => setImmediate(resolve));
+        pauseAt = Date.now() + SCAN_SLICE_MS;
+      }
+      const rel = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIPPED_DIRS.has(entry.name.toLowerCase())) dirs.push(rel);
+      } else if (entry.isFile() && madeFileKind(entry.name)) {
+        try {
+          if (changedSince(fs.lstatSync(path.join(root, rel)), since)) paths.push(rel);
+        } catch { /* gone again */ }
+      }
+    }
+  }
+  return { paths, complete: true };
+}
+
+/** What the main process asks: watch `root` for a turn, or stop. With `list`,
+ *  the turn's files are about to be listed, so changes that came with no name
+ *  are looked for first. */
 export type WatchRequest =
   | { type: 'watch'; id: number; root: string }
-  | { type: 'unwatch'; id: number };
+  | { type: 'unwatch'; id: number; list?: boolean };
 
 /**
  * What the watches send back. `ready`: the watcher thread has loaded (the
  * first thing it posts). `changes`: how many changes they saw since the
  * last batch (all of them, listable or not), and for each watch the paths
  * relative to its root it hasn't sent before that a turn could list.
- * `unwatched` answers an unwatch, after every path seen for it. `error`: the
+ * `unwatched` answers an unwatch, after every path seen for it, `incomplete`
+ * when there may be others. `error`: the
  * watch couldn't start or has failed, and nothing more comes for it.
  */
 export type WatchMessage =
   | { type: 'ready' }
   | { type: 'changes'; count: number; paths: [id: number, paths: string[]][] }
-  | { type: 'unwatched'; id: number }
+  | { type: 'unwatched'; id: number; incomplete?: true }
   | { type: 'error'; id: number; message: string };
 
 /** A recursive watch on `root`, calling `onChange` with each change's path
@@ -81,11 +142,14 @@ export interface WatchServiceOptions {
   watch?: WatchTreeFn;
   platform?: NodeJS.Platform;
   batchMs?: number;
+  /** Looks for changes that came with no name. Without it (in the main
+   *  process, which it would hold up) those turns are `incomplete`. */
+  scan?: (root: string, since: number) => Promise<{ paths: string[]; complete: boolean }>;
 }
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-export function createWatchService({ post, watch = watchTree, platform = process.platform, batchMs = BATCH_MS }: WatchServiceOptions) {
+export function createWatchService({ post, watch = watchTree, platform = process.platform, batchMs = BATCH_MS, scan }: WatchServiceOptions) {
   /** A folder being watched, and the turns watching it. */
   interface Root {
     watcher: { close(): void };
@@ -96,6 +160,12 @@ export function createWatchService({ post, watch = watchTree, platform = process
     key: string;
     seen: Set<string>;
     pending: string[];
+    root: string;
+    since: number;
+    /** A change came with no name. */
+    unnamed: boolean;
+    /** There were more than MAX_CANDIDATES. */
+    full: boolean;
   }
   const roots = new Map<string, Root>();
   const watches = new Map<number, Watch>();
@@ -122,10 +192,19 @@ export function createWatchService({ post, watch = watchTree, platform = process
 
   function changed(root: Root, relPath: string | null): void {
     count++;
-    if (relPath && isListable(relPath)) {
+    if (!relPath) {
       for (const id of root.ids) {
         const w = watches.get(id);
-        if (!w || w.seen.has(relPath) || w.seen.size >= MAX_CANDIDATES) continue;
+        if (w) w.unnamed = true;
+      }
+    } else if (isListable(relPath)) {
+      for (const id of root.ids) {
+        const w = watches.get(id);
+        if (!w || w.seen.has(relPath)) continue;
+        if (w.seen.size >= MAX_CANDIDATES) {
+          w.full = true;
+          continue;
+        }
         w.seen.add(relPath);
         w.pending.push(relPath);
       }
@@ -170,11 +249,12 @@ export function createWatchService({ post, watch = watchTree, platform = process
       root = created;
     }
     root.ids.add(id);
-    watches.set(id, { key, seen: new Set(), pending: [] });
+    watches.set(id, { key, seen: new Set(), pending: [], root: rootPath, since: Date.now() - CLOCK_SLACK_MS, unnamed: false, full: false });
   }
 
-  function stop(id: number): void {
+  async function stop(id: number, list: boolean): Promise<void> {
     const w = watches.get(id);
+    let incomplete = false;
     if (w) {
       // What it saw goes first: the turn lists its files once this answers.
       if (w.pending.length > 0) send();
@@ -182,14 +262,21 @@ export function createWatchService({ post, watch = watchTree, platform = process
       const root = roots.get(w.key);
       root?.ids.delete(id);
       if (root?.ids.size === 0) closeRoot(w.key);
+      incomplete = w.full || w.unnamed;
+      if (list && w.unnamed && scan) {
+        // A scan that fails is one more list that may not be complete.
+        const found = await scan(w.root, w.since).catch(() => null);
+        if (found?.paths.length) post({ type: 'changes', count: 0, paths: [[id, found.paths]] });
+        incomplete = w.full || !found?.complete;
+      }
     }
-    post({ type: 'unwatched', id });
+    post({ type: 'unwatched', id, ...(incomplete && { incomplete }) });
   }
 
   return {
     handle(request: WatchRequest): void {
       if (request.type === 'watch') start(request.id, request.root);
-      else stop(request.id);
+      else void stop(request.id, request.list === true);
     },
     /** How many folders are watched (for tests). */
     watchedFolders: () => roots.size,

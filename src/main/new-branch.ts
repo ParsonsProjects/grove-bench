@@ -2,7 +2,7 @@
  * Whether a new thread's branch can be made, checked before its row shows,
  * so the draft gets the reason rather than a thread that never starts.
  */
-import { branchExists, git, isRefArg, localBranchExists, remoteTrackingRef, validateBranchName } from './git.js';
+import { branchExists, git, gitToOrigin, isRefArg, localBranchExists, remoteTrackingRef, validateBranchName } from './git.js';
 import { worktreeManager } from './worktree-manager.js';
 
 /** How long origin has to say whether it still has a branch. */
@@ -27,7 +27,7 @@ async function clashing(repoPath: string, branch: string): Promise<string | null
 async function onOrigin(repoPath: string, branch: string): Promise<boolean> {
   if (await remoteTrackingRef(repoPath, branch) !== `origin/${branch}`) return false;
   // 2: origin answered, and has none.
-  return git(['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], repoPath, { timeout: ASK_ORIGIN_MS })
+  return gitToOrigin(['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], repoPath, { timeout: ASK_ORIGIN_MS })
     .then(() => true, (e: { exitCode?: number } | null) => e?.exitCode !== 2);
 }
 

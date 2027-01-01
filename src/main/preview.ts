@@ -16,7 +16,8 @@
  *   WebContentsView stops painting and can't be captured reliably. The agent's
  *   page only opens local URLs (see preview-policy.ts).
  *
- * Both pages run sandboxed with no preload and no Node, deny permission
+ * Both pages run sandboxed with no Node, and no preload but the one that keeps
+ * your page's boxes shut while it's hidden (preview-preload.ts), deny permission
  * requests (except writing to the clipboard in your page) and are closed with the
  * conversation. The project's storage stays until Clear sign-ins or Remove
  * project.
@@ -24,17 +25,21 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { BrowserWindow, Menu, WebContentsView, app, clipboard, session as electronSession, shell } from 'electron';
-import type { MenuItemConstructorOptions, NativeImage, Session, WebContents, WebFrameMain } from 'electron';
+import type { MenuItemConstructorOptions, NativeImage, PostBody, Session, WebContents, WebFrameMain } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { PreviewBounds, PreviewCommand, PreviewFound, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../shared/types.js';
 import { isLocalHostname, isLocalHttpUrl, normalizeTypedUrl } from '../shared/preview-url.js';
 import { checkFileRequest, checkNavigation } from './preview-policy.js';
+import { isPathInside } from './agent-utils.js';
+import { PreviewLogins } from './preview-login.js';
 import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
 import { keyPressEvents, parseKeyPress, previewKeyAction } from './preview-keys.js';
-import { KEPT_SHUT, focusedScript, keepShutScript, locateScript, openInTabScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
+import { KEPT_SHUT, focusedScript, keepShutScript, locateScript, openInTabScript, quietWhileHiddenScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
 import { PreviewNetwork, contentLength, decodeBody, formatRequest, formatRequestList, isTextMime, type BodyResult, type NetworkRequest } from './preview-network.js';
-import { emulationCommands, evaluateInPage, frameWasUsed, type DevToolsSend } from './preview-devtools.js';
+import { PAGE_LEFT, emulationCommands, evaluateInPage, frameWasUsed, runInPage, type DevToolsSend } from './preview-devtools.js';
+import { PreviewCall } from './preview-call.js';
 import {
   CPU_SLOWDOWN_MAX, DEFAULT_EMULATION, describeEmulation, emulationAction, isDefaultEmulation, type PreviewEmulation,
 } from '../shared/preview-emulation.js';
@@ -49,6 +54,12 @@ const AGENT_MAX_SIZE = { width: 2560, height: 1600 };
 /** Offscreen paint rate for the agent's page. Enough to watch; low CPU. */
 const AGENT_FRAME_RATE = 10;
 const LOAD_TIMEOUT_MS = 20_000;
+/** How long a page that didn't load in time gets to run a trivial script,
+ *  before it counts as stuck. */
+const ANSWER_MS = 2_000;
+/** How long a tool waits for a page that is still loading, before it uses
+ *  what is there. */
+const READY_MS = 5_000;
 /** Longest any one browser tool call may take, so a stuck page can't stall
  *  the agent's turn. Longer than a load plus settling. */
 const ACTION_TIMEOUT_MS = 45_000;
@@ -149,6 +160,39 @@ function popupOpener(wc: Pick<WebContents, 'mainFrame' | 'focusedFrame'>, referr
   return wc.focusedFrame ?? main;
 }
 
+/**
+ * The fields of a form sent to a new tab, to send them on with it. Null for
+ * one that posts nothing, or that can't be sent on (files). Nothing says
+ * which character set its page uses, so each byte past ASCII is kept as the
+ * character x-user-defined has for it, which openInTab's form turns back into
+ * that byte.
+ */
+function formFields(body: PostBody | null | undefined): [string, string][] | null {
+  if (body?.contentType !== 'application/x-www-form-urlencoded') return null;
+  const parts = body.data.map((part) => ('bytes' in part ? part.bytes : null));
+  if (parts.includes(null)) return null;
+  const keep = (byte: number) => String.fromCharCode(byte < 0x80 ? byte : 0xf700 + byte);
+  const decode = (text: string) => text.replace(/\+/g, ' ')
+    .replace(/%([\da-f]{2})/gi, (_, hex: string) => keep(parseInt(hex, 16)))
+    .replace(/[\x80-\xff]/g, (char) => keep(char.charCodeAt(0)));
+  return Buffer.concat(parts as Buffer[]).toString('latin1').split('&').filter(Boolean).map((field) => {
+    const [name, ...value] = field.split('=');
+    return [decode(name), decode(value.join('='))];
+  });
+}
+
+/** What you typed, if it names a file in the worktree ("dist/index.html"). A
+ *  web page that isn't there says so, rather than being looked up as a site. */
+function typedFileUrl(input: string, worktreePath: string): string | null {
+  const [, name, anchor] = /^([^#?:]+\.\w+)(#.*)?$/.exec(input.trim()) ?? [];
+  if (!name || !worktreePath || /^[\\/]/.test(name) || isLocalHostname(name.split(/[\\/]/)[0])) return null;
+  const file = path.resolve(worktreePath, name);
+  if (isPathInside(path.resolve(worktreePath), file) && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return pathToFileURL(file).href + (anchor ?? '');
+  // No site's name ends in .html, but its address may (example.com/a.html).
+  if (/\.html?$/i.test(name) && !/^[^\\/]+\.[^\\/]+[\\/]/.test(name)) throw new Error(`There's no ${name} in this thread's worktree.`);
+  return null;
+}
+
 /** Say something in your page's console, for Developer tools: it has no log. */
 function noteInConsole(wc: WebContents, text: string): void {
   if (!wc.isDestroyed()) wc.mainFrame.executeJavaScript(`console.warn(${JSON.stringify(text)})`).catch(() => {});
@@ -158,6 +202,9 @@ interface UserPage {
   view: WebContentsView;
   state: PreviewPageState;
   visible: boolean;
+  /** It had the keyboard as it was hidden. */
+  hadKeyboard: boolean;
+  logins: PreviewLogins;
   /** What find is looking for: its latest request, whose answer counts, and
    *  whether to look again once the page that came since has loaded. */
   find: { text: string; request: number; again: boolean } | null;
@@ -172,6 +219,9 @@ interface AgentPage {
   /** How to answer an alert or confirm the page opens. The action that may
    *  open one sets it; otherwise dialogs get OK. */
   dialogAnswer: 'accept' | 'dismiss';
+  /** That action, until it is done. One that ended early stays, as its
+   *  dialog may still come, until the page goes elsewhere. */
+  dialogsOf: PreviewCall | null;
   /** Requests the page made, for preview_network. */
   network: PreviewNetwork;
   /** What preview_emulate set. Applied again whenever the debugger attaches. */
@@ -188,6 +238,16 @@ interface AgentPage {
   /** True from that blank load until a real page commits: the blank page
    *  isn't shown as the page's address. */
   warmingUp: boolean;
+  /** How many loads the page has started, and how many of them came up. */
+  loadsStarted: number;
+  loadsShown: number;
+  /** The address the page is going to, until it comes up. Chromium holds a
+   *  script sent over the DevTools protocol until then, and runs it in the
+   *  new page. */
+  goingTo: string | null;
+  /** The load (by loadsStarted) that is over, or was waited for long enough:
+   *  one that never ends holds up one tool, not all of them. */
+  loadWaitedFor: number;
 }
 
 interface Entry {
@@ -228,6 +288,33 @@ function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+/** Which of several matches an action took. */
+function firstOf(matches: number): string {
+  return matches > 1 ? ` (the first of ${matches} matches)` : '';
+}
+
+/** What a field holds after typing, when that isn't what was typed: one with
+ *  a length limit, or an app that formats or refuses it. A password's value
+ *  is never here, only its length. */
+function fieldHolds(before: LocateResult, after: LocateResult | null, clear: boolean, text: string): string {
+  if (!before.ok || !after?.ok || !after.holds) return '';
+  const { value, length, loose } = after.holds;
+  if (before.selected !== undefined) {
+    if (value === before.selected) return '';
+    return `The field shows ${value ? JSON.stringify(value) : 'no option'} now, so the page may have refused that, or taken it and reset the list.`;
+  }
+  if (!before.holds) return '';
+  if (value === undefined) {
+    const expected = text.length + (clear ? 0 : before.holds.length);
+    return length === expected ? '' : `The field now holds ${length} ${length === 1 ? 'character' : 'characters'}, not ${expected}.`;
+  }
+  const same = (s: string) => s.replace(loose ? /\s+/g : /\r\n?/g, loose ? ' ' : '\n').trim();
+  const expected = clear ? text : (before.holds.value ?? '') + text;
+  if (loose ? (text ? same(value).includes(same(text)) : same(value) === '') : same(value) === same(expected)) return '';
+  if (!value) return 'The field is empty now.';
+  return `The field now holds ${JSON.stringify(value.length > 200 ? `${value.slice(0, 200)}…` : value)}${value.length > 200 ? ` (${value.length} characters)` : ''}.`;
+}
+
 /** Electron's development-only security banner, printed into every page's
  *  console when the app isn't packaged. Not the page's own output. */
 function isElectronNoise(message: string): boolean {
@@ -240,6 +327,8 @@ export class PreviewManager {
   private configuredPartitions = new Set<string>();
   /** Agent tool calls per conversation, run one at a time in call order. */
   private queues = new Map<string, Promise<unknown>>();
+  /** Those calls, waiting or running. */
+  private calls = new Map<string, Set<PreviewCall>>();
 
   /** The Grove window your pages are placed in and state is sent to. */
   setWindow(win: BrowserWindow | null): void {
@@ -271,19 +360,32 @@ export class PreviewManager {
     return entry;
   }
 
+  /** Close your page (Close page): its memory goes and its sound stops. The
+   *  project's sign-ins stay. */
+  closeUserPage(sessionId: string): void {
+    const entry = this.entries.get(sessionId);
+    const page = entry?.user;
+    if (!entry || !page) return;
+    page.logins.drop();
+    entry.user = null;
+    entry.viewport = null;
+    const win = this.window;
+    const wc = page.view.webContents;
+    if (!wc.isDestroyed() && wc.isFocused() && win && !win.isDestroyed()) win.webContents.focus();
+    try { win?.contentView.removeChildView(page.view); } catch { /* window gone */ }
+    if (!wc.isDestroyed()) wc.close();
+    this.sendState(sessionId, 'user', null);
+  }
+
   /** Close both pages. The project's storage (sign-ins) stays for its other
    *  threads and the next start. */
   close(sessionId: string): void {
+    this.cancelCalls(sessionId);
     const entry = this.entries.get(sessionId);
     if (!entry) return;
+    this.closeUserPage(sessionId);
     this.entries.delete(sessionId);
     this.queues.delete(sessionId);
-    if (entry.user) {
-      const wc = entry.user.view.webContents;
-      try { this.window?.contentView.removeChildView(entry.user.view); } catch { /* window gone */ }
-      if (!wc.isDestroyed()) wc.close();
-      this.sendState(sessionId, 'user', null);
-    }
     if (entry.agent) {
       if (!entry.agent.win.isDestroyed()) entry.agent.win.destroy();
       this.sendState(sessionId, 'agent', null);
@@ -325,12 +427,19 @@ export class PreviewManager {
    *  painting. Your page and the shared storage (logins) stay; the agent
    *  opens a new page with preview_open. */
   closeAgentPage(sessionId: string): void {
+    this.cancelCalls(sessionId);
     const entry = this.entries.get(sessionId);
     const page = entry?.agent;
     if (!entry || !page) return;
     entry.agent = null;
     if (!page.win.isDestroyed()) page.win.destroy();
     this.sendState(sessionId, 'agent', null);
+  }
+
+  /** A call still waiting would act on a page that closed, or open it again
+   *  with nobody left to close it. */
+  private cancelCalls(sessionId: string): void {
+    for (const call of this.calls.get(sessionId) ?? []) call.cancel('The browser was closed.');
   }
 
   closeAll(): void {
@@ -369,6 +478,7 @@ export class PreviewManager {
       const copies = permission === 'clipboard-sanitized-write';
       const agent = this.agentPageFor(wc?.id);
       if (copies) agent?.log.add({ kind: 'page', level: 'warning', text: KEPT_SHUT.copy });
+      else if (wc && this.ownerOf(wc.id)?.kind === 'user') noteInConsole(wc, `Grove Bench refused this page "${permission}". Pages in the Preview can't use the camera, microphone, location, notifications, full screen and the like. Open it in your system browser for that.`);
       callback(copies && !agent);
     });
     ses.setPermissionCheckHandler((wc, permission) => permission === 'clipboard-sanitized-write' && !this.agentPageFor(wc?.id));
@@ -444,12 +554,18 @@ export class PreviewManager {
         contextIsolation: true,
         nodeIntegration: false,
         spellcheck: false,
+        // An alert in a loop can be stopped, as in Chrome.
+        safeDialogs: true,
+        safeDialogsMessage: "Don't let this page show more boxes",
+        preload: path.join(__dirname, '../preload/preview-preload.js'),
+        // Runs the preload in frames too. None gets Node: nodeIntegration is off.
+        nodeIntegrationInSubFrames: true,
       },
     });
     view.setBackgroundColor('#ffffff');
     view.setVisible(false);
     win.contentView.addChildView(view);
-    const page: UserPage = { view, state: blankState(), visible: false, find: null };
+    const page: UserPage = { view, state: blankState(), visible: false, hadKeyboard: false, find: null, logins: new PreviewLogins((login) => this.updateState(entry, 'user', { login })) };
     entry.user = page;
     this.wirePage(entry, 'user', view.webContents);
     this.wireUserExtras(entry, view.webContents);
@@ -457,12 +573,15 @@ export class PreviewManager {
     return page;
   }
 
-  private ensureAgentPage(entry: Entry): AgentPage {
+  /** `from`: a page this one takes the place of, whose size, settings and
+   *  logs go on. */
+  private ensureAgentPage(entry: Entry, from?: AgentPage): AgentPage {
     if (entry.agent && !entry.agent.win.isDestroyed()) return entry.agent;
+    const size = from?.state.size ?? AGENT_DEFAULT_SIZE;
     const win = new BrowserWindow({
       show: false,
-      width: AGENT_DEFAULT_SIZE.width,
-      height: AGENT_DEFAULT_SIZE.height,
+      width: size.width,
+      height: size.height,
       useContentSize: true,
       skipTaskbar: true,
       webPreferences: {
@@ -480,19 +599,41 @@ export class PreviewManager {
     wc.setAudioMuted(true);
     const page: AgentPage = {
       win,
-      state: { ...blankState(), lastAction: null, size: { ...AGENT_DEFAULT_SIZE } },
-      log: new PreviewLog(),
-      frameVersion: 0,
+      state: { ...blankState(), lastAction: from?.state.lastAction ?? null, size: { ...size }, ...(from?.state.emulation ? { emulation: from.state.emulation } : {}) },
+      log: from?.log ?? new PreviewLog(),
+      // On from the old one's, so the Preview tab fetches the new page.
+      frameVersion: from ? from.frameVersion + 1 : 0,
       dialogAnswer: 'accept',
-      network: new PreviewNetwork(),
-      emulation: { ...DEFAULT_EMULATION },
+      dialogsOf: null,
+      network: from?.network ?? new PreviewNetwork(),
+      emulation: { ...(from?.emulation ?? DEFAULT_EMULATION) },
       ensureDebugger: () => {},
       devtoolsReady: Promise.resolve(),
       warmUp: null,
       warmingUp: false,
+      loadsStarted: 0,
+      loadsShown: 0,
+      goingTo: null,
+      loadWaitedFor: 0,
     };
     entry.agent = page;
     this.wireDevTools(page, wc);
+    wc.on('did-start-navigation', (details) => {
+      if (!details.isMainFrame || details.isSameDocument) return;
+      page.loadsStarted++;
+      page.goingTo = details.url;
+    });
+    wc.on('did-navigate', () => {
+      page.loadsShown++;
+      page.goingTo = null;
+      if (!page.dialogsOf?.ended) return;
+      page.dialogsOf = null;
+      page.dialogAnswer = 'accept';
+    });
+    wc.on('did-stop-loading', () => {
+      page.goingTo = null;
+      page.loadWaitedFor = page.loadsStarted;
+    });
     wc.on('paint', () => { page.frameVersion++; });
     wc.on('console-message', (_event, level, message, line, sourceId) => {
       if (isElectronNoise(message)) return;
@@ -580,7 +721,11 @@ export class PreviewManager {
 
   /** Navigation rules and state tracking shared by both pages. */
   private wirePage(entry: Entry, kind: PreviewPageKind, wc: WebContents): void {
-    const update = (patch: Partial<PreviewPageState>) => this.updateState(entry, kind, patch);
+    const update = (patch: Partial<PreviewPageState>) => {
+      // Your page was closed and another opened: this one's last events aren't its.
+      if (kind === 'user' && entry.user?.view.webContents !== wc) return;
+      this.updateState(entry, kind, patch);
+    };
     const log = (level: 'warning' | 'error', text: string) => {
       if (kind === 'agent') entry.agent?.log.add({ kind: 'page', level, text });
     };
@@ -589,6 +734,8 @@ export class PreviewManager {
       if (check.ok) return;
       event.preventDefault();
       log('warning', `Blocked navigation to ${url}: ${check.reason}`);
+      // Only its kind: after a redirect the page would learn where it led.
+      if (kind === 'user') noteInConsole(wc, url.startsWith('file:') ? "Blocked a link to a file outside this thread's worktree." : `Blocked a ${/^[a-z][a-z0-9+.-]*:/i.exec(url)?.[0] ?? ''} link. The Preview opens web pages and files in this thread's worktree.`);
       logger.info(`[preview] ${kind} page of ${entry.sessionId} blocked navigation to ${url}`);
     };
 
@@ -619,7 +766,14 @@ export class PreviewManager {
     // The click that opened this page wasn't in it.
     wc.on('did-navigate', () => { lastInput = -Infinity; });
     // Pop-ups and target=_blank open in the same page.
-    wc.setWindowOpenHandler(({ url, referrer }) => {
+    wc.setWindowOpenHandler(({ url, referrer, postBody }) => {
+      // One opened empty, to be filled later, would only blank this page.
+      if (!url || url.startsWith('about:')) {
+        log('warning', 'Blocked an empty pop-up window');
+        if (kind === 'user') noteInConsole(wc, 'Blocked an empty pop-up window. In the Preview pop-ups open in the same page, so one a page opens empty and fills later (a print view, some sign-ins) needs your system browser.');
+        return { action: 'deny' };
+      }
+      const fields = formFields(postBody);
       const blocked = () => {
         log('warning', `Blocked pop-up to ${url}`);
         if (kind === 'user') noteInConsole(wc, `Blocked pop-up to ${url}`);
@@ -627,7 +781,7 @@ export class PreviewManager {
       const opener = checkNavigation(url, kind, entry.worktreePath).ok
         ? popupOpener(wc, referrer.url, Date.now() - lastInput < INPUT_COUNTS_MS)
         : null;
-      if (opener) void this.openPopup(kind, wc, opener, url, !!referrer.url).then((opened) => { if (!opened) blocked(); });
+      if (opener) void this.openPopup(kind, wc, opener, url, !!referrer.url, fields).then((opened) => { if (!opened) blocked(); });
       else blocked();
       return { action: 'deny' };
     });
@@ -653,10 +807,10 @@ export class PreviewManager {
    * page (an email preview), so in your page the page itself goes there for a
    * frame you did click in. False when neither goes.
    */
-  private async openPopup(kind: PreviewPageKind, wc: WebContents, opener: WebFrameMain, url: string, referrer: boolean): Promise<boolean> {
+  private async openPopup(kind: PreviewPageKind, wc: WebContents, opener: WebFrameMain, url: string, referrer: boolean, fields: [string, string][] | null): Promise<boolean> {
     const main = wc.mainFrame;
     if (opener === main) {
-      main.executeJavaScript(openInTabScript(url, referrer)).catch(() => {});
+      main.executeJavaScript(openInTabScript(url, referrer, fields ?? undefined)).catch(() => {});
       return true;
     }
     const frameUrl = opener.url;
@@ -665,7 +819,7 @@ export class PreviewManager {
     wc.on('did-start-navigation', onStart);
     let scripts = true;
     // What Electron says of a frame whose sandbox has no scripts.
-    opener.executeJavaScript(openInTabScript(url, referrer)).catch((e: unknown) => { scripts = errorText(e) !== 'Script not run'; });
+    opener.executeJavaScript(openInTabScript(url, referrer, fields ?? undefined)).catch((e: unknown) => { scripts = errorText(e) !== 'Script not run'; });
     await sleep(FRAME_OPENS_MS);
     if (wc.isDestroyed()) return true;
     wc.off('did-start-navigation', onStart);
@@ -673,6 +827,8 @@ export class PreviewManager {
     // The agent can't click in such a frame, and its page's DevTools
     // connection is taken.
     if (kind === 'agent') return false;
+    // A form sent from the page itself would pass for the page's own.
+    if (fields) return false;
     // One without scripts can't have asked by itself, so any click will do.
     if (!await frameWasUsed(wc.debugger, frameUrl, scripts) || wc.isDestroyed()) return false;
     wc.mainFrame.executeJavaScript(openInTabScript(url, false)).catch(() => {});
@@ -698,7 +854,26 @@ export class PreviewManager {
       win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, forward);
     });
 
+    // Grove's menus don't see a click in here.
+    wc.on('before-mouse-event', (_event, mouse) => {
+      const win = this.window;
+      if (mouse.type === 'mouseDown' && win && !win.isDestroyed()) win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, { action: 'clicked' } satisfies PreviewKeyForward);
+    });
+    // For a frame the preload didn't run in: later than the page's own
+    // scripts, but before most clicks and timers.
+    wc.on('frame-created', (_event, { frame }) => {
+      frame?.on('dom-ready', () => { frame.executeJavaScript(quietWhileHiddenScript()).catch(() => {}); });
+    });
+
     const page = entry.user;
+    wc.on('did-start-navigation', (details) => { if (details.isMainFrame && !details.isSameDocument) page?.logins.leaveFor(details.url); });
+    wc.on('did-redirect-navigation', (details) => { if (details.isMainFrame) page?.logins.sentOnTo(details.url); });
+    wc.on('render-process-gone', () => page?.logins.drop());
+    wc.on('login', (event, details, auth, callback) => {
+      if (auth.isProxy || !page) return;
+      if (page.logins.ask(page.state.url, details.url, auth.realm, details.firstAuthAttempt, callback)) event.preventDefault();
+      else noteInConsole(wc, `${originOf(details.url)} asked for a name and password, and went without.`);
+    });
     wc.on('found-in-page', (_event, { requestId, activeMatchOrdinal, matches, finalUpdate }) => {
       if (!finalUpdate || page?.find?.request !== requestId) return;
       this.sendFound(entry.sessionId, { at: activeMatchOrdinal, of: matches });
@@ -813,7 +988,7 @@ export class PreviewManager {
   /** Load a URL the user typed or clicked. Throws a readable reason when the
    *  URL isn't allowed; load errors show up in the page state instead. */
   navigate(sessionId: string, worktreePath: string, repoPath: string, kind: PreviewPageKind, input: string): void {
-    const url = normalizeTypedUrl(input);
+    const url = typedFileUrl(input, worktreePath) ?? normalizeTypedUrl(input);
     if (!url) throw new Error(`"${input}" isn't a web address. Try something like localhost:3000.`);
     const check = checkNavigation(url, kind, worktreePath);
     if (!check.ok) throw new Error(check.reason);
@@ -830,11 +1005,18 @@ export class PreviewManager {
 
   command(sessionId: string, kind: PreviewPageKind, command: PreviewCommand): void {
     const wc = this.pageContents(sessionId, kind);
+    if (kind === 'user' && command === 'stop') this.entries.get(sessionId)?.user?.logins.drop();
     if (wc) this.runCommand(wc, command);
   }
 
-  /** Show your page at `bounds` (CSS pixels in the window), or hide it. */
-  setViewport(sessionId: string, bounds: PreviewBounds | null): void {
+  /** Your answer to what a site asked your page (PreviewPageState.login). */
+  answerLogin(sessionId: string, id: number, signIn: { username: string; password: string } | null): void {
+    this.entries.get(sessionId)?.user?.logins.answer(id, signIn);
+  }
+
+  /** Show your page at `bounds` (CSS pixels in the window), or hide it.
+   *  `giveBack`: it gets the keyboard again if it had it when hidden. */
+  setViewport(sessionId: string, bounds: PreviewBounds | null, giveBack = false): void {
     const entry = this.entries.get(sessionId);
     // The renderer only places a page it has seen state for.
     if (!entry) return;
@@ -845,10 +1027,10 @@ export class PreviewManager {
         if (other !== entry && other.user?.visible) this.applyViewport(other, null);
       }
     }
-    this.applyViewport(entry, bounds);
+    this.applyViewport(entry, bounds, giveBack);
   }
 
-  private applyViewport(entry: Entry, bounds: PreviewBounds | null): void {
+  private applyViewport(entry: Entry, bounds: PreviewBounds | null, giveBack = false): void {
     const page = entry.user;
     if (!page) return;
     if (bounds && bounds.width > 0 && bounds.height > 0) {
@@ -865,11 +1047,19 @@ export class PreviewManager {
       if (!page.visible) {
         page.view.setVisible(true);
         page.visible = true;
+        // Not while another app is in front: this could bring Grove over it.
+        if (giveBack && page.hadKeyboard && win?.isFocused()) page.view.webContents.focus();
+        page.hadKeyboard = false;
       }
     } else if (page.visible) {
       // Hand focus back to Grove so typing doesn't go to a hidden page.
       const win = this.window;
-      if (page.view.webContents.isFocused() && win && !win.isDestroyed()) win.webContents.focus();
+      if (page.view.webContents.isFocused() && win && !win.isDestroyed()) {
+        page.hadKeyboard = true;
+        // Into this panel, not the message box it may have been in before.
+        win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, { action: 'left' } satisfies PreviewKeyForward);
+        win.webContents.focus();
+      }
       page.view.setVisible(false);
       page.visible = false;
     }
@@ -877,10 +1067,11 @@ export class PreviewManager {
 
   /** Put the keyboard in your page: it is a view of its own, which Tab in
    *  Grove never reaches. Only while it's on screen, so typing can't go to a
-   *  hidden page; false says it stayed in Grove. */
+   *  hidden page, and not while another app is in front, as in applyViewport.
+   *  False says it stayed in Grove. */
   focusPage(sessionId: string): boolean {
     const page = this.entries.get(sessionId)?.user;
-    if (!page?.visible || page.view.webContents.isDestroyed()) return false;
+    if (!page?.visible || page.view.webContents.isDestroyed() || !this.window?.isFocused()) return false;
     page.view.webContents.focus();
     return true;
   }
@@ -951,19 +1142,20 @@ export class PreviewManager {
 
   /** The operations the agent's browser tools call, bound to a conversation. */
   operationsFor(sessionId: string, worktreePath: string, repoPath: string): PreviewOperations {
-    const run = <T>(what: string, fn: () => Promise<T>) => this.serial(sessionId, what, fn);
+    const run = <T>(what: string, signal: AbortSignal | undefined, fn: (call: PreviewCall) => Promise<T>, action?: string) =>
+      this.serial(sessionId, what, fn, { action, signal });
     return {
-      open: (opts) => run('Opening the page', () => this.agentOpen(sessionId, worktreePath, repoPath, opts)),
-      screenshot: () => run('The screenshot', () => this.agentScreenshot(sessionId)),
-      read: (opts) => run('Reading the page', () => this.agentRead(sessionId, opts)),
-      logs: (opts) => run('Reading the log', async () => this.agentLogs(sessionId, opts)),
-      click: (target, opts) => run('The click', () => this.agentClick(sessionId, target, opts ?? {})),
-      type: (target, text, opts) => run('Typing', () => this.agentType(sessionId, target, text, opts)),
-      evaluate: (script) => run('The script', () => this.agentEval(sessionId, script)),
-      network: (opts) => run('Reading the requests', () => this.agentNetwork(sessionId, opts)),
-      emulate: (opts) => run('Changing the device settings', () => this.agentEmulate(sessionId, opts)),
-      hover: (target) => run('The hover', () => this.agentHover(sessionId, target)),
-      pressKey: (key, opts) => run('The key press', () => this.agentPressKey(sessionId, key, opts ?? {})),
+      open: (opts, signal) => run('Opening the page', signal, (call) => this.agentOpen(sessionId, worktreePath, repoPath, opts, call)),
+      screenshot: (signal) => run('The screenshot', signal, (call) => this.agentScreenshot(sessionId, call)),
+      read: (opts, signal) => run('Reading the page', signal, (call) => this.agentRead(sessionId, opts, call)),
+      logs: (opts, signal) => run('Reading the log', signal, async () => this.agentLogs(sessionId, opts)),
+      click: (target, opts, signal) => run('The click', signal, (call) => this.agentClick(sessionId, target, opts ?? {}, call), 'The click'),
+      type: (target, text, opts, signal) => run('Typing', signal, (call) => this.agentType(sessionId, target, text, opts, call), 'The text'),
+      evaluate: (script, signal) => run('The script', signal, (call) => this.agentEval(sessionId, script, call), 'The script'),
+      network: (opts, signal) => run('Reading the requests', signal, () => this.agentNetwork(sessionId, opts)),
+      emulate: (opts, signal) => run('Changing the device settings', signal, (call) => this.agentEmulate(sessionId, opts, call)),
+      hover: (target, signal) => run('The hover', signal, (call) => this.agentHover(sessionId, target, call), 'The mouse move'),
+      pressKey: (key, opts, signal) => run('The key press', signal, (call) => this.agentPressKey(sessionId, key, opts ?? {}, call), 'The key press'),
     };
   }
 
@@ -972,14 +1164,30 @@ export class PreviewManager {
    * may send several at once (say an open and a screenshot), and each must
    * see the page the previous one left. A call that takes longer than
    * ACTION_TIMEOUT_MS fails so the agent's turn can't stall on a stuck page.
+   * One that fails for that, for Stop or for a closed page is cancelled: it
+   * waits for and sends nothing more, so the next never runs beside it.
    */
-  private serial<T>(sessionId: string, what: string, fn: () => Promise<T>): Promise<T> {
+  private serial<T>(sessionId: string, what: string, fn: (call: PreviewCall) => Promise<T>, { action, signal }: { action?: string; signal?: AbortSignal } = {}): Promise<T> {
+    const call = new PreviewCall(action);
+    const calls = this.calls.get(sessionId) ?? new Set<PreviewCall>();
+    this.calls.set(sessionId, calls.add(call));
+    const onAbort = () => call.cancel('The agent stopped waiting for this call.');
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+
     const previous = this.queues.get(sessionId) ?? Promise.resolve();
     const result = previous.then(async () => {
-      let value!: T;
-      const done = await within(fn().then((v) => { value = v; }), ACTION_TIMEOUT_MS);
-      if (!done) throw new Error(`${what} took longer than ${ACTION_TIMEOUT_MS / 1000}s. The page may be stuck in a long script or request.`);
-      return value;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        call.check();
+        timer = setTimeout(() => call.cancel(`${what} took longer than ${ACTION_TIMEOUT_MS / 1000}s. The page may be stuck in a long script or request.`), ACTION_TIMEOUT_MS);
+        return await call.wait(fn(call));
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        calls.delete(call);
+        if (calls.size === 0 && this.calls.get(sessionId) === calls) this.calls.delete(sessionId);
+      }
     });
     this.queues.set(sessionId, result.catch(() => {}));
     return result;
@@ -996,6 +1204,27 @@ export class PreviewManager {
     const check = checkNavigation(page.state.url, 'agent', entry.worktreePath);
     if (!check.ok) throw new Error(`The page is on ${page.state.url}, which the agent's browser can't act on. ${check.reason}`);
     return page;
+  }
+
+  /** The agent's page for a tool that looks at it or acts on it, once the
+   *  address it is going to is there: not the page before, nor half of it. */
+  private async readyAgentPage(sessionId: string, call: PreviewCall): Promise<AgentPage> {
+    const page = this.entries.get(sessionId)?.agent;
+    const wc = page?.win.webContents;
+    if (page && wc && !wc.isDestroyed() && wc.isLoading() && (page.goingTo || page.loadWaitedFor !== page.loadsStarted)) {
+      const load = page.loadsStarted;
+      await call.wait(this.waitForStop(wc, READY_MS));
+      page.loadWaitedFor = load;
+      // Nothing says that a load which turned out to be a download has ended
+      // while the page itself still loads. Then a script isn't held.
+      if (page.goingTo && !page.state.crashed) {
+        page.ensureDebugger();
+        const held = !(await call.wait(within(wc.debugger.sendCommand('Runtime.evaluate', { expression: '1' }).catch(() => {}), ANSWER_MS)));
+        if (held && page.goingTo) throw new Error(`The page is still going to ${page.goingTo}, whose server hasn't answered yet. Try again in a moment, or open another address.`);
+        page.goingTo = null;
+      }
+    }
+    return this.requireAgentPage(sessionId);
   }
 
   /**
@@ -1033,7 +1262,8 @@ export class PreviewManager {
     if (entry?.agent) this.updateState(entry, 'agent', { lastAction: { text, at: Date.now() } });
   }
 
-  private async agentOpen(sessionId: string, worktreePath: string, repoPath: string, opts: { url?: string; width?: number; height?: number }): Promise<string> {
+  private async agentOpen(sessionId: string, worktreePath: string, repoPath: string, opts: { url?: string; width?: number; height?: number }, call: PreviewCall): Promise<string> {
+    const started = Date.now();
     const entry = this.ensureEntry(sessionId, worktreePath, repoPath);
     const existing = entry.agent && !entry.agent.win.isDestroyed() ? entry.agent : null;
 
@@ -1051,9 +1281,8 @@ export class PreviewManager {
       throw new Error('No page is open yet. Pass a url, like http://localhost:5173/.');
     }
 
-    const page = this.ensureAgentPage(entry);
-    const wc = page.win.webContents;
-    await this.warmUpAgentPage(entry, page);
+    let page = this.ensureAgentPage(entry);
+    await call.wait(this.warmUpAgentPage(entry, page));
     if (opts.width || opts.height) {
       const width = clamp(opts.width ?? page.state.size!.width, AGENT_MIN_SIZE.width, AGENT_MAX_SIZE.width);
       const height = clamp(opts.height ?? page.state.size!.height, AGENT_MIN_SIZE.height, AGENT_MAX_SIZE.height);
@@ -1065,8 +1294,44 @@ export class PreviewManager {
     const mark = page.log.lastSeq;
     const target = url ?? page.state.url;
     this.noteAction(sessionId, url ? `Opened ${url}` : 'Reloaded the page');
+    let note = '';
+    let shown = page.loadsShown;
+    let timedOut = !(await this.loadAgentPage(call, page, mark, target, !url, LOAD_TIMEOUT_MS));
+    if (timedOut && !(await call.wait(this.answers(page)))) {
+      if (page.loadsShown !== shown) {
+        note = 'It doesn\'t answer: a script in it may be running without end.';
+      } else {
+        // The old page is stuck and the new one can't take its place. That
+        // would go on for every address, so start over in a new page.
+        note = 'The page before it had stopped answering (a script in it may run without end), so Grove closed it and opened this one in a new page.';
+        entry.agent = null;
+        page.win.destroy();
+        page = this.ensureAgentPage(entry, page);
+        await call.wait(this.warmUpAgentPage(entry, page));
+        shown = page.loadsShown;
+        const left = ACTION_TIMEOUT_MS - (Date.now() - started) - 3000;
+        timedOut = !(await this.loadAgentPage(call, page, mark, target, false, Math.min(LOAD_TIMEOUT_MS, left)));
+      }
+    }
+    await call.wait(sleep(SETTLE_MS));
+    const size = page.state.size!;
+    const cameUp = page.loadsShown !== shown;
+    if (timedOut && cameUp) page.loadWaitedFor = page.loadsStarted;
+    const soFar = !cameUp ? ' Its server hasn\'t answered yet. Look again in a moment: opening it again would start over.'
+      : note ? '' : ' What it shows so far can be used.';
+    const lead = timedOut
+      ? `Still loading ${target} after ${Math.round((Date.now() - started) / 1000)}s.${soFar}`
+      : `Opened ${page.state.url || target}${page.state.title ? ` ("${page.state.title}")` : ''} at ${size.width}×${size.height}.`;
+    return [lead, note, this.newProblems(page, mark)].filter(Boolean).join('\n');
+  }
+
+  /** Load `target` (or reload the page) and wait for it, up to `ms`: false
+   *  when it is still loading then. Throws when it can't load. */
+  private async loadAgentPage(call: PreviewCall, page: AgentPage, mark: number, target: string, reload: boolean, ms: number): Promise<boolean> {
+    call.check();
+    const wc = page.win.webContents;
     let stopWaiting: (() => void) | undefined;
-    const load = url ? wc.loadURL(url) : new Promise<void>((resolve, reject) => {
+    const load = !reload ? wc.loadURL(target) : new Promise<void>((resolve, reject) => {
       const done = () => { cleanup(); resolve(); };
       const fail = (_e: unknown, code: number, description: string, _u: string, isMainFrame: boolean) => {
         if (isMainFrame && code !== ERR_ABORTED) { cleanup(); reject(new Error(`${description} (${code})`)); }
@@ -1078,10 +1343,10 @@ export class PreviewManager {
       wc.reload();
     });
 
-    let timedOut: boolean;
     try {
-      timedOut = !(await within(load, LOAD_TIMEOUT_MS));
+      return await call.wait(within(load, ms));
     } catch (e) {
+      call.check();
       const message = errorText(e);
       if (!isAborted(message)) {
         const hint = /ERR_CONNECTION_REFUSED/.test(message) ? ' Nothing is listening there. Is the dev server running?' : '';
@@ -1090,20 +1355,33 @@ export class PreviewManager {
       }
       // The page moved on (a script redirect) before it finished loading.
       // Wait for wherever it went; a blocked redirect leaves it where it was.
-      timedOut = !(await this.waitForStop(wc, LOAD_TIMEOUT_MS));
+      return await call.wait(this.waitForStop(wc, ms));
     } finally {
       stopWaiting?.();
     }
-    await sleep(SETTLE_MS);
-    const size = page.state.size!;
-    const lead = timedOut
-      ? `Still loading ${target} after ${LOAD_TIMEOUT_MS / 1000}s.`
-      : `Opened ${page.state.url || target}${page.state.title ? ` ("${page.state.title}")` : ''} at ${size.width}×${size.height}.`;
-    return [lead, this.newProblems(page, mark)].filter(Boolean).join('\n');
   }
 
-  private async agentScreenshot(sessionId: string): Promise<PreviewScreenshot> {
-    const page = this.requireAgentPage(sessionId);
+  /** Whether the page still runs scripts: one stuck in an endless one
+   *  doesn't. Asked through its frame, not the DevTools protocol, which says
+   *  nothing while the next address has yet to come up (goingTo): a slow
+   *  server would pass for a stuck page. */
+  private async answers(page: AgentPage): Promise<boolean> {
+    const wc = page.win.webContents;
+    let onCameUp!: () => void;
+    // The page asked goes away with the question when the next one comes up.
+    const cameUp = new Promise<void>((resolve) => { onCameUp = resolve; wc.once('did-navigate', onCameUp); });
+    try {
+      return await within(Promise.race([wc.mainFrame.executeJavaScript('1'), cameUp]), ANSWER_MS);
+    } catch {
+      // It refused the script, so it isn't stuck in one.
+      return true;
+    } finally {
+      if (!wc.isDestroyed()) wc.off('did-navigate', onCameUp);
+    }
+  }
+
+  private async agentScreenshot(sessionId: string, call: PreviewCall): Promise<PreviewScreenshot> {
+    const page = await this.readyAgentPage(sessionId, call);
     const img: NativeImage = await page.win.webContents.capturePage();
     if (img.isEmpty()) throw new Error('The page has not drawn anything yet. Try again in a moment.');
     const { width, height } = img.getSize();
@@ -1117,15 +1395,18 @@ export class PreviewManager {
     return { data, mimeType, width, height, url: page.state.url };
   }
 
-  private async agentRead(sessionId: string, opts: { selector?: string; maxChars?: number }): Promise<string> {
-    const page = this.requireAgentPage(sessionId);
+  private async agentRead(sessionId: string, opts: { selector?: string; maxChars?: number }, call: PreviewCall): Promise<string> {
+    const page = await this.readyAgentPage(sessionId, call);
     const maxChars = clamp(opts.maxChars ?? DEFAULT_READ_CHARS, 500, 100_000);
-    const res = await page.win.webContents.executeJavaScript(readScript({ selector: opts.selector, maxChars })) as PageReadResult;
+    const res = await this.withDebugger(call, page, (send) => runInPage<PageReadResult>(send, readScript({ selector: opts.selector, maxChars })));
     if (!res.ok) throw new Error(res.error ?? 'Could not read the page.');
     this.noteAction(sessionId, opts.selector ? `Read ${opts.selector}` : 'Read the page');
-    const parts = [`URL: ${res.url}`, `Title: ${res.title || '(none)'}`, '', res.text || '(no visible text)'];
+    const parts = [`URL: ${res.url}`, `Title: ${res.title || '(none)'}`, ...(page.state.loading ? ['[Still loading, so more may come. Read it again in a moment.]'] : []), '', res.text || '(no visible text)'];
     if (res.truncated) parts.push(`\n[Text cut at ${maxChars} characters. Pass a selector or a larger maxChars to see more.]`);
     if (res.controls.length > 0) parts.push('', 'Controls:', ...res.controls.map((c) => `- ${c}`));
+    if (res.moreControls > 0) parts.push(`[${res.moreControls} more not listed. Pass a selector to read one part of the page.]`);
+    if (res.inner) parts.push('', 'preview_click, preview_type and selectors don\'t reach into frames and web components; preview_eval can.');
+    if (res.otherFrames > 0) parts.push('', `[${res.otherFrames === 1 ? '1 frame' : `${res.otherFrames} frames`} not read, from another site or sandboxed. A screenshot shows ${res.otherFrames === 1 ? 'it' : 'them'}.]`);
     return parts.join('\n');
   }
 
@@ -1146,108 +1427,159 @@ export class PreviewManager {
     return note + text;
   }
 
-  private async agentClick(sessionId: string, target: PreviewTarget, opts: { dialogs?: 'accept' | 'dismiss' }): Promise<string> {
-    const page = this.requireAgentPage(sessionId);
-    const wc = page.win.webContents;
+  private async agentClick(sessionId: string, target: PreviewTarget, opts: { dialogs?: 'accept' | 'dismiss' }, call: PreviewCall): Promise<string> {
+    const page = await this.readyAgentPage(sessionId, call);
     const mark = page.log.lastSeq;
-    const found = await wc.executeJavaScript(locateScript(target, 'click')) as LocateResult;
-    if (!found.ok) throw new Error(found.error);
-    await this.withDialogAnswer(page, opts.dialogs, async () => {
-      await this.withDebugger(wc, async (send) => {
-        let at = { x: found.x, y: found.y };
+    const before = this.loadMark(page);
+    const found = await this.withDialogAnswer(call, page, opts.dialogs, async () => {
+      const spot = await this.withDebugger(call, page, async (send) => {
+        const first = await runInPage<LocateResult>(send, locateScript(target, 'click'));
+        if (!first.ok) throw new Error(first.error);
+        let at = { x: first.x, y: first.y };
         await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
         // Moving the mouse can move the element: a tooltip or hover style
         // elsewhere goes away and the layout shifts. Find it again. Hovering
         // can also change the element itself (Following shows Unfollow), so
         // if it can't be found now, click where it was.
-        const now = await wc.executeJavaScript(locateScript(target, 'click')) as LocateResult;
+        const now = await runInPage<LocateResult>(send, locateScript(target, 'click'));
         if (now.ok && (now.x !== at.x || now.y !== at.y)) {
           at = { x: now.x, y: now.y };
           await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
         }
-        await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 });
-        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 });
+        // Together, so a call that ends early can't leave the button held down.
+        call.sending('The click');
+        await Promise.all([
+          send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 }),
+          send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 }),
+        ]);
+        // Never as clicked when it may well not have reacted.
+        const { description, gotBy } = first;
+        return { ...first, what: gotBy && !gotBy.control ? `${gotBy.description} around ${description}` : description };
       });
-      this.noteAction(sessionId, `Clicked ${found.description}`);
-      await this.settle(wc);
+      this.noteAction(sessionId, `Clicked ${spot.what}`);
+      await this.settle(call, page, before);
+      return spot;
     });
-    const which = found.matches > 1 ? ` (the first of ${found.matches} matches)` : '';
-    return [`Clicked ${found.description}${which}.`, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
+    const { gotBy } = found;
+    const through = !gotBy ? '' : gotBy.control
+      ? `The mouse goes through it, so ${gotBy.description} around it got the click.`
+      : `${found.description} doesn't get the mouse itself (pointer-events: none?), so this may have done nothing. Check before you go on.`;
+    return [`Clicked ${found.what}${firstOf(found.matches)}.`, through, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
   }
 
-  private async agentType(sessionId: string, target: PreviewTarget, text: string, opts: { clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }): Promise<string> {
-    const page = this.requireAgentPage(sessionId);
-    const wc = page.win.webContents;
+  private async agentType(sessionId: string, target: PreviewTarget, text: string, opts: { clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }, call: PreviewCall): Promise<string> {
+    const page = await this.readyAgentPage(sessionId, call);
     const mark = page.log.lastSeq;
     const clear = opts.clear !== false;
-    const found = await wc.executeJavaScript(locateScript(target, 'type', clear, text)) as LocateResult;
-    if (!found.ok) throw new Error(found.error);
-    const what = found.selected !== undefined ? `Chose "${found.selected}" in` : text ? `Typed ${JSON.stringify(text.length > 80 ? text.slice(0, 80) + '…' : text)} into` : 'Cleared';
-    await this.withDialogAnswer(page, opts.dialogs, async () => {
-      await this.withDebugger(wc, async (send) => {
-        if (found.selected !== undefined) {
-          // A <select>: the script already picked the option.
+    const before = this.loadMark(page);
+    const { what, notes } = await this.withDialogAnswer(call, page, opts.dialogs, async () => {
+      const typed = await this.withDebugger(call, page, async (send) => {
+        const locate = async (purpose: 'look' | 'type' | 'typed') => {
+          const res = await runInPage<LocateResult>(send, locateScript(target, purpose, clear, text));
+          if (!res.ok) throw new Error(res.error);
+          return res;
+        };
+        // Look first: the script that types can set the value itself, and a
+        // stuck page would run it long after the call ended.
+        const field = await locate('look');
+        const sets = field.sets === true;
+        if (sets) call.sending('The text');
+        const loads = page.loadsStarted;
+        const found = await locate('type');
+        if (sets) {
+          // The script already picked the option or set the value.
         } else if (text) {
+          call.sending('The text');
           // Replaces the selection the script made when clearing.
           await send('Input.insertText', { text });
         } else if (clear) {
+          call.sending('The text');
           await this.pressKey(send, 'Backspace', 8);
         }
-        if (opts.submit) await this.pressKey(send, 'Enter', 13, '\r');
+        const verb = found.selected !== undefined ? `Chose "${found.selected}" in`
+          : !text && clear ? 'Cleared'
+            : `${sets ? 'Put' : 'Typed'} ${JSON.stringify(text.length > 80 ? text.slice(0, 80) + '…' : text)} into`;
+        // Before Enter, which can take the field away.
+        const after = await locate('typed').catch(() => null);
+        call.check();
+        // A field that submits itself (a sign-in code): Enter would land on
+        // the page it went to.
+        const left = page.loadsStarted !== loads;
+        const enter = !!opts.submit && !left;
+        if (enter) {
+          call.sending('Enter');
+          await this.pressKey(send, 'Enter', 13, '\r');
+        }
+        return {
+          what: `${verb} ${found.description}${firstOf(found.matches)}${enter ? ' and pressed Enter' : ''}`,
+          notes: [
+            left ? '' : fieldHolds(field, after, clear, text),
+            opts.submit && left ? 'The page went to another address by itself once the field was filled in, so Enter was not pressed.' : '',
+          ],
+        };
       });
-      this.noteAction(sessionId, `${what} ${found.description}${opts.submit ? ' and pressed Enter' : ''}`);
-      await this.settle(wc);
+      this.noteAction(sessionId, typed.what);
+      await this.settle(call, page, before);
+      return typed;
     });
-    return [`${what} ${found.description}${opts.submit ? ' and pressed Enter' : ''}.`, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
+    return [`${what}.`, ...notes, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
   }
 
-  private async agentHover(sessionId: string, target: PreviewTarget): Promise<string> {
-    const page = this.requireAgentPage(sessionId);
-    const wc = page.win.webContents;
+  private async agentHover(sessionId: string, target: PreviewTarget, call: PreviewCall): Promise<string> {
+    const page = await this.readyAgentPage(sessionId, call);
     const mark = page.log.lastSeq;
-    const found = await wc.executeJavaScript(locateScript(target, 'click')) as LocateResult;
-    if (!found.ok) throw new Error(found.error);
+    const before = this.loadMark(page);
     // A mouseover handler can open a dialog: the lasting connection answers it.
-    await this.withDialogAnswer(page, undefined, () =>
-      this.withDebugger(wc, (send) => send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: found.x, y: found.y })));
+    const found = await this.withDialogAnswer(call, page, undefined, () => this.withDebugger(call, page, async (send) => {
+      const spot = await runInPage<LocateResult>(send, locateScript(target, 'hover'));
+      if (!spot.ok) throw new Error(spot.error);
+      call.sending('The mouse move');
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: spot.x, y: spot.y });
+      return spot;
+    }));
     this.noteAction(sessionId, `Hovered over ${found.description}`);
-    await this.settle(wc);
-    const which = found.matches > 1 ? ` (the first of ${found.matches} matches)` : '';
-    return [`The mouse is over ${found.description}${which}. A screenshot shows any tooltip or hover menu.`, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
+    await this.settle(call, page, before);
+    return [`The mouse is over ${found.description}${firstOf(found.matches)}.${found.gotBy ? ` ${found.gotBy.description} around it gets the mouse there.` : ''} A screenshot shows any tooltip or hover menu.`, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
   }
 
-  private async agentPressKey(sessionId: string, key: string, opts: { dialogs?: 'accept' | 'dismiss' }): Promise<string> {
-    const page = this.requireAgentPage(sessionId);
+  private async agentPressKey(sessionId: string, key: string, opts: { dialogs?: 'accept' | 'dismiss' }, call: PreviewCall): Promise<string> {
     const press = parseKeyPress(key);
-    const wc = page.win.webContents;
+    const page = await this.readyAgentPage(sessionId, call);
     const mark = page.log.lastSeq;
-    const focus = await wc.executeJavaScript(focusedScript()) as string;
-    await this.withDialogAnswer(page, opts.dialogs, async () => {
-      await this.withDebugger(wc, async (send) => {
-        for (const event of keyPressEvents(press)) await send('Input.dispatchKeyEvent', event);
+    const before = this.loadMark(page);
+    const focus = await this.withDialogAnswer(call, page, opts.dialogs, async () => {
+      const focused = await this.withDebugger(call, page, async (send) => {
+        const where = await runInPage<string>(send, focusedScript());
+        call.sending('The key press');
+        // Together, so a call that ends early can't leave a key held down.
+        await Promise.all(keyPressEvents(press).map((event) => send('Input.dispatchKeyEvent', event)));
+        return where;
       });
       this.noteAction(sessionId, `Pressed ${press.label}`);
-      await this.settle(wc);
+      await this.settle(call, page, before);
+      return focused;
     });
     return [`Pressed ${press.label} in ${focus}.`, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
   }
 
-  private async agentEval(sessionId: string, script: string): Promise<string> {
-    const page = this.requireAgentPage(sessionId);
-    const wc = page.win.webContents;
+  private async agentEval(sessionId: string, script: string, call: PreviewCall): Promise<string> {
+    const page = await this.readyAgentPage(sessionId, call);
     const mark = page.log.lastSeq;
+    const before = this.loadMark(page);
     const oneLine = script.replace(/\s+/g, ' ').trim();
     this.noteAction(sessionId, `Ran ${JSON.stringify(oneLine.length > 60 ? `${oneLine.slice(0, 60)}…` : oneLine)}`);
-    const value = await this.withDialogAnswer(page, undefined, async () => {
-      const result = await this.withDebugger(wc, (send) => evaluateInPage(send, script));
-      await this.settle(wc);
+    const value = await this.withDialogAnswer(call, page, undefined, async () => {
+      call.sending('The script');
+      const result = await this.withDebugger(call, page, (send) => evaluateInPage(send, script));
+      await this.settle(call, page, before);
       return result;
     });
     return [`Result: ${value}`, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
   }
 
-  private async agentEmulate(sessionId: string, changes: Partial<PreviewEmulation>): Promise<string> {
+  private async agentEmulate(sessionId: string, changes: Partial<PreviewEmulation>, call: PreviewCall): Promise<string> {
     const page = this.requireAgentPage(sessionId);
+    const before = this.loadMark(page);
     const wc = page.win.webContents;
     page.ensureDebugger();
     // Settings set over a connection made just for this call would end with it.
@@ -1264,7 +1596,8 @@ export class PreviewManager {
     let done = false;
     try {
       for (const { method, params, sets } of emulationCommands(next)) {
-        await wc.debugger.sendCommand(method, params);
+        call.check();
+        await call.wait(wc.debugger.sendCommand(method, params));
         Object.assign(applied, Object.fromEntries(sets.map((key) => [key, next[key]])));
       }
       done = true;
@@ -1279,7 +1612,7 @@ export class PreviewManager {
         });
       }
     }
-    await this.settle(wc);
+    await this.settle(call, page, before);
     const reload = given.network && given.network !== 'none'
       ? 'The network setting applies to new requests: reload the page (preview_open with no url) to load it that way.'
       : '';
@@ -1338,21 +1671,30 @@ export class PreviewManager {
 
   private async pressKey(send: (method: string, params?: object) => Promise<unknown>, key: string, keyCode: number, text?: string): Promise<void> {
     const base = { key, code: key, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
-    await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+    await Promise.all([
+      send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) }),
+      send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }),
+    ]);
   }
 
   /** Real (trusted) input goes through the DevTools protocol, which works on
    *  an offscreen page without focus. The page's lasting connection (see
    *  wireDevTools: dialogs, network recording, device settings) is normally
    *  attached already; if that attach failed, this one lasts only for the
-   *  action. */
-  private async withDebugger<T>(wc: WebContents, fn: (send: (method: string, params?: object) => Promise<unknown>) => Promise<T>): Promise<T> {
-    const dbg = wc.debugger;
+   *  action. Nothing is sent once the call has ended, and no script once the
+   *  page goes elsewhere: that would run in the page after it. */
+  private async withDebugger<T>(call: PreviewCall, page: AgentPage, fn: (send: DevToolsSend) => Promise<T>): Promise<T> {
+    call.check();
+    const dbg = page.win.webContents.debugger;
+    const loads = page.loadsStarted;
     const attachedHere = !dbg.isAttached();
     if (attachedHere) dbg.attach('1.3');
     try {
-      return await fn((method, params) => dbg.sendCommand(method, params));
+      return await fn(async (method, params) => {
+        call.check();
+        if (method === 'Runtime.evaluate' && (page.goingTo || page.loadsStarted !== loads)) throw new Error(PAGE_LEFT);
+        return call.wait(dbg.sendCommand(method, params));
+      });
     } finally {
       if (attachedHere && dbg.isAttached()) {
         try { dbg.detach(); } catch { /* already gone */ }
@@ -1360,23 +1702,39 @@ export class PreviewManager {
     }
   }
 
-  /** Answer dialogs the action opens as asked, then go back to OK. */
-  private async withDialogAnswer<T>(page: AgentPage, answer: 'accept' | 'dismiss' | undefined, fn: () => Promise<T>): Promise<T> {
+  /** Answer dialogs the action opens as asked, then go back to OK. Not after
+   *  an action that ended early: the dialog it opens may still come. */
+  private async withDialogAnswer<T>(call: PreviewCall, page: AgentPage, answer: 'accept' | 'dismiss' | undefined, fn: () => Promise<T>): Promise<T> {
     page.ensureDebugger();
+    // What an action that ended early sent goes first, with its own answer.
+    if (page.dialogsOf?.ended && page.dialogAnswer === 'dismiss') await this.withDebugger(call, page, (send) => runInPage(send, '1'));
+    page.dialogsOf = call;
     page.dialogAnswer = answer ?? 'accept';
     try {
       return await fn();
     } finally {
-      page.dialogAnswer = 'accept';
+      if (!call.ended) {
+        page.dialogsOf = null;
+        page.dialogAnswer = 'accept';
+      }
     }
   }
 
-  /** Wait for whatever the action started: a navigation, then a short pause. */
-  private async settle(wc: WebContents): Promise<void> {
-    await sleep(SETTLE_MS);
+  /** What the page was loading when an action began, for settle. */
+  private loadMark(page: AgentPage): { loading: boolean; loads: number } {
+    return { loading: page.win.webContents.isLoading(), loads: page.loadsStarted };
+  }
+
+  /** Wait for whatever the action started: a navigation, then a short pause.
+   *  Not for a page that was loading `before` it already: an image that never
+   *  arrives would hold up every action. */
+  private async settle(call: PreviewCall, page: AgentPage, before: { loading: boolean; loads: number }): Promise<void> {
+    const wc = page.win.webContents;
+    await call.wait(sleep(SETTLE_MS));
     if (wc.isDestroyed() || !wc.isLoading()) return;
-    await this.waitForStop(wc, LOAD_TIMEOUT_MS);
-    await sleep(SETTLE_MS);
+    if (before.loading && page.loadsStarted === before.loads) return;
+    await call.wait(this.waitForStop(wc, LOAD_TIMEOUT_MS));
+    await call.wait(sleep(SETTLE_MS));
   }
 
   /** True once the page stops loading, false if it's still loading after `ms`. */

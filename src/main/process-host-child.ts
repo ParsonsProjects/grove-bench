@@ -11,7 +11,7 @@
  */
 import { execa } from 'execa';
 import {
-  HOST_READY, isHostRequest, isSpawnRequest, isStdioRequest, runRequest, serializeError, type HostStarted,
+  HOST_ALIVE, HOST_PING, HOST_READY, isHostRequest, isSpawnRequest, isStdioRequest, runRequest, serializeError, type HostStarted,
 } from './process-host-protocol.js';
 import { findOnPathOnly, timeFinds } from './process-host-launch.js';
 import { createSpawnRunner } from './process-host-spawn.js';
@@ -32,19 +32,24 @@ if (parentPort) {
   const takeFindMs = timeFinds();
   // A process's tree is killed from here, while this process holds it:
   // taskkill (ps off Windows) starts here too.
+  const killTree = (pid: number) => killTreeWith(pid, (file, args, options) => execa(file, args, options));
   const spawns = createSpawnRunner((event) => {
     try {
       port.postMessage(event);
     } catch { /* the main process is going */ }
-  }, (pid) => killTreeWith(pid, (file, args, options) => execa(file, args, options)));
+  }, killTree);
   port.on('message', ({ data }) => {
+    if (data === HOST_PING) {
+      port.postMessage(HOST_ALIVE);
+      return;
+    }
     if (isSpawnRequest(data) || isStdioRequest(data)) {
       spawns.handle(data);
       return;
     }
     if (!isHostRequest(data)) return;
-    const started = (pid: number) => port.postMessage({ type: 'started', id: data.id, pid } satisfies HostStarted);
-    void runRequest(data, (file, args, options) => execa(file, args, options), undefined, started, takeFindMs).then((reply) => {
+    const started = (pid: number, program?: string) => port.postMessage({ type: 'started', id: data.id, pid, program } satisfies HostStarted);
+    void runRequest(data, (file, args, options) => execa(file, args, options), undefined, started, takeFindMs, killTree).then((reply) => {
       try {
         port.postMessage(reply);
       } catch (e) {

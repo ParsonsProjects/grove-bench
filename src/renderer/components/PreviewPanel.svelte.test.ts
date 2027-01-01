@@ -73,6 +73,59 @@ describe('PreviewPanel', () => {
     expect(mockGroveBench.previewCommand).toHaveBeenCalledWith('s1', 'user', 'reload');
   });
 
+  it('offers the other addresses seen when one fails to load', async () => {
+    previewStore.noteText('s1', 'http://localhost:5173/ http://localhost:5174/');
+    previewStore.applyState('s1', 'user', page({ error: { code: -102, description: 'ERR_CONNECTION_REFUSED', url: 'http://localhost:5173/' } }));
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    expect(screen.queryByRole('button', { name: 'http://localhost:5173/' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'http://localhost:5174/' }));
+    expect(mockGroveBench.previewNavigate).toHaveBeenCalledWith('s1', 'user', 'http://localhost:5174/');
+  });
+
+  it('asks for a name and password, says what to watch for, and forgets the password for the next question', async () => {
+    const login = { id: 1, site: 'staging.test', realm: 'Team', encrypted: false, failed: false };
+    previewStore.applyState('s1', 'user', page({ login }));
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    expect(screen.getByRole('form', { name: 'Sign in to staging.test' })).toHaveTextContent('"Team"');
+    expect(screen.getByText(/isn't encrypted/)).toBeInTheDocument();
+    expect(screen.queryByText(/didn't work/)).toBeNull();
+    // It may open while you type elsewhere.
+    expect(document.body).toHaveFocus();
+    await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'pw' } });
+    previewStore.applyState('s1', 'user', page({ login: { ...login, id: 2, encrypted: true, failed: true } }));
+    await waitFor(() => expect(screen.getByText(/didn't work/)).toBeInTheDocument());
+    expect(screen.queryByText(/isn't encrypted/)).toBeNull();
+    expect(screen.getByLabelText('Password')).toHaveValue('');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mockGroveBench.previewAnswerLogin).toHaveBeenCalledExactlyOnceWith('s1', 2, null);
+  });
+
+  it('closes your page with Close page, which the agent\'s page doesn\'t have', async () => {
+    previewStore.applyState('s1', 'user', page());
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close page' }));
+    expect(mockGroveBench.previewClosePage).toHaveBeenCalledExactlyOnceWith('s1');
+    previewStore.applyState('s1', 'user', null);
+    await waitFor(() => expect(screen.getByText('Preview your app')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Close page' })).toBeDisabled();
+    previewStore.setMode('s1', 'agent');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Close page' })).toBeNull());
+  });
+
+  it('keeps the address you opened in the box until the page is there', async () => {
+    previewStore.applyState('s1', 'user', page());
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    const input = screen.getByRole('textbox', { name: 'Address' });
+    input.focus();
+    await fireEvent.input(input, { target: { value: 'localhost:3000/a' } });
+    await fireEvent.submit(input.closest('form')!);
+    previewStore.applyState('s1', 'user', page({ loading: true }));
+    await tick();
+    expect(input).toHaveValue('http://localhost:3000/a');
+    previewStore.applyState('s1', 'user', page({ url: 'http://localhost:3000/login' }));
+    await waitFor(() => expect(input).toHaveValue('http://localhost:3000/login'));
+  });
+
   it('says Loading behind your page only while it loads', async () => {
     previewStore.applyState('s1', 'user', page({ loading: true }));
     render(PreviewPanel, { sessionId: 's1', active: true });
@@ -118,6 +171,22 @@ describe('PreviewPanel', () => {
       expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1');
     });
 
+    it('goes into your page with Go to page once it shows, when the button\'s own tooltip hid it', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      const go = screen.getByRole('button', { name: 'Go to page' });
+      go.focus();
+      const tip = document.createElement('div');
+      tip.setAttribute('role', 'tooltip');
+      document.body.append(tip);
+      mockGroveBench.previewFocus.mockResolvedValueOnce(false);
+      await fireEvent.click(go);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      expect(mockGroveBench.previewFocus).toHaveBeenCalledOnce();
+      tip.remove();
+      await waitFor(() => expect(mockGroveBench.previewFocus).toHaveBeenCalledTimes(2));
+    });
+
     it('goes from the address into the page once it is on screen', async () => {
       render(PreviewPanel, { sessionId: 's1', active: true });
       await open('localhost:5173');
@@ -143,6 +212,108 @@ describe('PreviewPanel', () => {
       expect(address()).toHaveFocus();
       expect(mockGroveBench.previewFocus).not.toHaveBeenCalled();
       expect(screen.queryByRole('button', { name: 'Go to page' })).toBeNull();
+    });
+
+    const leftPage = () => (previewStore as unknown as { handleKey: (id: string, k: unknown) => void }).handleKey('s1', { action: 'left' });
+    const lastViewport = () => mockGroveBench.previewSetViewport.mock.calls.at(-1);
+
+    it('goes back to a page that was hidden, unless you pressed something in Grove since', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      const error = { code: -102, description: 'ERR_CONNECTION_REFUSED', url: 'http://localhost:5173/' };
+      for (const pressed of [false, true]) {
+        await waitFor(() => expect(lastViewport()?.[1]).toMatchObject({ width: 600 }));
+        previewStore.applyState('s1', 'user', page({ error }));
+        await waitFor(() => expect(lastViewport()).toEqual(['s1', null]));
+        if (pressed) await fireEvent.pointerDown(document.body);
+        previewStore.applyState('s1', 'user', page());
+        await waitFor(() => expect(lastViewport()).toEqual(['s1', expect.objectContaining({ width: 600 }), !pressed]));
+      }
+    });
+
+    it('makes room for a notice instead of hiding the page', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      await waitFor(() => expect(lastViewport()?.[1]).toEqual({ x: 0, y: 40, width: 600, height: 400 }));
+      const notice = document.createElement('div');
+      notice.dataset.notice = '';
+      notice.getBoundingClientRect = () => new DOMRect(200, 380, 300, 40);
+      document.body.append(notice);
+      try {
+        await waitFor(() => expect(lastViewport()?.[1]).toEqual({ x: 0, y: 40, width: 600, height: 332 }));
+      } finally {
+        notice.remove();
+      }
+      await waitFor(() => expect(lastViewport()?.[1]).toEqual({ x: 0, y: 40, width: 600, height: 400 }));
+      expect(mockGroveBench.previewSetViewport).not.toHaveBeenCalledWith('s1', null);
+    });
+
+    it('hides the page when a notice leaves too little of it, and gives the keyboard back though you typed on', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      const notice = document.createElement('div');
+      notice.dataset.notice = '';
+      notice.getBoundingClientRect = () => new DOMRect(200, 100, 300, 40);
+      try {
+        for (const movedOn of [false, true]) {
+          await waitFor(() => expect(lastViewport()?.[1]).toMatchObject({ height: 400 }));
+          document.body.append(notice);
+          await waitFor(() => expect(lastViewport()).toEqual(['s1', null]));
+          leftPage();
+          expect(screen.getByRole('button', { name: 'Go to page' })).toHaveFocus();
+          await fireEvent.keyDown(document.activeElement!, { key: 'h' });
+          if (movedOn) address().focus();
+          notice.remove();
+          await waitFor(() => expect(lastViewport()).toEqual(['s1', expect.objectContaining({ height: 400 }), !movedOn]));
+        }
+      } finally {
+        notice.remove();
+      }
+    });
+
+    it('goes on into the page from Try again', async () => {
+      previewStore.applyState('s1', 'user', page({ error: { code: -102, description: 'ERR_CONNECTION_REFUSED', url: 'http://localhost:5173/' } }));
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      leftPage();
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+      await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      // You went to another app meanwhile: once you're back.
+      const inFront = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+      previewStore.applyState('s1', 'user', page());
+      await waitFor(() => expect(lastViewport()?.[1]).toMatchObject({ width: 600 }));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      expect(mockGroveBench.previewFocus).not.toHaveBeenCalled();
+      inFront.mockReturnValue(true);
+      await waitFor(() => expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1'));
+      expect(mockGroveBench.previewFocus).toHaveBeenCalledOnce();
+
+      // Back by a click somewhere in Grove: the keyboard stays there.
+      inFront.mockReturnValue(false);
+      previewStore.applyState('s1', 'user', page({ error: { code: -102, description: 'ERR_CONNECTION_REFUSED', url: 'http://localhost:5173/' } }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+      previewStore.applyState('s1', 'user', page());
+      await fireEvent.pointerDown(address());
+      inFront.mockRestore();
+      address().focus();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      expect(mockGroveBench.previewFocus).toHaveBeenCalledOnce();
+    });
+
+    it('goes to a name and password the page asks for, and back into the page after', async () => {
+      const login = { id: 4, site: 'staging.test', realm: 'Team', encrypted: false, failed: false };
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      previewStore.applyState('s1', 'user', page({ login }));
+      await waitFor(() => expect(lastViewport()).toEqual(['s1', null]));
+      leftPage();
+      const name = screen.getByRole('textbox', { name: 'Name' });
+      expect(name).toHaveFocus();
+      await fireEvent.input(name, { target: { value: 'ann' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'pw' } });
+      await fireEvent.submit(name.closest('form')!);
+      expect(mockGroveBench.previewAnswerLogin).toHaveBeenCalledExactlyOnceWith('s1', 4, { username: 'ann', password: 'pw' });
+      previewStore.applyState('s1', 'user', page({ login: null }));
+      await waitFor(() => expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1'));
     });
 
     it('comes back to the panel as it leaves the page', () => {

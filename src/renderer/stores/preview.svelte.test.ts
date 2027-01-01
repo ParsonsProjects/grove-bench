@@ -61,6 +61,33 @@ describe('previewStore', () => {
       expect(previewStore.getDetected('s1')).toEqual(['http://localhost:5173/', 'http://127.0.0.1:8080/api']);
     });
 
+    it("keeps one for each server: its front page once printed, else the first address", () => {
+      previewStore.noteText('s1', 'GET http://localhost:3000/api/a');
+      previewStore.noteText('s1', 'GET http://localhost:3000/api/b');
+      expect(previewStore.getDetected('s1')).toEqual(['http://localhost:3000/api/a']);
+      previewStore.noteText('s1', 'Local: http://localhost:3000/');
+      for (let i = 0; i < 8; i++) previewStore.noteText('s1', `GET http://localhost:3000/api/${i}`);
+      expect(previewStore.getDetected('s1')).toEqual(['http://localhost:3000/']);
+    });
+
+    it('puts a server that prints its address again last, as the newest', () => {
+      previewStore.noteText('s1', 'http://localhost:3000/ http://localhost:4000/');
+      previewStore.noteText('s1', 'GET http://localhost:3000/a');
+      expect(previewStore.getDetected('s1').at(-1)).toBe('http://localhost:4000/');
+      previewStore.noteText('s1', 'Local: http://localhost:3000/');
+      expect(previewStore.getDetected('s1')).toEqual(['http://localhost:4000/', 'http://localhost:3000/']);
+    });
+
+    it.each(['http://localhost:5173/app/', 'http://localhost:6006/?path=/story/button'])('keeps an address with a path, and puts it last when its server starts again: %s', (address) => {
+      const { origin } = new URL(address);
+      previewStore.noteText('s1', `Local: ${address}`);
+      previewStore.noteText('s1', 'Local: http://localhost:4000/');
+      previewStore.noteText('s1', `at render (${origin}/src/App.svelte:12:3)`);
+      expect(previewStore.getDetected('s1')).toEqual([address, 'http://localhost:4000/']);
+      previewStore.noteText('s1', `Local: ${address}`);
+      expect(previewStore.getDetected('s1')).toEqual(['http://localhost:4000/', address]);
+    });
+
     it('ignores output without local URLs', () => {
       previewStore.noteText('s1', 'see https://example.com');
       expect(previewStore.getDetected('s1')).toEqual([]);
@@ -112,6 +139,25 @@ describe('previewStore', () => {
       expect(seen[0].key).toBe('1');
       expect(seen[0].altKey).toBe(true);
       expect(seen[0].code).toBe('Digit1');
+    });
+
+    it('closes what a click outside it closes when you click in the page', () => {
+      const outside = vi.fn();
+      window.addEventListener('click', outside);
+      (previewStore as unknown as { handleKey: (id: string, k: unknown) => void }).handleKey('s1', { action: 'clicked' });
+      window.removeEventListener('click', outside);
+      expect(outside).toHaveBeenCalledOnce();
+    });
+
+    it('hands the keyboard to the panel, and nothing else, as the page is hidden under it', () => {
+      const [panel, key] = [vi.fn(), vi.fn()];
+      window.addEventListener('keydown', key);
+      const off = previewStore.onLeavePage('s1', panel);
+      (previewStore as unknown as { handleKey: (id: string, k: unknown) => void }).handleKey('s1', { action: 'left' });
+      off();
+      window.removeEventListener('keydown', key);
+      expect(panel).toHaveBeenCalledOnce();
+      expect(key).not.toHaveBeenCalled();
     });
 
     it('lets the panel take the keyboard before the shortcut acts, so F6 goes on from there', () => {

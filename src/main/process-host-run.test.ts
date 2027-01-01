@@ -16,6 +16,7 @@ vi.mock('./logger.js', () => ({
 import { execa } from 'execa';
 import { HOST_STOPPED_MESSAGE } from './process-host.js';
 import { recordCommandPids, runInAgentHost, START_WAIT_MS } from './process-host-run.js';
+import { LEFTOVER_LIMIT_MS, LEFTOVER_QUIET_MS } from './process-host-leftover.js';
 import { inBackground } from './background-work.js';
 import { isNetworkError } from './gh.js';
 import { logger } from './logger.js';
@@ -311,17 +312,37 @@ describe('runInAgentHost', () => {
     expect(cmd.proc.killed).toBe(false);
   });
 
-  it("doesn't kill by a PID that has exited, which may be another process's by now", async () => {
+  it("answers with a command's exit code once it has gone quiet, though something it started holds its output, and doesn't kill by its PID, which may be another process's by now", async () => {
     vi.useFakeTimers();
     const cmd = nextCommand();
     const done = runInAgentHost('claude', ['mcp', 'list'], { shell: true, timeout: 60_000 });
-    const failed = done.catch((e: unknown) => e);
+    const answered = vi.fn();
+    void done.then(answered);
     cmd.started(4321);
-    // The shell exited, but something it started still holds the output open.
+    cmd.stdout('figma: ok\n');
     cmd.exited(0);
+    await vi.advanceTimersByTimeAsync(LEFTOVER_QUIET_MS - 200);
+    // The last of its own output was still on its way.
+    cmd.stdout('linear: ok\n');
+    await vi.advanceTimersByTimeAsync(LEFTOVER_QUIET_MS - 200);
+    expect(answered).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(done).resolves.toMatchObject({ stdout: 'figma: ok\nlinear: ok', exitCode: 0, timedOut: false });
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(await failed).toMatchObject({ timedOut: true });
     expect(sentOnConnect(cmd.proc)).toEqual([]);
+  });
+
+  it('answers though what a command left running never stops writing, and fails by its exit code', async () => {
+    vi.useFakeTimers();
+    const cmd = nextCommand();
+    const done = runInAgentHost('git', ['push']).catch((e: unknown) => e);
+    cmd.started();
+    cmd.stderr('rejected\n');
+    cmd.exited(1);
+    const writing = setInterval(() => cmd.stdout('.'), 50);
+    await vi.advanceTimersByTimeAsync(LEFTOVER_LIMIT_MS);
+    clearInterval(writing);
+    expect(await done).toMatchObject({ exitCode: 1, stderr: 'rejected', timedOut: false });
   });
 
   it('runs an idempotent command again once if the host dies under it', async () => {

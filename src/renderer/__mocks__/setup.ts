@@ -334,6 +334,8 @@ const mockGroveBench = {
   previewNavigate: vi.fn(() => Promise.resolve()),
   previewCommand: vi.fn(() => Promise.resolve()),
   previewSetViewport: vi.fn(),
+  previewClosePage: vi.fn(() => Promise.resolve()),
+  previewAnswerLogin: vi.fn(() => Promise.resolve()),
   previewSnapshot: vi.fn(() => Promise.resolve(null as string | null)),
   previewFocus: vi.fn(() => Promise.resolve(true)),
   previewFind: vi.fn(() => Promise.resolve()),
