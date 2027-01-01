@@ -78,6 +78,28 @@ describe('createRotatingLog', () => {
     expect(read('app.log.2')).toBe('b');
   });
 
+  it("keeps the older logs while the newest can't be moved", async () => {
+    for (const [name, text] of [['app.log', 'a'.repeat(10)], ['app.log.1', 'b'], ['app.log.2', 'c'], ['app.log.3', 'd']]) {
+      fs.writeFileSync(path.join(dir, name), text);
+    }
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (from === file) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+      rename(from, to);
+    });
+    log = createRotatingLog({ path: () => file, maxSize: 10, maxFiles: 4 });
+    for (let i = 0; i < 5; i++) {
+      log.write('more\n');
+      await log.close();
+    }
+    spy.mockRestore();
+    expect([read('app.log.2'), read('app.log.3')]).toEqual(['b', 'c']);
+    log.write('new\n');
+    await log.close();
+    expect([read('app.log'), read('app.log.1'), read('app.log.2'), read('app.log.3')])
+      .toEqual(['new\n', 'a'.repeat(10) + 'more\n'.repeat(5), 'b', 'c']);
+  });
+
   it('survives a file that cannot be written, and tries again on the next write', async () => {
     const later = path.join(dir, 'later', 'app.log'); // its folder doesn't exist yet: the stream errors
     const opened: fs.WriteStream[] = [];
