@@ -824,7 +824,7 @@
   }
 
   /** The draft row's tooltip, before there is a draft. */
-  let newConversationHint = $derived(store.canCreate ? 'New thread (Ctrl+N)' : 'Add a project to start a thread');
+  let newConversationHint = $derived(store.canCreate ? 'New thread (Ctrl+N)' : store.reposProblem ? "Your projects and threads couldn't be read" : 'Add a project to start a thread');
 
   /** Rows start with a status column: a 20px character or an 8px dot. `lead`
    *  holds the New thread and draft rows' marks in that column (over the
@@ -2384,12 +2384,14 @@
         {/if}
       {/if}
 
-      {#if store.repos.length === 0}
+      {#if store.reposProblem}
+        <p class="text-xs text-destructive pl-4 pr-2 mt-2">Your projects and threads couldn't be read.</p>
+      {:else if store.repos.length === 0}
         <p class="text-xs text-muted-foreground pl-4 mt-2">Add a project to get started.</p>
       {/if}
       <!-- Grouped by project: adding one goes where the projects are, as it was
            under the Projects heading. It is in the view menu too. -->
-      {#if view.groupBy === 'project' || store.repos.length === 0}
+      {#if !store.reposProblem && (view.groupBy === 'project' || store.repos.length === 0)}
         <button
           type="button"
           onclick={() => addProjectStore.show()}

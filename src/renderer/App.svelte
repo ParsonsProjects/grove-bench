@@ -695,8 +695,8 @@
     void boardStore.load();
     memoryStore.init();
     previewStore.init();
-    store.loadRepos().then(() => restoreApp()).catch((e) => {
-      console.error('Failed to load repos:', e);
+    store.loadReposWhenReadable().then(() => restoreApp()).catch((e) => {
+      console.error('Failed to restore the threads:', e);
     });
     window.addEventListener('keydown', handleGlobalKeydown);
     window.addEventListener('keydown', handleHistoryKeydown, true);

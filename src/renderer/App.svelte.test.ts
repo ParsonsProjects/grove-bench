@@ -57,6 +57,31 @@ beforeEach(() => {
   mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
 });
 
+describe('App: projects that can\'t be read', () => {
+  it('says so and names the file, saves nothing over what is there, and goes on once they can', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const locked = new Error("Error invoking remote method 'worktree:listRepos': Error: Could not read the worktree manifest C:\\data\\manifest.json: EBUSY");
+    mockGroveBench.listRepos.mockReset().mockRejectedValue(locked);
+    vi.mocked(mockGroveBench.setOpenTabs).mockClear();
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    render(App);
+
+    const again = await screen.findByRole('button', { name: 'Try again' });
+    expect(document.body).toHaveTextContent('Your projects and threads couldn\'t be read');
+    expect(document.body).toHaveTextContent('Could not read the worktree manifest C:\\data\\manifest.json: EBUSY');
+    expect(document.body).not.toHaveTextContent(/Add a project to/);
+    expect(mockGroveBench.notifyRestoreComplete).not.toHaveBeenCalled();
+    expect(mockGroveBench.setOpenTabs).not.toHaveBeenCalled();
+
+    mockGroveBench.listRepos.mockResolvedValue(['/repo']);
+    await fireEvent.click(again);
+    await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(store.repos).toEqual(['/repo']);
+    consoleError.mockRestore();
+  });
+});
+
 describe('App: closing a thread while its agent starts', () => {
   type Start = { resolve: (r: { id: string }) => void; reject: (e: Error) => void };
   let starts: Start[];

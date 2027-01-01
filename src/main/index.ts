@@ -250,7 +250,10 @@ void app.whenReady().then(() => {
     setTimeout(runSweep, 5_000);
   };
   appEvents.once('restore-complete', scheduleFirstSweep);
-  appEvents.once('restore-complete', () => tellOfDamagedFiles(mainWindow, takeDamagedFiles()));
+  // With the same fallback, as a restore that fails never says it is done.
+  const tellOfDamage = () => tellOfDamagedFiles(mainWindow, takeDamagedFiles());
+  appEvents.once('restore-complete', tellOfDamage);
+  setTimeout(tellOfDamage, 60_000);
   setTimeout(scheduleFirstSweep, 60_000);
 
   // The ACP Registry and models.dev (catalogs.ts): at most once a day, after

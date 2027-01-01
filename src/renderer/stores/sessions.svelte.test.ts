@@ -451,6 +451,21 @@ describe('SessionStore', () => {
 });
 
 describe('loadRepos', () => {
+  it('asks again by itself while the projects can\'t be read', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    store.repos = [];
+    const problems: (string | null)[] = [];
+    mockGroveBench.listRepos
+      .mockRejectedValueOnce(new Error('locked'))
+      .mockImplementationOnce(() => { problems.push(store.reposProblem); return Promise.reject(new Error('still locked')); })
+      .mockImplementationOnce(() => { problems.push(store.reposProblem); return Promise.resolve(['/repo/a']); });
+    await store.loadReposWhenReadable([1]);
+    expect(problems).toEqual(['locked', 'still locked']);
+    expect(store.reposProblem).toBeNull();
+    expect(store.repos).toEqual(['/repo/a']);
+    consoleError.mockRestore();
+  });
+
   it('moves projects from the old localStorage list into the remembered list', async () => {
     localStorage.setItem('grove-bench:repos', JSON.stringify(['/repo/known', '/repo/legacy']));
     mockGroveBench.listRepos.mockResolvedValueOnce(['/repo/known']);

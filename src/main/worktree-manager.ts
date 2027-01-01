@@ -2553,8 +2553,7 @@ export class WorktreeManager {
    *  user was told of it that long ago: with the app closed for a week, it
    *  would otherwise go before anyone knew. Returns how many. */
   async purgeTrash(now = Date.now()): Promise<number> {
-    // A manifest that can't be read still leaves the data folder's trash.
-    const manifest = await this.loadManifest().catch((): ReadonlyManifest => ({}));
+    const manifest = await this.loadManifest();
     const trashed = loadTrashedThreads();
     // Which ones the user was told of can't be read: nothing goes until it can.
     if (!trashed) return 0;
@@ -2801,6 +2800,9 @@ export class WorktreeManager {
     } catch {
       return 0;
     }
+
+    // Nothing goes while the manifest can't be read: it says what there is.
+    await this.loadManifest();
 
     // Phase 0: finish removals that were deferred because the directory was
     // locked, and empty the trash of folders past their retention.

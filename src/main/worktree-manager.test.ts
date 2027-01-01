@@ -1650,11 +1650,13 @@ describe('manifest safety', () => {
   it('the sweep deletes nothing when the manifest is corrupt', async () => {
     mockFs.readFile.mockResolvedValue('not json');
     mockFs.access.mockResolvedValue(undefined);
-    mockFs.readdir.mockResolvedValue(['abcd1234']);
+    // One the trash has had long enough, and one a delete left behind.
+    mockFs.readdir.mockResolvedValue(['abcd1234', `${Date.now() - 30 * 86_400_000}-abcd1234-a0000001`, `a0000002~${(Date.now() - 86_400_000).toString(36)}`]);
     mockFs.stat.mockResolvedValue({ isDirectory: () => true });
 
     await expect(manager.sweepStaleWorktrees()).rejects.toThrow('corrupt');
     expect(mockFsUtils.removeDirectory).not.toHaveBeenCalled();
+    expect(mockRemoveTree).not.toHaveBeenCalled();
     expect(mockFs.writeFile).not.toHaveBeenCalled();
   });
 

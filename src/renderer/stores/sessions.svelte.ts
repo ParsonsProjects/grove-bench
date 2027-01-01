@@ -1,5 +1,6 @@
 import { untrack } from 'svelte';
 import type { PrerequisiteStatus, SessionStatus } from '../../shared/types.js';
+import { errorMessage } from '../../shared/error-message.js';
 import { sortSessions, DEFAULT_SORT, type SessionSortState } from '../lib/session-sort.js';
 import { ThreadHistory, type HistoryStep } from './threadHistory.svelte.js';
 import { pinStore } from './pins.svelte.js';
@@ -213,6 +214,34 @@ class SessionStore {
       .map((s) => ({ ...s, ts: s.lastActiveAt ?? s.createdAt ?? 0 }))
       .filter((s) => s.ts < cutoff)
       .sort((a, b) => a.ts - b.ts);
+  }
+
+  /** Why the projects and threads couldn't be read, while they can't be:
+   *  then an empty list doesn't mean there are none. */
+  reposProblem = $state<string | null>(null);
+  private retryRepos: (() => void) | null = null;
+
+  /** loadRepos, again and again until the projects can be read (tryReposNow
+   *  doesn't wait for the next time). */
+  async loadReposWhenReadable(waitsMs: readonly number[] = [2_000, 5_000, 10_000, 30_000]): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await this.loadRepos();
+        this.reposProblem = null;
+        return;
+      } catch (e) {
+        console.error('Failed to load repos:', e);
+        this.reposProblem = errorMessage(e);
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, waitsMs[Math.min(attempt, waitsMs.length - 1)]);
+        this.retryRepos = () => { clearTimeout(timer); resolve(); };
+      });
+    }
+  }
+
+  tryReposNow(): void {
+    this.retryRepos?.();
   }
 
   /** Load repos from the worktree manifest (main process). Must be called before restoreWorktrees. */
