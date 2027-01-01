@@ -115,10 +115,14 @@ async function inspectClone(folder: string): Promise<PickedProject> {
 
 /** Whether the user runs their own ssh for a repository in `folder`. Their
  *  settings can depend on where it is or its address (includeIf), and git
- *  only reads those inside a repository, so it is one for a moment. */
+ *  only reads those inside a repository, so it is one for a moment. Where git
+ *  won't take it for one (a drive with no owners), their settings for every
+ *  repository are read: the clone itself works there. */
 async function hasOwnSsh(folder: string, url: string): Promise<boolean> {
   await git(['init', '--quiet'], folder);
-  await git(['config', 'remote.origin.url', url], folder);
+  await git(['config', 'remote.origin.url', url], folder).catch((e: unknown) => {
+    logger.warn(`Git won't use ${folder} as a repository yet:`, e);
+  });
   const { sshCommand } = await readSubmoduleConfig(folder);
   await fs.rm(path.join(folder, '.git'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   return sshCommand;

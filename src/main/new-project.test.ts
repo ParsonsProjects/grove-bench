@@ -161,6 +161,16 @@ describe('cloneProject', () => {
     expect(fs.existsSync(path.join(parent, 'app', 'a.txt'))).toBe(true);
   });
 
+  it("keeps the download on a drive with no owners, with git's own way to allow it", async () => {
+    const address = source();
+    const from = path.join(tmp, 'source', '.git').replaceAll('\\', '/');
+    fs.appendFileSync(config, `[safe]\n\tdirectory = ${from}\n`);
+    // git's own switch for testing its ownership check.
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1');
+    await expect(cloneProject({ address, parent, name: 'app' }, vi.fn())).rejects.toThrow(/^Cloned to .*dubious ownership.*safe\.directory.*The folder was kept/s);
+    expect(fs.existsSync(path.join(parent, 'app', 'a.txt'))).toBe(true);
+  });
+
   it('lets git be quiet for as long as it takes, as Git LFS is', async () => {
     const proc = silentGit();
     const clone = cloneProject({ address: 'a/b', parent, name: 'app' }, vi.fn());
