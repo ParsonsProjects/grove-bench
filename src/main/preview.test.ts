@@ -70,6 +70,7 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
       isLoading: vi.fn(() => false),
       loadURL: vi.fn((_url: string): Promise<void> => Promise.resolve()),
       executeJavaScript: vi.fn(() => new Promise(() => {})),
+      mainFrame: { executeJavaScript: vi.fn((_script: string): Promise<unknown> => Promise.resolve(1)) },
       navigationHistory: { canGoBack: () => false, canGoForward: () => false, clear: vi.fn() },
       getURL: () => 'http://localhost:5173/',
       debugger: {
@@ -88,8 +89,10 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
       emulation: { ...DEFAULT_EMULATION },
       dialogAnswer: 'accept',
       ensureDebugger: () => {},
-      loadsStarted: 0,
+      loadsStarted: 1,
       loadsShown: 1,
+      goingTo: null as string | null,
+      loadWaitedFor: 1,
     };
     const internals = m as unknown as { entries: Map<string, { agent: unknown }>; window: unknown; ensureAgentPage: (entry: { agent: unknown }, from?: unknown) => unknown };
     internals.entries.set('s1', { sessionId: 's1', worktreePath: path.join(os.tmpdir(), 'wt'), agent, user: null } as never);
@@ -145,13 +148,65 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
     expect(ensure).not.toHaveBeenCalled();
   });
 
-  it('works on a page that is still loading, without waiting for it', async () => {
-    const { ops, wc, sent } = setUp(() => spot);
+  it('waits a few seconds for a page that is still loading, once, and then uses it as it is', async () => {
+    const { ops, wc, agent, sent } = setUp(() => spot);
     wc.isLoading.mockReturnValue(true);
+    agent.loadsStarted++;
     const click = ops.click({ text: 'Buy' });
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(sent).toEqual([]);
     await vi.advanceTimersByTimeAsync(1000);
     await expect(click).resolves.toContain('Clicked');
     expect(sent).toEqual(CLICK);
+
+    const again = ops.click({ text: 'Buy' });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(again).resolves.toContain('Clicked');
+  });
+
+  it('goes on as soon as the page has loaded, and says when what it read may not be all', async () => {
+    const { ops, wc, agent } = setUp(() => ({ ok: true, url: 'http://localhost:5173/', title: '', text: 'Hello', controls: [] }));
+    wc.isLoading.mockReturnValue(true);
+    agent.loadsStarted++;
+    const read = ops.read({});
+    await vi.advanceTimersByTimeAsync(1000);
+    wc.isLoading.mockReturnValue(false);
+    wc.emit('did-stop-loading');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(read).resolves.toBe('URL: http://localhost:5173/\nTitle: (none)\n\nHello');
+    agent.state.loading = true;
+    await expect(ops.read({})).resolves.toContain('Still loading, so more may come');
+  });
+
+  it('sends no script to a page that is going elsewhere, as the next one would run it', async () => {
+    const { ops, wc, agent, sent } = setUp(() => new Promise(() => {}));
+    wc.isLoading.mockReturnValue(true);
+    agent.goingTo = 'http://localhost:5173/b';
+    const waiting = expect(ops.click({ text: 'Buy' })).rejects.toThrow("The page is still going to http://localhost:5173/b, whose server hasn't answered yet.");
+    await vi.advanceTimersByTimeAsync(7000);
+    await waiting;
+
+    // It leaves as the mouse moves over the button.
+    agent.goingTo = null;
+    wc.isLoading.mockReturnValue(false);
+    wc.debugger.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'Runtime.evaluate') return { result: { value: spot } };
+      sent.push(params.type!);
+      agent.loadsStarted++;
+      return {};
+    });
+    await expect(ops.click({ text: 'Buy' })).rejects.toThrow('The page went to another address in the middle of this.');
+    expect(sent).toEqual(['mouseMoved']);
+  });
+
+  it('uses a page that still loads after a link in it turned out to be a download', async () => {
+    const { ops, wc, agent } = setUp(() => spot);
+    wc.isLoading.mockReturnValue(true);
+    agent.goingTo = 'http://localhost:5173/report.pdf';
+    const click = ops.click({ text: 'Buy' });
+    await vi.advanceTimersByTimeAsync(6000);
+    await expect(click).resolves.toContain('Clicked <button> "Buy".');
+    expect(agent.goingTo).toBeNull();
   });
 
   it.each([
@@ -237,6 +292,7 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
 
   it('opens the address in a new page when the old one is stuck and keeps it from coming up', async () => {
     const { ops, wc, agent, internals } = setUp(() => new Promise(() => {}));
+    wc.mainFrame.executeJavaScript.mockReturnValue(new Promise(() => {}));
     const freshContents = Object.assign(new EventEmitter(), { ...wc, loadURL: vi.fn(async (_url: string) => {}) });
     wc.loadURL.mockReturnValue(new Promise(() => {}));
     const fresh = { ...agent, win: { ...agent.win, webContents: freshContents }, state: { ...agent.state, url: 'http://localhost:5173/b' } };
@@ -253,14 +309,27 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
     expect(freshContents.loadURL).toHaveBeenCalledExactlyOnceWith('http://localhost:5173/b');
   });
 
-  it('leaves a page that is only slow alone', async () => {
-    const { ops, wc, agent, internals } = setUp(() => 1);
+  it.each([
+    ['its server takes long to answer', false, "Its server hasn't answered yet."],
+    ['it came up but something in it takes long', true, 'What it shows so far can be used.'],
+    ['it comes up just as the page is asked', 'late', 'What it shows so far can be used.'],
+  ])('leaves a page that is only slow alone: %s', async (_name, comesUp, said) => {
+    // Chromium holds scripts sent over the protocol until the address comes up.
+    const { ops, wc, agent, internals } = setUp(() => (agent.loadsShown === 1 ? new Promise(() => {}) : 1));
     vi.spyOn(internals, 'ensureAgentPage').mockReturnValue(agent);
     wc.loadURL.mockReturnValue(new Promise(() => {}));
+    const comeUp = () => { agent.loadsShown++; wc.emit('did-navigate', {}, 'http://localhost:5173/b'); };
+    if (comesUp === 'late') wc.mainFrame.executeJavaScript.mockReturnValue(new Promise(() => {}));
     const open = ops.open({ url: 'localhost:5173/b' });
-    await vi.advanceTimersByTimeAsync(25_000);
-    await expect(open).resolves.toContain('Still loading http://localhost:5173/b after 20s. What it shows so far can be used.');
+    await vi.advanceTimersByTimeAsync(1000);
+    if (comesUp === true) comeUp();
+    await vi.advanceTimersByTimeAsync(20_000);
+    if (comesUp === 'late') comeUp();
+    await vi.advanceTimersByTimeAsync(4000);
+    await expect(open).resolves.toMatch(/^Still loading http:\/\/localhost:5173\/b after 2[01]s\. /);
+    expect(await open).toContain(said);
     expect(agent.win.destroy).not.toHaveBeenCalled();
+    expect(wc.loadURL).toHaveBeenCalledExactlyOnceWith('http://localhost:5173/b');
   });
 
   it('gives a page that takes another\'s place its size, settings and logs', () => {

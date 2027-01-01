@@ -51,11 +51,13 @@ export async function runInPage<T>(send: DevToolsSend, expression: string): Prom
     res = await send('Runtime.evaluate', { expression, returnByValue: true }) as EvaluateResult;
   } catch (e) {
     if (!WENT_ELSEWHERE.test((e as Error | null)?.message ?? '')) throw e;
-    throw new Error('The page went to another address in the middle of this. Look at it before you try again.', { cause: e });
+    throw new Error(PAGE_LEFT, { cause: e });
   }
   if (res.exceptionDetails) throw thrown(res.exceptionDetails, 'Grove\'s script failed in the page');
   return res.result.value as T;
 }
+
+export const PAGE_LEFT = 'The page went to another address in the middle of this. Look at it before you try again.';
 
 /** What Chromium says of a script whose page is replaced. */
 const WENT_ELSEWHERE = /navigated or closed|context was destroyed|cannot find (?:default execution )?context/i;
