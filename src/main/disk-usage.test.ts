@@ -7,6 +7,14 @@ import { execFileSync } from 'node:child_process';
 
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
+
+/** Stands in for git's list of what it ignores when a test sets it. */
+const lsIgnored = vi.hoisted(() => vi.fn<() => Promise<string> | undefined>());
+vi.mock('./git.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./git.js')>();
+  return { ...actual, git: (...args: Parameters<typeof actual.git>) => (args[0].includes('--ignored') && lsIgnored()) || actual.git(...args) };
+});
+
 import { ignoredFiles, measureTree, refilledFolders } from './disk-usage.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
@@ -26,6 +34,7 @@ beforeEach(() => {
   fs.mkdirSync(root);
   git('init', '-q');
 });
+afterEach(() => lsIgnored.mockReset());
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
 describe('ignoredFiles', () => {
@@ -58,6 +67,20 @@ describe('ignoredFiles', () => {
       ignored: ['.env', '.env.local', 'certs/', 'dist/', 'secrets/own.key'],
       changedCopies: ['.env', '.env.local'],
     });
+  });
+
+  it('names thousands of folders without freezing the app, and not the one they are all in, in any order', async () => {
+    const folders = Array.from({ length: 10_000 }, (_, i) => `logs/t${i}/out/`);
+    lsIgnored.mockResolvedValue([...folders, 'logs/'].join('\0'));
+    const from = performance.now();
+    const { ignored } = await ignoredFiles(root, project(), []);
+
+    expect(ignored).toEqual(folders);
+    // Comparing each with every other took seconds.
+    expect(performance.now() - from).toBeLessThan(1500);
+
+    lsIgnored.mockResolvedValue(['logs/', ...folders].join('\0'));
+    expect((await ignoredFiles(root, project(), [])).ignored).toEqual(folders);
   });
 });
 

@@ -65,6 +65,19 @@ const sameFile = async (a: string, b: string): Promise<boolean> => {
   return text.equals(otherText);
 };
 
+/** Every folder those paths are in, ending in `/` as git prints them. */
+function foldersOf(paths: Iterable<string>): Set<string> {
+  const folders = new Set<string>();
+  for (const p of paths) {
+    for (let at = p.lastIndexOf('/', p.length - 2); at > 0; at = p.lastIndexOf('/', at - 1)) {
+      const folder = p.slice(0, at + 1);
+      if (folders.has(folder)) break;
+      folders.add(folder);
+    }
+  }
+  return folders;
+}
+
 /**
  * The files git ignores in a worktree that deleting it takes for good, as
  * paths from it, a folder's ending in `/`. Left out are folders a tool fills
@@ -75,27 +88,30 @@ const sameFile = async (a: string, b: string): Promise<boolean> => {
  */
 export async function ignoredFiles(root: string, repoPath: string, patterns: readonly string[], opts?: { timeout?: number }): Promise<{ ignored: string[]; changedCopies: string[] }> {
   const all = await ignoredEntries(root, opts);
-  const entries: string[] = [];
+  // Looked up, not searched for: a worktree can have thousands of entries.
+  const parents = foldersOf(all);
+  const entries = new Set<string>();
   for (const entry of all) {
     if (WRITTEN_BY_GROVE.includes(entry.toLowerCase())) continue;
     // Git also names a folder that only holds ignored files and folders, and
     // then those, which say more.
-    if (entry.endsWith('/') && (all.some((e) => e !== entry && e.startsWith(entry)) || await isRefilled(root, entry.slice(0, -1)))) continue;
-    entries.push(entry);
+    if (entry.endsWith('/') && (parents.has(entry) || await isRefilled(root, entry.slice(0, -1)))) continue;
+    entries.add(entry);
   }
   const same = new Set<string>();
   const changedCopies: string[] = [];
   for (const file of (await matchCopyFiles(root, patterns)).files) {
     // One git doesn't ignore shows as a change.
-    if (!entries.some((e) => e === file || (e.endsWith('/') && file.startsWith(e)))) continue;
+    if (!entries.has(file) && ![...foldersOf([file])].some((f) => entries.has(f))) continue;
     if (await sameFile(path.join(root, file), path.join(repoPath, file))) same.add(file);
     else changedCopies.push(file);
   }
   const copies = new Set([...same, ...changedCopies]);
+  const withCopies = foldersOf(copies);
   const rest: string[] = [];
   for (const entry of entries) {
     if (copies.has(entry)) continue;
-    if (entry.endsWith('/') && [...copies].some((f) => f.startsWith(entry))) {
+    if (withCopies.has(entry)) {
       // Nothing but copies in it?
       const inside = (await git(['ls-files', '--others', '-z', '--', `:(literal)${entry}`], root, opts)).split('\0').filter(Boolean);
       if (inside.every((f) => copies.has(f))) continue;
