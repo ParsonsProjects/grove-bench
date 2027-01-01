@@ -377,6 +377,26 @@ describe('PreviewManager: your page\'s life', () => {
     expect(frame.executeJavaScript).toHaveBeenCalledExactlyOnceWith(quietWhileHiddenScript());
   });
 
+  it('opens a file of the worktree you typed by its name, and says when a page isn\'t there', () => {
+    const { m, wc } = setUp();
+    const loadURL = (wc as unknown as { loadURL: ReturnType<typeof vi.fn> }).loadURL;
+    const wt = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'gb-preview-typed-')));
+    try {
+      fs.mkdirSync(path.join(wt, 'dist'));
+      fs.writeFileSync(path.join(wt, 'dist', 'index.html'), '');
+      const go = (typed: string) => m.navigate('s1', wt, path.resolve('/repo'), 'user', typed);
+      go('dist/index.html#top');
+      expect(loadURL).toHaveBeenLastCalledWith(`${pathToFileURL(path.join(wt, 'dist', 'index.html')).href}#top`);
+      expect(() => go('dist/other.html')).toThrow("There's no dist/other.html in this thread's worktree.");
+      go('example.com/index.html');
+      expect(loadURL).toHaveBeenLastCalledWith('https://example.com/index.html');
+      go('localhost/index.html');
+      expect(loadURL).toHaveBeenLastCalledWith('http://localhost/index.html');
+    } finally {
+      fs.rmSync(wt, { recursive: true, force: true });
+    }
+  });
+
 });
 
 describe('PreviewManager: the keyboard and your page', () => {

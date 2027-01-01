@@ -24,12 +24,14 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { BrowserWindow, Menu, WebContentsView, app, clipboard, session as electronSession, shell } from 'electron';
 import type { MenuItemConstructorOptions, NativeImage, PostBody, Session, WebContents, WebFrameMain } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { PreviewBounds, PreviewCommand, PreviewFound, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../shared/types.js';
 import { isLocalHostname, isLocalHttpUrl, normalizeTypedUrl } from '../shared/preview-url.js';
 import { checkFileRequest, checkNavigation } from './preview-policy.js';
+import { isPathInside } from './agent-utils.js';
 import { PreviewLogins } from './preview-login.js';
 import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
 import { keyPressEvents, parseKeyPress, previewKeyAction } from './preview-keys.js';
@@ -161,6 +163,18 @@ function formFields(body: PostBody | null | undefined): [string, string][] | nul
   const parts = body.data.map((part) => ('bytes' in part ? part.bytes : null));
   if (parts.includes(null)) return null;
   return [...new URLSearchParams(Buffer.concat(parts as Buffer[]).toString('utf8'))];
+}
+
+/** What you typed, if it names a file in the worktree ("dist/index.html"). A
+ *  web page that isn't there says so, rather than being looked up as a site. */
+function typedFileUrl(input: string, worktreePath: string): string | null {
+  const [, name, anchor] = /^([^#?:]+\.\w+)(#.*)?$/.exec(input.trim()) ?? [];
+  if (!name || !worktreePath || /^[\\/]/.test(name) || isLocalHostname(name.split(/[\\/]/)[0])) return null;
+  const file = path.resolve(worktreePath, name);
+  if (isPathInside(path.resolve(worktreePath), file) && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return pathToFileURL(file).href + (anchor ?? '');
+  // No site's name ends in .html, but its address may (example.com/a.html).
+  if (/\.html?$/i.test(name) && !/^[^\\/]+\.[^\\/]+[\\/]/.test(name)) throw new Error(`There's no ${name} in this thread's worktree.`);
+  return null;
 }
 
 /** Say something in your page's console, for Developer tools: it has no log. */
@@ -898,7 +912,7 @@ export class PreviewManager {
   /** Load a URL the user typed or clicked. Throws a readable reason when the
    *  URL isn't allowed; load errors show up in the page state instead. */
   navigate(sessionId: string, worktreePath: string, repoPath: string, kind: PreviewPageKind, input: string): void {
-    const url = normalizeTypedUrl(input);
+    const url = typedFileUrl(input, worktreePath) ?? normalizeTypedUrl(input);
     if (!url) throw new Error(`"${input}" isn't a web address. Try something like localhost:3000.`);
     const check = checkNavigation(url, kind, worktreePath);
     if (!check.ok) throw new Error(check.reason);

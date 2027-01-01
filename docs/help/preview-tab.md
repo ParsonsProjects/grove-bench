@@ -20,7 +20,7 @@ Every page in a project shares one set of cookies and site storage: both pages o
 
 ## Opening a page
 
-- Type in the address bar (`Ctrl+L`). `3000` opens `http://localhost:3000/`, `localhost:5173/login` works without `http://`, and a Windows path like `C:\repo\index.html` opens the file
+- Type in the address bar (`Ctrl+L`). `3000` opens `http://localhost:3000/`, `localhost:5173/login` works without `http://`, and a Windows path like `C:\repo\index.html` opens the file, with quotes around it or not. So does the name of a file in the thread's worktree, such as `dist/index.html`. An address with a port opens with `http://` unless you type `https://`
 - Click a localhost link in the thread (in agent output, markdown or the Terminal tab). `Ctrl+click` opens it in your system browser instead
 - When a dev server prints its address in the Terminal tab or in the agent's output, or the agent writes it in a reply, the address shows up in the empty Preview tab, one for each server. Click it to open it. When a page can't load, the others are listed there too
 

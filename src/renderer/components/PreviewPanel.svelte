@@ -28,6 +28,7 @@
   import { emulationBadges } from '../../shared/preview-emulation.js';
   import type { PreviewBounds, PreviewCommand } from '../../shared/types.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
+  import { normalizeTypedUrl } from '../../shared/preview-url.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -51,6 +52,8 @@
   let address = $state('');
   /** You are typing in the address bar, so it doesn't follow the page. */
   let addressEditing = $state(false);
+  /** The address just opened, until the page is on one: the box shows it. */
+  let goingTo = $state<string | null>(null);
   let addressEl: HTMLInputElement | undefined = $state();
   let panelEl: HTMLDivElement | undefined = $state();
   let enterEl = $state<HTMLElement | null>(null);
@@ -78,9 +81,15 @@
   let canOpenExternally = $derived(!!page?.url && /^https?:/i.test(page.url));
 
   // Keep the address bar on the page's URL unless the user is editing it.
+  let pageUrl = $derived(page?.url ?? '');
   $effect(() => {
-    const url = page?.url ?? '';
+    const url = goingTo ?? pageUrl;
     if (!addressEditing) address = url === 'about:blank' ? '' : url;
+  });
+  $effect(() => {
+    void mode;
+    void pageUrl;
+    goingTo = null;
   });
 
   $effect(() => {
@@ -240,10 +249,16 @@
 
   async function go(target: PreviewMode, url: string) {
     navError = '';
+    if (target === mode) {
+      const full = normalizeTypedUrl(url);
+      // As typed, not with an https:// put before it: it may name a file (main looks).
+      goingTo = full?.startsWith('https:') && !/^https:/i.test(url.trim()) ? url.trim() : full ?? url.trim();
+    }
     try {
       await previewStore.navigate(sessionId, target, url);
       return true;
     } catch (err) {
+      goingTo = null;
       navError = ipcErrorText(err);
       return false;
     }
@@ -262,6 +277,7 @@
 
   /** Esc: the page's own address again, still in the box, as browsers do. */
   async function undoAddress() {
+    goingTo = null;
     addressEditing = false;
     await tick();
     addressEl?.select();
@@ -358,6 +374,8 @@
   }
 
   function cmd(command: PreviewCommand) {
+    // Stop leaves what you typed in the box; the others go elsewhere.
+    if (command !== 'stop') goingTo = null;
     previewStore.command(sessionId, mode, command);
   }
 

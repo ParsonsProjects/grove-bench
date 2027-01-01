@@ -39,11 +39,12 @@ const SCHEMES = new Set(['http:', 'https:', 'file:', 'about:']);
 
 /**
  * Turn what someone typed in the address bar into a URL, or null when it
- * can't be one. A bare port opens that port on localhost, local hosts and IPs
- * get http://, other hosts get https://, and a Windows path becomes a file URL.
+ * can't be one. A bare port opens that port on localhost. Local hosts, IPs and
+ * hosts with a port (dev servers) get http://, other hosts get https://, and a
+ * Windows path, quoted as Copy as path gives it or not, becomes a file URL.
  */
 export function normalizeTypedUrl(input: string): string | null {
-  const text = input.trim();
+  const text = input.trim().replace(/^"(.*)"$/, '$1');
   if (!text) return null;
   if (text === 'about:blank') return text;
 
@@ -53,7 +54,9 @@ export function normalizeTypedUrl(input: string): string | null {
   } else if (/^:\d{2,5}(?:[/?#].*)?$/.test(text)) {
     candidate = `http://localhost${text}`;
   } else if (/^[a-zA-Z]:[\\/]/.test(text)) {
-    candidate = 'file:///' + encodeURI(text.replace(/\\/g, '/'));
+    // A # is part of a folder's name (C#), except as an anchor in a page.
+    const [, file, anchor = ''] = /^(.*?\.html?)(#[^\\/]*)$/i.exec(text) ?? ['', text];
+    candidate = 'file:///' + encodeURI(file.replace(/\\/g, '/')).replace(/#/g, '%23') + anchor;
   } else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text) || /^about:/i.test(text)) {
     candidate = text;
   } else {
@@ -62,8 +65,10 @@ export function normalizeTypedUrl(input: string): string | null {
     const host = text.split(/[/?#]/)[0].replace(/:\d+$/, '');
     const isIp = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
     const local = isLocalHostname(host);
-    if (!local && !isIp && !host.includes('.')) return null;
-    candidate = `${local || isIp ? 'http' : 'https'}://${text}`;
+    const port = /^[^/?#]*:(\d{2,5})(?:[/?#]|$)/.exec(text)?.[1];
+    if (!local && !isIp && !host.includes('.') && !(port && /^[\w-]+$/.test(host))) return null;
+    const plain = local || isIp || (port && !port.endsWith('443'));
+    candidate = `${plain ? 'http' : 'https'}://${text}`;
   }
 
   let u: URL;

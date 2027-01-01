@@ -100,6 +100,20 @@ describe('PreviewPanel', () => {
     expect(mockGroveBench.previewAnswerLogin).toHaveBeenCalledExactlyOnceWith('s1', 2, null);
   });
 
+  it('keeps the address you opened in the box until the page is there', async () => {
+    previewStore.applyState('s1', 'user', page());
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    const input = screen.getByRole('textbox', { name: 'Address' });
+    input.focus();
+    await fireEvent.input(input, { target: { value: 'localhost:3000/a' } });
+    await fireEvent.submit(input.closest('form')!);
+    previewStore.applyState('s1', 'user', page({ loading: true }));
+    await tick();
+    expect(input).toHaveValue('http://localhost:3000/a');
+    previewStore.applyState('s1', 'user', page({ url: 'http://localhost:3000/login' }));
+    await waitFor(() => expect(input).toHaveValue('http://localhost:3000/login'));
+  });
+
   it('says Loading behind your page only while it loads', async () => {
     previewStore.applyState('s1', 'user', page({ loading: true }));
     render(PreviewPanel, { sessionId: 's1', active: true });
