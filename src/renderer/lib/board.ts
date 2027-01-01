@@ -13,6 +13,7 @@ import { byFollowUpPriority, isFollowUpOpen, type FollowUp } from '../../shared/
 import { NO_GROUP } from '../../shared/sidebar-views.js';
 import type { BoardLaneField, BoardView } from '../../shared/board-views.js';
 import type { AgentSpriteState } from './agent-sprite.js';
+import { unseenBlock } from './ship-track.js';
 import { NO_BRANCH, fieldChoices, fieldValues, type ThreadFacts, type ViewContext } from './thread-views.js';
 
 export { BOARD_SORTS };
@@ -235,6 +236,7 @@ export function prSummary(pr: PrStanding): { label: string; tone: PrBadgeTone } 
   if (pr.reviewDecision === 'CHANGES_REQUESTED') return { label: 'Changes requested', tone: 'warning' };
   if (pr.checks && pr.checks.failed > 0) return { label: 'Checks failing', tone: 'danger' };
   if (pr.mergeState === 'dirty') return { label: 'Conflicts', tone: 'warning' };
+  if (unseenBlock(pr)) return { label: 'Blocked', tone: 'neutral' };
   if (pr.reviewDecision === 'APPROVED') return { label: 'Approved', tone: 'success' };
   if (pr.checks && pr.checks.pending > 0) return { label: 'Checks running', tone: 'info' };
   if (pr.checks && pr.checks.total > 0) return { label: 'Checks passing', tone: 'success' };

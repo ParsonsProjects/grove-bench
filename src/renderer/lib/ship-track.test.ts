@@ -287,6 +287,17 @@ describe('shipTrack next', () => {
     expect(track({ pr: pr({ checks: green, mergeState: 'blocked' }) }).steps[4].state).toBe('todo');
   });
 
+  it("isn't green for a PR GitHub blocks for a reason it doesn't list, and says so", () => {
+    const blocked = pr({ checks: green, reviewDecision: 'APPROVED', mergeState: 'blocked', baseRefName: 'main' });
+    const t = track({ sync: pushed, pr: blocked });
+    expect(t.stage.state).toBe('todo');
+    expect(t.steps[4]).toMatchObject({ state: 'todo', detail: 'blocked' });
+    expect(t.next?.detail).toContain("A rule on main isn't met, and GitHub doesn't say which here");
+    expect(track({ sync: pushed, pr: { ...blocked, mergeState: 'clean' } }).stage.state).toBe('done');
+    // One it does list is said in its own words.
+    expect(track({ sync: pushed, pr: { ...blocked, reviewDecision: 'REVIEW_REQUIRED' } }).steps[4].detail).toBe('');
+  });
+
   it('waits on a rule or on GitHub\'s verdict, and finishes on a merged PR', () => {
     expect(next({ pr: pr({ checks: green, mergeState: 'blocked' }) })).toEqual({ next: 'wait: Blocked [auto-merge]', marked: false });
     expect(next({ pr: pr({ checks: green }) })).toEqual({ next: 'wait: Waiting for GitHub [open-pr]', marked: false });

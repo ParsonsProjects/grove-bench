@@ -31,7 +31,8 @@ export type ShipStageIcon = 'branch' | 'draft' | 'pr' | 'merged' | 'closed';
 /** The icon's colour, the step that matters most now: a failure, then one
  *  waiting on you, then one running, then how the PR ended. done (green)
  *  once every step before the merge is and the PR isn't a draft, which
- *  can't be merged yet; todo (plain) otherwise. */
+ *  can't be merged yet, nor blocked for a reason not seen here; todo (plain)
+ *  otherwise. */
 export type ShipStageState = Exclude<ShipStepState, 'next'>;
 
 export interface ShipStage {
@@ -113,8 +114,15 @@ const BEFORE_MERGE = new Set<ShipAction | undefined>([undefined, 'push', 'retry-
 const mergeable = (pr: PrInfo) => !pr.isDraft && (pr.mergeState === 'clean' || pr.mergeState === 'has_hooks' || pr.mergeState === 'unstable');
 
 /** GitHub counts a check that hasn't passed, and none of those it listed is
- *  it: gh reads the first 100 only. */
+ *  it. */
 const unseenCheck = ({ mergeState, checks }: PrInfo) => mergeState === 'unstable' && !checks?.failed && !checks?.pending;
+
+/** GitHub says the base branch's rules stop the merge, and nothing it told of
+ *  the PR is why: a required check that never reported isn't in its list, nor
+ *  is a conversation left open. */
+export const unseenBlock = ({ mergeState, isDraft, checks, reviewDecision }: Pick<PrInfo, 'mergeState' | 'isDraft' | 'checks' | 'reviewDecision'>) =>
+  mergeState === 'blocked' && !isDraft && !checks?.failed && !checks?.pending
+  && reviewDecision !== 'REVIEW_REQUIRED' && reviewDecision !== 'CHANGES_REQUESTED';
 
 /** The checks that run: a skipped one is in no count but its own. */
 export const checksRun = (checks: PrChecksSummary) => checks.total - (checks.skipped ?? 0);
@@ -184,6 +192,8 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branc
         ? { id: 'merge', label: 'Merge', state: 'attention', detail: pr.mergeState === 'dirty' ? 'conflicts' : 'behind its base' }
         : open && pr && mergeable(pr) && !unseenCheck(pr)
           ? { id: 'merge', label: 'Merge', state: 'next', detail: 'ready' }
+        : open && pr && unseenBlock(pr)
+          ? { id: 'merge', label: 'Merge', state: 'todo', detail: 'blocked' }
           : { id: 'merge', label: 'Merge', state: 'todo', detail: '' };
 
   const steps = [push, prStep, checksStep, review, merge];
@@ -195,7 +205,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branc
       : has('running') ? 'running'
       : pr?.state === 'MERGED' ? 'merged'
       : pr?.state === 'CLOSED' ? 'closed'
-      : !pr?.isDraft && [push, prStep, checksStep, review].every((s) => s.state === 'done') ? 'done'
+      : !pr?.isDraft && !(pr && unseenBlock(pr)) && [push, prStep, checksStep, review].every((s) => s.state === 'done') ? 'done'
       : 'todo',
   };
   const step = nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }, open, pushed);
@@ -325,7 +335,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
   if (mergeable(pr!)) {
     return { step: 'merge', headline: 'Ready to merge', action: 'merge', tone: 'done' };
   }
-  if (pr!.mergeState === 'blocked') return { step: 'merge', headline: 'Blocked', detail: `A rule on ${base} stops the merge.`, action: 'auto-merge', tone: 'wait', skips: [`A rule on ${base} that blocks it`] };
+  if (pr!.mergeState === 'blocked') return { step: 'merge', headline: 'Blocked', detail: `A rule on ${base} isn't met, and GitHub doesn't say which here: a required check that hasn't started, say, or an open conversation. Open the pull request on GitHub to see it.`, action: 'auto-merge', tone: 'wait', skips: [`A rule on ${base} that blocks it`] };
   // GitHub hasn't given a verdict yet (unknown, or none).
   return { step: 'merge', headline: 'Waiting for GitHub', detail: 'It hasn\'t said yet whether the PR can merge.', action: 'open-pr', tone: 'wait' };
 }

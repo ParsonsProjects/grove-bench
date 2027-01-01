@@ -529,7 +529,7 @@ describe('The Branch button and tab', () => {
       vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment()], more: true });
       await renderWithPrs(pr());
       await openBranch();
-      expect(await within(comments()).findByText('There are more than fit here. The rest are on GitHub.')).toBeInTheDocument();
+      expect(await within(comments()).findByText('There are more than fit here. These are the first and the newest, and the rest are on GitHub.')).toBeInTheDocument();
       vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [], more: false });
       await prStore.loadComments(ACTIVE, true);
       await waitFor(() => expect(within(comments()).queryByText(/There are more than fit here/)).toBeNull());

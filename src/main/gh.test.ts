@@ -441,6 +441,16 @@ describe('prList()', () => {
     expect((await prList('/repo', 'feat/x', null)).map((pr) => pr.viewerIsAuthor)).toEqual([undefined, undefined]);
   });
 
+  it('reads an open PR by itself when the list may have left some of it out', async () => {
+    const passed = Array.from({ length: 100 }, (_, i) => ({ name: `c${i}`, conclusion: 'SUCCESS' }));
+    const long = { number: 50, url: 'u50', state: 'OPEN', statusCheckRollup: passed };
+    mockRun.mockImplementation(async (_cmd, args) => printed(JSON.stringify(args[1] === 'view'
+      ? { ...long, statusCheckRollup: [...passed, { name: 'e2e', conclusion: 'FAILURE' }] }
+      : [long, { ...long, number: 41, state: 'MERGED' }, { ...long, number: 40, statusCheckRollup: passed.slice(1) }])));
+    expect((await prList('/repo', 'feat/x')).map((pr) => pr.checks?.failed)).toEqual([1, 0, 0]);
+    expect(mockRun.mock.calls.slice(1).map(([, args]) => args.slice(0, 3))).toEqual([['pr', 'view', '50']]);
+  });
+
   it('drops entries that are not PRs and tolerates malformed output', async () => {
     mockRun.mockResolvedValue(printed(JSON.stringify([{ number: 1, url: 'u' }, { title: 'no number' }, null])));
     expect((await prList('/repo', 'feat/x')).map((pr) => pr.number)).toEqual([1]);
@@ -809,6 +819,32 @@ describe('prReviewComments()', () => {
     expect(await prReviewComments('/repo', 42)).toMatchObject({ list: [{ id: 'review-0' }], more: true });
     n = 99;
     expect((await prReviewComments('/repo', 42)).more).toBe(false);
+  });
+
+  it('reads the newest of a kind with more than a page, and says when some between are left out', async () => {
+    let total = 0;
+    mockRun.mockImplementation(async (_cmd, args) => {
+      if (args.includes('graphql')) return printed(JSON.stringify({ data: { repository: { pullRequest: { reviews: { totalCount: total }, comments: { totalCount: total } } } } }));
+      const page = Number(/&page=(\d+)/.exec(args[1])?.[1] ?? 1);
+      const ids = Array.from({ length: total }, (_, i) => i + 1);
+      if (args[1].includes('direction=desc')) ids.reverse();
+      return printed(JSON.stringify(ids.slice((page - 1) * 100, page * 100).map((id) => ({ id, body: `c${id}`, state: 'COMMENTED', path: 'a.ts' }))));
+    });
+    const idsOf = (list: { id: string }[], kind: string) => list.filter((c) => c.id.startsWith(kind)).map((c) => Number(c.id.split('-')[1]));
+    for (const [n, more] of [[100, false], [250, false], [730, true]] as const) {
+      total = n;
+      mockRun.mockClear();
+      const read = await prReviewComments('/repo', 42);
+      expect(read.more, String(n)).toBe(more);
+      for (const kind of ['review', 'comment', 'discussion']) {
+        const ids = idsOf(read.list, kind);
+        expect([ids[0], ids.at(-1)], `${kind} of ${n}`).toEqual([1, n]);
+        expect(ids, `${kind} of ${n}`).toEqual([...new Set(ids)].sort((a, b) => a - b));
+        if (!more) expect(ids).toHaveLength(n);
+      }
+      // A poll of the first page of each, and only what is newest besides.
+      expect(mockRun.mock.calls.length).toBeLessThanOrEqual(13);
+    }
   });
 
   it('reads every page when all are asked for', async () => {

@@ -674,7 +674,24 @@ export async function prList(repoPath: string, branch: string, self?: SelfLogin)
   if (!Array.isArray(data) || data.length === 0) return [];
   const host = notePrHost(repoPath, at(data[0], 'url'));
   const selfLogin = await loginOn(self, host);
-  return data.map((item) => parsePr(item, selfLogin)).filter((pr): pr is PrInfo => pr !== null);
+  const prs: (PrInfo | null)[] = [];
+  for (const item of data as unknown[]) prs.push(parsePr(await wholePr(repoPath, item), selfLogin));
+  return prs.filter((pr): pr is PrInfo => pr !== null);
+}
+
+/** The most `gh pr list` gives of a PR's checks, comments and reviews each.
+ *  `gh pr view` reads them all. */
+const LISTED_OF_EACH = 100;
+
+/** An open PR as listed, read by itself when the list may have cut it short:
+ *  a check that failed, a review or the newest comments can be past that. */
+async function wholePr(repoPath: string, listed: unknown): Promise<unknown> {
+  if (!isRecord(listed) || listed.state !== 'OPEN' || typeof listed.number !== 'number') return listed;
+  const full = [listed.statusCheckRollup, listed.comments, listed.reviews].some((list) => Array.isArray(list) && list.length >= LISTED_OF_EACH);
+  if (!full) return listed;
+  // A failure throws, as the list's own does: comments missing from one
+  // answer would be news in the next.
+  return JSON.parse(await ghPrJson(['pr', 'view', String(listed.number)], repoPath)) as unknown;
 }
 
 /** One PR by its number, or null when the repo has none by it (an issue's
@@ -833,7 +850,7 @@ function hunkOf(c: GhApiComment): string | undefined {
 
 /** 100 of each kind a page, GitHub's most. */
 const MAX_STATE_PAGES = 10;
-const PAGE_AND_IDS = 'pageInfo { hasNextPage endCursor } nodes { fullDatabaseId isMinimized }';
+const PAGE_AND_IDS = 'totalCount pageInfo { hasNextPage endCursor } nodes { fullDatabaseId isMinimized }';
 const COMMENT_STATES_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $threads: String, $reviews: String, $comments: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
@@ -849,13 +866,21 @@ const nodesOf = (list: unknown): unknown[] => {
   return Array.isArray(nodes) ? (nodes as unknown[]) : [];
 };
 
+interface CommentStates {
+  resolved: Set<string>;
+  hidden: Set<string>;
+  read: boolean;
+  /** How many reviews and comments on the PR as a whole there are. */
+  totals: { reviews?: number; comments?: number };
+}
+
 /** What REST doesn't say of a PR's comments: the first one of each review
  *  thread marked resolved, and those hidden on GitHub (as spam, off-topic,
  *  outdated, resolved and so on), by the ids PrReviewComment has. `read` is
  *  false when GitHub didn't answer for all of them: what it left out shows as
  *  open, as losing a comment would be worse. */
-async function commentStates(repoPath: string, prNumber: number): Promise<{ resolved: Set<string>; hidden: Set<string>; read: boolean }> {
-  const states = { resolved: new Set<string>(), hidden: new Set<string>(), read: false };
+async function commentStates(repoPath: string, prNumber: number): Promise<CommentStates> {
+  const states: CommentStates = { resolved: new Set<string>(), hidden: new Set<string>(), read: false, totals: {} };
   const noteHidden = (kind: string, nodes: unknown[]) => {
     for (const n of nodes) if (at(n, 'isMinimized') === true) states.hidden.add(`${kind}-${String(at(n, 'fullDatabaseId'))}`);
   };
@@ -872,6 +897,10 @@ async function commentStates(repoPath: string, prNumber: number): Promise<{ reso
         const comments = nodesOf(at(thread, 'comments'));
         if (at(thread, 'isResolved') === true && comments.length > 0) states.resolved.add(`comment-${String(at(comments[0], 'fullDatabaseId'))}`);
         noteHidden('comment', comments);
+      }
+      for (const kind of ['reviews', 'comments'] as const) {
+        const total = at(pr[kind], 'totalCount');
+        if (typeof total === 'number') states.totals[kind] = total;
       }
       noteHidden('review', nodesOf(pr.reviews));
       noteHidden('discussion', nodesOf(pr.comments));
@@ -894,6 +923,9 @@ async function commentStates(repoPath: string, prNumber: number): Promise<{ reso
 /** The most GitHub gives of each kind of comment at once. */
 const COMMENTS_PAGE = 100;
 
+/** Of a kind with more than a page, the pages of the newest read. */
+const NEWEST_PAGES = 2;
+
 /** The most pages read of each kind when all of them are asked for. */
 const MAX_COMMENT_PAGES = 10;
 
@@ -901,34 +933,63 @@ const MAX_COMMENT_PAGES = 10;
  *  flattened, for the PR tab and for prompting. Conversation comments must be included: new-feedback
  *  detection (commentSignature) counts them, so an alert can fire for a plain PR
  *  comment with no review activity at all.
- *  Capped at the first page of each, the oldest (`more` says one was full,
- *  whatever of it is left out here); the prompt tells the agent how to
- *  fetch the rest when more exist. `all` reads on, up to MAX_COMMENT_PAGES.
+ *  GitHub gives the oldest first. Of a kind that fills its first page, the
+ *  newest are read as well, as they are what there is to answer; `more` says
+ *  some between weren't. `all` reads every page, up to MAX_COMMENT_PAGES.
  *  Throws when a list can't be read, rather than pass off part of the
  *  feedback as all of it. Those hidden on GitHub are left out and counted.
  *  `self` marks the gh account's own (`mine`).
  *  gh substitutes {owner}/{repo} from the repo's origin remote. */
 export async function prReviewComments(repoPath: string, prNumber: number, self?: SelfLogin, { all = false } = {}): Promise<PrReviewComments> {
   let more = false;
-  const fetchList = async (endpoint: string): Promise<unknown> => {
-    const items: unknown[] = [];
-    for (let page = 1; ; page++) {
-      const query = `per_page=${COMMENTS_PAGE}${page > 1 ? `&page=${page}` : ''}`;
-      const read: unknown = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?${query}`, ...hostArgs(repoPath)], repoPath));
-      if (!Array.isArray(read)) return items;
-      items.push(...(read as unknown[]));
-      if (read.length < COMMENTS_PAGE) return items;
-      if (!all || page >= MAX_COMMENT_PAGES) {
-        more = true;
-        return items;
-      }
-    }
+  const readPage = async (endpoint: string, page: number, order = ''): Promise<unknown[]> => {
+    const query = `per_page=${COMMENTS_PAGE}${order}${page > 1 ? `&page=${page}` : ''}`;
+    const read: unknown = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?${query}`, ...hostArgs(repoPath)], repoPath));
+    return Array.isArray(read) ? (read as unknown[]) : [];
   };
+  /** Pages `from` to `to`, or to the last one. */
+  const readOn = async (endpoint: string, from: number, to: number, order?: string) => {
+    const items: unknown[] = [];
+    for (let page = from; page <= to; page++) {
+      const read = await readPage(endpoint, page, order);
+      items.push(...read);
+      if (read.length < COMMENTS_PAGE) return { items, ended: true };
+    }
+    return { items, ended: false };
+  };
+  const idOf = (item: unknown) => at(item, 'id');
+  /** `total`: how many GitHub has, which says where the last page is. Null
+   *  for the one list it gives newest first when asked. */
+  const fetchList = async (endpoint: string, total: (() => Promise<number | undefined>) | null): Promise<unknown[]> => {
+    const first = await readPage(endpoint, 1);
+    if (first.length < COMMENTS_PAGE) return first;
+    let rest: unknown[];
+    let whole: boolean;
+    if (!all && total === null) {
+      const newest = (await readOn(endpoint, 1, NEWEST_PAGES, '&sort=created&direction=desc')).items;
+      const had = new Set(first.map(idOf));
+      whole = newest.length < COMMENTS_PAGE || newest.some((item) => had.has(idOf(item)));
+      rest = newest.reverse();
+    } else {
+      const count = all ? undefined : await total?.();
+      // A page past the last by that count, as one may have come since.
+      const last = count === undefined ? MAX_COMMENT_PAGES : Math.ceil(count / COMMENTS_PAGE) + 1;
+      const from = count === undefined ? 2 : Math.max(2, last - NEWEST_PAGES);
+      const read = await readOn(endpoint, from, last);
+      whole = from === 2 && read.ended;
+      rest = read.items;
+    }
+    if (!whole) more = true;
+    return [...new Map([...first, ...rest].map((item) => [idOf(item), item])).values()];
+  };
+  // Started after the lists, which wait for it only when one is long.
+  let asked: Promise<CommentStates> | undefined;
+  const askStates = () => asked ??= commentStates(repoPath, prNumber);
   const [inline, reviews, conversation, states] = await Promise.all([
-    fetchList(`pulls/${prNumber}/comments`),
-    fetchList(`pulls/${prNumber}/reviews`),
-    fetchList(`issues/${prNumber}/comments`),
-    commentStates(repoPath, prNumber),
+    fetchList(`pulls/${prNumber}/comments`, null),
+    fetchList(`pulls/${prNumber}/reviews`, async () => (await askStates()).totals.reviews),
+    fetchList(`issues/${prNumber}/comments`, async () => (await askStates()).totals.comments),
+    askStates(),
   ]);
   const selfLogin = await loginOn(self, prHosts.get(repoPath));
   const common = (c: GhApiComment) => ({
