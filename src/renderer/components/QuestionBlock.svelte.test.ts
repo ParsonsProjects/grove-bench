@@ -87,10 +87,35 @@ describe('QuestionBlock half answered', () => {
     expect(saved()).toBeNull();
   });
 
-  it('is never saved when it may be a password or a key', async () => {
-    open('q1', { questions: [{ header: 'Sign-in', question: 'What is the API key for staging?', multiSelect: false, options: [] }] });
+  const ask = (question: string) => open('q1', { questions: [{ header: 'Setup', question, multiSelect: false, options: [] }] });
+
+  it.each([
+    'What is the API key for staging?', 'What is your AWS access key?', 'Paste the Stripe live key', 'SSH key for the server?', 'What is the license key?',
+    'What is STRIPE_KEY set to?', 'Enter the encryption key', '2FA code from your authenticator', 'Which verification code did you get?',
+    'Database connection string for production?', 'What is the DATABASE_URL?', 'Your GitHub PAT?', 'pwd for the admin user', 'What is your sudo password?',
+  ])('is never saved when it may be a password or a key: %s', async (question) => {
+    ask(question);
     await fireEvent.input(own(), { target: { value: 'abc123' } });
     expect(saved()).toBeNull();
+  });
+
+  it.each([
+    'Which keyboard layout?', 'Which hotkey opens it?', 'What should the primary key be?', 'Which path should the docs go in?', 'Should it compare patterns or strings?', 'Which status code should it return?',
+  ])('is saved when it is an ordinary one: %s', async (question) => {
+    ask(question);
+    await fireEvent.input(own(), { target: { value: 'the second one' } });
+    expect(saved()).toContain('the second one');
+  });
+
+  it.each([
+    'use abc_16C7e42F292c6912E7710c83', 'madeUp4Key39HqLyjW', 'postgres://app:hunter2@db.example.com/app', '-----BEGIN PRIVATE KEY-----',
+  ])('is not saved, nor what was of it, once it reads like a key: %s', async (key) => {
+    open('q1');
+    await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
+    await fireEvent.input(own(), { target: { value: 'use' } });
+    expect(saved()).toContain('use');
+    await fireEvent.input(own(), { target: { value: key } });
+    expect(JSON.parse(saved()!)).toEqual({ q1: { text: '', picked: expect.any(Array) } });
   });
 });
 

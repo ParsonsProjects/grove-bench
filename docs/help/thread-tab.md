@@ -81,7 +81,7 @@ When the agent wants to perform an action that requires approval, a permission b
 
 You can attach files to your answer when the agent asks a question: paste a screenshot into the answer box, drop files on the question, or click the paperclip. They can be the whole answer, with nothing typed or picked. The agent gets the path of each file and opens it with its own tools, images and text files included. The sizes are the same as for [files on a message](prompt-editor.md#file-attachments). They show under the question once you answer, and in the [Files tab](#the-files-tab).
 
-An answer you haven't finished, or a reply to a plan, is still there if the window reloads while the agent waits. Attached files aren't kept, nor what you type when the question asks for something like a password or a key.
+An answer you haven't finished, or a reply to a plan, is still there if the window reloads while the agent waits. Attached files aren't kept, nor what you type when the question asks for something like a password or a key, or when it looks like one.
 
 A request or question nobody answers within 30 minutes is closed, so the agent isn't left waiting forever. The block then says there was no answer, and the agent is told it timed out, so it can try another way or stop. A permission request still waiting when the agent ends its turn, or stops, is closed as denied. Answer with the keyboard and it goes on to the next request, or to the message box when none is left. It lands on **Deny** (**Keep planning**, **Decline**, **Stop the turn**), never on what allows something, and a key you still hold from the last answer does nothing. The thread is marked **Needs you** while a request waits, and a desktop notification can tell you (see **Settings**).
 

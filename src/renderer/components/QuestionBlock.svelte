@@ -49,8 +49,19 @@
   let selections = $state<Record<number, Set<number>>>({});
   let freeformText = $state('');
   // Kept over a reload or a crash, until it is answered or the agent stops
-  // waiting. Never an answer that may be a password or a key.
-  let maySave = $derived(!questions.some((q) => /pass(word|phrase|code)|secret|token|credential|api.?key|private.?key|\bpin\b/i.test(`${q.header} ${q.full ?? q.question}`)));
+  // waiting. Never an answer that may be a password or a key: better one too
+  // many left out. Only a whole word "key" counts (not a hotkey), and not a
+  // database's.
+  const ASKS_FOR_SECRET = new RegExp([
+    /pass(word|phrase|code|wd)|\bpwd\b|secret|token|credential|bearer|\bpin\b|\bpat\b|(seed|recovery|backup).?phrase/,
+    /(api|access|private|encryption|licen[cs]e).?key|(?<![a-z]|primary |foreign )keys?(?![a-z])/,
+    /\b(2fa|mfa|t?otp)\b|authenticator|(verification|security|recovery|backup|confirmation|one.?time).?code/,
+    /connection.?string|(database|db|webhook).?ur[il]|\bdsn\b/,
+  ].map((r) => r.source).join('|'), 'i');
+  /** What such an answer looks like, whatever was asked: a private key, an
+   *  address with a password, or a long run of letters and digits. */
+  const LOOKS_SECRET = /-----BEGIN |:\/\/[^\s/@]*:[^\s@]+@|(?=[a-z]*\d)(?=\d*[a-z])[a-z\d+=]{16,}/i;
+  let maySave = $derived(!questions.some((q) => ASKS_FOR_SECRET.test(`${q.header} ${q.full ?? q.question}`)));
   untrack(() => {
     const saved = resolved || !maySave ? null : loadTyped(sessionId, requestId) as { text?: unknown; picked?: unknown } | undefined;
     if (typeof saved?.text === 'string') freeformText = saved.text;
@@ -63,7 +74,8 @@
   $effect(() => {
     if (resolved || !maySave) return;
     const picked = questions.map((_, i) => [...(selections[i] ?? [])]);
-    saveTyped(sessionId, requestId, freeformText.trim() || picked.some((p) => p.length > 0) ? { text: freeformText, picked } : null, 'answer');
+    const text = LOOKS_SECRET.test(freeformText) ? '' : freeformText;
+    saveTyped(sessionId, requestId, text.trim() || picked.some((p) => p.length > 0) ? { text, picked } : null, 'answer');
   });
   let attached = $state<AttachedFile[]>([]);
   /** Questions shown with nothing left out (QuestionItem.full). */
