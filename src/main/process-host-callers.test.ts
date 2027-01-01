@@ -12,7 +12,7 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } 
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
-import { HOST_READY, type HostRequest, type ProcessResult, type SerializedError, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
+import { HOST_ALIVE, HOST_PING, HOST_READY, type HostRequest, type ProcessResult, type SerializedError, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
 
 const mockExeca = vi.hoisted(() => vi.fn());
 vi.mock('execa', () => ({ execa: mockExeca }));
@@ -23,7 +23,7 @@ vi.mock('./credentials.js', () => ({ getApiKey: vi.fn(() => null) }));
 // Which host a gh call that failed was for is git's to say, in the process host.
 vi.mock('./pr-heads.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./pr-heads.js')>()), remoteHost: async () => 'github.com' }));
 
-import { BACKGROUND_LIMIT_MS, DEADLINE_MARGIN_MS, HOST_STOPPED_MESSAGE, RESTART_DELAY_MS, spawnProcess, startProcessHost, stopProcessHost } from './process-host.js';
+import { BACKGROUND_LIMIT_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS, HOST_STOPPED_MESSAGE, RESTART_DELAY_MS, spawnProcess, startProcessHost, stopProcessHost } from './process-host.js';
 import { inBackground } from './background-work.js';
 import { freezeLog } from './freeze-log.js';
 import { killDescendants, listProcesses } from './process-tree.js';
@@ -46,6 +46,10 @@ class FakeUtilityProcess extends EventEmitter {
     super();
   }
   postMessage(message: unknown): void {
+    if (message === HOST_PING) {
+      queueMicrotask(() => this.emit('message', HOST_ALIVE));
+      return;
+    }
     const arrived = structuredClone(message);
     this.sent.push(arrived);
     queueMicrotask(() => this.answer(arrived, this));
@@ -153,6 +157,14 @@ beforeAll(() => {
   agentHost.emit('message', HOST_READY);
 });
 
+/** A host dies, having run long enough not to count as failing in a row:
+ *  the third such failure would wait longer before it restarts. */
+function dies(host: FakeUtilityProcess): void {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + HEALTHY_UPTIME_MS);
+  host.emit('exit', 1);
+  clock.mockRestore();
+}
+
 afterAll(() => {
   stopProcessHost();
 });
@@ -231,7 +243,7 @@ describe('commands the main process runs start in the process host', () => {
     let opened: Promise<boolean>;
     let killed: Promise<number[]>;
     try {
-      processHost.emit('exit', 1);
+      dies(processHost);
       processHost = newProcessHost();
       opened = launchEditor('code', '/repo/src/a.ts', 7);
       // Killing can't wait: the terminal's processes keep running until then.
@@ -354,7 +366,7 @@ describe('the claude CLI starts in the agent host, its lookup in the process hos
     // comes back.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      processHost.emit('exit', 1);
+      dies(processHost);
       processHost = newProcessHost();
       vi.advanceTimersByTime(RESTART_DELAY_MS);
       processHost.emit('message', HOST_READY);
@@ -583,7 +595,7 @@ describe('gh starts in the agent host, never in the process host with git', () =
     respondSpawn = () => ({ hold: true });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      agentHost.emit('exit', 1);
+      dies(agentHost);
       agentHost = newAgentHost();
       let settled = false;
       const status = prStatus('/repo', 'feat/x').finally(() => { settled = true; }).catch((e: unknown) => e);
@@ -623,7 +635,7 @@ describe('gh starts in the agent host, never in the process host with git', () =
       const [view, create] = spawns();
       expect([view.args.slice(0, 2), create.args.slice(0, 2)]).toEqual([['pr', 'view'], ['pr', 'create']]);
 
-      agentHost.emit('exit', 1);
+      dies(agentHost);
       agentHost = newAgentHost();
       await vi.advanceTimersByTimeAsync(RESTART_DELAY_MS);
       agentHost.emit('message', HOST_READY);
@@ -648,7 +660,7 @@ describe('gh starts in the agent host, never in the process host with git', () =
       const commit = git(['commit', '-m', 'x'], '/wt').catch((e: unknown) => e);
       await vi.advanceTimersByTimeAsync(0);
       processHost.emit('message', { type: 'started', id: (processHost.sent[0] as HostRequest).id, pid: 700, program: 'git.exe' });
-      processHost.emit('exit', 1);
+      dies(processHost);
       expect(await commit).toMatchObject({ message: expect.stringContaining(HOST_STOPPED_MESSAGE) });
       expect(spawns().map(({ file, args }) => [file, ...args])).toEqual([
         [expect.stringMatching(/\\System32\\taskkill\.exe$/i), '/IM', 'git.exe', '/FI', 'PID eq 700', '/T', '/F'],
