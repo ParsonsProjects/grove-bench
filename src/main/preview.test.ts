@@ -10,7 +10,7 @@ import { PreviewCall } from './preview-call.js';
 import { PreviewManager, blocksCookies, isOffMachineRequest, previewPartition, withoutHeader } from './preview.js';
 import type { PreviewLogin, PreviewPageState } from '../shared/types.js';
 import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
-import { KEPT_SHUT, keepShutScript, openInTabScript } from './preview-scripts.js';
+import { KEPT_SHUT, keepShutScript, openInTabScript, quietWhileHiddenScript } from './preview-scripts.js';
 
 vi.mock('./preview-devtools.js', async (original) => ({ ...await original<object>(), frameWasUsed: vi.fn() }));
 
@@ -365,6 +365,16 @@ describe('PreviewManager: your page\'s life', () => {
       expect(callback).toHaveBeenCalledExactlyOnceWith();
       expect(shown()).toBeNull();
     }
+  });
+
+  it('lets you stop a page that keeps opening boxes, and keeps its alerts shut while it is hidden', () => {
+    const { wc } = setUp();
+    expect(vi.mocked(WebContentsView).mock.calls[0][0]?.webPreferences).toMatchObject({ safeDialogs: true });
+    const frame = Object.assign(new EventEmitter(), { executeJavaScript: vi.fn(() => Promise.resolve()) });
+    wc.emit('frame-created', {}, { frame });
+    expect(frame.executeJavaScript).not.toHaveBeenCalled();
+    frame.emit('dom-ready');
+    expect(frame.executeJavaScript).toHaveBeenCalledExactlyOnceWith(quietWhileHiddenScript());
   });
 
 });

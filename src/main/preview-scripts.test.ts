@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { KEPT_SHUT, __test, locateScript, openInTabScript, plainValueFunction, readScript } from './preview-scripts.js';
 
-const { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab, keepShut } = __test;
+const { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab, quietWhileHidden, keepShut } = __test;
 
 /** jsdom has no layout: give every element a box unless it's marked zero-size,
  *  and let tests decide what sits on top at a point. */
@@ -466,6 +466,31 @@ describe('openInTab', () => {
 
   it('takes the address as data, not code', () => {
     expect(openInTabScript('https://example.com/"+alert(1)+"', true)).toContain('"https://example.com/\\"+alert(1)+\\""');
+  });
+});
+
+describe('quietWhileHidden', () => {
+  it("opens the page's boxes only while it is on screen, and says so in the console", () => {
+    const { alert, confirm } = window;
+    const real = { alert: vi.fn(), confirm: vi.fn(() => true) };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    Object.assign(window, real);
+    try {
+      quietWhileHidden();
+      window.alert('hi');
+      expect(window.confirm('sure?')).toBe(true);
+      hidden.mockReturnValue(true);
+      window.alert('hi');
+      expect(window.confirm('sure?')).toBe(false);
+      expect(real.alert).toHaveBeenCalledExactlyOnceWith('hi');
+      expect(real.confirm).toHaveBeenCalledExactlyOnceWith('sure?');
+      expect(warn.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining('alert box'), expect.stringContaining('confirm box')]);
+    } finally {
+      Object.assign(window, { alert, confirm });
+      hidden.mockRestore();
+      warn.mockRestore();
+    }
   });
 });
 

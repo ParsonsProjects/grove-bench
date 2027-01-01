@@ -33,7 +33,7 @@ import { checkFileRequest, checkNavigation } from './preview-policy.js';
 import { PreviewLogins } from './preview-login.js';
 import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
 import { keyPressEvents, parseKeyPress, previewKeyAction } from './preview-keys.js';
-import { KEPT_SHUT, focusedScript, keepShutScript, locateScript, openInTabScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
+import { KEPT_SHUT, focusedScript, keepShutScript, locateScript, openInTabScript, quietWhileHiddenScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
 import { PreviewNetwork, contentLength, decodeBody, formatRequest, formatRequestList, isTextMime, type BodyResult, type NetworkRequest } from './preview-network.js';
 import { emulationCommands, evaluateInPage, frameWasUsed, runInPage, type DevToolsSend } from './preview-devtools.js';
 import { PreviewCall } from './preview-call.js';
@@ -497,6 +497,9 @@ export class PreviewManager {
         contextIsolation: true,
         nodeIntegration: false,
         spellcheck: false,
+        // An alert in a loop can be stopped, as in Chrome.
+        safeDialogs: true,
+        safeDialogsMessage: "Don't let this page show more boxes",
       },
     });
     view.setBackgroundColor('#ffffff');
@@ -766,6 +769,10 @@ export class PreviewManager {
         ? { action: action.kind }
         : { action: 'key', key: input.key, code: input.code, ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt, metaKey: input.meta };
       win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, forward);
+    });
+
+    wc.on('frame-created', (_event, { frame }) => {
+      frame?.on('dom-ready', () => { frame.executeJavaScript(quietWhileHiddenScript()).catch(() => {}); });
     });
 
     const page = entry.user;

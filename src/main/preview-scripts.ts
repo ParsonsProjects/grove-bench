@@ -562,6 +562,29 @@ export function openInTabScript(url: string, referrer: boolean, fields?: [string
   return `(${openInTab.toString()})(${JSON.stringify({ url, referrer, fields })})`;
 }
 
+/** Runs in your page: its alert and confirm boxes open over the whole Grove
+ *  window, so while the page is out of sight (another thread is open) they
+ *  are answered Cancel and said in its console instead. */
+function quietWhileHidden(): void {
+  const alert = window.alert.bind(window);
+  const confirm = window.confirm.bind(window);
+  const say = (kind: string, message: unknown) =>
+    console.warn(`The page isn't on screen in Grove Bench, so this ${kind} box didn't open: ${String(message)}`);
+  window.alert = (...args: [unknown?]) => {
+    if (document.hidden) say('alert', args[0] ?? '');
+    else alert(...args);
+  };
+  window.confirm = (...args: [string?]) => {
+    if (!document.hidden) return confirm(...args);
+    say('confirm', args[0] ?? '');
+    return false;
+  };
+}
+
+export function quietWhileHiddenScript(): string {
+  return `(${quietWhileHidden.toString()})()`;
+}
+
 /** What the agent's page's log says when the page tries to use something of
  *  yours that the agent's browser keeps shut. */
 export const KEPT_SHUT = {
@@ -601,4 +624,4 @@ export function readScript(opts: { selector?: string; maxChars: number }): strin
 }
 
 // Exported for tests, which run them against jsdom.
-export const __test = { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab, keepShut };
+export const __test = { locateInPage, readInPage, plainValueInPage, focusedInPage, openInTab, quietWhileHidden, keepShut };
