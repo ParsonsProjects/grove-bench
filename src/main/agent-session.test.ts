@@ -4367,6 +4367,17 @@ describe('AgentSessionManager close/destroy during setup', () => {
     await sessionManager.destroySession(id);
   });
 
+  it('gives a thread one agent when two are started at once', async () => {
+    const id = 'test-one-agent-at-once';
+    const start = () => sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    const outcomes = await Promise.allSettled([start(), start()]);
+    expect(outcomes.map((o) => o.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(outcomes.find((o) => o.status === 'rejected')?.reason).toMatchObject({ message: 'This thread has an agent already.' });
+    await sessionManager.destroySession(id);
+  });
+
   it('waits for the reopening of a thread closed during its setup, not for that setup', async () => {
     const id = 'test-start-underway';
     const { release, setup } = pendingSetup(id);
