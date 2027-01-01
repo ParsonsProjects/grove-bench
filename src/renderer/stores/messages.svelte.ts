@@ -431,6 +431,9 @@ export interface SteerItem {
   outgoing: string;
   typed?: { text: string; attachments: AttachedFile[] };
   about?: string[];
+  /** It was sent before, and came back unread from a reload or a restart: the
+   *  agent may have it still, and read it while it waits. */
+  again?: boolean;
   phase: 'holding' | 'sent';
   /** When a holding steer goes to the agent (epoch ms). */
   sendAt: number;
@@ -464,6 +467,7 @@ function queuedSteer(s: SteerItem): QueuedMessage {
     outgoing: s.outgoing,
     ...(s.typed ? { typed: s.typed } : {}),
     ...(s.about ? { about: s.about } : {}),
+    ...(s.again ? { notRead: true, steerUuid: s.id } : {}),
   };
 }
 
@@ -2137,14 +2141,19 @@ class MessageStore {
     return 'queued';
   }
 
-  private holdSteer(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed' | 'about'>): 'steering' {
-    const id = crypto.randomUUID();
+  private holdSteer(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed' | 'about' | 'steerUuid'>): 'steering' {
+    // One kept over a reload may still be with the agent: main knows it by
+    // its uuid. One given back goes under a new one, as the agent can pass
+    // over a uuid it has had.
+    const before = msg.steerUuid && !this.givenBack.has(msg.steerUuid) ? msg.steerUuid : undefined;
+    const id = before ?? crypto.randomUUID();
     const steer: SteerItem = {
       id,
       displayText: msg.displayText,
       outgoing: msg.outgoing,
       ...(msg.typed ? { typed: msg.typed } : {}),
       ...(msg.about ? { about: msg.about } : {}),
+      ...(before ? { again: true } : {}),
       phase: 'holding',
       sendAt: Date.now() + TAKE_BACK_MS,
     };
@@ -2227,6 +2236,7 @@ class MessageStore {
     for (const id of ids) {
       clearTimeout(this.steerTimers.get(id));
       this.steerTimers.delete(id);
+      if (opts.notRead) this.givenBack.add(id);
     }
     this.setSteers(sessionId, this.getSteers(sessionId).filter((s) => !ids.has(s.id)));
     const items = steers.map((s): QueuedMessage => ({ ...queuedSteer(s), ...(opts.notRead ? { notRead: true, steerUuid: s.id } : {}) }));
@@ -2260,8 +2270,12 @@ class MessageStore {
     if (undone) this.forgetInQueueUndo(sessionId, undone.id);
   }
 
+  /** The steers the agent let go in this run, by uuid. */
+  private givenBack = new Set<string>();
+
   /** Main gave back steers the agent never read (steer_returned). */
   private onSteersReturned(sessionId: string, event: Extract<AgentEvent, { type: 'steer_returned' }>) {
+    for (const { uuid } of event.steers) this.givenBack.add(uuid);
     const steers = this.getSteers(sessionId);
     // One saved as sent is in the queue already, after a reload.
     const back = event.steers.filter((r) => !this.getQueue(sessionId).some((m) => m.steerUuid === r.uuid)).map((r): SteerItem =>

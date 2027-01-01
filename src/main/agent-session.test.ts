@@ -6864,6 +6864,25 @@ describe('AgentSessionManager.steerMessage()', () => {
     await sessionManager.destroySession('test-steer-dropped');
   });
 
+  it('takes a steer the agent still has as sent, not twice, and one it let go as not', async () => {
+    steerOn();
+    await running('test-steer-again');
+    await sessionManager.sendMessage('test-steer-again', 'go');
+    const { steer } = mockAdapter.lastHandle!;
+    const again = () => sessionManager.steerMessage('test-steer-again', 'wait', UUID);
+    expect(again()).toBe('steered');
+    // The window was reloaded meanwhile, and sends it again.
+    expect(again()).toBe('steered');
+    expect(steer).toHaveBeenCalledTimes(1);
+
+    // The agent passes over a uuid it has had, so it goes as a message.
+    mockAdapter.control!.emitEvent({ type: 'steer_dropped', uuid: UUID });
+    await vi.waitFor(() => expect(again()).toBe('not-running'));
+    expect(steer).toHaveBeenCalledTimes(1);
+
+    await sessionManager.destroySession('test-steer-again');
+  });
+
   it('ignores a steer read reported by a run that was stopped', async () => {
     steerOn();
     await running('test-steer-retired');

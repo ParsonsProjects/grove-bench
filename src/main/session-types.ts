@@ -253,7 +253,7 @@ export interface ManagedSession {
   /** Steers given back to the renderer unread (a stop, or the agent let
    *  them go). A late read of one is still recorded, so the renderer can
    *  take it off the queue. */
-  returnedSteers?: Map<string, { text: string; sentAt: number }>;
+  returnedSteers?: Map<string, { text: string; sentAt: number; handle: AgentQueryHandle }>;
   /** Set from a result's arrival until it is in the history (the files its
    *  turn made go first), and settles then. The turn counts as in flight
    *  meanwhile, and a close waits on it before deciding whether it ended. */

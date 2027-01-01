@@ -4239,6 +4239,45 @@ describe('outgoing message queue', () => {
       }
     });
 
+    it('is steered again under its uuid after a reload, as the agent may have it still, and under a new one once it was given back', async () => {
+      vi.useFakeTimers();
+      try {
+        const steer = async () => {
+          mockGroveBench.steerMessage.mockClear();
+          messageStore.setIsRunning(SID, true);
+          expect(messageStore.steerQueued(SID, messageStore.getQueue(SID)[0].id)).toBe(true);
+          await vi.advanceTimersByTimeAsync(TAKE_BACK_MS);
+          return mockGroveBench.steerMessage.mock.calls[0][2];
+        };
+        messageStore.setIsRunning(SID, true);
+        messageStore.submitSteer(SID, { displayText: 'steer', outgoing: 'steer' });
+        await vi.advanceTimersByTimeAsync(TAKE_BACK_MS);
+        const [{ id }] = messageStore.getSteers(SID);
+        restart();
+        expect(await steer()).toBe(id);
+        messageStore.ingestEvent(SID, { type: 'steer_returned', steers: [{ uuid: id, text: 'steer' }], stopped: true });
+        expect(waiting()).toEqual(['steer']);
+        // The agent would pass over a uuid it has had.
+        expect(await steer()).not.toBe(id);
+
+        // Read while it is in its hold again: it doesn't go a second time.
+        messageStore.submitSteer(SID, { displayText: 'another', outgoing: 'another' });
+        await vi.advanceTimersByTimeAsync(TAKE_BACK_MS);
+        const other = messageStore.getSteers(SID).at(-1)!.id;
+        restart();
+        mockGroveBench.steerMessage.mockClear();
+        messageStore.setIsRunning(SID, true);
+        messageStore.steerQueued(SID, messageStore.getQueue(SID).find((m) => m.steerUuid === other)!.id);
+        expect(loadQueues()[SID]).toContainEqual(expect.objectContaining({ outgoing: 'another', notRead: true, steerUuid: other }));
+        messageStore.ingestEvent(SID, { type: 'user_message', text: 'another', uuid: other, steer: true });
+        await vi.advanceTimersByTimeAsync(TAKE_BACK_MS);
+        expect(mockGroveBench.steerMessage).not.toHaveBeenCalled();
+        expect(waiting()).not.toContain('another');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('keeps a plan that waits for its /clear, behind it', () => {
       messageStore.clearAndSend(SID, 'Carry out the plan');
       restart();

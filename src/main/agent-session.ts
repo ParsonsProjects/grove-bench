@@ -1915,13 +1915,18 @@ class AgentSessionManager {
     const handle = session?.queryHandle;
     if (!session || !handle || session.destroying) return 'not-running';
     if (!session.adapter.capabilities.steering || typeof handle.steer !== 'function') return 'unsupported';
+    // The window was reloaded, and doesn't know that the agent has it still:
+    // it is read, or given back, as before.
+    if (session.pendingSteers?.has(uuid)) return 'steered';
     // Only into a turn the agent is running. A prompt still waiting for its
     // checkpoint hasn't reached it, and a stop is under way.
     if (session.turnHandle !== handle || session.unsentPrompts?.size || session.interrupting) return 'not-running';
     const { handoffSent } = session;
     if (!(handoffSent?.handle === handle && !handoffSent.behindTurn) && pendingHandoff(session.eventHistory)) return 'not-running';
     // The renderer names it, so it can match the read that comes back.
-    if (!content.trim() || !WINDOW_UUID.test(uuid) || session.pendingSteers?.has(uuid)) return 'not-running';
+    if (!content.trim() || !WINDOW_UUID.test(uuid)) return 'not-running';
+    // This agent let it go, and can pass over a uuid it has had.
+    if (session.returnedSteers?.get(uuid)?.handle === handle) return 'not-running';
     const steers = session.pendingSteers ??= new Map();
     steers.set(uuid, { text: content, sentAt: Date.now(), handle });
     try {
@@ -1955,7 +1960,7 @@ class AgentSessionManager {
       const steer = session.pendingSteers?.get(event.uuid);
       if (!steer) return;
       session.pendingSteers!.delete(event.uuid);
-      (session.returnedSteers ??= new Map()).set(event.uuid, { text: steer.text, sentAt: steer.sentAt });
+      (session.returnedSteers ??= new Map()).set(event.uuid, { text: steer.text, sentAt: steer.sentAt, handle: steer.handle });
       if (steer.own) return;
       session.emit?.({ type: 'steer_returned', steers: [{ uuid: event.uuid, text: steer.text }] });
       return;
@@ -1979,7 +1984,7 @@ class AgentSessionManager {
     for (const [uuid, steer] of pending) {
       if (handle && steer.handle !== handle) continue;
       pending.delete(uuid);
-      (session.returnedSteers ??= new Map()).set(uuid, { text: steer.text, sentAt: steer.sentAt });
+      (session.returnedSteers ??= new Map()).set(uuid, { text: steer.text, sentAt: steer.sentAt, handle: steer.handle });
       if (!steer.own) back.push({ uuid, text: steer.text });
     }
     if (back.length === 0) return;
