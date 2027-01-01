@@ -173,6 +173,8 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
   if (thread.linked?.some((l) => folderKey(l.repoPath) === folderKey(repoPath))) {
     throw new Error(`This thread already works in ${path.basename(repoPath)}.`);
   }
+  // One Grove Bench stopped while making holds the branch.
+  await worktreeManager.clearHalfMadeLinks(thread.id);
   // Renamed meanwhile (the name after the first reply): checked again on
   // the new name, once.
   let { branch } = thread;

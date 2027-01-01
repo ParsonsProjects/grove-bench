@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, gitOperation } from './git.js';
+import { git, gitEnv, worktreeGitDir, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, gitOperation } from './git.js';
 import { logger } from './logger.js';
 import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
@@ -169,6 +169,9 @@ interface ManifestLink extends LinkedCheckout {
   /** Grove made the branch for the link, so "Also delete the branch" may
    *  force-delete it. */
   createdBranch?: boolean;
+  /** Git is making this worktree, or Grove Bench stopped while it was: the
+   *  thread doesn't work there yet (clearHalfMadeLinks). */
+  making?: boolean;
   /** Removing the thread couldn't delete this worktree yet (a file held
    *  open): the sweep retries, as git keeps its branch checked out until the
    *  worktree is forgotten. */
@@ -178,9 +181,9 @@ interface ManifestLink extends LinkedCheckout {
 }
 
 /** A thread's linked projects, as WorktreeInfo carries them: those not
- *  being removed. */
+ *  being made or removed. */
 function linksOf(entry: Readonly<ManifestEntry>): { linked?: LinkedCheckout[] } {
-  const live = (entry.linked ?? []).filter((l) => !l.pendingRemoval);
+  const live = (entry.linked ?? []).filter((l) => !l.pendingRemoval && !l.making);
   return live.length > 0 ? { linked: live.map((l) => ({ repoPath: l.repoPath, path: l.path, branch: l.branch })) } : {};
 }
 
@@ -740,14 +743,30 @@ export class WorktreeManager {
     const lock = inDataFolder ? [] : ['--lock'];
     await fs.mkdir(path.dirname(wtPath), { recursive: true });
     const { startPoint, notice } = await this.pullStart(repoPath, config);
-    const hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, startPoint, lock });
     const link: LinkedCheckout = { repoPath, path: wtPath, branch: branchName };
-    const recorded = await this.withManifest((manifest) => {
+    const record = (saved: ManifestLink) => this.withManifest((manifest) => {
       const entry = manifest[id];
       if (!entry || entry.pendingRemoval) return false;
-      entry.linked = [...(entry.linked ?? []), { ...link, linkedAt: Date.now(), ...(useExisting ? {} : { createdBranch: true }) }];
+      entry.linked = [...(entry.linked ?? []).filter((l) => !(l.making && samePath(l.path, wtPath))), saved];
       return true;
     }, (done) => done);
+    // Written down first: a quit while git makes it would leave a worktree
+    // nothing knows of, holding the branch. Not for a folder already there,
+    // or a branch the project has: git refuses, and they aren't Grove's.
+    let making: ManifestLink | null = null;
+    if (!(await pathExists(wtPath))) {
+      const makesBranch = !useExisting && !(await localBranchExists(repoPath, branchName));
+      making = { ...link, linkedAt: Date.now(), making: true, ...(makesBranch ? { createdBranch: true } : {}) };
+      if (!(await record(making))) throw new Error('The thread was deleted while its linked project was being set up.');
+    }
+    let hookError: string | undefined;
+    try {
+      hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, startPoint, lock });
+    } catch (e) {
+      if (making) await this.clearHalfMade(id, making).catch((err: unknown) => logger.warn(`Could not clear away ${wtPath} yet; the sweep will: ${String(err)}`));
+      throw e;
+    }
+    const recorded = await record({ ...link, linkedAt: Date.now(), ...(useExisting ? {} : { createdBranch: true }) });
     if (!recorded) {
       // The thread was deleted meanwhile: nothing would remove this.
       await this.removeLink(id, { ...link, linkedAt: Date.now(), ...(useExisting ? {} : { createdBranch: true }) }, !useExisting)
@@ -757,6 +776,70 @@ export class WorktreeManager {
     const live = this.worktrees.get(id);
     if (live) live.linked = [...(live.linked ?? []), link];
     return { ...link, ...(hookError === undefined ? {} : { hookError }), ...(notice ? { notice } : {}) };
+  }
+
+  /** Clear away the linked worktrees of thread `id` that Grove Bench stopped
+   *  while making, so the project can be added again. Returns how many; one
+   *  that can't go yet stays recorded, for the next sweep or try. */
+  async clearHalfMadeLinks(id: string): Promise<number> {
+    if (!(await this.loadManifest())[id]?.linked?.some((l) => l.making)) return 0;
+    // Waits for one being made right now, which is then no longer one.
+    return this.withThreadLock(id, async () => {
+      let cleared = 0;
+      for (const link of (await this.loadManifest())[id]?.linked?.filter((l) => l.making) ?? []) {
+        try {
+          if (await this.clearHalfMade(id, link)) cleared++;
+        } catch (e) {
+          logger.warn(`Could not clear away the half-made worktree ${link.path} of thread ${id} yet: ${String(e)}`);
+        }
+      }
+      return cleared;
+    });
+  }
+
+  /** Remove one linked worktree git never finished, and its record. Nobody
+   *  was told of it, so it should hold only what git checked out; with
+   *  anything else in it, it goes to the trash instead. False when its
+   *  drive is away. Throws when its project can't be read, or a file in it
+   *  is open. */
+  private async clearHalfMade(id: string, link: Readonly<ManifestLink>): Promise<boolean> {
+    await git(['rev-parse', '--git-dir'], link.repoPath);
+    if (await pathExists(link.path) && !(await this.onlyCheckedOut(link.path))) {
+      const entry = (await this.loadManifest())[id];
+      await this.trashLink(entry?.displayName || entry?.branch || link.branch, link);
+    } else if (!(await this.removeLink(id, link, false, false))) {
+      return false;
+    }
+    if (link.createdBranch && await localBranchExists(link.repoPath, link.branch)) {
+      // Forced only when its commits are on another branch too.
+      const on = await git(['for-each-ref', `--contains=${localRef(link.branch)}`, '--format=%(refname)'], link.repoPath);
+      await this.deleteBranchQuietly(link.repoPath, link.branch, on.split(/\r?\n/).some((ref) => ref && ref !== localRef(link.branch)));
+    }
+    await this.withManifest((manifest) => {
+      const entry = manifest[id];
+      if (!entry?.linked) return;
+      const kept = entry.linked.filter((l) => !(l.making && samePath(l.path, link.path)));
+      if (kept.length > 0) entry.linked = kept;
+      else delete entry.linked;
+    });
+    return true;
+  }
+
+  /** Whether a worktree git may not have finished holds nothing but files as
+   *  its branch has them. Against an index of its own, as git writes the
+   *  worktree's last: without one, every file looks like a change. */
+  private async onlyCheckedOut(wtPath: string): Promise<boolean> {
+    if (!(await pathExists(path.join(wtPath, '.git')))) return (await fs.readdir(wtPath)).length === 0;
+    try {
+      const env = { GIT_INDEX_FILE: path.join(await worktreeGitDir(wtPath), 'grove-check-index') };
+      await gitEnv(['read-tree', 'HEAD'], wtPath, env);
+      const status = await gitEnv(['status', '--porcelain', '--untracked-files=all', '--no-renames'], wtPath, env);
+      // ' D': not checked out yet.
+      return status.split(/\r?\n/).every((line) => line === '' || line.startsWith(' D'));
+    } catch (e) {
+      logger.info(`Could not tell what is in ${wtPath}: ${String(e)}`);
+      return false;
+    }
   }
 
   /**
@@ -1376,7 +1459,7 @@ export class WorktreeManager {
    * unlinked.
    */
   async unlinkProject(id: string, repoPath: string, deleteBranch: boolean): Promise<LinkedCheckout> {
-    const link = (await this.loadManifest())[id]?.linked?.find((l) => !l.pendingRemoval && samePath(l.repoPath, repoPath));
+    const link = (await this.loadManifest())[id]?.linked?.find((l) => !l.pendingRemoval && !l.making && samePath(l.repoPath, repoPath));
     if (!link) throw new Error(`This thread doesn't work in ${path.basename(repoPath)}.`);
     if (!(await this.removeLink(id, link, deleteBranch, false))) {
       throw new Error(`The worktree of ${path.basename(repoPath)} is in ${rootOf(link.path)}, which isn't there. Connect its drive and try again.`);
@@ -1445,7 +1528,7 @@ export class WorktreeManager {
   async threadsLinking(repoPath: string, removed: readonly string[] = []): Promise<string[]> {
     const manifest = await this.loadManifest();
     return Object.values(manifest).flatMap((entry) =>
-      !entry.pendingRemoval && !removed.includes(entry.repoPath) && (entry.linked ?? []).some((l) => !l.pendingRemoval && samePath(l.repoPath, repoPath))
+      !entry.pendingRemoval && !removed.includes(entry.repoPath) && (entry.linked ?? []).some((l) => !l.pendingRemoval && !l.making && samePath(l.repoPath, repoPath))
         ? [entry.displayName || entry.branch]
         : []);
   }
@@ -2380,10 +2463,12 @@ export class WorktreeManager {
       return listed.get(repoPath) ?? null;
     };
     const dropped = new Map<string, Set<string>>();
+    let halfMade = 0;
     for (const [id, entry] of Object.entries(manifest)) {
       if (entry.pendingRemoval) continue;
+      halfMade += await this.clearHalfMadeLinks(id);
       for (const link of entry.linked ?? []) {
-        if (link.pendingRemoval) continue;
+        if (link.pendingRemoval || link.making) continue;
         const gitWorktrees = await listedIn(link.repoPath);
         if (!gitWorktrees) continue;
         const there = await pathExists(link.path);
@@ -2409,7 +2494,7 @@ export class WorktreeManager {
         dropped.get(id)!.add(pathKey(link.path));
       }
     }
-    if (dropped.size === 0) return 0;
+    if (dropped.size === 0) return halfMade;
     for (const [id, paths] of dropped) {
       const live = this.worktrees.get(id);
       if (!live) continue;
@@ -2417,7 +2502,7 @@ export class WorktreeManager {
       if (kept.length > 0) live.linked = kept;
       else delete live.linked;
     }
-    return this.withManifest((m) => {
+    return halfMade + await this.withManifest((m) => {
       let count = 0;
       for (const [id, paths] of dropped) {
         const entry = m[id];

@@ -357,6 +357,86 @@ describe('the sweep with linked projects', () => {
   });
 });
 
+describe('a linked worktree Grove Bench stopped while making', () => {
+  /** A thread whose link to B was cut off: its folder has only some files,
+   *  and git hadn't written the index yet. */
+  async function cutOffLink(files: Record<string, string> = {}) {
+    for (const name of ['one.txt', 'two.txt']) fs.writeFileSync(path.join(repoB, name), name);
+    git(repoB, 'add', '.');
+    git(repoB, 'commit', '-q', '-m', 'files');
+    const { linked } = await linkedThread(new WorktreeManager());
+    const manifest = readManifest();
+    (manifest[ID].linked as Record<string, unknown>[])[0].making = true;
+    fs.writeFileSync(path.join(root, 'manifest.json'), JSON.stringify(manifest));
+    fs.rmSync(path.join(path.resolve(linked.path, git(linked.path, 'rev-parse', '--git-dir')), 'index'));
+    fs.rmSync(path.join(linked.path, 'two.txt'));
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(linked.path, name), text);
+    return { linked, manager: new WorktreeManager() };
+  }
+
+  it('is written down before git makes it', async () => {
+    const seen = path.join(tmp, 'seen.json');
+    const slashed = (p: string) => p.split(path.sep).join('/');
+    fs.writeFileSync(path.join(repoB, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\ncp '${slashed(path.join(root, 'manifest.json'))}' '${slashed(seen)}'\n`, { mode: 0o755 });
+    const { linked } = await linkedThread(new WorktreeManager());
+    const during = (JSON.parse(fs.readFileSync(seen, 'utf8')) as Record<string, { linked?: unknown[] }>)[ID].linked;
+    expect(during).toEqual([expect.objectContaining({ ...linked, making: true })]);
+    expect(readManifest()[ID].linked).toEqual([expect.not.objectContaining({ making: true })]);
+  });
+
+  it("isn't one of the thread's, and the sweep clears it away with its branch", async () => {
+    const { linked, manager } = await cutOffLink();
+    expect((await manager.getWorktreeOrManifest(ID))?.linked).toBeUndefined();
+    await expect(manager.unlinkProject(ID, repoB, false)).rejects.toThrow("doesn't work in b");
+
+    expect(await manager.sweepStaleWorktrees()).toBe(1);
+    expect(fs.existsSync(linked.path)).toBe(false);
+    expect(worktreesOf(repoB)).not.toContain(ID);
+    expect(git(repoB, 'branch', '--list', 'feat')).toBe('');
+    expect(readManifest()[ID].linked).toBeUndefined();
+  });
+
+  it('is cleared away when the project is added again, and made afresh', async () => {
+    const { linked, manager } = await cutOffLink();
+    manager.register((await manager.list(repoA))[0]);
+    expect(await manager.clearHalfMadeLinks(ID)).toBe(1);
+    expect(await manager.createLink(ID, { repoPath: repoB, branchName: 'feat' })).toEqual(linked);
+    expect(fs.readdirSync(linked.path).sort()).toEqual(['.git', 'one.txt', 'two.txt']);
+  });
+
+  it("goes to the trash when it holds something git didn't check out, and its commits stay", async () => {
+    const { linked, manager } = await cutOffLink({ 'one.txt': 'mine' });
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    await manager.sweepStaleWorktrees();
+    expect(fs.existsSync(linked.path)).toBe(false);
+    const trash = path.join(root, '.trash');
+    const [moved] = fs.readdirSync(trash);
+    expect(fs.readFileSync(path.join(trash, moved, 'one.txt'), 'utf8')).toBe('mine');
+    expect(git(repoB, 'log', '-1', '--format=%s', 'feat')).toBe('work in b');
+  });
+
+  it('waits while its project is away', async () => {
+    const { linked, manager } = await cutOffLink();
+    fs.renameSync(repoB, `${repoB}-moved`);
+    await manager.sweepStaleWorktrees();
+    expect(fs.existsSync(path.join(linked.path, 'one.txt'))).toBe(true);
+    expect(readManifest()[ID].linked).toHaveLength(1);
+  });
+
+  it("leaves no record when git refuses, nor touches a branch or folder that isn't Grove's", async () => {
+    git(repoB, 'branch', 'feat');
+    const manager = new WorktreeManager();
+    await expect(linkedThread(manager)).rejects.toThrow('already exists');
+    expect(git(repoB, 'branch', '--list', 'feat')).toContain('feat');
+    const there = path.join(root, hash(repoB), ID);
+    fs.mkdirSync(there, { recursive: true });
+    fs.writeFileSync(path.join(there, 'mine.txt'), 'mine');
+    await expect(manager.createLink(ID, { repoPath: repoB, branchName: 'feat', useExisting: true })).rejects.toThrow('already exists');
+    expect(fs.readFileSync(path.join(there, 'mine.txt'), 'utf8')).toBe('mine');
+    expect(readManifest()[ID].linked).toBeUndefined();
+  });
+});
+
 describe('linked projects: what the review found', () => {
   it("renames the linked branch when the linked worktree's folder is gone", async () => {
     const manager = new WorktreeManager();
