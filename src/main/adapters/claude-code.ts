@@ -1666,7 +1666,7 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
     const line = rawLine.trim();
     // The one before the status' mark (✔, ✘, ⏸, !): an argument or the
     // error can hold another.
-    const mark = line.search(/ - (?=(?:!|[^\x00-\x7F]+) |(?:- )?not checked\b)/i);
+    const mark = line.search(/ - (?=(?:!|\P{ASCII}+) |(?:- )?not checked\b)/iu);
     const statusSep = mark >= 0 ? mark : line.lastIndexOf(' - ');
     if (statusSep < 0) continue; // banner/blank lines
     const left = line.slice(0, statusSep);

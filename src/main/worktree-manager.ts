@@ -649,7 +649,7 @@ export class WorktreeManager {
   /** Make a thread's worktree. `hookError` is what the project's
    *  post-checkout hook printed when it failed (addWorktree). */
   async create(config: WorktreeConfig): Promise<WorktreeInfo & SetupNotes> {
-    const { repoPath, branchName, baseBranch, useExisting } = config;
+    const { repoPath, branchName, useExisting } = config;
 
     const id = config.id ?? crypto.randomUUID().slice(0, 8);
     const hash = this.repoHash(repoPath);
@@ -720,7 +720,7 @@ export class WorktreeManager {
   }
 
   private async createLinkLocked(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout & SetupNotes> {
-    const { repoPath, branchName, baseBranch, useExisting } = config;
+    const { repoPath, branchName, useExisting } = config;
     const info = this.worktrees.get(id);
     if (!info) throw new Error(`Thread ${id} not found`);
     // Renamed since the caller read it (the name after the first reply):
@@ -820,7 +820,10 @@ export class WorktreeManager {
       await before;
       try {
         // Another program, or the branch list, may be fetching too.
-        await fetch().catch((e: unknown) => (/cannot lock ref/i.test(gitOutput(e)) ? fetch() : Promise.reject(e)));
+        await fetch().catch(async (e: unknown) => {
+          if (!/cannot lock ref/i.test(gitOutput(e))) throw e;
+          await fetch();
+        });
         return null;
       } catch (e) {
         logger.warn(`Could not fetch origin/${branch}`, e);

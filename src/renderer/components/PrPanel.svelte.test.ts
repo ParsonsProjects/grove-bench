@@ -1075,13 +1075,13 @@ describe('The Branch button and tab', () => {
 
   it('looks for the GitHub CLI again on coming back to the window', async () => {
     store.prerequisites = { gh: { available: false } } as any;
-    vi.mocked(window.groveBench.checkGhPrerequisite).mockResolvedValueOnce({ available: false } as any);
+    vi.mocked(window.groveBench.checkGhPrerequisite).mockResolvedValueOnce({ available: false });
     renderButton();
     const panel = await openBranch();
     await waitFor(() => expect(window.groveBench.checkGhPrerequisite).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r));
     expect(within(panel).getByText(/need the GitHub CLI/)).toBeInTheDocument();
-    vi.mocked(window.groveBench.checkGhPrerequisite).mockResolvedValueOnce({ available: true, authenticated: true } as any);
+    vi.mocked(window.groveBench.checkGhPrerequisite).mockResolvedValueOnce({ available: true, authenticated: true });
     window.dispatchEvent(new Event('focus'));
     await waitFor(() => expect(within(panel).queryByText(/need the GitHub CLI/)).toBeNull());
   });
