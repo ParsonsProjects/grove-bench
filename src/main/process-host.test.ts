@@ -31,6 +31,8 @@ function setup(extra: Partial<ProcessHostDeps> = {}) {
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const notes: string[] = [];
   const killed: number[] = [];
+  /** Those of them killed with their tree, and the program each was. */
+  const trees: [number, string | undefined][] = [];
   let t = 0;
   const runHere = vi.fn(async (file: string, args: string[]) => ({ stdout: `here: ${file} ${args.join(' ')}` }));
   /** Spawns started in this process: what each was asked, and how to report back. */
@@ -44,6 +46,7 @@ function setup(extra: Partial<ProcessHostDeps> = {}) {
       return { handle: (request) => { runner.requests.push(request); } };
     },
     killPid: (pid) => killed.push(pid),
+    killOrphanTree: async (pid, program) => { killed.push(pid); trees.push([pid, program]); return undefined; },
     now: () => t,
     setTimer: (fn, ms) => { const timer = { fn, ms, cleared: false, unref: () => {} }; timers.push(timer); return timer; },
     clearTimer: (timer) => { if (timer) (timer as { cleared: boolean }).cleared = true; },
@@ -54,7 +57,7 @@ function setup(extra: Partial<ProcessHostDeps> = {}) {
   const fire = (ms: number) => {
     for (const t of timers.filter((x) => x.ms === ms && !x.cleared)) { t.cleared = true; t.fn(); }
   };
-  return { host, hosts, runHere, local, notes, killed, fire, advance: (ms: number) => { t += ms; }, latest: () => hosts[hosts.length - 1] };
+  return { host, hosts, runHere, local, notes, killed, trees, fire, advance: (ms: number) => { t += ms; }, latest: () => hosts[hosts.length - 1] };
 }
 
 /** What a process reports, in order. */
@@ -1514,17 +1517,23 @@ describe('process host: spawned processes', () => {
   });
 
   it('stops and ends its processes when the host dies', async () => {
-    const { host, notes, killed, latest } = setup();
+    const { host, notes, trees, latest } = setup();
     host.start();
     latest().ready();
     const proc = host.spawn('C:\\sdk\\claude.exe', []);
     const seen = watch(proc);
-    latest().emit('message', { type: 'spawned', id: 1, pid: 42, launchMs: 5 });
+    latest().emit('message', { type: 'spawned', id: 1, pid: 42, program: 'claude.exe', launchMs: 5 });
+    // It exited, and something it started holds its output: its pid may be
+    // another process's by now.
+    const gone = host.spawn('C:\\sdk\\claude.exe', []);
+    latest().emit('message', { type: 'spawned', id: 2, pid: 43, program: 'claude.exe', launchMs: 5 });
+    latest().emit('message', { type: 'exit', id: 2, code: 0, signal: null });
+    expect(gone.exitCode).toBe(0);
 
     latest().exit(1);
     await settle();
 
-    expect(killed).toEqual([42]);
+    expect(trees).toEqual([[42, 'claude.exe']]);
     expect(seen).toEqual(['exit null SIGKILL', 'close', 'out end']);
     expect(notes).toContain('claude.exe stopped with the process host');
     // Input for it goes nowhere now.

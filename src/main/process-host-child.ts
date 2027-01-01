@@ -48,7 +48,7 @@ if (parentPort) {
       return;
     }
     if (!isHostRequest(data)) return;
-    const started = (pid: number) => port.postMessage({ type: 'started', id: data.id, pid } satisfies HostStarted);
+    const started = (pid: number, program?: string) => port.postMessage({ type: 'started', id: data.id, pid, program } satisfies HostStarted);
     void runRequest(data, (file, args, options) => execa(file, args, options), undefined, started, takeFindMs, killTree).then((reply) => {
       try {
         port.postMessage(reply);

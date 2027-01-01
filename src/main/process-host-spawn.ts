@@ -21,7 +21,7 @@ import { EventEmitter } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import { findOnPath, isLookedUp, launchEnv, notFoundError } from './process-host-launch.js';
 import {
-  reviveError, serializeError, type SpawnEvent, type SpawnRequest, type StdioRequest,
+  programOf, reviveError, serializeError, type SpawnEvent, type SpawnRequest, type StdioRequest,
 } from './process-host-protocol.js';
 
 /** How long killTree waits for the answer from where the process runs,
@@ -48,6 +48,8 @@ export class HostedProcess extends EventEmitter {
   readonly stderr = new Readable({ read() {}, encoding: 'utf8' });
   /** Set once the OS has created the process. */
   pid: number | undefined;
+  /** The file name of the program it runs (programOf). */
+  program: string | undefined;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   killed = false;
@@ -167,6 +169,7 @@ export class HostedProcess extends EventEmitter {
     switch (event.type) {
       case 'spawned':
         this.pid = event.pid;
+        this.program = event.program;
         this.emit('spawn');
         break;
       case 'stdout':
@@ -345,7 +348,7 @@ export function createSpawnRunner(
     }
     const launchMs = now() - startedAt;
     children.set(id, child);
-    if (typeof child.pid === 'number') post({ type: 'spawned', id, pid: child.pid, launchMs, findMs });
+    if (typeof child.pid === 'number') post({ type: 'spawned', id, pid: child.pid, program: programOf(child), launchMs, findMs });
     for (const name of ['stdout', 'stderr'] as const) {
       const stream = child[name];
       if (!stream) {

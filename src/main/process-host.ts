@@ -48,8 +48,8 @@
  * the host's answer, count from when it is sent, not from when it was asked
  * for, so it can take up to HOST_WAIT_MS longer than its timeout.
  *
- * When the host dies with commands in flight, their processes are stopped
- * (their execa timeouts died with the host). Read-only ones and those marked
+ * When the host dies with commands in flight, their processes are stopped,
+ * with all they started (their timeouts died with the host). Read-only ones and those marked
  * safe to run again (`idempotent`) were never answered, so they wait for the
  * restart as new commands do, ahead of them, and run here only as those
  * would (it isn't up in time, its start fails, or it has given up), or if a
@@ -64,7 +64,7 @@
  * wait it is also asked whether it is there, as most have no timeout to find
  * out by; one that says nothing for MAX_UNANSWERED_PINGS is restarted too. A
  * spawned process can't outlive the host either (its pipes were the
- * host's): it is stopped and reported as exited.
+ * host's): it is stopped, with all it started, and reported as exited.
  *
  * A command marked `urgent` (taskkill) never waits for the host: when it
  * isn't up, or dies under it, the command runs here at once.
@@ -90,7 +90,7 @@ import {
 import { findOnPathOnly } from './process-host-launch.js';
 import { settledAfterExit } from './process-host-leftover.js';
 import { createSpawnRunner, HostedProcess, type KillTree, type SpawnRunner } from './process-host-spawn.js';
-import { killTreeWith, type RunCommand } from './process-tree-kill.js';
+import { killOrphanTreeWith, killTreeWith, type RunCommand } from './process-tree-kill.js';
 
 export type { HostedOptions, ProcessResult } from './process-host-protocol.js';
 export type { HostedProcess } from './process-host-spawn.js';
@@ -225,7 +225,10 @@ export interface ProcessHostDeps {
    *  host down), or one whose host doesn't answer a tree kill in time
    *  (HostedProcess.killTree). By default with runHere. */
   killTreeHere?: KillTree;
-  /** Stop a process the host started, once the host is gone. */
+  /** Kill the tree of a process the host started, once the host has died
+   *  (killOrphanTreeWith). By default with runHere. */
+  killOrphanTree?: (pid: number, program: string | undefined) => Promise<string | undefined>;
+  /** Stop a process the host started, at quit: at once, as the app is going. */
   killPid?: (pid: number) => void;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => Timer;
@@ -268,8 +271,10 @@ interface Pending {
   requeued?: boolean;
   /** Captured when the command was asked for: errors keep the caller's stack. */
   origin: Error;
-  /** The command's process, once the host says it has started. */
+  /** The command's process, once the host says it has started, and the
+   *  program it runs. */
   pid?: number;
+  program?: string;
   deadline?: unknown;
   /** When the deadline was set (now()). */
   deadlineSetAt?: number;
@@ -292,6 +297,8 @@ export function createProcessHost(deps: ProcessHostDeps) {
   const timeOutput = deps.timeOutput ?? ((_chars: number, deliver: () => void) => deliver());
   const killTreeHere = deps.killTreeHere
     ?? ((pid: number) => killTreeWith(pid, (file, args, options) => deps.runHere(file, args, options) as Promise<ProcessResult>));
+  const killOrphanTree = deps.killOrphanTree
+    ?? ((pid: number, program: string | undefined) => killOrphanTreeWith(pid, program, (file, args, options) => deps.runHere(file, args, options) as Promise<ProcessResult>));
 
   let state: State = 'idle';
   let host: HostProcess | null = null;
@@ -388,7 +395,10 @@ export function createProcessHost(deps: ProcessHostDeps) {
       if (isHostStarted(message)) {
         answers++;
         const waiting = pending.get(message.id);
-        if (waiting) waiting.pid = message.pid;
+        if (waiting) {
+          waiting.pid = message.pid;
+          waiting.program = message.program;
+        }
         return;
       }
       if (isHostReply(message)) {
@@ -604,13 +614,30 @@ export function createProcessHost(deps: ProcessHostDeps) {
     else proc.receive(event);
   }
 
+  /** Stop a process the host started, now that it is gone, with everything
+   *  that one started: on Windows, and for a git run by a wrapper, those
+   *  would go on without it. At quit, what runs for a thread has been stopped
+   *  with its tree already, and there is no time to wait for taskkill. */
+  function stopOrphan({ pid, program, label }: Pick<Pending, 'pid' | 'program' | 'label'>): void {
+    if (pid === undefined) return;
+    if (state === 'stopped') {
+      killPid(pid);
+      return;
+    }
+    killOrphanTree(pid, program).then(
+      (failure) => { if (failure !== undefined) note(`couldn't stop ${label}, left by the ${name}: ${failure}`); },
+      (e: unknown) => note(`couldn't stop ${label}, left by the ${name}: ${e instanceof Error ? e.message : String(e)}`),
+    );
+  }
+
   /** The host is gone, and the processes it started can't go on without
    *  their pipes: stop them, and end them here. */
   function loseSpawned(): void {
     const lost = [...spawned.values()];
     spawned.clear();
     for (const proc of lost) {
-      if (proc.pid !== undefined) killPid(proc.pid);
+      // One that has exited left its pid to whoever Windows gives it next.
+      if (proc.exitCode === null && proc.signalCode === null) stopOrphan(proc);
       if (state !== 'stopped') note(`${proc.label} stopped with the ${name}`);
       proc.lost(state !== 'stopped');
     }
@@ -679,7 +706,7 @@ export function createProcessHost(deps: ProcessHostDeps) {
     const waiting = [...pending.keys()].map(take).filter((p): p is Pending => !!p);
     const again: Pending[] = [];
     for (const p of waiting) {
-      if (p.pid !== undefined) killPid(p.pid);
+      stopOrphan(p);
       if (p.hostOnly || !(p.idempotent || (rerun && isReadOnly(p.file, p.args)))) {
         p.reject(fromCaller(new Error(`${HOST_STOPPED_MESSAGE}: ${p.label}`), p.origin));
       } else if (p.urgent || p.requeued) {
@@ -1006,6 +1033,19 @@ function runInMain(file: string, args: string[], options?: HostedOptions): Promi
 const processHost = createProcessHost({
   fork: () => utilityProcess.fork(hostScriptPath(), [], { serviceName: 'Grove process host' }),
   runHere: runInMain,
+  // Not from here, where each launch would hold the window up: there can be
+  // dozens of commands in flight.
+  killOrphanTree: (pid, program) => killOrphanTreeWith(pid, program, runInAgentHostToKill),
+});
+
+/** Run taskkill (or ps) in the agent host, for what the git host left. */
+const runInAgentHostToKill: RunCommand = (file, args) => new Promise((resolve, reject) => {
+  const proc = agentHost.spawn(file, args, { agentOutput: false });
+  const output = { stdout: '', stderr: '' };
+  proc.stdout.on('data', (text: string) => { output.stdout += text; });
+  proc.stderr.on('data', (text: string) => { output.stderr += text; });
+  proc.once('error', reject);
+  proc.once('close', (code: number | null) => resolve({ ...output, exitCode: code ?? undefined, failed: code !== 0, timedOut: false }));
 });
 
 /** Run taskkill (or ps, off Windows) to kill a process tree
@@ -1023,6 +1063,7 @@ const agentHost = createProcessHost({
   // answer a tree kill in time, has its tree killed from here: taskkill (ps
   // off Windows) in the git host, as for a terminal (process-tree.ts).
   killTreeHere: (pid) => killTreeWith(pid, runToKill),
+  killOrphanTree: (pid, program) => killOrphanTreeWith(pid, program, runToKill),
   name: 'agent host',
   runs: 'agents',
   timeOutput: freezeLog.timeAgentOutput,

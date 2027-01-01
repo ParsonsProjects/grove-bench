@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { execa } from 'execa';
+import { isRunning, TREE_SCRIPT } from './__mocks__/process-trees.js';
 import {
-  killTreeWith, listProcessesWith, parseProcessList, taskkillWith, treeOf, type ProcessEntry, type RunCommand,
+  killOrphanTreeWith, killTreeWith, listProcessesWith, parseProcessList, taskkillWith, treeOf, type ProcessEntry, type RunCommand,
 } from './process-tree-kill.js';
 import type { ProcessResult } from './process-host-protocol.js';
 
@@ -175,6 +179,38 @@ describe('killTreeWith on Windows', () => {
     await killTreeWith(process.pid, run);
     expect(run).not.toHaveBeenCalled();
   });
+});
+
+describe('killOrphanTreeWith', () => {
+  it('on Windows kills the tree only while the pid is still that program', async () => {
+    setPlatform('win32');
+    run.mockResolvedValue(result({ exitCode: 0 }));
+    await expect(killOrphanTreeWith(4242, 'claude.exe', run)).resolves.toBeUndefined();
+    await killOrphanTreeWith(4343, 'git', run);
+    expect(run.mock.calls.map(([, args]) => args)).toEqual([
+      ['/IM', 'claude.exe', '/FI', 'PID eq 4242', '/T', '/F'],
+      ['/IM', 'git.exe', '/FI', 'PID eq 4343', '/T', '/F'],
+    ]);
+    run.mockResolvedValue(result({ failed: true, exitCode: 1, stderr: 'ERROR: Access is denied.' }));
+    await expect(killOrphanTreeWith(4242, 'claude.exe', run)).resolves.toBe('taskkill claude.exe (4242) failed: ERROR: Access is denied.');
+  });
+
+  it('kills a real process and the one it started, and on Windows leaves one that is another program', async () => {
+    setPlatform(realPlatform);
+    const real: RunCommand = (file, args, options) => execa(file, args, options);
+    const root = spawn(process.execPath, ['-e', TREE_SCRIPT], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = await new Promise<number>((resolve) => { root.stdout.once('data', (d: Buffer) => resolve(Number(d.toString()))); });
+    try {
+      if (process.platform === 'win32') {
+        await killOrphanTreeWith(root.pid!, 'git.exe', real);
+        expect([isRunning(root.pid!), isRunning(child)]).toEqual([true, true]);
+      }
+      await expect(killOrphanTreeWith(root.pid!, path.basename(process.execPath), real)).resolves.toBeUndefined();
+      await expect.poll(() => isRunning(root.pid!) || isRunning(child), { timeout: 5_000 }).toBe(false);
+    } finally {
+      for (const pid of [root.pid!, child]) if (isRunning(pid)) process.kill(pid);
+    }
+  }, 30_000);
 });
 
 describe('taskkillWith', () => {

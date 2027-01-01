@@ -103,7 +103,7 @@ const newAgentHost = () => new FakeUtilityProcess(5151, (message, host) => {
     host.emit('message', { type: 'close', id });
     return;
   }
-  host.emit('message', { type: 'spawned', id, pid: 999, launchMs: 1 });
+  host.emit('message', { type: 'spawned', id, pid: 999, program: `${request.file}.exe`, launchMs: 1 });
   if (stdout) host.emit('message', { type: 'stdout', id, data: stdout });
   if (stderr) host.emit('message', { type: 'stderr', id, data: stderr });
   const finish = (exitCode: number) => {
@@ -609,8 +609,7 @@ describe('gh starts in the agent host, never in the process host with git', () =
   });
 
   it('a call that only reads runs again if the agent host dies under it; one that writes fails', async () => {
-    // The dead host's processes are stopped by pid: not really, here.
-    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    setPlatform('win32');
     let views = 0;
     respondSpawn = ({ args }) => (args[1] === 'view' && ++views > 1
       ? { stdout: JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', state: 'OPEN' }) }
@@ -631,14 +630,35 @@ describe('gh starts in the agent host, never in the process host with git', () =
 
       expect(await status).toMatchObject({ number: 7 });
       expect(await created).toMatchObject({ message: expect.stringContaining(`${HOST_STOPPED_MESSAGE}: gh pr create`) });
-      expect(kill).toHaveBeenCalledWith(999);
       // Only the view, again, as it was.
       expect(spawns()).toEqual([{ ...view, id: expect.any(Number) }]);
-      expect(commands()).toEqual([]);
+      // What the dead host left is stopped with its tree, from the other one.
+      expect(commands().map(({ args }) => args)).toEqual(Array(2).fill(['/IM', 'gh.exe', '/FI', 'PID eq 999', '/T', '/F']));
     } finally {
       vi.useRealTimers();
-      kill.mockRestore();
       held.splice(0);
+    }
+  });
+
+  it('what the git host was running when it died is stopped with its tree from the agent host, not from here', async () => {
+    setPlatform('win32');
+    respond = () => ({ hold: true });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const commit = git(['commit', '-m', 'x'], '/wt').catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(0);
+      processHost.emit('message', { type: 'started', id: (processHost.sent[0] as HostRequest).id, pid: 700, program: 'git.exe' });
+      processHost.emit('exit', 1);
+      expect(await commit).toMatchObject({ message: expect.stringContaining(HOST_STOPPED_MESSAGE) });
+      expect(spawns().map(({ file, args }) => [file, ...args])).toEqual([
+        [expect.stringMatching(/\\System32\\taskkill\.exe$/i), '/IM', 'git.exe', '/FI', 'PID eq 700', '/T', '/F'],
+      ]);
+      processHost = newProcessHost();
+      vi.advanceTimersByTime(RESTART_DELAY_MS);
+      processHost.emit('message', HOST_READY);
+    } finally {
+      vi.useRealTimers();
+      heldCommands.splice(0);
     }
   });
 });

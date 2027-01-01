@@ -60,23 +60,47 @@ export async function killTreeWith(
   return failure;
 }
 
+/**
+ * Kill what a host that died left running: `pid`, which it started as
+ * `program` (its file name), and everything under it. Resolves with why it
+ * failed, if it did. Nobody holds the process any more, so it may have exited
+ * and Windows given its PID to another: there it is killed only while it is
+ * still that program.
+ */
+export async function killOrphanTreeWith(pid: number, program: string | undefined, run: RunCommand): Promise<string | undefined> {
+  if (!isKillable(pid)) return undefined;
+  if (process.platform !== 'win32') return killTreeWith(pid, run);
+  if (!program) {
+    killPids([pid]);
+    return undefined;
+  }
+  const image = path.win32.extname(program) ? program : `${program}.exe`;
+  return taskkill(['/IM', image, '/FI', `PID eq ${pid}`], `${image} (${pid})`, run);
+}
+
 /** taskkill each of `pids` with everything under it. Resolves with why it
  *  failed, if it did. */
 export async function taskkillWith(pids: number[], run: RunCommand): Promise<string | undefined> {
   if (pids.length === 0) return undefined;
+  return taskkill(pids.flatMap((pid) => ['/PID', String(pid)]), pids.join(', '), run);
+}
+
+/** taskkill what `which` picks, called `named` if that fails, with
+ *  everything under it. */
+async function taskkill(which: string[], named: string, run: RunCommand): Promise<string | undefined> {
   // Full path, so a taskkill.exe in the worktree or on PATH can't stand in.
   const exe = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
-  const args = [...pids.flatMap((pid) => ['/PID', String(pid)]), '/T', '/F'];
+  const args = [...which, '/T', '/F'];
   let result: ProcessResult;
   try {
     result = await run(exe, args, { timeout: KILL_TIMEOUT_MS, reject: false });
   } catch (e) {
-    return `taskkill ${pids.join(', ')} failed: ${messageOf(e)}`;
+    return `taskkill ${named} failed: ${messageOf(e)}`;
   }
   // 128: one of them had already exited.
   if (!result.failed || result.exitCode === 128) return undefined;
   const why = result.stderr || (result.timedOut ? 'timed out' : `exit code ${result.exitCode ?? 'none'}`);
-  return `taskkill ${pids.join(', ')} failed: ${why}`;
+  return `taskkill ${named} failed: ${why}`;
 }
 
 /** Every process on the machine, from `ps` (POSIX only). Rejects when the

@@ -111,7 +111,13 @@ export interface HostStarted {
   type: 'started';
   id: number;
   pid: number;
+  program?: string;
 }
+
+/** The file name of the program a process was started as: git.exe, or
+ *  cmd.exe for a .cmd shim. Once its host has died, it tells the process from
+ *  another that got its pid. */
+export const programOf = (child: { spawnfile?: string }): string | undefined => child.spawnfile?.split(/[\\/]/).pop();
 
 /** Asks the host whether it is still there, while commands wait for it. Its
  *  event loop answers HOST_ALIVE, whatever its commands are doing. */
@@ -164,7 +170,7 @@ export type StdioRequest =
  *  when the kill failed. `close` comes last, once the process has exited,
  *  its output has ended and a tree kill asked for has finished. */
 export type SpawnEvent =
-  | { type: 'spawned'; id: number; pid: number; launchMs: number; findMs?: number }
+  | { type: 'spawned'; id: number; pid: number; program?: string; launchMs: number; findMs?: number }
   | { type: 'stdout' | 'stderr'; id: number; data: string }
   | { type: 'stdout-end' | 'stderr-end'; id: number }
   | { type: 'stdin-error' | 'error'; id: number; error: SerializedError }
@@ -230,7 +236,7 @@ export function reviveError(data: SerializedError): Error {
 
 /** execa, or a stand-in: the running command, with its process id once
  *  the OS has created it. */
-export type Exec = (file: string, args: string[], options?: HostedOptions) => Promise<unknown> & { pid?: number };
+export type Exec = (file: string, args: string[], options?: HostedOptions) => Promise<unknown> & { pid?: number; spawnfile?: string };
 
 /**
  * Run one request with `exec` (execa) and say how it went. `launchMs` is how
@@ -246,7 +252,7 @@ export async function runRequest(
   request: HostRequest,
   exec: Exec,
   now: () => number = () => performance.now(),
-  onStarted?: (pid: number) => void,
+  onStarted?: (pid: number, program?: string) => void,
   takeFindMs?: () => number | undefined,
   killTree?: (pid: number) => Promise<unknown>,
 ): Promise<HostReply> {
@@ -262,7 +268,7 @@ export async function runRequest(
       : exec(request.file, request.args, killTree && timeout ? untimed : request.options);
     launchMs = now() - start;
     findMs = takeFindMs?.();
-    if (typeof running.pid === 'number') onStarted?.(running.pid);
+    if (typeof running.pid === 'number') onStarted?.(running.pid, programOf(running));
     return { id: request.id, ok: true, result: serializeResult(await settledAfterExit(running, request.file, request.args, request.options, killTree)), launchMs, ...found(findMs) };
   } catch (e) {
     findMs ??= takeFindMs?.();
