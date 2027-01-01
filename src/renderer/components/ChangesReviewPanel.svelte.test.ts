@@ -791,6 +791,43 @@ describe('ChangesReviewPanel — commit and push errors', () => {
     await waitFor(() => expect(saved()).toBeNull());
   });
 
+  it('has no message left of a commit that ended with the panel gone, but keeps a new one', async () => {
+    const box = (panel: ReturnType<typeof renderStaged>) => panel.getByPlaceholderText('Commit message…');
+    /** Commit "Fix it", and close the panel before git is done. */
+    async function commitAndLeave() {
+      let done!: () => void;
+      mockGroveBench.commit.mockImplementationOnce(() => new Promise((resolve) => { done = () => resolve(undefined); }));
+      const panel = renderStaged();
+      await fireEvent.input(box(panel), { target: { value: 'Fix it' } });
+      await fireEvent.click(panel.getByRole('button', { name: 'Commit 1 file' }));
+      cleanup();
+      return async () => {
+        done();
+        await new Promise((r) => setTimeout(r, 50));
+      };
+    }
+    let end = await commitAndLeave();
+    await end();
+    expect(box(renderStaged())).toHaveValue('');
+    cleanup();
+
+    // Open again by then: the message was still there, in case it failed.
+    end = await commitAndLeave();
+    let panel = renderStaged();
+    expect(box(panel)).toHaveValue('Fix it');
+    await end();
+    expect(box(panel)).toHaveValue('');
+    cleanup();
+
+    end = await commitAndLeave();
+    panel = renderStaged();
+    await fireEvent.input(box(panel), { target: { value: 'The next one' } });
+    await end();
+    expect(box(panel)).toHaveValue('The next one');
+    cleanup();
+    expect(box(renderStaged())).toHaveValue('The next one');
+  });
+
   it('counts the commit as one to push straight away, for the Branch tab and its merge', async () => {
     mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: 'origin/feat', ahead: 1, behind: 0 });
     const { getByPlaceholderText, getByRole } = renderStaged();

@@ -1,3 +1,9 @@
+<script module lang="ts">
+  /** Each thread's commit box on screen: told which message was committed, as
+   *  the commit may have been started from one that has gone since. */
+  const commitBoxes = new Map<string, (used: string) => void>();
+</script>
+
 <script lang="ts">
   import { untrack } from 'svelte';
   import GitOperationNotice from './GitOperationNotice.svelte';
@@ -27,7 +33,7 @@
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { keepFocus, moveFocus } from '../lib/return-focus.js';
-  import { COMMIT_MESSAGE, loadTyped, saveTyped } from '../lib/typed-text.js';
+  import { COMMIT_MESSAGE, forgetTyped, loadTyped, saveTyped } from '../lib/typed-text.js';
 
   /**
    * The Changes tab: git status (what the branch's commits changed since its
@@ -257,6 +263,13 @@
     // git's own for a merge is filled in again.
     saveTyped(sessionId, COMMIT_MESSAGE, commitMessage === filledMessage ? '' : commitMessage, 'commit message');
   });
+  // Unless the next one was written meanwhile.
+  const dropUsed = (used: string) => { if (commitMessage === used) commitMessage = ''; };
+  $effect(() => {
+    const id = sessionId;
+    commitBoxes.set(id, dropUsed);
+    return () => { if (commitBoxes.get(id) === dropUsed) commitBoxes.delete(id); };
+  });
   let committing = $state(false);
   let pushing = $state(false);
   /** The project is only on this computer, so there is nowhere to push. */
@@ -289,10 +302,14 @@
     commitError = '';
     commitNote = '';
     let committed = false;
+    const id = sessionId;
+    const message = commitMessage;
     try {
-      commitNote = await gitStatusStore.commit(sessionId, commitMessage) ?? '';
+      commitNote = await gitStatusStore.commit(id, message) ?? '';
       committed = true;
-      commitMessage = '';
+      // The panel may have gone meanwhile, and with it what saves the box.
+      if (loadTyped(id, COMMIT_MESSAGE) === message) forgetTyped(id, COMMIT_MESSAGE);
+      commitBoxes.get(id)?.(message);
       void prStore.readPosition(sessionId);
       // Commit can't be pressed with no message, and would drop the keyboard.
       if (commitBoxEl?.contains(document.activeElement)) void moveFocus(() => commitBoxEl?.querySelector('textarea'));
