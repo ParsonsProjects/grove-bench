@@ -6,6 +6,7 @@
  * worked on, and errors. No tool output and no thinking, which would bury
  * the conversation; the JSON has all of it, as the thread's saved events.
  */
+import { Lexer } from 'marked';
 import type { AgentEvent } from '../shared/types.js';
 import { DEFAULT_DENY_MESSAGE, PLAN_RESTART_MESSAGE, subagentParent } from '../shared/types.js';
 import { toolViewOf, toolViewSummary } from '../shared/tool-view.js';
@@ -51,16 +52,15 @@ function plain(text: string): string {
 }
 
 /** The fence that would close the code block `text` leaves open (a reply cut
- *  off, say), or '' when none is. */
+ *  off, say), or '' when none is. One in a list or a quote ends with that. */
 function openFence(text: string): string {
-  let fence = '';
-  for (const line of text.split('\n')) {
-    const [, marks, rest] = /^ {0,3}(`{3,}|~{3,})(.*)/.exec(line) ?? [];
-    if (!marks) continue;
-    if (!fence) fence = marks[0] === '`' && rest.includes('`') ? '' : marks;
-    else if (marks[0] === fence[0] && marks.length >= fence.length && !rest.trim()) fence = '';
-  }
-  return fence;
+  if (!/`{3}|~{3}/.test(text)) return '';
+  const last = new Lexer().blockTokens(text.replace(/\r\n?/g, '\n'), []).at(-1);
+  const [first, ...rest] = last?.type === 'code' ? last.raw.split('\n') : [''];
+  const [, fence] = /^ {0,3}(`{3,}|~{3,})/.exec(first) ?? [];
+  if (!fence) return '';
+  const [, end] = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(rest.at(-1) ?? '') ?? [];
+  return end?.startsWith(fence) ? '' : fence;
 }
 
 /** A message's text without the blank lines around it, and with its last code

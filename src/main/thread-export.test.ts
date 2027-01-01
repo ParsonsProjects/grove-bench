@@ -238,6 +238,17 @@ describe('threadMarkdown', () => {
     expect(threadMarkdown([], { ...info, branch: '' }, when)).not.toContain('Branch:');
   });
 
+  it.each([
+    ['opened on the bullet', '- ```bash\n  npm i\n  ```'],
+    ['opened on the number', '1. ```bash\n   npm i\n   ```'],
+    ['closed with less indent', '- Run:\n\n    ```bash\n    npm i\n  ```'],
+    ['left open in a list', '1. Run:\n\n   ```bash\n   npm i'],
+    ['in a quote', '> ```\n> npm i'],
+  ])('adds no fence after a code block in a list or quote, which ends with it (%s)', (_, text) => {
+    const md = threadMarkdown([{ type: 'assistant_text', text, uuid: 'a' }, { type: 'user_message', text: 'Next' }], info, when);
+    expect(md).toContain(`${text}\n\n## You\n\nNext`);
+  });
+
   it('shows a command on one line, in a fence its backticks can\'t close', () => {
     const md = threadMarkdown([
       { type: 'user_message', text: 'go' },
