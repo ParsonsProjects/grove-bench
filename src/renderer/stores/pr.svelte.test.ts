@@ -1471,6 +1471,30 @@ describe('push errors', () => {
     expect(prStore.getPushError(SID)).toContain('rejected');
   });
 
+  it('is told in a message, naming the branch, when the thread is on another one by then', async () => {
+    setStatus('running');
+    sessionStore.clearError();
+    await failPush();
+    expect(sessionStore.error).toBeNull();
+
+    const failsElsewhere = async (push: 'push' | 'pushBaseBranch', said: string) => {
+      setStatus('running');
+      mockGroveBench[push].mockImplementationOnce(async () => {
+        sessionStore.sessions = [{ id: SID, branch: 'feat/y', repoPath: 'C:/repo', status: 'running' }];
+        throw new Error(said);
+      });
+      await expect(push === 'push' ? prStore.push(SID) : prStore.pushBase(SID)).rejects.toThrow();
+      return sessionStore.error;
+    };
+    expect(await failsElsewhere('push', '2 tests failed')).toBe('Pushing feat/x failed: 2 tests failed');
+    expect(await failsElsewhere('push', `${'x'.repeat(4000)}2 tests failed`)).toMatch(/^Pushing feat\/x failed: …x+2 tests failed$/);
+    expect(await failsElsewhere('pushBaseBranch', 'refused')).toBe('Pushing the base branch failed: refused');
+    // Still there under its own branch.
+    setStatus('running');
+    expect(prStore.getPushError(SID)).toBe('refused');
+    sessionStore.clearError();
+  });
+
   it('only applies to the branch it was pushing', async () => {
     setStatus('running');
     await failPush();

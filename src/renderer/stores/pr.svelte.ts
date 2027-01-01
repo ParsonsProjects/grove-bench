@@ -901,7 +901,7 @@ class PrStore {
     await this.refresh(sessionId, true);
   }
 
-  private async pushing(sessionId: string, run: () => Promise<void>): Promise<void> {
+  private async pushing(sessionId: string, run: () => Promise<void>, what?: string): Promise<void> {
     const branch = this.branchOf(sessionId);
     this.dismissPushError(sessionId);
     try {
@@ -915,13 +915,18 @@ class PrStore {
       await this.readPosition(sessionId);
       const unpublished = !!this.getSync(sessionId).unpublished;
       this.pushErrorBySession = { ...this.pushErrorBySession, [sessionId]: { message, branch, afterFetch: this.syncFetches, unpublished } };
+      // The Branch tab shows it only under the branch it was pushed from. The
+      // end says the most: what a hook said can be long.
+      if (this.branchOf(sessionId) !== branch) {
+        sessionStore.setError(`Pushing ${what ?? branch} failed: ${message.length > 300 ? `…${message.slice(-300)}` : message}`);
+      }
       throw e;
     }
   }
 
   /** Push the project's base branch to an origin with nothing on it. */
   async pushBase(id: string): Promise<void> {
-    await this.pushing(id, () => window.groveBench.pushBaseBranch(id));
+    await this.pushing(id, () => window.groveBench.pushBaseBranch(id), 'the base branch');
     await this.refreshProject(id);
   }
 
