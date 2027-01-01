@@ -224,6 +224,17 @@ describe('review threads', () => {
     await expect(prReply(REPO, T, { commentId: '7', body: 'x' })).rejects.toThrow('You have a review you began');
     m.gh.mockRejectedValueOnce(Object.assign(new Error('timed out'), { timedOut: true }));
     await expect(prReply(REPO, T, { commentId: '7', body: 'x' })).rejects.toThrow('may still have been posted');
+    // Lost on the way back, as far as anyone can tell.
+    for (const lost of [failWith('Post "https://api.github.com/x": unexpected EOF'), failWith('read tcp 10.0.0.2:1->140.82.0.1:443: connection reset by peer'), failWith('gh: Bad Gateway (HTTP 502)'), new Error('The process host stopped.')]) {
+      m.gh.mockRejectedValueOnce(lost);
+      await expect(prReply(REPO, T, { commentId: '7', body: 'x' })).rejects.toThrow(/(EOF|by peer|HTTP 502\)|host stopped)\. The reply may still have been posted/);
+    }
+    // It never got there, or was turned away.
+    for (const refused of [failWith('gh: Not Found (HTTP 404)'), failWith('API rate limit exceeded'), failWith('error connecting to api.github.com'), Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }), Object.assign(failWith('To get started with GitHub CLI, please run:  gh auth login'), { exitCode: 4 })]) {
+      m.gh.mockRejectedValueOnce(refused);
+      const error = await prReply(REPO, T, { commentId: '7', body: 'x' }).catch((e: Error) => e.message);
+      expect(error).not.toContain('may still have been posted');
+    }
   });
 
   it('resolves a thread and opens it again, on its own host', async () => {

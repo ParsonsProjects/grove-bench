@@ -14,7 +14,7 @@ import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
-import { PR_MADE_UNREAD, PUSH_STOPPED, type PrActionOptions, type PrInfo, type PrReviewComment } from '../../shared/types.js';
+import { PR_MADE_UNREAD, PR_REPLY_UNSURE, PUSH_STOPPED, type PrActionOptions, type PrInfo, type PrReviewComment } from '../../shared/types.js';
 import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 
 const ACTIVE = 's-active';
@@ -501,6 +501,26 @@ describe('The Branch button and tab', () => {
         await fireEvent.click(button(/^Cancel/));
         expect(within(comments()).queryByRole('textbox')).toBeNull();
         expect(within(comments()).queryByRole('alert')).toBeNull();
+      });
+
+      it('looks for a reply that may have been posted before it says so', async () => {
+        const mine = (id: string) => comment({ id, author: 'me', mine: true, replyTo: 'comment-1', body: 'Done' });
+        const said = [comment({ thread: on }), mine('comment-8')];
+        vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: said, more: false });
+        await prStore.loadComments(ACTIVE, true);
+        await fireEvent.click(button(/^Reply: alice/));
+        await fireEvent.input(within(comments()).getByRole('textbox'), { target: { value: 'Done' } });
+        vi.mocked(window.groveBench.replyToPrComment).mockRejectedValue(new Error(`unexpected EOF. ${PR_REPLY_UNSURE}`));
+        // The one from before says the same, but isn't it.
+        await fireEvent.click(button(/^Post reply/));
+        expect(await within(comments()).findByRole('alert')).toHaveTextContent('check the PR before you post it again');
+        expect(within(comments()).getByRole('textbox')).toHaveValue('Done');
+
+        vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [...said, mine('comment-9')], more: false });
+        await fireEvent.click(button(/^Post reply/));
+        await waitFor(() => expect(within(comments()).queryByRole('textbox')).toBeNull());
+        expect(within(comments()).queryByRole('alert')).toBeNull();
+        expect(within(cards()[0]).getAllByText('Done')).toHaveLength(2);
       });
 
       it('resolves a thread, and opens it again', async () => {

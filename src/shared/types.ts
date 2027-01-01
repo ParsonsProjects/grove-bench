@@ -1352,6 +1352,10 @@ export interface PrReviewComment {
   thread?: { id: string; canReply?: true; /** Or reopen it, when resolved. */ canResolve?: true };
 }
 
+/** How the failure ends when a reply to a review comment may have been posted
+ *  all the same (prReply). */
+export const PR_REPLY_UNSURE = 'The reply may still have been posted, so check the PR before you post it again.';
+
 /** GitHub's own limit on a comment's length. */
 export const MAX_COMMENT_CHARS = 65_536;
 

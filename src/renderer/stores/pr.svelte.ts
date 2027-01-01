@@ -1,5 +1,5 @@
 import type { FailingJob, FailingRun, MergeMethod, PrActionOptions, PrActionResult, PrInfo, PrRef, PrUpdateResult, GitSyncStatus, SyncPr, PrCreateOpts, PrReviewComment, PrReviewSubmit, PrReviewSubmitResult } from '../../shared/types.js';
-import { PUSH_STOPPED } from '../../shared/types.js';
+import { PR_REPLY_UNSURE, PUSH_STOPPED } from '../../shared/types.js';
 import type { PublishOpts } from '../../shared/publish.js';
 import { CI_RERUN_UNANSWERED, type CiLogTail } from '../../shared/ci-log.js';
 import { errorMessage } from '../../shared/error-message.js';
@@ -1438,8 +1438,18 @@ class PrStore {
   postReply(id: string, thread: PrCommentThread): Promise<boolean> {
     const body = this.getThreadWork(id, thread.id).draft?.trim();
     if (!body) return Promise.resolve(false);
+    const known = new Set(this.getComments(id)?.list?.map((c) => c.id));
     return this.changeThread(id, thread, 'reply', async (pr) => {
-      const reply = await window.groveBench.replyToPrComment(id, pr, thread.id, body);
+      let reply: PrReviewComment | null;
+      try {
+        reply = await window.groveBench.replyToPrComment(id, pr, thread.id, body);
+      } catch (e) {
+        if (!errorMessage(e, '').includes(PR_REPLY_UNSURE)) throw e;
+        await this.loadComments(id, true);
+        const posted = this.getComments(id)?.list?.some((c) => c.mine && c.replyTo === thread.id && !known.has(c.id) && c.body.replace(/\r\n/g, '\n').trim() === body);
+        if (!posted) throw e;
+        return (list) => list;
+      }
       // Without what GitHub made of it, the comments are read again.
       return reply && ((list) => [...list.filter((c) => c.id !== reply.id), { ...reply, ...(thread.resolved ? { resolved: true as const } : {}) }]);
     });
