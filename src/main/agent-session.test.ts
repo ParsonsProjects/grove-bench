@@ -6749,6 +6749,21 @@ describe('AgentSessionManager.sendMessage()', () => {
     await sessionManager.destroySession('test-send-order');
   });
 
+  it('holds a prompt from the checks of a new thread through the rest of its setup', async () => {
+    const id = 'test-send-checks';
+    let checked!: () => void;
+    let made!: () => void;
+    sessionManager.trackPendingSetup(id, new Promise<void>((r) => { checked = r; }));
+    const sent = sessionManager.sendMessage(id, 'early');
+    sessionManager.trackPendingSetup(id, new Promise<void>((r) => { made = r; }));
+    checked();
+    await new Promise((r) => setTimeout(r, 20));
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    made();
+    expect(await sent).toBe(true);
+    await sessionManager.destroySession(id);
+  });
+
   it('returns false when the pending setup fails without creating the session', async () => {
     let failSetup!: (err: Error) => void;
     const setup = new Promise<void>((_, reject) => { failSetup = reject; });

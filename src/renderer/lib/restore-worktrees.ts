@@ -1,3 +1,4 @@
+import { draftStore } from '../stores/draft.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { errorMessage } from '../../shared/error-message.js';
 import type { SessionInfo } from '../../shared/types.js';
@@ -37,8 +38,11 @@ async function listThreads(repo: string, open: ReadonlySet<string>, runningMap: 
   // Their worktrees aren't there yet.
   for (const info of runningMap.values()) {
     if (!info.settingUp || info.repoPath !== repo || store.sessions.some((s) => s.id === info.id)) continue;
-    const { id, branch, status, agentType, createdAt } = info;
-    store.addSession({ id, branch, repoPath: repo, status, agentType, createdAt }, false);
+    const { id, branch, status, agentType, createdAt, direct } = info;
+    store.addSession({
+      id, branch, repoPath: repo, status, agentType, createdAt,
+      ...(direct ? { direct, ...(store.isFolderProject(repo) ? { noGit: true } : {}) } : {}),
+    }, false);
     added.push(id);
     reattach(info, repo);
   }
@@ -46,14 +50,21 @@ async function listThreads(repo: string, open: ReadonlySet<string>, runningMap: 
 }
 
 /** Have main send this window a thread's events again. For one still being
- *  set up, main answers once its agent is there. */
-function reattach({ id, settingUp }: SessionInfo, repo: string): void {
+ *  set up, main answers once its agent is there; one whose checks fail is
+ *  refused, and its row goes. */
+function reattach({ id, settingUp, direct }: SessionInfo, repo: string): void {
+  const refused = settingUp ? draftStore.refusedSinceReload(id) : Promise.resolve(false);
   // Its status may have changed before its row was there to take it.
   const settle = (status: 'running' | 'error') => {
     const now = store.sessions.find((s) => s.id === id)?.status;
     if (settingUp && (now === 'starting' || now === 'installing')) store.updateStatus(id, status);
   };
-  window.groveBench.resumeSession(id, repo).then(() => settle('running'), (e: unknown) => {
+  window.groveBench.resumeSession(id, repo).then(({ branch }) => {
+    // Main reads the project folder's branch during the checks.
+    if (direct) store.updateBranch(id, branch);
+    settle('running');
+  }, async (e: unknown) => {
+    if (await refused) return;
     settle('error');
     store.setError(errorMessage(e));
   });

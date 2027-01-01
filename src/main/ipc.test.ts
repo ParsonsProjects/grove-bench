@@ -694,6 +694,33 @@ describe('SESSION_CREATE', () => {
     }
   });
 
+  it('lists a thread whose checks run, and says whether it is there once they are done', async () => {
+    m.sessionManager.listSessions.mockReturnValue([]);
+    m.sessionManager.getSession.mockReturnValue(undefined);
+    m.sessionManager.hasPendingSetup.mockReturnValue(false);
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(undefined);
+    const listed = () => invoke(IPC.SESSION_LIST) as Promise<SessionInfo[]>;
+    for (const direct of [false, true]) {
+      let fail!: (e: Error) => void;
+      vi.mocked(direct ? git.currentBranch : git.branchExists).mockReturnValueOnce(new Promise<never>((_, reject) => { fail = reject; }));
+      const created = create({ id: 'abc12345', ...(direct ? { direct: true } : { branchName: 'feat' }) });
+      expect(await listed()).toMatchObject([{ id: 'abc12345', branch: direct ? '' : 'feat', repoPath: '/repo', status: 'starting', settingUp: true, ...(direct ? { direct: true } : {}) }]);
+      // Live already, it isn't listed twice.
+      m.sessionManager.listSessions.mockReturnValueOnce([{ id: 'abc12345', status: 'starting' }]);
+      expect(await listed()).toHaveLength(1);
+
+      const exists = vi.fn();
+      const asked = invoke(IPC.SESSION_EXISTS, 'abc12345').then(exists);
+      await flush();
+      expect(exists).not.toHaveBeenCalled();
+      fail(new Error('No'));
+      await expect(created).rejects.toThrow('No');
+      await asked;
+      expect(exists).toHaveBeenCalledExactlyOnceWith(false);
+      expect(await listed()).toEqual([]);
+    }
+  });
+
   describe('opening a branch that is checked out already', () => {
     it('refuses the project folder\'s branch before any setup starts, naming Project folder', async () => {
       vi.mocked(git.branchExistsAnywhere).mockResolvedValue(true);

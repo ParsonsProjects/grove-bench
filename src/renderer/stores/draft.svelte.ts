@@ -299,26 +299,47 @@ class DraftStore {
         }
         continue;
       }
-      const first = messageStore.takeFirstMessage(id);
-      const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
-      dropRow(id);
-      keepForNext('', left);
-      if (!first) continue;
-      const { repos } = sessionStore;
-      const draft = asDraft({
-        // Older versions saved only the message.
-        ...(repos.length === 1 ? { repoPath: repos[0] } : {}), ...setup,
-        text: first.typed?.text ?? first.displayText,
-        attachments: (first.typed?.attachments ?? []).filter(isAttachedFile),
-      });
-      this.keepRefused(draft, `Grove Bench closed before this thread was set up.${first.lost ? ` There wasn't room to save ${first.lost.join(', ')}.` : ''}`);
-      kept++;
+      if (this.giveBack(id, setup, 'Grove Bench closed before this thread was set up.')) kept++;
     }
     if (kept > 0) {
       sessionStore.setError(kept === 1
         ? "Grove Bench closed before a new thread was set up. Its message is kept in your next new thread."
         : `Grove Bench closed before ${kept} new threads were set up. Their messages are kept in your next new thread.`);
     }
+  }
+
+  /** Main has no such thread after all: drop its row, keep its first message
+   *  as a refused draft and what else was written in it for the next thread.
+   *  `setup` is what it was to start with. Whether it had a first message. */
+  private giveBack(id: string, setup: Record<string, unknown>, why: string): boolean {
+    const first = messageStore.takeFirstMessage(id);
+    const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
+    dropRow(id);
+    keepForNext('', left);
+    if (!first) return false;
+    const { repos } = sessionStore;
+    const draft = asDraft({
+      // Older versions saved only the message.
+      ...(repos.length === 1 ? { repoPath: repos[0] } : {}), ...setup,
+      text: first.typed?.text ?? first.displayText,
+      attachments: (first.typed?.attachments ?? []).filter(isAttachedFile),
+    });
+    this.keepRefused(draft, `${why}${first.lost ? ` There wasn't room to save ${first.lost.join(', ')}.` : ''}`);
+    return true;
+  }
+
+  /** Whether main refuses a thread that was starting when the window
+   *  reloaded, so launch() is no longer there to hear of it. Its row then
+   *  goes. */
+  async refusedSinceReload(id: string): Promise<boolean> {
+    // Before the wait: a change to its queue drops it.
+    const setup = loadFirstSetup(id);
+    if (await window.groveBench.hasThread(id).catch(() => true) !== false) return false;
+    if (this.isDeleted(id)) return true;
+    const again = 'Start it again to see why.';
+    const kept = this.giveBack(id, setup, `This thread couldn't be made. ${again}`);
+    sessionStore.setError(`A new thread couldn't be made. ${kept ? 'Its message is kept in your next new thread.' : again}`);
+    return true;
   }
 
   /** A new thread is made: put it in the group it was started for, and note it

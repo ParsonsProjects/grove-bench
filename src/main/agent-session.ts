@@ -2053,14 +2053,12 @@ class AgentSessionManager {
 
     // The session object is created at the end of setup; a prompt that
     // arrives during worktree creation or dependency install has nowhere to
-    // go yet. Wait for setup to settle and look the session up again.
-    if (!session) {
-      const setup = this.pendingSetups.get(id);
-      if (setup) {
-        logger.debug(`[sendMessage] session=${id} waiting for session setup`);
-        await setup;
-        session = this.sessions.get(id);
-      }
+    // go yet. Wait for setup to settle and look the session up again. A
+    // window reloaded during the checks sends before the setup's other steps.
+    for (let setup = this.pendingSetups.get(id); !session && setup; setup = this.pendingSetups.get(id)) {
+      logger.debug(`[sendMessage] session=${id} waiting for session setup`);
+      await setup;
+      session = this.sessions.get(id);
     }
 
     if (!session) {

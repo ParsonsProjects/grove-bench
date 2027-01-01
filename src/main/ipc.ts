@@ -112,6 +112,8 @@ const prelaunchEvents = new Map<string, import('../shared/types.js').AgentEvent[
 /** The new threads behind them, for a window that lists the threads meanwhile
  *  (a reload). */
 const settingUp = new Map<string, SessionInfo>();
+/** The ones before those: threads whose checks still run, and when they end. */
+const beingChecked = new Map<string, { info: SessionInfo; done: Promise<void> }>();
 
 /** Build the prelaunch-prefixed event array — the index space that all eventIndex
  *  values (search hits, bookmark anchors) refer to. Keep search and uuid lookups
@@ -520,10 +522,16 @@ export function registerHandlers() {
     const id = newSessionId(opts.id);
     const checksAbort = new AbortController();
     let checksDone!: () => void;
-    sessionManager.trackPendingSetup(id, new Promise<void>((resolve) => { checksDone = resolve; }), checksAbort);
+    const done = new Promise<void>((resolve) => { checksDone = resolve; });
+    sessionManager.trackPendingSetup(id, done, checksAbort);
     try {
+      const { repoPath, adapterType: agentType = adapterRegistry.getDefault().id } = opts;
+      const at = opts.direct ? { branch: '', direct: true as const } : { branch: opts.branchName.trim() || tempBranchName(id) };
+      beingChecked.set(id, { done, info: { id, ...at, worktreePath: '', repoPath, status: 'starting', agentType, createdAt: Date.now(), settingUp: true } });
       return await startNewSession(event, opts, id, startedAt, checksAbort.signal);
     } finally {
+      // Refused, it was never there.
+      beingChecked.delete(id);
       checksDone();
     }
   });
@@ -1108,14 +1116,19 @@ export function registerHandlers() {
   });
 
   ipcMain.handle(IPC.SESSION_LIST, async (): Promise<SessionInfo[]> => {
-    return [...sessionManager.listSessions(), ...settingUp.values()];
+    const made = [...sessionManager.listSessions(), ...settingUp.values()];
+    const checked = [...beingChecked.values()].map((c) => c.info).filter((info) => !made.some((s) => s.id === info.id));
+    return [...made, ...checked];
   });
 
   // Its setup is asked about first: the thread is in the manifest before that
   // ends, so one ending just now is found there. A manifest that can't be read
-  // rejects: that isn't a no.
-  ipcMain.handle(IPC.SESSION_EXISTS, async (_event, id: string): Promise<boolean> =>
-    !!sessionManager.getSession(id) || sessionManager.hasPendingSetup(id) || !!(await worktreeManager.getWorktreeOrManifest(id)));
+  // rejects: that isn't a no. Until its checks end, whether it will be there
+  // isn't known.
+  ipcMain.handle(IPC.SESSION_EXISTS, async (_event, id: string): Promise<boolean> => {
+    await beingChecked.get(id)?.done;
+    return !!sessionManager.getSession(id) || sessionManager.hasPendingSetup(id) || !!(await worktreeManager.getWorktreeOrManifest(id));
+  });
 
   // ─── Thread export ───
 
