@@ -46,8 +46,26 @@ describe('readJsonFile', () => {
     fs.writeFileSync(file, '{"a":');
     expect(readJsonFile(file)).toEqual({ kind: 'corrupt' });
     expect(fs.readFileSync(`${file}.corrupt`, 'utf8')).toBe('{"a":');
-    expect(takeDamagedFiles()).toEqual([file]);
+    expect(takeDamagedFiles()).toEqual([{ file, copy: `${file}.corrupt` }]);
     expect(takeDamagedFiles()).toEqual([]);
+  });
+
+  it('keeps the copy of an earlier time when the file is damaged again', () => {
+    for (const text of ['{"first":', '{"first":', '{"second":', '{"second":']) {
+      fs.writeFileSync(file, text);
+      readJsonFile(file);
+    }
+    const [{ copy }] = takeDamagedFiles();
+    expect(fs.readFileSync(`${file}.corrupt`, 'utf8')).toBe('{"first":');
+    expect(fs.readFileSync(copy!, 'utf8')).toBe('{"second":');
+    expect(fs.readdirSync(dir)).toHaveLength(3);
+  });
+
+  it('names no copy when none could be made', () => {
+    fs.writeFileSync(file, '{"a":');
+    vi.spyOn(fs, 'copyFileSync').mockImplementation(() => { throw new Error('ENOSPC'); });
+    expect(readJsonFile(file)).toEqual({ kind: 'corrupt' });
+    expect(takeDamagedFiles()).toEqual([{ file, copy: null }]);
   });
 
   it('reports a file that stays locked as unreadable, not missing', () => {

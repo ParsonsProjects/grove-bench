@@ -11,13 +11,15 @@
  * leave the disk work to Node's thread pool and wait between retries with
  * timers, so a slow disk or a long lock blocks nothing.
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { logger } from './logger.js';
 
 export type JsonFileRead =
   | { kind: 'ok'; value: unknown }
   | { kind: 'missing' }
-  /** Not valid JSON. A copy is kept at `<file>.corrupt`. */
+  /** Not valid JSON. A copy is kept beside it (copyDamaged). */
   | { kind: 'corrupt' }
   /** Exists but couldn't be read, even after riding out brief locks. */
   | { kind: 'unreadable'; error: unknown };
@@ -30,19 +32,58 @@ const LOCK_RETRY_DELAYS_MS = [50, 150];
 /** The async versions wait with timers, so they can ride out longer locks. */
 const ASYNC_LOCK_RETRY_DELAYS_MS = [50, 150, 500, 1000, 2000];
 
-/** Damaged files this run has read, for the user to be told of. */
-const damaged = new Set<string>();
+/** A file found damaged, and the copy of it (null: it couldn't be copied). */
+export interface DamagedFile {
+  file: string;
+  copy: string | null;
+}
 
-/** Their paths, once: the next call has only later ones. */
-export function takeDamagedFiles(): string[] {
-  const files = [...damaged];
+/** Damaged files this run has read, for the user to be told of. */
+const damaged = new Map<string, DamagedFile>();
+
+/** They, once: the next call has only later ones. */
+export function takeDamagedFiles(): DamagedFile[] {
+  const files = [...damaged.values()];
   damaged.clear();
   return files;
 }
 
+const contentHash = (file: string) => createHash('sha1').update(fs.readFileSync(file)).digest('hex').slice(0, 8);
+
+/** Copy a file beside itself, under a name its content gives: the same file
+ *  read at several launches makes one copy. Throws when it can't. */
+export function keepFileCopy(filePath: string): string {
+  const { dir, name, ext } = path.parse(filePath);
+  const copy = path.join(dir, `${name}-copy-${contentHash(filePath)}${ext}`);
+  fs.copyFileSync(filePath, copy);
+  return copy;
+}
+
+/** Copy a damaged file to `<file>.corrupt`, or beside that when it holds
+ *  another copy, of an earlier time. Null when it can't be copied. */
+function copyDamaged(filePath: string): string | null {
+  try {
+    const hash = contentHash(filePath);
+    let copy = `${filePath}.corrupt`;
+    try {
+      if (contentHash(copy) !== hash) copy = `${filePath}.${hash}.corrupt`;
+    } catch (err) {
+      // Not known to be the same: it stays.
+      if (errorCode(err) !== 'ENOENT') copy = `${filePath}.${hash}.corrupt`;
+    }
+    fs.copyFileSync(filePath, copy);
+    return copy;
+  } catch (err) {
+    logger.warn(`[json-file] could not copy ${filePath}:`, err);
+    return null;
+  }
+}
+
+/** Keep the damaged file before a later save replaces it. */
 function noteDamaged(filePath: string): JsonFileRead {
-  damaged.add(filePath);
-  logger.warn(`[json-file] ${filePath} is not valid JSON; kept a copy at ${filePath}.corrupt`);
+  const copy = copyDamaged(filePath);
+  damaged.set(filePath, { file: filePath, copy });
+  logger.warn(`[json-file] ${filePath} is not valid JSON; ${copy ? `kept a copy at ${copy}` : 'no copy could be made'}`);
   return { kind: 'corrupt' };
 }
 
@@ -110,8 +151,6 @@ export function readJsonFile(filePath: string, waitForLock = true): JsonFileRead
   try {
     return { kind: 'ok', value: parseJson(text) };
   } catch {
-    // Keep the damaged file before a later save replaces it.
-    try { fs.copyFileSync(filePath, `${filePath}.corrupt`); } catch { /* best effort */ }
     return noteDamaged(filePath);
   }
 }
@@ -130,7 +169,6 @@ export async function readJsonFileAsync(filePath: string): Promise<JsonFileRead>
   try {
     return { kind: 'ok', value: parseJson(text) };
   } catch {
-    try { await fs.promises.copyFile(filePath, `${filePath}.corrupt`); } catch { /* best effort */ }
     return noteDamaged(filePath);
   }
 }

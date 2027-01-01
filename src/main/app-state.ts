@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { BOARD_LANES, BOARD_SORTS, COLLAPSIBLE_PANELS, type BoardLayout, type CollapsedPanels, type ConversationGroup, type PrerequisiteStatus, type ProviderUsage, type SessionSortState, type SkillSuggestion, type TrashedThread } from '../shared/types.js';
 import { migrateRaw, stampSchemaVersion, type Migration } from './persisted-state.js';
-import { readJsonFile, readJsonFileAsync, writeFileAtomic, writeFileAtomicSync, type AtomicWrite, type JsonFileRead } from './json-file.js';
+import { keepFileCopy, readJsonFile, readJsonFileAsync, writeFileAtomic, writeFileAtomicSync, type AtomicWrite, type JsonFileRead } from './json-file.js';
 import { freezeLog } from './freeze-log.js';
 import { logger } from './logger.js';
 import { skillSchedulesSchema } from './skill-schedule-schema.js';
@@ -302,21 +302,37 @@ export function validateAppState(raw: unknown): AppState {
   return result.success ? result.data : { ...DEFAULT_STATE };
 }
 
-/** Migrate + validate a parsed app-state.json. Exported for tests. */
-export function upgradeAppState(raw: unknown): { state: AppState; migrated: boolean; fromVersion: number } {
+/** Fields of earlier versions that nothing reads now: not kept. */
+const RETIRED_FIELDS = new Set(['schemaVersion', 'activeTabId', 'knownSkills']);
+
+/** Migrate + validate a parsed app-state.json. Exported for tests.
+ *  `unknown`: what a later version added without changing the schema, to be
+ *  saved with the rest. A newer schema's may mean something else by the time
+ *  that version reads them back, so its file is copied instead (`newerThanApp`). */
+export function upgradeAppState(raw: unknown): { state: AppState; migrated: boolean; fromVersion: number; newerThanApp: boolean; unknown: Record<string, unknown> } {
   const { data, migrated, fromVersion, newerThanApp } = migrateRaw(raw, APP_STATE_MIGRATIONS, APP_STATE_SCHEMA_VERSION);
   if (newerThanApp) {
     console.warn(`[app-state] app-state.json is schema v${fromVersion}, newer than this app (v${APP_STATE_SCHEMA_VERSION})`);
   }
-  return { state: validateAppState(data), migrated, fromVersion };
+  const unknown = fromVersion === APP_STATE_SCHEMA_VERSION
+    ? Object.fromEntries(Object.entries(data).filter(([key]) => !(key in appStateSchema.shape) && !RETIRED_FIELDS.has(key)))
+    : {};
+  return { state: validateAppState(data), migrated, fromVersion, newerThanApp, unknown };
 }
 
 function getStatePath(): string {
   return path.join(app.getPath('userData'), 'app-state.json');
 }
 
+/** What the file is to hold. Throws while a newer version's file, which has
+ *  more than this one saves, couldn't be copied. */
 function serialize(state: AppState): string {
-  return JSON.stringify(stampSchemaVersion(state, APP_STATE_SCHEMA_VERSION));
+  if (copyFirst) {
+    const copy = keepFileCopy(getStatePath());
+    copyFirst = false;
+    logger.warn(`[app-state] app-state.json is a newer version's; kept a copy at ${copy}`);
+  }
+  return JSON.stringify(stampSchemaVersion({ ...unknownFields, ...state }, APP_STATE_SCHEMA_VERSION));
 }
 
 // ─── The state in memory ───
@@ -335,6 +351,10 @@ function serialize(state: AppState): string {
 /** The state as read from the file, with every change since. Null until a
  *  read succeeds (a missing or damaged file reads as the defaults). */
 let memory: AppState | null = null;
+/** What the file has that this version doesn't know (upgradeAppState). */
+let unknownFields: Record<string, unknown> = {};
+/** The file is a newer version's, and is copied before it is saved over. */
+let copyFirst = false;
 /** Changes made while `memory` is null, applied in order once the file is
  *  read. Keyed, so a value saved again replaces the one waiting. */
 const waiting = new Map<string, (state: AppState) => void>();
@@ -381,14 +401,17 @@ function applyChange(state: AppState, mutate: (state: AppState) => void): void {
 function adopt(read: JsonFileRead): AppState | null {
   if (memory) return memory; // read meanwhile, by a load or a save
   if (read.kind === 'unreadable') return null;
-  const { state, migrated } = read.kind === 'ok'
+  const { state, migrated, newerThanApp, unknown } = read.kind === 'ok'
     ? upgradeAppState(read.value)
-    : { state: structuredClone(DEFAULT_STATE), migrated: false };
+    : { state: structuredClone(DEFAULT_STATE), migrated: false, newerThanApp: false, unknown: {} };
   memory = state;
+  unknownFields = unknown;
+  copyFirst = newerThanApp;
   for (const mutate of waiting.values()) applyChange(state, mutate);
   waiting.clear();
-  // Stamp the file with this version.
-  if (migrated) changeCount++;
+  // Stamp the file with this version. A newer version's is left as it is
+  // until something changes.
+  if (migrated && !newerThanApp) changeCount++;
   if (savedCount < changeCount) startSaving();
   return state;
 }
@@ -537,11 +560,12 @@ async function saveLoop(): Promise<void> {
       // these.
       if (retryTimer || savedCount >= changeCount) return;
       const upTo = changeCount;
-      const text = freezeLog.timeWork('app state save', () => serialize(state));
-      const entry: InFlight = { write: writeFileAtomic(getStatePath(), text), upTo };
-      inFlight = entry;
       let result: 'written' | 'cancelled';
+      let entry: InFlight;
       try {
+        const text = freezeLog.timeWork('app state save', () => serialize(state));
+        entry = { write: writeFileAtomic(getStatePath(), text), upTo };
+        inFlight = entry;
         result = await entry.write.done;
       } catch (err) {
         logger.warn('[app-state] could not save app-state.json; trying again later:', err);
@@ -620,6 +644,8 @@ export function resetAppStateForTests(): void {
   saveTimer = null;
   retryTimer = null;
   memory = null;
+  unknownFields = {};
+  copyFirst = false;
   waiting.clear();
   stayedLocked = false;
   changeCount = 0;
