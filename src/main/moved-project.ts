@@ -1,11 +1,13 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { projectName } from '../shared/follow-ups.js';
+import { samePath } from '../shared/project-path.js';
+import { projectSettings } from '../shared/project-settings.js';
 import type { LeftBehind } from '../shared/types.js';
 import { getSettings, moveProjectSettings } from './settings.js';
 import { followUpsOf, listFollowUps, moveFollowUps } from './follow-ups.js';
 import { within } from './within.js';
-import { hasMemory, listMemoryFiles, memoryMovingFrom, memoryProjects, moveMemory, samePath, settleMemoryMove } from './memory.js';
+import { hasMemory, listMemoryFiles, memoryMovingFrom, memoryProjects, moveMemory, settleMemoryMove } from './memory.js';
 
 /**
  * Memory, follow-ups and a project's own settings are kept by its path, so a
@@ -47,8 +49,9 @@ export async function leftBehind(repoPath: string): Promise<LeftBehind | null> {
   if (!halfway && hasMemory(repoPath)) return null;
 
   const name = projectName(repoPath).toLowerCase();
-  const own = getSettings().projectSettings;
-  const projects = halfway ? [halfway] : [...memoryProjects(), ...(listFollowUps() ?? []).map((f) => f.repoPath), ...Object.keys(own)];
+  const settings = getSettings();
+  const own = (repo: string) => Object.keys(projectSettings(settings, repo)).length > 0;
+  const projects = halfway ? [halfway] : [...memoryProjects(), ...(listFollowUps() ?? []).map((f) => f.repoPath), ...Object.keys(settings.projectSettings)];
   let best: (LeftBehind & { changedAt: number }) | null = null;
   const seen: string[] = [];
   for (const from of projects) {
@@ -56,10 +59,10 @@ export async function leftBehind(repoPath: string): Promise<LeftBehind | null> {
     seen.push(from);
     const files = listMemoryFiles(from);
     const followUps = followUpsOf(from);
-    const settings = !own[repoPath] && Object.keys(own[from] ?? {}).length > 0;
-    if ((files.length + followUps.length === 0 && !settings) || await whereIs(from) !== 'gone') continue;
+    const hasSettings = !own(repoPath) && own(from);
+    if ((files.length + followUps.length === 0 && !hasSettings) || await whereIs(from) !== 'gone') continue;
     const changedAt = Math.max(0, ...files.map((f) => Date.parse(f.touchedAt) || 0), ...followUps.map((f) => f.createdAt));
-    if (!best || changedAt > best.changedAt) best = { from, notes: files.length, followUps: followUps.length, settings, changedAt };
+    if (!best || changedAt > best.changedAt) best = { from, notes: files.length, followUps: followUps.length, settings: hasSettings, changedAt };
   }
   return best && { from: best.from, notes: best.notes, followUps: best.followUps, settings: best.settings };
 }

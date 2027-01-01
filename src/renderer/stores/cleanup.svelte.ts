@@ -3,8 +3,9 @@
  * than in the dialog, so removal carries on when the dialog is closed, the
  * sidebar's clean-up button can show it, the dialog can show its progress
  * when opened again, and CleanupToast (in App's toast stack) can say how it
- * went.
+ * went, and which branches it kept (after any other delete too).
  */
+import type { KeptBranch } from '../../shared/types.js';
 
 /** `skipped`: opened again while the run waited to reach it, so left alone
  *  (the dialog can be closed mid-run, and the thread finder still opens it). */
@@ -31,6 +32,9 @@ class CleanupStore {
   run = $state<{ items: CleanupItem[] } | null>(null);
   /** How the last run went, until its toast is dismissed or times out. */
   result = $state<CleanupResult | null>(null);
+  /** Branches deleted threads were to take with them and didn't, by the last
+   *  run or by deletes outside one, until the toast goes. */
+  kept = $state.raw<KeptBranch[]>([]);
 
   readonly running = $derived(this.run !== null);
   readonly total = $derived(this.run?.items.length ?? 0);
@@ -40,6 +44,7 @@ class CleanupStore {
   /** Start a run over these threads, all waiting. Replaces the last result. */
   start(items: Array<Omit<CleanupItem, 'state' | 'error'>>): CleanupItem[] {
     this.result = null;
+    this.kept = [];
     this.run = { items: items.map((i) => ({ ...i, state: 'waiting' as const })) };
     return this.run.items;
   }
@@ -53,6 +58,12 @@ class CleanupStore {
       skipped: items.filter((i) => i.state === 'skipped').map((i) => i.label),
     };
     this.run = null;
+  }
+
+  /** Close the toast. */
+  dismiss(): void {
+    this.result = null;
+    this.kept = [];
   }
 }
 

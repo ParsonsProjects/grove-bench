@@ -10,7 +10,7 @@ vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 
 import { runInAgentHost } from './process-host-run.js';
 import { prsForBranches, resetGhOfflineCooldownForTests, resetPrFieldsForTests } from './gh.js';
-import { resetRepoNamesForTests } from './pr-heads.js';
+import { remoteHost, resetRepoNamesForTests } from './pr-heads.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -50,6 +50,134 @@ beforeEach(() => {
   });
 });
 afterEach(() => fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+describe("the host of a project's remote", () => {
+  it.each([
+    ['https://github.com/acme/app.git', 'github.com'],
+    ['https://token@GHE.corp.io/acme/app', 'ghe.corp.io'],
+    ['git@ghe.corp.io:acme/app.git', 'ghe.corp.io'],
+    ['ssh://git@ssh.github.com:443/acme/app.git', 'github.com'],
+    ['C:\\repos\\app.git', null],
+  ])('of %s is %s', async (address, host) => {
+    run('remote', 'set-url', 'origin', address);
+    expect(await remoteHost(repo)).toBe(host);
+  });
+
+  it("is upstream's before origin's, as gh picks, and none without a remote", async () => {
+    run('remote', 'add', 'upstream', 'https://ghe.corp.io/acme/app');
+    expect(await remoteHost(repo)).toBe('ghe.corp.io');
+    resetRepoNamesForTests();
+    run('remote', 'remove', 'upstream');
+    run('remote', 'remove', 'origin');
+    expect(await remoteHost(repo)).toBeNull();
+  });
+});
+
+describe('a PR of an earlier branch of the same name', () => {
+  const MADE = Date.parse('2026-06-10T12:00:00Z');
+  const BEFORE = '2026-06-01T12:00:00Z';
+  const AFTER = '2026-06-11T12:00:00Z';
+  const commit = (message: string) => {
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', message);
+    return run('rev-parse', 'HEAD');
+  };
+  const over = (number: number, headRefOid: string, closedAt: string | null, state = 'MERGED') => pr(number, 'acme/app', { state, headRefOid, closedAt, baseRefName: 'main' });
+  const kept = async () => (await prsForBranches(repo, ['patch-1'], null, MADE)).map((p) => p.number);
+  let old: string;
+
+  beforeEach(() => {
+    commit('base');
+    run('checkout', '-q', '-b', 'patch-1');
+    old = commit('the old work');
+    run('checkout', '-q', '-B', 'patch-1', 'main');
+    commit('the new work');
+  });
+
+  it("isn't the thread's, whether or not its last commit is still here", async () => {
+    listed = [over(4, old, BEFORE), over(3, 'a'.repeat(40), BEFORE, 'CLOSED'), pr(9, 'acme/app', { headRefOid: 'b'.repeat(40) })];
+    expect(await kept()).toEqual([9]);
+  });
+
+  it("is, when the thread was opened on that branch to go on with it", async () => {
+    run('checkout', '-q', '-B', 'patch-1', old);
+    commit('more of it');
+    listed = [over(4, old, BEFORE)];
+    expect(await kept()).toEqual([4]);
+  });
+
+  it("isn't the thread's when a merge commit brought it into the base, unless the thread goes on with that branch", async () => {
+    run('checkout', '-q', 'main');
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '-q', '--no-ff', '-m', 'merge #4', old);
+    run('checkout', '-q', '-B', 'patch-1', 'main');
+    listed = [over(4, old, BEFORE)];
+    expect(await kept()).toEqual([]);
+    commit('the new work');
+    expect(await kept()).toEqual([]);
+
+    run('checkout', '-q', '-B', 'patch-1', old);
+    expect(await kept()).toEqual([4]);
+    commit('more of it');
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '-q', '-m', 'bring main in', 'main');
+    expect(await kept()).toEqual([4]);
+  });
+
+  it("is the thread's when only its last commits, made on GitHub, were never fetched, or aren't in the copy here", async () => {
+    const written = (at: string) => { run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--amend', '--allow-empty', '--no-edit', '--date', at); };
+    written('2026-05-30T12:00:00Z');
+    listed = [over(4, 'a'.repeat(40), BEFORE)];
+    expect(await kept()).toEqual([4]);
+
+    // Update branch, then merged with a merge commit, which was fetched.
+    const tip = run('rev-parse', 'HEAD');
+    const head = commit('Update branch');
+    run('reset', '-q', '--hard', tip);
+    run('checkout', '-q', 'main');
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '-q', '--no-ff', '-m', 'merge #4', head);
+    listed = [over(4, head, BEFORE)];
+    expect(await kept()).toEqual([4]);
+
+    // A new one from the base has none of it.
+    run('checkout', '-q', '-B', 'patch-1', 'main');
+    listed = [over(4, 'a'.repeat(40), BEFORE)];
+    expect(await kept()).toEqual([]);
+  });
+
+  it('is only worked out once while the branch stays where it is', async () => {
+    listed = Array.from({ length: 5 }, (_, i) => over(i + 1, old, `2026-06-0${i + 1}T12:00:00Z`));
+    const traced = async () => {
+      const log = path.join(repo, '.git', 'calls.log');
+      fs.rmSync(log, { force: true });
+      vi.stubEnv('GIT_TRACE', log);
+      try {
+        expect(await kept()).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      return (fs.readFileSync(log, 'utf8').match(/built-in: git (merge-base|rev-list|cat-file|log)/g) ?? []).length;
+    };
+    expect(await traced()).toBeGreaterThan(4);
+    expect(await traced()).toBe(0);
+    run('checkout', '-q', '-B', 'patch-1', old);
+    expect((await kept()).length).toBe(5);
+  });
+
+  it("is the thread's own if it ended since, though its branch was started over after a squash", async () => {
+    listed = [over(4, old, AFTER)];
+    expect(await kept()).toEqual([4]);
+  });
+
+  it("is kept when there is no telling: no time, no commit, no branch here, or a clone that leaves out older commits", async () => {
+    listed = [over(4, old, null), over(3, '', BEFORE)];
+    expect(await kept()).toEqual([4, 3]);
+    listed = [over(4, 'a'.repeat(40), BEFORE)];
+    fs.writeFileSync(path.join(repo, '.git', 'shallow'), `${run('rev-parse', 'main')}\n`);
+    expect(await kept()).toEqual([4]);
+    fs.rmSync(path.join(repo, '.git', 'shallow'));
+    run('checkout', '-q', 'main');
+    run('branch', '-q', '-D', 'patch-1');
+    expect(await kept()).toEqual([4]);
+  });
+});
 
 describe('the PRs of a branch', () => {
   it("leaves out a stranger's PR from a fork's branch of the same name", async () => {

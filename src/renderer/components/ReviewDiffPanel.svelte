@@ -20,7 +20,7 @@
   import CopyButton from './CopyButton.svelte';
   import { isMarkdownFile } from '../../shared/attachments.js';
   import { CONFLICT_KINDS, isConflictMarker } from '../../shared/git-conflicts.js';
-  import { openWorktreeFile } from '$lib/worktree-files.js';
+  import { openFileInEditor, openWorktreeFile } from '$lib/worktree-files.js';
   import { formatFileSize } from '$lib/file-attachments.js';
   import ImageDiffView from './ImageDiffView.svelte';
   import LargeDiffNotice from './LargeDiffNotice.svelte';
@@ -966,7 +966,7 @@
   }
 
   function openInEditor(filePath: string) {
-    window.groveBench.openInEditor(sessionId, filePath, undefined, linkedRepo ? { linkedRepo } : undefined).catch(() => {});
+    openFileInEditor(sessionId, filePath, linkedRepo ? { linkedRepo } : undefined);
   }
 
   function fileName(filePath: string): string {

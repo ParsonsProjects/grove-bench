@@ -409,6 +409,21 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it('holds a deny rule in a project linked while it runs', async () => {
+    const adapter = new AcpAdapter(def());
+    const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'allow', updatedInput: {} }));
+    const cfg = config({ toolDenyRules: [{ pattern: `edit(${path.basename(cwd)}/a.txt)` }], onPermissionRequest });
+    const handle = await adapter.start(cfg);
+    await until(handle, 'system_init');
+    // The agent edits cwd/a.txt: in a linked project's worktree now.
+    Object.assign(cfg, { cwd: fs.mkdtempSync(path.join(os.tmpdir(), 'acp-thread-')), linkedWorktrees: [path.dirname(cwd)] });
+    handle.sendMessage({ text: 'write a file' });
+    const turn = await until(handle, 'result');
+    expect(onPermissionRequest).not.toHaveBeenCalled();
+    expect(turn.find((e) => e.type === 'tool_result' && e.toolUseId === 't1')).toMatchObject({ isError: true });
+    handle.close();
+  });
+
   it('settles an edit in another project before it asks about the edit', async () => {
     const adapter = new AcpAdapter(def());
     const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'allow', updatedInput: {} }));

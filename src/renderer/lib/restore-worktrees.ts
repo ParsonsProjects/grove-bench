@@ -1,5 +1,60 @@
 import { store } from '../stores/sessions.svelte.js';
 import { errorMessage } from '../../shared/error-message.js';
+import type { SessionInfo } from '../../shared/types.js';
+
+/** Add a project's threads that aren't listed yet. Returns their ids, and
+ *  whether git couldn't be asked about some. */
+async function listThreads(repo: string, open: ReadonlySet<string>, runningMap: ReadonlyMap<string, SessionInfo>): Promise<{ added: string[]; incomplete: boolean }> {
+  const added: string[] = [];
+  const worktrees = await window.groveBench.listWorktrees(repo);
+  for (const wt of worktrees) {
+    if (store.sessions.find((s) => s.id === wt.id)) continue;
+
+    const runningSession = runningMap.get(wt.id);
+    const isRunning = !!runningSession;
+    if (!isRunning && open.has(wt.id)) store.deferResume(wt.id);
+    store.addSession({
+      id: wt.id,
+      branch: wt.branch,
+      repoPath: repo,
+      status: runningSession?.status === 'sleeping' ? 'sleeping' : isRunning ? 'running' : 'stopped',
+      direct: wt.direct,
+      ...(wt.noGit ? { noGit: true } : {}),
+      // The manifest records each conversation's agent, so stopped ones
+      // show the right agent too.
+      agentType: runningSession?.agentType ?? wt.agentType,
+      // Prefer the running session's name; fall back to the persisted manifest
+      // name so stopped sessions also restore their label after restart.
+      displayName: runningSession?.displayName ?? wt.displayName ?? null,
+      createdAt: wt.createdAt,
+      lastActiveAt: wt.lastActiveAt,
+      ...(wt.linked?.length ? { linkedRepos: wt.linked.map((l) => l.repoPath) } : {}),
+    }, false);
+    added.push(wt.id);
+
+    if (isRunning) {
+      window.groveBench.resumeSession(wt.id, repo).catch((e: unknown) => {
+        store.setError(errorMessage(e));
+      });
+    }
+  }
+  return { added, incomplete: worktrees.some((wt) => wt.unchecked) };
+}
+
+/**
+ * List the threads of a project added while the app runs, as one removed
+ * while its folder was gone still has: open or unread as they were, as a
+ * restart would bring them back.
+ */
+export async function restoreAddedProject(repo: string): Promise<void> {
+  const { added } = await listThreads(repo, new Set(store.awayOpen), new Map());
+  for (const id of added) {
+    const session = store.sessions.find((s) => s.id === id);
+    if (session && store.awayUnread.includes(id) && store.isOpenTab(session)) store.markNeedsAttention(id);
+  }
+  store.awayOpen = store.awayOpen.filter((id) => !added.includes(id));
+  store.awayUnread = store.awayUnread.filter((id) => !added.includes(id));
+}
 
 /**
  * Restore worktree sessions from disk on app startup.
@@ -46,39 +101,9 @@ export async function restoreWorktrees(open: ReadonlySet<string> = new Set()): P
         return;
       }
       store.setFolderProject(repo, kind === 'folder');
-      const worktrees = await window.groveBench.listWorktrees(repo);
-      if (worktrees.some((wt) => wt.unchecked)) unchecked.push(store.repoDisplayName(repo));
-      for (const wt of worktrees) {
-        if (store.sessions.find((s) => s.id === wt.id)) continue;
-
-        const runningSession = runningMap.get(wt.id);
-        const isRunning = !!runningSession;
-        if (!isRunning && open.has(wt.id)) store.deferResume(wt.id);
-        store.addSession({
-          id: wt.id,
-          branch: wt.branch,
-          repoPath: repo,
-          status: runningSession?.status === 'sleeping' ? 'sleeping' : isRunning ? 'running' : 'stopped',
-          direct: wt.direct,
-          ...(wt.noGit ? { noGit: true } : {}),
-          // The manifest records each conversation's agent, so stopped ones
-          // show the right agent too.
-          agentType: runningSession?.agentType ?? wt.agentType,
-          // Prefer the running session's name; fall back to the persisted manifest
-          // name so stopped sessions also restore their label after restart.
-          displayName: runningSession?.displayName ?? wt.displayName ?? null,
-          createdAt: wt.createdAt,
-          lastActiveAt: wt.lastActiveAt,
-          ...(wt.linked?.length ? { linkedRepos: wt.linked.map((l) => l.repoPath) } : {}),
-        }, false);
-
-        if (isRunning) {
-          live.add(wt.id);
-          window.groveBench.resumeSession(wt.id, repo).catch((e: unknown) => {
-            store.setError(errorMessage(e));
-          });
-        }
-      }
+      const { added, incomplete } = await listThreads(repo, open, runningMap);
+      if (incomplete) unchecked.push(store.repoDisplayName(repo));
+      for (const id of added) if (runningMap.has(id)) live.add(id);
     } catch (e) {
       console.error(`Failed to restore worktrees for ${repo}:`, e);
       unread.push(store.repoDisplayName(repo));

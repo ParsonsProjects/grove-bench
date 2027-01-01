@@ -28,6 +28,8 @@ describe('boardStage', () => {
       expect(boardStage(state, { state: 'OPEN' })).toBe('review');
       expect(boardStage(state, { state: 'MERGED' })).toBe('done');
       expect(boardStage(state, { state: 'CLOSED' })).toBe('done');
+      // More work on the branch since.
+      expect(boardStage(state, { state: 'MERGED' }, true)).toBe('review');
     }
   });
 
@@ -147,6 +149,12 @@ describe('prSummary', () => {
     expect(prSummary({ state: 'OPEN', checks: checks(0, 0) }).label).toBe('Checks passing');
     expect(prSummary({ state: 'OPEN', checks: null })).toEqual({ label: 'Open', tone: 'neutral' });
     expect(prSummary({ state: 'OPEN', checks: checks(0, 0, 0) }).label).toBe('Open');
+  });
+
+  it("doesn't say one GitHub blocks passes, when nothing it lists is why", () => {
+    expect(prSummary({ state: 'OPEN', mergeState: 'blocked', reviewDecision: 'APPROVED', checks: checks(0, 0) })).toEqual({ label: 'Blocked', tone: 'neutral' });
+    expect(prSummary({ state: 'OPEN', mergeState: 'blocked', reviewDecision: 'REVIEW_REQUIRED', checks: checks(0, 0) }).label).toBe('Checks passing');
+    expect(prSummary({ state: 'OPEN', mergeState: 'blocked', checks: checks(0, 1) }).label).toBe('Checks running');
   });
 
   it('names conflicts after failing checks, ahead of how it stands', () => {

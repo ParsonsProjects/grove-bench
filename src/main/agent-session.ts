@@ -7,7 +7,8 @@ import { userEventText } from '../shared/prompt-text.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { errorMessage } from '../shared/error-message.js';
 import { applyRateLimit } from '../shared/usage.js';
-import { listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
+import { listProjects, loadConversationsToDelete, loadUsageSnapshot, saveUsageSnapshot, type DeletedThread } from './app-state.js';
+import { DeletedConversations } from './deleted-conversations.js';
 import { agentAfter, sessionToReturnTo, withoutCutSessions, withoutSession } from './agent-conversation.js';
 import { answering, canReadThread, clearedHistory, eventsSinceAgentChange, gaveUpTranscript, handoffNote, instructionsDue, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { isSlashCommand } from '../shared/slash-command.js';
@@ -68,7 +69,7 @@ import {
   initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote,
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
-import { gitRepoOf, hasCommits, inTempFolder } from './git-repo-of.js';
+import { gitRepoOf, hasCommits, inOtherCheckout, inTempFolder } from './git-repo-of.js';
 import { folderKey, isLinking, linkProject, otherGitProjects, stopLinking, type MadeLink } from './link-project.js';
 import { SessionProjectLinks, type ProjectLinksHost } from './session-project-links.js';
 
@@ -337,7 +338,11 @@ class AgentSessionManager {
 
   private events = new SessionEventStore();
   /** Every turn's usage, across threads, for the Usage dialog. */
-  private usage = new UsageLedger(usageLedgerPath, async () => eventLogSources(getEventsDir(), await worktreeManager.threadLabels()));
+  private usage = new UsageLedger(usageLedgerPath, async () => eventLogSources(getEventsDir(), new Map([
+    ...Object.entries(loadConversationsToDelete()),
+    ...await worktreeManager.threadLabels(),
+  ])));
+  private deletedConversations = new DeletedConversations(this.usage, this.events, () => worktreeManager.threadLabels());
   private skills = new SessionSkills();
   private promptSuggestions = new SessionPromptSuggestions();
 
@@ -624,6 +629,12 @@ class AgentSessionManager {
       logger.warn(`Couldn't list the projects ${id} could also work in:`, e);
       return null;
     });
+    // A project added or removed that its agent wasn't told of before the
+    // thread was closed.
+    const linkNote = await worktreeManager.getLinkNote(id).catch((e: unknown) => {
+      logger.warn(`Couldn't read what ${id}'s agent is to be told of its projects:`, e);
+      return undefined;
+    });
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
       threadId: id,
@@ -656,6 +667,7 @@ class AgentSessionManager {
       projectLinks: new SessionProjectLinks(eventHistory),
       runConfig: null,
       takenLinks: new Set(),
+      linkNote,
       repoPath,
       status: 'starting',
       agentType: adapterType,
@@ -1483,6 +1495,7 @@ class AgentSessionManager {
     const stopped = late || session.interrupting;
     session.stoppedTurn = null;
     if (!late) this.markTranscript(session, handle, event);
+    if (!late && session.promptBehindTurn !== handle) this.settleLinkNote(session, event.promptDropped);
     let logged!: () => void;
     const logging = new Promise<void>((resolve) => { logged = resolve; });
     session.resultLogging = logging;
@@ -2123,8 +2136,12 @@ class AgentSessionManager {
         else if (!turnRunning) session.handoffSent = undefined;
         queryHandle.sendMessage(message);
         if (turnRunning) session.promptBehindTurn = queryHandle;
+        // A stopped turn's result may still be to come, and doesn't settle
+        // what that turn's prompt said: the saved copy goes here instead.
+        const unsettled = !turnRunning && !!session.turnLinkNote;
         session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
         if (linkNote) session.linkNote = null;
+        if (unsettled) this.keepLinkNote(session);
         if (linkNote && conventionsNote) {
           session.conventionsNote = null;
           this.toldConventions(session, conventionsNote.digest);
@@ -2866,7 +2883,12 @@ class AgentSessionManager {
    */
   async setLinked(id: string, linked: LinkedCheckout[], note: string): Promise<void> {
     const session = this.sessions.get(id);
-    if (!session || session.destroying) return;
+    if (!session) {
+      // Closed meanwhile: its agent hears of it once the thread is opened.
+      await this.saveLinkNote(id, `${await worktreeManager.getLinkNote(id).catch(() => undefined) ?? ''}${note}`);
+      return;
+    }
+    if (session.destroying) return;
     this.applyLinks(session, linked, note);
     if (session.status === 'stopped' || session.status === 'error') return;
     if (this.isWorking(id)) {
@@ -2885,7 +2907,8 @@ class AgentSessionManager {
       session,
       projects: async () => await otherGitProjects(session.id, { unsure: true }) ?? [],
       repoOf: gitRepoOf,
-      leaveAlone: async ({ folder }, added) => await worktreeManager.isInWorktreeFolder(folder) || (!added && await inTempFolder(folder)),
+      leaveAlone: async (found, added) => await worktreeManager.isInWorktreeFolder(found.folder)
+        || (await inTempFolder(found.folder) && (!added || await inOtherCheckout(found))),
       hasCommits,
       beingAdded: (repoPath) => isLinking(session.id, repoPath),
       workingDirectories: () => settings.getSettings().workingDirectories,
@@ -2951,7 +2974,8 @@ class AgentSessionManager {
     const session = this.sessions.get(id);
     if (!session || session.destroying || session.status === 'stopped' || session.status === 'error') {
       const { linked, note } = await remove();
-      if (session && !session.destroying) this.applyLinks(session, linked, note);
+      if (!session) await this.saveLinkNote(id, `${await worktreeManager.getLinkNote(id).catch(() => undefined) ?? ''}${note}`);
+      else if (!session.destroying) this.applyLinks(session, linked, note);
       return;
     }
     let failure: unknown = null;
@@ -2974,6 +2998,29 @@ class AgentSessionManager {
     session.turnLinkNote = null;
   }
 
+  /** Keep with the thread what its agent is to be told of its projects, so
+   *  that closing the thread first doesn't lose it. */
+  private saveLinkNote(id: string, note: string): Promise<void> {
+    return worktreeManager.saveLinkNote(id, note).catch((e: unknown) => {
+      logger.warn(`Failed to keep what ${id}'s agent is to be told of its projects:`, e);
+    });
+  }
+
+  /** As saveLinkNote, for an open thread: what its last prompt said too, as
+   *  long as no reply shows the agent has it. */
+  private keepLinkNote(session: ManagedSession): void {
+    void this.saveLinkNote(session.id, `${session.turnLinkNote ?? ''}${session.linkNote ?? ''}`);
+  }
+
+  /** The turn ended: the agent has what its prompt said of its projects,
+   *  unless it `dropped` that prompt. */
+  private settleLinkNote(session: ManagedSession, dropped?: boolean): void {
+    if (!session.turnLinkNote) return;
+    if (dropped) this.returnLinkNote(session);
+    else session.turnLinkNote = null;
+    this.keepLinkNote(session);
+  }
+
   /** The agent's conversation was cleared or cut to a summary, and only that
    *  held the projects it was given as it ran: the next message has them. */
   private sayTakenLinks(session: ManagedSession): void {
@@ -2982,6 +3029,7 @@ class AgentSessionManager {
       const note = linkChangeNote({ linked });
       if (!session.linkNote?.includes(note)) session.linkNote = `${note}${session.linkNote ?? ''}`;
     }
+    if (taken.length > 0) this.keepLinkNote(session);
   }
 
   /** Take the thread's linked projects as they are now: the running agent's
@@ -2991,6 +3039,7 @@ class AgentSessionManager {
     if (session.runConfig) Object.assign(session.runConfig, folderConfig(session));
     this.rebuildAppendPrompt(session);
     session.linkNote = `${session.linkNote ?? ''}${note}`;
+    this.keepLinkNote(session);
   }
 
   /**
@@ -3488,6 +3537,18 @@ class AgentSessionManager {
     this.sessions.delete(id);
   }
 
+  /** Delete the saved conversation of a thread the user deleted, after
+   *  destroySession and once the thread is gone from the manifest. In the
+   *  background: what can't go yet is left to finishDeletedConversations. */
+  deleteConversation(id: string, thread?: DeletedThread): void {
+    void this.deletedConversations.delete(id, thread);
+  }
+
+  /** Try again to delete those that couldn't be before. */
+  finishDeletedConversations(): Promise<void> {
+    return this.deletedConversations.finish();
+  }
+
   /**
    * Stop a session's agent for good: kill the agent process and everything
    * under it (background tasks, dev servers, MCP servers), close its query
@@ -3598,12 +3659,14 @@ class AgentSessionManager {
   }
 
   /** Say in a new thread's history that a quit stopped its setup: nothing
-   *  picks it up again, and its worktree may lack what was still to come. */
-  noteSetupCutOff(id: string): void {
+   *  picks it up again, and its worktree may lack what was still to come.
+   *  `unlinked`: the other projects it was to work in and doesn't yet. */
+  noteSetupCutOff(id: string, unlinked: string[] = []): void {
     const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
     this.events.append(log, {
       type: 'status', level: 'warning',
-      message: "Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules or dependencies.",
+      message: 'Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules or dependencies.'
+        + (unlinked.length > 0 ? ` It doesn't work in ${unlinked.join(', ')} yet: to add ${unlinked.length > 1 ? 'them' : 'it'}, open the thread, click the project's name beside its title and pick Add a project…` : ''),
     });
     this.events.flushSync(log);
   }

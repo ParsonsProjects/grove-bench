@@ -1,6 +1,7 @@
 import { store } from './sessions.svelte.js';
 import { movedProjectStore } from './movedProject.svelte.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+import { restoreAddedProject } from '../lib/restore-worktrees.js';
 import { errorMessage } from '../../shared/error-message.js';
 import type { CloneProgress } from '../../shared/new-project.js';
 import type { ClonedProject, CloneProjectOpts, LeftBehind } from '../../shared/types.js';
@@ -27,7 +28,7 @@ class AddProjectStore {
 
   cloning = $state<CloneProjectOpts & { progress: CloneProgress | null; stopping: boolean } | null>(null);
   /** The clone or new project that failed last, and why. */
-  failed = $state<CloneProjectOpts & { way: Way; why: string } | null>(null);
+  failed = $state<CloneProjectOpts & { nameEdited: boolean; way: Way; why: string } | null>(null);
   /** The project just cloned or made, to start a thread in. */
   added = $state<ClonedProject & { moved?: LeftBehind } | null>(null);
 
@@ -50,8 +51,8 @@ class AddProjectStore {
   /** Back to the form of what failed, as it was. */
   tryAgain() {
     if (!this.failed) return;
-    const { way, address, parent, name } = this.failed;
-    Object.assign(this, { address, parent, name, nameEdited: true, view: way });
+    const { way, address, parent, name, nameEdited } = this.failed;
+    Object.assign(this, { address, parent, name, nameEdited, view: way });
   }
 
   /** Pick a folder on this computer. Cancelling does nothing; one that can't
@@ -90,6 +91,7 @@ class AddProjectStore {
 
   private async make(way: Way, opts: CloneProjectOpts, run: () => Promise<ClonedProject | null>): Promise<void> {
     if (this.failed?.way === way) this.failed = null;
+    const { nameEdited } = this;
     try {
       const made = await run();
       if (!made) return;
@@ -99,7 +101,7 @@ class AddProjectStore {
       if (waited) await this.add(made);
       else await this.addQuietly(made);
     } catch (e) {
-      this.failed = { ...opts, way, why: stripIpcErrorPrefix(errorMessage(e)) };
+      this.failed = { ...opts, nameEdited, way, why: stripIpcErrorPrefix(errorMessage(e)) };
       // The form may have been emptied since.
       if (this.view === way) this.tryAgain();
     }
@@ -121,10 +123,17 @@ class AddProjectStore {
     if (moved && this.added?.path === path) this.added = { ...this.added, moved };
   }
 
-  /** It may be back where a project's folder was missing. */
+  /** It may be back where a project's folder was missing, or removed while it
+   *  was: main has kept threads of it then, which weren't listed. */
   private list(path: string, kind: ClonedProject['kind']) {
+    const unlisted = !store.repos.includes(path) || store.isMissingProject(path);
     store.addRepo(path, { folder: kind === 'folder' });
     store.setMissingProject(path, false);
+    if (!unlisted) return;
+    restoreAddedProject(path).catch((e: unknown) => {
+      console.error(`Failed to list the threads of ${path}:`, e);
+      store.setError(`The threads in ${store.repoDisplayName(path)} couldn't be loaded. They are kept. Restart Grove Bench to try again.`);
+    });
   }
 }
 

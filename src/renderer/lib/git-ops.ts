@@ -54,9 +54,12 @@ export function squashMessageFrom(commits: readonly CommitEntry[]): string {
   return `${first.subject}\n\n${rest.map((c) => `- ${c.subject}`).join('\n')}`;
 }
 
-/** One-line outcome text for the dialog. */
-export function describeOpResult(result: GitOpResult, verb: string): { ok: boolean; text: string } {
-  if (result.success) return { ok: true, text: `${verb} complete.` };
+/** One-line outcome text for the dialog. `onto`: what a rebase was onto. */
+export function describeOpResult(result: GitOpResult, verb: string, onto = 'the target'): { ok: boolean; text: string } {
+  if (result.success) {
+    const done = result.upToDate ? `Already up to date with ${onto}.` : `${verb} complete.`;
+    return { ok: true, text: result.notFetched ? `${done} Couldn't fetch ${onto} from origin, so this used the copy from the last fetch, which may be behind.` : done };
+  }
   if (result.conflicts && result.conflicts.length > 0) {
     const files = result.conflicts.slice(0, 8).join(', ');
     const more = result.conflicts.length > 8 ? ` and ${result.conflicts.length - 8} more` : '';

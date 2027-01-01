@@ -27,6 +27,7 @@ vi.mock('./git.js', () => ({
   git: vi.fn(),
   excludeFromGit: vi.fn(),
   isGitRepo: vi.fn().mockResolvedValue(true),
+  gitExit: vi.fn().mockResolvedValue({ exitCode: 0, stderr: '' }),
   renameBranch: vi.fn(),
   branchHasRemote: vi.fn(),
   validateBranchName: vi.fn(),
@@ -98,6 +99,8 @@ beforeEach(() => {
   mockFs.mkdir.mockResolvedValue(undefined);
   mockFs.realpath.mockImplementation(async (p: string) => p);
   vi.mocked(getDefaultBranch).mockResolvedValue('main');
+  // Detached: the branch is the recorded one.
+  vi.mocked(currentBranch).mockResolvedValue(null);
 });
 
 /** What `git worktree list --porcelain` prints for /repo with worktrees at `paths`. */
@@ -123,6 +126,21 @@ describe('saveToldConventions / getToldConventions', () => {
     mockFs.writeFile.mockClear();
     await manager.saveToldConventions('wt-1', 'abc');
     await manager.saveToldConventions('gone', 'abc');
+    expect(mockFs.writeFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('saveLinkNote / getLinkNote', () => {
+  it('keeps what an agent is still to be told of its projects, writing only when that changes', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
+    await manager.saveLinkNote('wt-1', 'b is gone');
+    expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000, linkNote: 'b is gone' } });
+    expect(await manager.getLinkNote('wt-1')).toBe('b is gone');
+    await manager.saveLinkNote('wt-1', '');
+    expect(await manager.getLinkNote('wt-1')).toBeUndefined();
+    mockFs.writeFile.mockClear();
+    await manager.saveLinkNote('wt-1', '');
+    await manager.saveLinkNote('gone', 'b is gone');
     expect(mockFs.writeFile).not.toHaveBeenCalled();
   });
 });
@@ -711,7 +729,7 @@ describe('remove, moving the folder aside', () => {
     await manager.backgroundRemovalsDone();
     expect(savedManifest['wt-a']).toMatchObject({ pendingRemoval: true, removingPath: movedTo() });
 
-    mockFsUtils.pathExists.mockResolvedValue(true);
+    mockFsUtils.pathExists.mockImplementation(async (p: string) => p !== wtPath);
     mockFsUtils.removeDirectory.mockResolvedValue(undefined);
     mockRemoveTree.mockClear();
     expect(await manager.processPendingRemovals()).toBe(1);
@@ -1987,7 +2005,7 @@ describe("Settings > Git's worktree folder", () => {
     mockFs.rm.mockResolvedValue(undefined);
     mockFs.rename.mockRejectedValue(errno('EBUSY')); // deleted in place
     mockGit.mockImplementation(gitListing([inFolder('a1')]));
-    mockFsUtils.pathExists.mockResolvedValue(false);
+    mockFsUtils.pathExists.mockImplementation(async (p: string) => p === folder);
 
     await manager.remove('a1');
 

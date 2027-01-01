@@ -196,7 +196,7 @@
     <ul class="flex flex-col gap-2" bind:this={openList}>{#each open as thread (thread.id)}{@render card(thread)}{/each}</ul>
   {/if}
   {#if read?.more}
-    <p class="text-muted-foreground">There are more than fit here. The rest are on GitHub.</p>
+    <p class="text-muted-foreground">There are more than fit here. These are the first and the newest, and the rest are on GitHub.</p>
   {/if}
   {#if read?.hidden}
     <p class="text-muted-foreground">{read.hidden} hidden on GitHub {read.hidden === 1 ? "isn't" : "aren't"} shown.</p>

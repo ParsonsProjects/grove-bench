@@ -63,6 +63,20 @@ describe('A folder on this computer', () => {
     store.setFolderProject('C:\\notes', false);
   });
 
+  it('lists the threads a removed project still had, and asks for none when it is listed already', async () => {
+    vi.mocked(api.addRepo).mockResolvedValue({ kind: 'git', path: '/repo/back' });
+    vi.mocked(api.listWorktrees).mockResolvedValueOnce([{ id: 'kept', path: '/wt/kept', branch: 'feat', repoPath: '/repo/back', createdAt: 1 }]);
+    try {
+      await addProjectStore.addFolder();
+      await waitFor(() => expect(store.sessions.map((s) => s.id)).toEqual(['kept']));
+      await addProjectStore.addFolder();
+      expect(api.listWorktrees).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.mocked(api.addRepo).mockReset();
+      store.sessions = [];
+    }
+  });
+
   it('says why a picked folder could not be added', async () => {
     vi.mocked(api.addRepo).mockRejectedValueOnce(new Error("Error invoking remote method 'repo:select': Error: C:\\app\\.git is inside a .git folder."));
     await addProjectStore.addFolder();
@@ -145,6 +159,9 @@ describe('Cloning', () => {
     clone.fail('Repository not found.');
     expect(await screen.findByRole('alert')).toHaveTextContent('Repository not found.');
     expect(screen.getByLabelText('Address')).toHaveValue('sveltejs/svelt');
+    // The name was never typed, so it goes on following the address.
+    await type('Address', 'sveltejs/svelte');
+    expect(screen.getByLabelText('Folder name')).toHaveValue('svelte');
     // Read in the dialog, so closing it brings no toast.
     addProjectStore.close();
     expect(addProjectStore.failed).toBeNull();

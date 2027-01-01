@@ -4,11 +4,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // process: execa is mocked only to see that nothing reaches it.
 vi.mock('execa', () => ({ execa: vi.fn() }));
 vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
+// The project's remote, which git reads: pr-heads.test.ts has the real one.
+const remoteHost = vi.hoisted(() => vi.fn<(repoPath: string) => Promise<string | null>>());
+vi.mock('./pr-heads.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./pr-heads.js')>()), remoteHost }));
 
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
+import { PR_MADE_UNREAD } from '../shared/types.js';
 import type { ProcessResult } from './process-host-protocol.js';
-import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, ghCreateRepo, ghEmptyRepo, ghGitProtocol, ghRepoOwners, prReviewComments, prDetails, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
+import { gh, ghVersion, ghAuthenticated, ghLogin, recheckGhLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, ghCreateRepo, ghEmptyRepo, ghGitProtocol, ghRepoOwners, prReviewComments, prDetails, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, prFilePatches, prSubmitReview, GH_LOGIN_FRESH_MS, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
 
 const mockRun = vi.mocked(runInAgentHost);
 /** What runInAgentHost resolves with when gh prints `stdout` and exits 0. */
@@ -30,6 +34,7 @@ function exited(code: number, stderr: string, stdout = '') {
 beforeEach(() => {
   vi.clearAllMocks();
   mockRun.mockReset();
+  remoteHost.mockReset().mockResolvedValue(null);
   resetGhLoginCacheForTests();
   resetGhOfflineCooldownForTests();
   resetPrFieldsForTests();
@@ -148,6 +153,46 @@ describe('ghLogin()', () => {
     mockRun.mockResolvedValueOnce(printed(JSON.stringify({ login: 'alan' })));
     expect(await ghLogin()).toBe('alan');
   });
+
+  it('notices another account after a while, or once the window is back, and keeps the last one while it can\'t ask', async () => {
+    vi.useFakeTimers();
+    try {
+      const account = (login: string) => mockRun.mockResolvedValue(printed(JSON.stringify({ login })));
+      account('personal');
+      expect(await ghLogin()).toBe('personal');
+      account('work');
+      expect(await ghLogin()).toBe('personal');
+      vi.advanceTimersByTime(GH_LOGIN_FRESH_MS);
+      expect(await ghLogin()).toBe('work');
+      account('personal');
+      recheckGhLogin();
+      expect(await ghLogin()).toBe('personal');
+      recheckGhLogin();
+      mockRun.mockRejectedValue(new Error('not logged in'));
+      expect(await ghLogin()).toBe('personal');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks each host for its own account', async () => {
+    mockRun.mockImplementation(async (_cmd, args) => printed(JSON.stringify({ login: args[args.indexOf('--hostname') + 1] === 'ghe.corp.io' ? 'alan_corp' : 'alan' })));
+    expect(await ghLogin()).toBe('alan');
+    expect(await ghLogin('ghe.corp.io')).toBe('alan_corp');
+    expect(mockRun.mock.calls.map(([, args]) => args)).toEqual([['api', 'user'], ['api', '--hostname', 'ghe.corp.io', 'user']]);
+  });
+
+  it('takes what an account wrote before the switch as its own still', async () => {
+    for (const login of ['personal', 'work']) {
+      mockRun.mockResolvedValue(printed(JSON.stringify({ login })));
+      recheckGhLogin();
+      await ghLogin();
+    }
+    const by = (login: string) => ({ id: login, author: { login } });
+    expect(commentSignature([by('personal'), by('work'), by('alice')], [], 'work')).toEqual(['c:alice']);
+    // On another host it's somebody else's name.
+    expect(commentSignature([by('personal'), by('work'), by('alan_corp')], [], 'alan_corp', 'ghe.corp.io')).toEqual(['c:personal', 'c:work']);
+  });
 });
 
 describe('summarizeChecks()', () => {
@@ -192,7 +237,7 @@ describe('prStatus()', () => {
     const result = await prStatus('/repo', 'feat/x');
     expect(mockRun).toHaveBeenCalledWith(
       'gh',
-      ['pr', 'view', 'feat/x', '--json', 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner'],
+      ['pr', 'view', 'feat/x', '--json', 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,closedAt,mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner'],
       { cwd: '/repo', ...READS },
     );
     expect(result).toEqual({
@@ -331,7 +376,7 @@ describe('prStatus()', () => {
 
     const fields = mockRun.mock.calls.map(([, args]) => args.at(-1));
     expect(fields[0]).toContain('mergeStateStatus');
-    expect(fields[1]).toBe('number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author');
+    expect(fields[1]).toBe('number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,closedAt');
     expect(fields[2]).toBe(fields[1]);
   });
 
@@ -365,7 +410,7 @@ describe('prStatus()', () => {
 });
 
 describe('prList()', () => {
-  const FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner';
+  const FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,closedAt,mergeStateStatus,autoMergeRequest,reviewRequests,isCrossRepository,headRepository,headRepositoryOwner';
 
   it('lists every PR for the head branch, in any state, with head and base names', async () => {
     mockRun.mockResolvedValue(printed(JSON.stringify([
@@ -397,6 +442,16 @@ describe('prList()', () => {
       ])));
     expect((await prList('/repo', 'feat/x', 'alan')).map((pr) => pr.viewerIsAuthor)).toEqual([true, false]);
     expect((await prList('/repo', 'feat/x', null)).map((pr) => pr.viewerIsAuthor)).toEqual([undefined, undefined]);
+  });
+
+  it('reads an open PR by itself when the list may have left some of it out', async () => {
+    const passed = Array.from({ length: 100 }, (_, i) => ({ name: `c${i}`, conclusion: 'SUCCESS' }));
+    const long = { number: 50, url: 'u50', state: 'OPEN', statusCheckRollup: passed };
+    mockRun.mockImplementation(async (_cmd, args) => printed(JSON.stringify(args[1] === 'view'
+      ? { ...long, statusCheckRollup: [...passed, { name: 'e2e', conclusion: 'FAILURE' }] }
+      : [long, { ...long, number: 41, state: 'MERGED' }, { ...long, number: 40, statusCheckRollup: passed.slice(1) }])));
+    expect((await prList('/repo', 'feat/x')).map((pr) => pr.checks?.failed)).toEqual([1, 0, 0]);
+    expect(mockRun.mock.calls.slice(1).map(([, args]) => args.slice(0, 3))).toEqual([['pr', 'view', '50']]);
   });
 
   it('drops entries that are not PRs and tolerates malformed output', async () => {
@@ -439,6 +494,19 @@ describe('offline cooldown', () => {
     mockRun.mockRejectedValue(netFail());
     await expect(prsForBranches('/repo', ['a', 'b', 'c'])).rejects.toThrow();
     expect(mockRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the projects on another host alone', async () => {
+    remoteHost.mockImplementation(async (repoPath) => (repoPath === '/ghe' ? 'ghe.corp.io' : 'github.com'));
+    mockRun.mockImplementation(async (_cmd, _args, options) => {
+      if (options?.cwd === '/ghe') throw netFail();
+      return printed('[]');
+    });
+    await expect(prList('/ghe', 'feat/x')).rejects.toThrow(/error connecting/);
+    expect(await prList('/repo', 'feat/x')).toEqual([]);
+    // Nor does one that answers say the other is back.
+    await expect(prList('/ghe', 'feat/x')).rejects.toThrow(GH_OFFLINE_MESSAGE);
+    expect([ghOffline(), ghOffline('ghe.corp.io')]).toEqual([false, true]);
   });
 
   it('does not back off for a failure that is not the network', async () => {
@@ -756,6 +824,32 @@ describe('prReviewComments()', () => {
     expect((await prReviewComments('/repo', 42)).more).toBe(false);
   });
 
+  it('reads the newest of a kind with more than a page, and says when some between are left out', async () => {
+    let total = 0;
+    mockRun.mockImplementation(async (_cmd, args) => {
+      if (args.includes('graphql')) return printed(JSON.stringify({ data: { repository: { pullRequest: { reviews: { totalCount: total }, comments: { totalCount: total } } } } }));
+      const page = Number(/&page=(\d+)/.exec(args[1])?.[1] ?? 1);
+      const ids = Array.from({ length: total }, (_, i) => i + 1);
+      if (args[1].includes('direction=desc')) ids.reverse();
+      return printed(JSON.stringify(ids.slice((page - 1) * 100, page * 100).map((id) => ({ id, body: `c${id}`, state: 'COMMENTED', path: 'a.ts' }))));
+    });
+    const idsOf = (list: { id: string }[], kind: string) => list.filter((c) => c.id.startsWith(kind)).map((c) => Number(c.id.split('-')[1]));
+    for (const [n, more] of [[100, false], [250, false], [730, true]] as const) {
+      total = n;
+      mockRun.mockClear();
+      const read = await prReviewComments('/repo', 42);
+      expect(read.more, String(n)).toBe(more);
+      for (const kind of ['review', 'comment', 'discussion']) {
+        const ids = idsOf(read.list, kind);
+        expect([ids[0], ids.at(-1)], `${kind} of ${n}`).toEqual([1, n]);
+        expect(ids, `${kind} of ${n}`).toEqual([...new Set(ids)].sort((a, b) => a - b));
+        if (!more) expect(ids).toHaveLength(n);
+      }
+      // A poll of the first page of each, and only what is newest besides.
+      expect(mockRun.mock.calls.length).toBeLessThanOrEqual(13);
+    }
+  });
+
   it('reads every page when all are asked for', async () => {
     const total = 230;
     mockRun.mockImplementation(async (_cmd, args) => {
@@ -821,6 +915,15 @@ describe('prReviewComments()', () => {
     expect(query[1]).toEqual(expect.arrayContaining(['owner={owner}', 'repo={repo}', 'number=42']));
   });
 
+  it('dates a comment on a line by when its review was sent, and a reply by itself', async () => {
+    const c = (id: number, review: number | null, created_at: string) => ({ id, body: `c${id}`, path: 'a.ts', created_at, pull_request_review_id: review });
+    mockRun.mockImplementation(async (_cmd, args) => printed(
+      args[1].includes('pulls/42/comments') ? JSON.stringify([c(1, 7, '2026-01-01T09:00:00Z'), c(2, null, '2026-01-01T11:00:00Z'), c(3, 8, '2026-01-01T12:00:00Z')])
+        : args[1].includes('/reviews') ? JSON.stringify([{ id: 7, body: '', state: 'COMMENTED', submitted_at: '2026-01-01T10:00:00Z' }]) : '[]',
+    ));
+    expect((await prReviewComments('/repo', 42)).list.map((r) => r.createdAt)).toEqual(['2026-01-01T10:00:00Z', '2026-01-01T11:00:00Z', '2026-01-01T12:00:00Z']);
+  });
+
   it('reads past the first 100 threads for the resolved ones, and keeps those it has if a page fails', async () => {
     const page = (id: number, endCursor: string | null) => JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: {
       pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: String(id) }] } }],
@@ -833,6 +936,23 @@ describe('prReviewComments()', () => {
       return printed(args[1].includes('pulls/42/comments') ? JSON.stringify([1, 2, 3].map((id) => ({ id, body: `c${id}`, path: 'a.ts', line: 3 }))) : '[]');
     });
     expect((await prReviewComments('/repo', 42)).list.map((c) => !!c.resolved)).toEqual([true, true, false]);
+  });
+});
+
+describe('a PR on another host than github.com', () => {
+  it('is asked for there by every gh api call about it', async () => {
+    mockRun.mockImplementation(async (_cmd, args) => printed(
+      args[0] === 'pr' ? JSON.stringify([{ number: 42, url: 'https://ghe.corp.io/team/app/pull/42', state: 'OPEN', headRefOid: 'abc' }])
+        : args.includes('user') ? JSON.stringify({ login: 'alan_corp' })
+        : args.includes('POST') || args.includes('graphql') ? '{}' : '[]',
+    ));
+    await prList('/repo', 'feat/x', ghLogin);
+    await prReviewComments('/repo', 42, ghLogin);
+    await prFilePatches('/repo', 42);
+    await prSubmitReview('/repo', 42, { event: 'APPROVE', body: '', comments: [] });
+    const api = mockRun.mock.calls.map(([, args]) => args).filter(([sub]) => sub === 'api');
+    expect(api).toHaveLength(7);
+    for (const args of api) expect(args[args.indexOf('--hostname') + 1], args.join(' ')).toBe('ghe.corp.io');
   });
 });
 
@@ -918,6 +1038,14 @@ describe('making a repository', () => {
     await expect(ghCreateRepo({ owner: 'me', name: 'app', private: true })).rejects.toThrow('may have been made or not');
   });
 
+  it("gives GitHub's reason when the description is about the network", async () => {
+    const description = 'Retries requests that timed out';
+    const stderr = 'GraphQL: acme does not let you create repositories (createRepository)';
+    mockRun.mockRejectedValueOnce(Object.assign(exited(1, stderr), { message: `Command failed with exit code 1: gh repo create acme/app --private '--description=${description}'\n\n${stderr}` }));
+    await expect(ghCreateRepo({ owner: 'acme', name: 'app', private: true, description })).rejects.toThrow(/^GraphQL: acme does not let you/);
+    expect(ghOffline()).toBe(false);
+  });
+
   it('is found again only while it is empty and as private as asked', async () => {
     const view = (over = {}) => mockRun.mockResolvedValueOnce(printed(JSON.stringify({ url: 'https://github.com/me/app', isEmpty: true, visibility: 'PRIVATE', ...over })));
     view();
@@ -983,7 +1111,7 @@ describe('prCreate()', () => {
       .mockResolvedValueOnce(printed(''))
       .mockRejectedValueOnce(new Error('boom'));
     await expect(prCreate('/repo', 'feat/x', { title: 'T', body: '', base: 'main' }))
-      .rejects.toThrow(/could not be read back/);
+      .rejects.toThrow(`${PR_MADE_UNREAD} (gh pr view failed: boom)`);
   });
 });
 

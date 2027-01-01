@@ -20,6 +20,8 @@ const childProcess = vi.hoisted(() => ({ execFile: vi.fn(), spawn: vi.fn(), fork
 vi.mock('node:child_process', () => ({ ...childProcess, default: childProcess }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('./credentials.js', () => ({ getApiKey: vi.fn(() => null) }));
+// Which host a gh call that failed was for is git's to say, in the process host.
+vi.mock('./pr-heads.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./pr-heads.js')>()), remoteHost: async () => 'github.com' }));
 
 import { DEADLINE_MARGIN_MS, HOST_STOPPED_MESSAGE, RESTART_DELAY_MS, spawnProcess, startProcessHost, stopProcessHost } from './process-host.js';
 import { freezeLog } from './freeze-log.js';

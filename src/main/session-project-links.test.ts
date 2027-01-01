@@ -239,12 +239,29 @@ describe('an edit in another project', () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
+  it("refuses an edit in any other checkout of a project it works in, and says where to make it", async () => {
+    session.linked = [apiLink];
+    const links = new SessionProjectLinks([]);
+    const at = path.join(apiWorktree, 'src', 'a.ts');
+    expect(await edit(links, path.join(api, 'src', 'a.ts'))).toContain(at);
+    // The user's own second worktree of it, and it isn't one of the projects.
+    const second = path.join(code, 'api-fix');
+    host.repoOf = async () => ({ repoPath: api, folder: second });
+    host.projects = async () => [];
+    host.leaveAlone = vi.fn(async (_repo, added) => !added);
+    expect(await edit(links, path.join(second, 'src', 'a.ts'))).toContain(at);
+    // Another thread's worktree of it goes by the mode, as before.
+    host.leaveAlone = async () => true;
+    expect(await edit(links, path.join(second, 'src', 'a.ts'))).toBeNull();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it('leaves alone files that are nobody else\'s', async () => {
     session.linked = [apiLink];
     const links = new SessionProjectLinks([]);
     for (const file of [
       path.join(session.worktreePath, 'a.ts'), path.join(apiWorktree, 'a.ts'), path.resolve('/shared/a.ts'),
-      path.join(app, 'a.ts'), path.join(api, 'a.ts'), path.resolve('/tmp/a.ts'), path.join(code, 'api-old', 'a.ts'),
+      path.join(app, 'a.ts'), path.resolve('/tmp/a.ts'), path.join(code, 'api-old', 'a.ts'),
     ]) expect(await edit(links, file), file).toBeNull();
     expect(ask).not.toHaveBeenCalled();
   });

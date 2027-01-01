@@ -49,11 +49,14 @@ export interface PolicyContext {
    *  memory, follow-up and Preview looking tools run without a prompt. */
   groveServers?: ReadonlySet<GroveServerName>;
   /** Approve edits whose every path is inside `cwd`, or inside one of
-   *  `linkedWorktrees` (editsInsideWorktree): Edit and Read-safe modes. */
+   *  `linkedWorktrees` or `workingFolders` (editsInsideWorktree): Edit and
+   *  Read-safe modes. */
   approveEditsInWorktree?: boolean;
-  /** The thread's linked projects' worktrees (AdapterConfig.linkedWorktrees),
-   *  and for Claude Code the other folders it may work in. */
+  /** The thread's linked projects' worktrees (AdapterConfig.linkedWorktrees).
+   *  Deny rules hold in them as in `cwd`. */
   linkedWorktrees?: readonly string[] | null;
+  /** The other folders the agent may work in, for Claude Code. */
+  workingFolders?: readonly string[] | null;
   /** The agent has checked the edit is inside the folders it may work in,
    *  links followed: Claude Code, which has some Grove doesn't know of (a
    *  subagent's worktree, folders from the user's Claude settings). */
@@ -98,7 +101,7 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
 
   if (ctx.alwaysAllowedTools.has(call.toolName)) return { behavior: 'allow' };
 
-  if (ctx.approveEditsInWorktree && call.category === 'edit' && editsInsideWorktree(call.view, ctx.cwd, ctx.linkedWorktrees ?? [], ctx.agentCheckedFolders)) {
+  if (ctx.approveEditsInWorktree && call.category === 'edit' && editsInsideWorktree(call.view, ctx.cwd, [...(ctx.linkedWorktrees ?? []), ...(ctx.workingFolders ?? [])], ctx.agentCheckedFolders)) {
     return { behavior: 'allow' };
   }
   return { behavior: 'ask' };
@@ -109,7 +112,7 @@ export function decideToolCall(call: PolicyCall, ctx: PolicyContext): PolicyDeci
  *  about the calls it would run without asking (its PreToolUse hook). */
 export function refusedToolCall(
   call: PolicyCall,
-  ctx: Pick<PolicyContext, 'cwd' | 'protectedEditRoots' | 'toolAllowRules' | 'toolDenyRules'>,
+  ctx: Pick<PolicyContext, 'cwd' | 'linkedWorktrees' | 'protectedEditRoots' | 'toolAllowRules' | 'toolDenyRules'>,
 ): Extract<PolicyDecision, { behavior: 'deny' }> | null {
   // A linked project's own folder: the thread works there through its worktree.
   const protectedRoot = call.category === 'edit' ? editedProtectedRoot(call.view, ctx.cwd, ctx.protectedEditRoots) : null;
@@ -160,7 +163,7 @@ type RuleVerdict = { behavior: 'deny'; pattern: string } | { behavior: 'allow' }
  *  so an allow has to match every command in the chain, and every file of a
  *  call that names several. A command in another folder may do something else
  *  there: an allow rule that names it says nothing, one for every command does. */
-function ruleVerdict(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'toolAllowRules' | 'toolDenyRules'>): RuleVerdict {
+function ruleVerdict(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'linkedWorktrees' | 'toolAllowRules' | 'toolDenyRules'>): RuleVerdict {
   const { toolDenyRules } = ctx;
   const toolAllowRules = call.view.otherFolder === undefined ? ctx.toolAllowRules : ctx.toolAllowRules.filter(coversEveryCall);
   const check = (specifier: string, shell?: ShellSyntax) =>
@@ -174,13 +177,10 @@ function ruleVerdict(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'toolAll
     verdicts = paths.map((p) => {
       const file = path.resolve(ctx.cwd, p);
       const spelled = pathSpellings(ctx.cwd, file).map((s) => check(s));
-      // Denied too: what a link in the worktree leads to, and in an agent's
-      // own worktree the file as named from there.
-      const linked = linkTarget(ctx.cwd, p);
-      const target = linked ? pathSpellings(realTarget(ctx.cwd), linked).map((s) => check(s)) : [];
-      const copy = AGENT_WORKTREE.exec(file.split(path.sep).join('/'));
-      const inCopy = copy ? pathSpellings(file.slice(0, copy[0].length), file).map((s) => check(s)) : [];
-      const denied = [...spelled, ...target, ...inCopy].find((v) => v?.behavior === 'deny');
+      const denied = [
+        ...spelled,
+        ...(toolDenyRules.length > 0 ? [file, ...otherNames(file, ctx)].flatMap((name) => deniedSpellings(name, ctx)).map((s) => check(s)) : []),
+      ].find((v) => v?.behavior === 'deny');
       if (denied) return denied;
       if (!spelled.some((v) => v?.behavior === 'allow')) return null;
       // An edit also needs a rule for where its links lead.
@@ -212,6 +212,50 @@ function realNames(file: string, { cwd, toolAllowRules }: Pick<PolicyContext, 'c
 function pathSpellings(cwd: string, file: string): string[] {
   const spellings = [path.relative(cwd, file) || '.', file];
   return [...new Set(spellings.flatMap((s) => [s, s.split(path.sep).join('/')]))];
+}
+
+/** What else a deny rule may call a file: where a link in the worktree leads,
+ *  and in an agent's own worktree or a linked project's its name from there. */
+function deniedSpellings(file: string, ctx: Pick<PolicyContext, 'cwd' | 'linkedWorktrees'>): string[] {
+  const target = linkTarget(ctx.cwd, file);
+  const copy = AGENT_WORKTREE.exec(file.split(path.sep).join('/'));
+  return [
+    ...pathSpellings(ctx.cwd, file),
+    ...(target ? pathSpellings(realTarget(ctx.cwd), target) : []),
+    ...(copy ? pathSpellings(file.slice(0, copy[0].length), file) : []),
+    ...linkedSpellings(file, ctx),
+  ];
+}
+
+/** The names in the thread's own folders of a file named by another path to
+ *  one of them. None for a path on another computer: only looking there
+ *  signs in to it. */
+function otherNames(file: string, { cwd, linkedWorktrees }: Pick<PolicyContext, 'cwd' | 'linkedWorktrees'>): string[] {
+  const roots = [cwd, ...(linkedWorktrees ?? [])];
+  if (ON_ANOTHER_COMPUTER.test(file) || roots.some((root) => isPathInside(root, file))) return [];
+  const target = realTarget(file);
+  return roots.flatMap((root) => {
+    const real = realTarget(root);
+    return isPathInside(real, target) ? [path.join(root, path.relative(real, target))] : [];
+  });
+}
+
+/** `\\server\share`, but not a drive written in full (`\\?\C:\`). */
+const ON_ANOTHER_COMPUTER = /^[\\/]{2}(?![?.][\\/][a-z]:)/i;
+
+/** The names a file has in the linked projects' worktrees, so a rule for
+ *  `src/**` means each one's own: of the file, and of where a link in one of
+ *  the thread's worktrees leads. */
+function linkedSpellings(file: string, { cwd, linkedWorktrees }: Pick<PolicyContext, 'cwd' | 'linkedWorktrees'>): string[] {
+  if (!linkedWorktrees?.length) return [];
+  const targets = [cwd, ...linkedWorktrees].flatMap((root) => linkTarget(root, file) ?? []);
+  return [...linkedWorktrees, cwd].flatMap((root) => {
+    const real = realTarget(root);
+    return [
+      ...(isPathInside(root, file) ? pathSpellings(root, file) : []),
+      ...targets.filter((target) => isPathInside(real, target)).flatMap((target) => pathSpellings(real, target)),
+    ];
+  }).concat(targets.flatMap((target) => pathSpellings(target, target)));
 }
 
 /** Where a path in the worktree really leads, when links take it elsewhere.

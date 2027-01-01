@@ -844,7 +844,8 @@ export interface GitStatusOptions {
   linkedRepo?: string;
   /** Count what else goes with the thread's worktree, for the checks before
    *  it is deleted: commits no branch has (`loose` in the answer), and those
-   *  only its submodules have (`submoduleCommits`), whose new files are
+   *  and stashes only its submodules, or other repositories inside it, have
+   *  (`submoduleCommits`), whose new files are
    *  listed too, as a change to the submodule. Uncommitted scope only. */
   loose?: boolean;
 }
@@ -918,9 +919,17 @@ export interface GitStatusResult {
   /** Commits made with HEAD detached that no branch, tag or remote has, when
    *  asked for: they go with the worktree, even if its branch is kept. */
   loose?: number;
-  /** Commits its submodules have that their remotes don't, when `loose` is
-   *  asked for: the submodules' clones go with the worktree. */
+  /** Commits and stashes its submodules, and other repositories inside it,
+   *  have that their remotes don't, when `loose` is asked for: their clones
+   *  go with the worktree. */
   submoduleCommits?: number;
+  /** Files and folders git ignores that go with the worktree, when `loose` is
+   *  asked for and there are any: not those a tool fills again, nor files
+   *  copied from the project and still the same there. */
+  ignored?: string[];
+  /** Those of them that were copied from the project (.env) and differ from
+   *  its own now. */
+  changedCopies?: string[];
   /** Set when git could not read the status: `entries` being empty then
    *  does not mean the tree is clean. */
   error?: string;
@@ -1131,6 +1140,8 @@ export interface PrInfo {
   checks?: PrChecksSummary | null;
   /** Head commit the checks ran against. */
   headSha?: string;
+  /** When it was merged or closed. */
+  closedAt?: string;
   /** Names of the currently failing checks. */
   failingChecks?: string[];
   /** The GitHub Actions runs behind the failing checks, in the PR's own
@@ -1312,7 +1323,8 @@ export interface PrReviewComment {
    *  +, - or space. Not on replies. */
   hunk?: string;
   body: string;
-  /** When it was written (ISO), and its page on GitHub. */
+  /** When it was there to read (ISO), which for one on a line of code is when
+   *  its review was sent, and its page on GitHub. */
   createdAt?: string;
   url?: string;
   /** For a reply on a line of code: the id of the comment that started it. */
@@ -1343,6 +1355,13 @@ export interface PrCreateOpts {
   draft?: boolean;
 }
 
+/** What a push fails with when the user stopped it (stopPush). */
+export const PUSH_STOPPED = 'The push was stopped';
+
+/** How the failure starts when a pull request was made but couldn't be read
+ *  back (createPr): trying again would only be refused. */
+export const PR_MADE_UNREAD = "The pull request was made, but it couldn't be read back. Check it on GitHub.";
+
 /** Where the local branch stands against its copy on GitHub. */
 export interface GitSyncStatus {
   /** That copy, as git names it (`origin/feat`). Null: never pushed, or no
@@ -1353,6 +1372,12 @@ export interface GitSyncStatus {
   /** GitHub has commits of the branch that were never fetched, which
    *  `behind` doesn't count. */
   unfetched?: true;
+  /** Commits pushed since the branch's PR was merged, in neither it nor its
+   *  base. Absent when there are none. */
+  sinceMerge?: number;
+  /** The branch has commits that may be from after its PR ended or not: where
+   *  that left off was never fetched. `ahead` doesn't count them. */
+  uncounted?: true;
   /** The project has no remote to push to, or its origin has nothing on it
    *  yet (unpublished in git.ts). */
   unpublished?: 'no-remote' | 'empty';
@@ -1367,6 +1392,8 @@ export interface SyncPr {
   over?: true;
   /** Its base, once merged. */
   mergedInto?: string;
+  /** When it was merged or closed. */
+  endedAt?: string;
   /** Its branch is in another repository than origin. */
   fork?: true;
 }
@@ -1377,8 +1404,13 @@ export interface LinkedProjectStatus {
   repoPath: string;
   /** The thread's worktree of it. */
   path: string;
-  /** The worktree's folder is gone. */
+  /** The worktree's folder isn't there. */
   missing?: boolean;
+  /** Nor is the folder it was made in (a drive that isn't connected), so it
+   *  may still hold work. Without this it was deleted, and holds none. */
+  away?: boolean;
+  /** The project's own folder is gone, so git can't read the worktree. */
+  projectMissing?: boolean;
   /** The branch checked out there now (null: none, or detached). */
   branch: string | null;
   /** Files changed there and not committed. */
@@ -1391,10 +1423,23 @@ export interface LinkedProjectStatus {
   /** Commits made there with HEAD detached that no branch, tag or remote
    *  has: they go with the worktree, even if its branch is kept. */
   loose: number | null;
-  /** Commits its submodules have that their remotes don't, which go with
-   *  the worktree too. Null when they can't be counted, absent when not
+  /** Commits and stashes its submodules, and other repositories inside it,
+   *  have that their remotes don't, which go with the worktree too. Null when they can't be counted, absent when not
    *  asked for (`loose`). */
   submoduleCommits?: number | null;
+  /** As GitStatusResult's, for its worktree, when `loose` is asked for. */
+  ignored?: string[];
+  changedCopies?: string[];
+}
+
+/** A branch that deleting a thread was asked to delete too and kept: it has
+ *  commits that aren't merged and Grove didn't make it (or the thread had
+ *  left it), it is checked out somewhere else, it is the project's default
+ *  or base branch, or git failed. */
+export interface KeptBranch {
+  branch: string;
+  repoPath: string;
+  reason: 'unmerged' | 'inUse' | 'base' | 'failed';
 }
 
 /** One commit on the session branch that isn't on the base branch. */
@@ -1427,6 +1472,10 @@ export interface GitOpResult {
   success: boolean;
   conflicts?: string[];
   error?: string;
+  /** A rebase that had nothing to move: the branch has all of it already. */
+  upToDate?: boolean;
+  /** A rebase that couldn't fetch first, so what it used may be behind. */
+  notFetched?: boolean;
 }
 
 /** Outcome of switching a conversation's checkout to another branch. Every
@@ -2129,7 +2178,12 @@ export interface GroveBenchAPI {
   /** Stop one running background task (Agent tool sub-task) without
    *  interrupting the session's current turn. */
   stopBackgroundTask(sessionId: string, taskId: string): Promise<void>;
-  destroySession(id: string, deleteBranch?: boolean): Promise<void>;
+  /** Delete a thread and its worktree. Resolves with the branches it was
+   *  asked to delete and kept. `deleteConversation`: its saved conversation
+   *  goes too, once its usage is in the ledger. `mergedHeads`: the heads of
+   *  its merged pull requests, as the checks before found them: a branch with
+   *  nothing since goes, though git can't tell a squash merge. */
+  destroySession(id: string, deleteBranch?: boolean, deleteConversation?: boolean, mergedHeads?: string[]): Promise<KeptBranch[]>;
   /** Have the thread also work in `repoPath` from now on, through a new
    *  worktree on its branch name (docs/linked-projects-plan.md). Refused
    *  mid-turn: its agent restarts to take the folder. `warning`: something
@@ -2195,6 +2249,8 @@ export interface GroveBenchAPI {
   listCheckedOutBranches(repoPath: string): Promise<Record<string, string>>;
   /** The repo's default branch (origin/HEAD, falling back to main/master). */
   getDefaultBranch(repoPath: string): Promise<string>;
+  /** The same, or null when it would only be a guess. */
+  getKnownDefaultBranch(repoPath: string): Promise<string | null>;
   /** Which files `patterns` would copy into the project's new worktrees.
    *  Null: the list used when the user has set none, which `patterns` in the
    *  answer gives. */
@@ -2323,7 +2379,8 @@ export interface GroveBenchAPI {
   onFollowUpsChanged(callback: (change: FollowUpsChange) => void): () => void;
 
   /** Threads removed because git no longer lists their worktrees, whose
-   *  folders are still in the trash. None once dismissed. */
+   *  folders are still in the trash, or because those folders are gone.
+   *  None once dismissed. */
   getTrashedThreads(): Promise<TrashedThread[]>;
   /** The user can see the notice: their folders' last week starts, for those
    *  not shown before. Returns them as they are now. */
@@ -2331,6 +2388,13 @@ export interface GroveBenchAPI {
   dismissTrashedThreads(): Promise<void>;
   openTrashedThreads(): Promise<void>;
   onTrashedThreadsChanged(callback: () => void): () => void;
+
+  /** Branches kept though asked to go, by the sweep finishing a delete later
+   *  or as a project left a thread. Each is given once: take them only to
+   *  show them. */
+  takeKeptBranches(): Promise<KeptBranch[]>;
+  /** There are some to take. */
+  onBranchesKept(callback: () => void): () => void;
 
   // Prerequisites
   /** Full check of git + agent CLI (spawns processes; excludes gh). */
@@ -2486,6 +2550,10 @@ export interface GroveBenchAPI {
    *  is gone (backgroundAgentStore asks). */
   generateCommitMessage(sessionId: string, substituteAgent?: string): Promise<string>;
   push(sessionId: string): Promise<void>;
+  /** Stop the push under way from a checkout (push, pushBaseBranch or
+   *  createPr), which then fails with PUSH_STOPPED. False when there is none
+   *  left to stop. */
+  stopPush(id: string): Promise<boolean>;
   /** Who the project's GitHub repository can belong to, and the branch that
    *  is pushed to it. */
   getPublishChoices(id: string): Promise<PublishChoices>;
@@ -3513,13 +3581,18 @@ export function isPermissionMode(mode: unknown): mode is PermissionMode {
 
 /** A thread the sweep removed because git no longer lists its worktree (its
  *  project was deleted and cloned again, say), or one that lost a linked
- *  project that way. The files, which may hold work, went to the trash. */
+ *  project that way. The files, which may hold work, went to the trash. Or
+ *  one whose worktree folder is gone, which has no files left. */
 export interface TrashedThread {
   name: string;
   /** The project whose git no longer lists the worktree. */
   repoPath: string;
-  /** Where the files are. */
-  path: string;
+  /** Where the files are. Absent when the folder was gone already. */
+  path?: string;
+  /** Then, the branch its commits are on, if the project has it. */
+  branch?: string;
+  /** Only its worktree of a linked project went: the thread is still there. */
+  linked?: true;
   /** When the user was first told. The files are deleted TRASH_RETENTION_MS
    *  after that, not before. */
   shownAt?: number;
@@ -3576,6 +3649,7 @@ export const IPC = {
   BRANCH_LIST: 'branch:list',
   BRANCH_CHECKED_OUT: 'branch:checkedOut',
   BRANCH_DEFAULT: 'branch:default',
+  BRANCH_DEFAULT_KNOWN: 'branch:default-known',
   PROJECT_COPY_FILES: 'project:copy-files',
   THREAD_DISK_USAGE: 'thread:disk-usage',
   THREAD_FREE_SPACE: 'thread:free-space',
@@ -3640,6 +3714,7 @@ export const IPC = {
   GIT_OPERATION_ABORT: 'git:operation-abort',
   GIT_PUSH: 'git:push',
   GIT_PUSH_BASE: 'git:push-base',
+  GIT_PUSH_STOP: 'git:push-stop',
   PUBLISH_CHOICES: 'publish:choices',
   PUBLISH_PROJECT: 'publish:project',
   GIT_SYNC_STATUS: 'git:syncStatus',
@@ -3810,10 +3885,14 @@ export const IPC = {
   /** Renderer → main: the user can see the notice now. */
   TRASHED_THREADS_SHOWN: 'trashedThreads:shown',
   TRASHED_THREADS_DISMISS: 'trashedThreads:dismiss',
-  /** Renderer → main: show the first one's folder in File Explorer. */
+  /** Renderer → main: show the first folder there is in File Explorer. */
   TRASHED_THREADS_OPEN: 'trashedThreads:open',
-  /** Main → renderer: the sweep put more there. */
+  /** Main → renderer: the sweep put more there, or removed a thread with none. */
   TRASHED_THREADS_CHANGED: 'trashedThreads:changed',
+  /** Renderer → main: the branches kept since it last asked (KeptBranch). */
+  KEPT_BRANCHES_TAKE: 'keptBranches:take',
+  /** Main → renderer: there are some. */
+  KEPT_BRANCHES_CHANGED: 'keptBranches:changed',
   FIND_EVENT_INDEX_BY_UUID: 'agent:findEventIndexByUuid',
   MEMORY_LIST: 'memory:list',
   MEMORY_READ: 'memory:read',

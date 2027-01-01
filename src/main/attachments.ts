@@ -244,8 +244,9 @@ export async function storeToolImages(
   return images.length > 0 ? { ...rest, images } : rest;
 }
 
-/** A conversation's worktree folder, if it has one. */
-export type WorktreeLookup = (sessionId: string) => string | undefined;
+/** The folder of a conversation's checkouts to look for a file in
+ *  (folderHolding), if it has one. */
+export type WorktreeLookup = (sessionId: string, filePath: string) => string | undefined;
 
 /** How many of a turn's images are copied, and how large each may be. The
  *  rest load from the worktree, as they are now. */
@@ -295,8 +296,9 @@ export async function attachmentResponse(url: string, worktreeOf?: WorktreeLooku
     if (host === 'image' && id && file && rest.length === 0) {
       found = imagePath(decodeURIComponent(id), decodeURIComponent(file));
     } else if (host === 'worktree' && id && file && rest.length === 0 && worktreeOf) {
-      const worktree = worktreeOf(decodeURIComponent(id));
-      if (worktree) return await worktreeImageResponse(worktree, decodeURIComponent(file));
+      const filePath = decodeURIComponent(file);
+      const worktree = worktreeOf(decodeURIComponent(id), filePath);
+      if (worktree) return await worktreeImageResponse(worktree, filePath);
     }
   } catch { /* malformed URL */ }
   if (!found) return new Response(null, { status: 404 });
@@ -372,10 +374,10 @@ async function imageFile(
     case 'inline':
       return existingFile(await inlineCopy(sessionId, source.data, source.mediaType));
     case 'worktree':
-      return worktreeImage(worktreeOf(sessionId), source.path);
+      return worktreeImage(worktreeOf(sessionId, source.path), source.path);
     case 'stored': {
       const copy = () => existingFile(imagePath(sessionId, source.file)?.path);
-      const original = () => (source.path ? worktreeImage(worktreeOf(sessionId), source.path) : Promise.resolve(null));
+      const original = () => (source.path ? worktreeImage(worktreeOf(sessionId, source.path), source.path) : Promise.resolve(null));
       return prefer === 'copy' ? (await copy()) ?? original() : (await original()) ?? copy();
     }
   }

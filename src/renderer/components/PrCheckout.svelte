@@ -27,6 +27,7 @@
   import { linkedStore } from '../stores/linked.svelte.js';
   import { gitRequestStore } from '../stores/gitRequests.svelte.js';
   import { parseCheckoutId } from '../../shared/checkout-id.js';
+  import { NOT_ON_GITHUB } from '../../shared/github-links.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import ExternalLink from '@lucide/svelte/icons/external-link';
@@ -40,7 +41,7 @@
   import { prStateWord } from '../lib/linked-summary.js';
   import type { PrReviewer } from '../../shared/types.js';
   import ShipDot from './ShipDot.svelte';
-  import type { ShipStepId } from '../lib/ship-track.js';
+  import { moreWork, type ShipStepId } from '../lib/ship-track.js';
   import type { AskAction } from './PrFoot.svelte';
   import DropdownMenu, { type DropdownItem } from './DropdownMenu.svelte';
   import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
@@ -79,8 +80,8 @@
   /** The PR's own branch, when it isn't the one checked out. */
   let otherHead = $derived(prInfo?.headRefName && prInfo.headRefName !== branch ? prInfo.headRefName : null);
   /** A PR can be made. After a merge, only once there is something to put in
-   *  a new one. */
-  let showCreatePr = $derived(prStore.canCreatePr(id) && (prInfo?.state !== 'MERGED' || gitSync.ahead > 0 || (prStore.uncommittedIn(id) ?? 0) > 0));
+   *  a new one, or that can't be told. */
+  let showCreatePr = $derived(prStore.canCreatePr(id) && (prInfo?.state !== 'MERGED' || moreWork(gitSync) || gitSync.uncounted || (prStore.uncommittedIn(id) ?? 0) > 0));
   let track = $derived(prStore.branchShip(id).track);
   /** gh isn't there, so no PR can be found or made: said rather than left out. */
   let noGh = $derived(!prInfo && store.prerequisites?.gh?.available === false);
@@ -109,6 +110,14 @@
       // Kept in prStore and shown as "push failed".
     }
   }
+
+  /** Never pushed, with commits to push (or it isn't known): pushing it is
+   *  offered, not called for. */
+  let canFirstPush = $derived.by(() => {
+    const sync = prStore.syncBySession[id];
+    if (!sync || sync.upstream || sync.unpublished || sync.ahead > 0 || prInfo || !branch || pushError || retrying) return false;
+    return isLinked ? linked?.unmerged !== 0 : gitStatusStore.getStatus(sessionId).committed !== 0;
+  });
 
   // A failed push shows its error in the PR tab, with Retry and Dismiss. The
   // store clears the error as a push starts, so the PR tab keeps showing the
@@ -203,7 +212,7 @@
     return prInfo.mergeState === 'unstable' && (prInfo.checks?.failed ?? 0) > 0 ? "can, the failed checks aren't required" : null;
   });
   const stepState = (id: ShipStepId) => track.steps.find((step) => step.id === id)?.state ?? 'todo';
-  let otherPrs = $derived(prInfo ? prStore.getPrs(id).filter((p) => p.number !== prInfo.number) : []);
+  let otherPrs = $derived(prStore.getPrs(id).filter((p) => p.number !== prInfo?.number));
 
   // Mounted only while the tab is open. Leaving it, or its thread, counts
   // as having looked.
@@ -347,10 +356,10 @@
           />
         </StatusBarPopover>
       {/if}
-      {#if syncText}
+      {#if syncText || canFirstPush}
         <span class="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground">
           {syncText}
-          {#if gitSync.ahead > 0 && track.next?.step !== 'push'}
+          {#if canFirstPush || (gitSync.ahead > 0 && track.next?.step !== 'push')}
             <Button size="2xs" variant="subtle" onclick={doPush} busy={pushing} title="Push this branch's commits to origin">
               {pushing ? 'Pushing…' : 'Push'}
             </Button>
@@ -403,6 +412,9 @@
       <!-- Its head may be another branch than the one checked out: a PR the
            agent opened from a second branch, or one followed. -->
       <p class="truncate text-muted-foreground" data-testid="pr-branches">{otherHead ? `From ${otherHead}` : ''}{otherHead && intoText ? ', ' : ''}{otherHead ? intoText : intoText.replace(/^./, (c) => c.toUpperCase())}</p>
+      {#if otherHead && branch && prStore.isFollowing(id)}
+        <Button variant="link" size="inline" class="self-start" onclick={() => { prStore.followBranch(id); onlost(); }} title="Stop following #{prInfo.number}: this tab, alerts and automatic turns go by the branch checked out here">Back to this branch</Button>
+      {/if}
     {/if}
     {#if showReview}
       <div class="flex items-start gap-2 text-muted-foreground" data-testid="step-review">
@@ -429,12 +441,16 @@
   {#if prInfo}
     <PrChecks {id} {prInfo} state={stepState('checks')} offerFix={track.next?.action !== 'fix-ci'} onfix={() => ask('fix-ci')} />
     <PrComments {id} {prInfo} offerAll={track.next?.action !== 'address-reviews'} sending={preparing} onsend={(thread: PrCommentThread) => asked(prStore.sendComments(id, thread.comments))} onsendall={() => ask('address-reviews')} />
-    {#if otherPrs.length > 0}<PrOthers {id} prs={otherPrs} />{/if}
   {:else if noGh}
     <p class="px-4 py-3 text-muted-foreground">
       {gitSync.unpublished === 'no-remote' ? 'Publishing the project and opening pull requests need' : 'Pull requests need'} the GitHub CLI (gh), installed and signed in.
     </p>
+  {:else if prStore.offGithubBySession[id]}
+    <p class="px-4 py-3 text-muted-foreground">
+      {NOT_ON_GITHUB}, so its pull requests don't show here. For GitHub Enterprise, sign in to its host with gh auth login.
+    </p>
   {/if}
+  {#if otherPrs.length > 0}<PrOthers {id} prs={otherPrs} />{/if}
   </div>
   </div>
 

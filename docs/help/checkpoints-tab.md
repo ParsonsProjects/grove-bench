@@ -4,7 +4,7 @@
 
 Checkpoints are git commits kept out of your branches, so a thread that runs without git has none: the tab only says it needs git. Rewinding from a message in the thread still rewinds the messages, but files stay as they are.
 
-Checkpoints cover the thread's own project only. A thread that also works in other projects (**Also works in**) doesn't rewind their files: the rewind dialog says so.
+Checkpoints cover the thread's own project only. A thread that also works in other projects (**Also works in**) doesn't rewind their files: the rewind dialog, **Restore files** and **Rewind all** say so.
 
 ## Checkpoint List
 

@@ -37,6 +37,7 @@ src/
     agent-session.ts   # Session lifecycle management
     session-*.ts       # Session types, event log + history, permission prompts, limits, skills, agent config, streamed text merged before IPC, context meter figures saved with the thread
     usage-ledger.ts    # Every turn's cost, tokens, time and models across threads (usage-ledger.jsonl), for the Usage dialog
+    deleted-conversations.ts # Deletes a deleted thread's event log, once the usage ledger has all its turns
     token-usage-log.ts # [token-usage] lines in the app log: each background request's tokens, and what a new conversation's context holds after its first turn
     agent-conversation.ts # Which part of a thread its agent remembers, and the session an agent goes back to when the thread is switched back to it
     agent-handoff.ts   # The transcript an agent gets when a thread is switched to it, and thread_read for what it leaves out
@@ -182,7 +183,7 @@ Use the user-facing words in any new UI text, help page or doc. See `docs/projec
   process so launching it never blocks the main process. The agents'
   programs (claude, ACP agents) start in a second one, the agent host
   (`spawnProcess`), and stream their stdio through it. Commands that can
-  hang (gh, the claude CLI's auth, mcp and plugin calls) run there too
+  hang (gh, a push, the claude CLI's auth, mcp and plugin calls) run there too
   (`runInAgentHost`, `process-host-run.ts`), whose timeout kills the whole
   tree, so a hung one can't get the git host restarted
 - Multiple concurrent agent sessions per repository

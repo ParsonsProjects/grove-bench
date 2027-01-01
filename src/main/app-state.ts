@@ -12,6 +12,7 @@ import { boardViewsStateSchema, sidebarViewFoldsSchema, sidebarViewsStateSchema 
 import { starterBoardViewId, starterBoardViews, type BoardViewsState } from '../shared/board-views.js';
 import { DEFAULT_VIEW_ID, groupOpenView, starterViews, upgradeStarterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
 import type { SkillSchedule } from '../shared/skill-schedules.js';
+import { samePath } from '../shared/project-path.js';
 
 export interface PrerequisiteCache {
   status: PrerequisiteStatus;
@@ -103,6 +104,9 @@ export interface AppState {
    *  only knows projects that have conversations, so without this a project
    *  with none was forgotten at restart. Absent until first listed. */
   projects?: string[];
+  /** Projects the user removed that the manifest still has threads of, as
+   *  with one whose folder was gone: it mustn't bring them back. */
+  removedProjects?: string[];
   /** Conversation groups from the sidebar. Absent until the first one. */
   groups?: ConversationGroup[];
   /** Estimated spend so far on `day` (local YYYY-MM-DD) across threads, for
@@ -119,8 +123,19 @@ export interface AppState {
    *  and then by the id of each thing they run (project-trust.ts). */
   projectTrust?: Record<string, Record<string, ProjectTrustAnswer>>;
   /** Threads whose worktrees the sweep put in the trash, until their
-   *  folders are deleted (WorktreeManager.purgeTrash). */
+   *  folders are deleted (WorktreeManager.purgeTrash), and those it removed
+   *  as their folders were gone, until the notice is closed. */
   trashedThreads?: TrashedThread[];
+  /** Threads the user deleted whose event logs are still to be deleted, with
+   *  what the usage ledger shows of them (deleted-conversations.ts). */
+  conversationsToDelete?: Record<string, DeletedThread>;
+}
+
+/** A deleted thread's name, project and agent, as far as they were known. */
+export interface DeletedThread {
+  title?: string;
+  repoPath?: string;
+  agent?: string;
 }
 
 export type ProjectTrustAnswer = 'use' | 'without';
@@ -252,6 +267,7 @@ const appStateSchema = z.object({
     updatedAt: z.number().optional(),
   })).optional().catch(undefined),
   projects: z.array(z.string()).optional().catch(undefined),
+  removedProjects: z.array(z.string()).optional().catch(undefined),
   groups: groupsSchema.optional().catch(undefined),
   dailySpend: z.object({
     day: z.string(),
@@ -265,9 +281,17 @@ const appStateSchema = z.object({
   trashedThreads: z.array(z.object({
     name: z.string(),
     repoPath: z.string(),
-    path: z.string(),
+    path: z.string().optional(),
+    branch: z.string().optional(),
+    linked: z.literal(true).optional().catch(undefined),
     shownAt: z.number().finite().optional(),
     dismissed: z.boolean().optional(),
+  })).optional().catch(undefined),
+  // The ids name files to delete.
+  conversationsToDelete: z.record(z.string().regex(/^[\w-]+$/), z.object({
+    title: z.string().optional(),
+    repoPath: z.string().optional(),
+    agent: z.string().optional(),
   })).optional().catch(undefined),
 }) satisfies z.ZodType<AppState, unknown>;
 
@@ -935,6 +959,21 @@ export function updateTrashedThreads(mutate: (threads: TrashedThread[]) => Trash
   change((state) => { state.trashedThreads = mutate(structuredClone(state.trashedThreads ?? [])); }, SAVE_DELAY_MS);
 }
 
+/** The deleted threads whose event logs are still to be deleted. None while
+ *  the file can't be read: they are asked for again. */
+export function loadConversationsToDelete(): Record<string, DeletedThread> {
+  return pick((state) => state.conversationsToDelete ?? {});
+}
+
+/** Add one (at once: the thread is gone, and nothing else knows of its log),
+ *  or with null take it off. */
+export function setConversationToDelete(id: string, thread: DeletedThread | null): void {
+  change((state) => {
+    const { [id]: _, ...rest } = state.conversationsToDelete ?? {};
+    state.conversationsToDelete = thread ? { ...rest, [id]: thread } : rest;
+  }, thread ? 0 : SAVE_DELAY_MS);
+}
+
 /** Saved within SAVE_DELAY_MS: a turn ends in every thread that is running. */
 export function saveDailySpend(spend: DailySpend): void {
   dailySpend = spend;
@@ -994,12 +1033,13 @@ export function updateSkillSchedules(mutate: (schedules: SkillSchedule[]) => Ski
 /**
  * The project list: remembered projects in the order they were added, then
  * any project the manifest knows that isn't remembered yet (one with
- * conversations from before projects were remembered). Exported for tests.
+ * conversations from before projects were remembered), except those the user
+ * removed. Exported for tests.
  */
-export function mergeProjects(remembered: string[] | undefined, fromManifest: string[]): string[] {
+export function mergeProjects(remembered: string[] | undefined, fromManifest: string[], removed: string[] = []): string[] {
   const list = [...(remembered ?? [])];
   for (const repo of fromManifest) {
-    if (!list.includes(repo)) list.push(repo);
+    if (!list.includes(repo) && !removed.includes(repo)) list.push(repo);
   }
   return list;
 }
@@ -1007,21 +1047,33 @@ export function mergeProjects(remembered: string[] | undefined, fromManifest: st
 /** Every project to show, remembering any the manifest adds. */
 export function listProjects(fromManifest: string[]): string[] {
   const remembered = pick((state) => state.projects);
-  const merged = mergeProjects(remembered, fromManifest);
+  const merged = mergeProjects(remembered, fromManifest, removedProjects());
   if (!remembered || merged.length !== remembered.length) {
     // Merged again with the list the change finds, which is the file's
     // when this one came from defaults (the file couldn't be read).
-    change((state) => { state.projects = mergeProjects(state.projects, fromManifest); }, 0);
+    change((state) => { state.projects = mergeProjects(state.projects, fromManifest, state.removedProjects); }, 0);
   }
   return merged;
 }
 
-/** Saved straight away: projects are added by hand. */
-export function rememberProject(repoPath: string): void {
+/** The removed projects that still have threads. */
+export function removedProjects(): string[] {
+  return pick((state) => state.removedProjects) ?? [];
+}
+
+/** Saved straight away: projects are added by hand. Returns the path it is
+ *  listed under: one listed already in other letters (Windows ignores their
+ *  case), or removed with threads left, stays the one project, as its
+ *  threads are kept by that path. */
+export function rememberProject(repoPath: string): string {
+  const spelled = (list: string[]) => (list.includes(repoPath) ? repoPath : list.find((p) => samePath(p, repoPath)));
+  const as = spelled(pick((state) => state.projects) ?? []) ?? spelled(removedProjects()) ?? repoPath;
   change((state) => {
     const list = state.projects ?? [];
-    if (!list.includes(repoPath)) state.projects = [...list, repoPath];
+    if (!list.some((p) => samePath(p, as))) state.projects = [...list, as];
+    if (state.removedProjects) state.removedProjects = state.removedProjects.filter((p) => !samePath(p, as));
   }, 0);
+  return as;
 }
 
 /** The last project in the list, or null: the folder picker opens next to
@@ -1031,8 +1083,13 @@ export function lastAddedProject(): string | null {
   return pick((state) => state.projects)?.at(-1) ?? null;
 }
 
-export function forgetProject(repoPath: string): void {
+/** `threadsStay`: the manifest keeps threads of it, which come back when it
+ *  is added again. Returns whether its folder is still listed in other
+ *  letters, as one added twice before rememberProject looked for that. */
+export function forgetProject(repoPath: string, { threadsStay = false } = {}): boolean {
   change((state) => {
     if (state.projects) state.projects = state.projects.filter((p) => p !== repoPath);
+    if (threadsStay) state.removedProjects = [...(state.removedProjects ?? []).filter((p) => p !== repoPath), repoPath];
   }, 0);
+  return (pick((state) => state.projects) ?? []).some((p) => samePath(p, repoPath));
 }

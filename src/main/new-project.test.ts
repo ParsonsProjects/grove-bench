@@ -161,6 +161,16 @@ describe('cloneProject', () => {
     expect(fs.existsSync(path.join(parent, 'app', 'a.txt'))).toBe(true);
   });
 
+  it("keeps the download on a drive with no owners, with git's own way to allow it", async () => {
+    const address = source();
+    const from = path.join(tmp, 'source', '.git').replaceAll('\\', '/');
+    fs.appendFileSync(config, `[safe]\n\tdirectory = ${from}\n`);
+    // git's own switch for testing its ownership check.
+    vi.stubEnv('GIT_TEST_ASSUME_DIFFERENT_OWNER', '1');
+    await expect(cloneProject({ address, parent, name: 'app' }, vi.fn())).rejects.toThrow(/^Cloned to .*dubious ownership.*safe\.directory.*The folder was kept/s);
+    expect(fs.existsSync(path.join(parent, 'app', 'a.txt'))).toBe(true);
+  });
+
   it('lets git be quiet for as long as it takes, as Git LFS is', async () => {
     const proc = silentGit();
     const clone = cloneProject({ address: 'a/b', parent, name: 'app' }, vi.fn());
@@ -205,6 +215,22 @@ describe('cloneProject', () => {
     expect(nameless?.warning).toMatch(/is empty.*name and email/);
   });
 
+  it('says when submodules were left empty, and how to get them', async () => {
+    const address = source();
+    const app = path.join(tmp, 'with-lib');
+    git(tmp, 'init', '-q', app);
+    git(app, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', address, 'lib');
+    git(app, 'commit', '-q', '-m', 'lib');
+    const cloned = await cloneProject({ address: pathToFileURL(app).href, parent, name: 'app' }, vi.fn());
+    expect(cloned?.warning).toContain(`run this in ${path.join(parent, 'app')}:\ngit submodule update --init --recursive`);
+
+    // A .gitmodules that no submodule is left of.
+    git(app, 'rm', '-q', '--cached', 'lib');
+    git(app, 'commit', '-q', '-m', 'no lib');
+    const without = await cloneProject({ address: pathToFileURL(app).href, parent, name: 'app2' }, vi.fn());
+    expect(without).toEqual({ kind: 'git', path: path.join(parent, 'app2') });
+  });
+
   it('adds one whose default branch is unknown, with no commit of its own', async () => {
     const address = source();
     git(path.join(tmp, 'source'), 'symbolic-ref', 'HEAD', 'refs/heads/gone');
@@ -222,6 +248,17 @@ describe('cloneProject', () => {
     expect(fs.readdirSync(path.join(parent, 'app'))).toEqual([]);
     await stopClone();
     await clone;
+  });
+
+  it('says what to do when ssh could not ask for the passphrase of a key', async () => {
+    const proc = new HostedProcess('git');
+    hosted.spawnProcess.mockReturnValue(proc);
+    const clone = cloneProject({ address: 'git@github.com:a/private.git', parent, name: 'app' }, vi.fn());
+    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+    proc.receive({ type: 'stderr', id: 1, data: 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n' });
+    proc.receive({ type: 'exit', id: 1, code: 128, signal: null });
+    proc.receive({ type: 'close', id: 1 });
+    await expect(clone).rejects.toThrow(/Permission denied[^]*has a passphrase.*ssh-agent/);
   });
 
   it('says how to sign in when git would have asked', async () => {

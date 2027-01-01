@@ -8,6 +8,7 @@ import { settingsStore } from './settings.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
 import type { GitStatusResult, PrInfo, PrReviewComment, SessionStatus } from '../../shared/types.js';
+import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 import { CI_RERUN_UNANSWERED } from '../../shared/ci-log.js';
 
 const SID = 'pr-test-session';
@@ -39,6 +40,8 @@ beforeEach(() => {
   // Reset, not cleared: that keeps the answers the last test gave the bridge.
   vi.resetAllMocks();
   prStore.clear(SID);
+  // One left running would have the next test's turns wait.
+  messageStore.destroySession(SID);
   sessionStore.needsAttention = {};
   sessionStore.activeSessionId = null;
 });
@@ -196,6 +199,23 @@ describe('refresh — partial failure', () => {
     await refreshWith(pr({ number: 8 }));
     expect(prStore.fetchFailedBySession[SID]).toBe(false);
     expect(prStore.getPr(SID)?.number).toBe(8);
+  });
+
+  it('has no PRs, nothing stale and none to open for a project that is not on GitHub', async () => {
+    setStatus('running');
+    sessionStore.prerequisites = { gh: { available: true } } as any;
+    try {
+      mockGroveBench.getPrs.mockRejectedValue(new Error(`Error invoking remote method 'pr:list': Error: ${NOT_ON_GITHUB}`));
+      await prStore.refresh(SID, true);
+      expect(prStore.getPrs(SID)).toEqual([]);
+      expect(prStore.fetchFailedBySession[SID]).toBeFalsy();
+      expect(prStore.canCreatePr(SID)).toBe(false);
+      // Its origin was changed to one on GitHub.
+      await refreshWith();
+      expect(prStore.canCreatePr(SID)).toBe(true);
+    } finally {
+      sessionStore.prerequisites = null;
+    }
   });
 
   it('does not flag the PR as stale when only the local sync check fails', async () => {
@@ -372,8 +392,8 @@ describe('where the branch stands against its PR', () => {
 
     mockGroveBench.getGitSyncStatus.mockClear();
     mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: null, ahead: 5, behind: 0 }).mockResolvedValueOnce({ upstream: null, ahead: 1, behind: 0 });
-    await refreshWith(pr({ headRefName: 'feat/x', headSha: head, state: 'MERGED', baseRefName: 'main' }));
-    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', over: true, mergedInto: 'main' });
+    await refreshWith(pr({ headRefName: 'feat/x', headSha: head, state: 'MERGED', baseRefName: 'main', closedAt: '2026-06-01T12:00:00Z' }));
+    expect(mockGroveBench.getGitSyncStatus).toHaveBeenLastCalledWith(SID, { headSha: head, headRefName: 'feat/x', over: true, mergedInto: 'main', endedAt: '2026-06-01T12:00:00Z' });
     expect(prStore.unpushedCount(SID)).toBe(1);
   });
 
@@ -422,6 +442,15 @@ describe('uncommittedIn', () => {
   });
 });
 
+const AUTO_KEY = `grove-bench:pr-auto:${SID}`;
+/** The store as a new run of the app finds it: with what was saved, and
+ *  nothing else. */
+async function restart() {
+  const saved = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).map((key) => [key, localStorage.getItem(key)!]);
+  prStore.clear(SID);
+  for (const [key, value] of saved) localStorage.setItem(key, value);
+}
+
 describe('multiple PRs per session', () => {
   const open = () => pr({ number: 50, state: 'OPEN', headRefName: 'feat/x', baseRefName: 'main', commentSignature: ['c50'] });
   const merged = () => pr({ number: 41, state: 'MERGED', headRefName: 'feat/x', baseRefName: 'main', commentSignature: ['c41'] });
@@ -445,6 +474,81 @@ describe('multiple PRs per session', () => {
 
     await refreshWith(open()); // 41 dropped off the list → back to the head
     expect(prStore.getPr(SID)?.number).toBe(50);
+  });
+
+  it("leaves another branch's PR in the list, to follow or not, and lets this branch have its own", async () => {
+    setStatus('running');
+    sessionStore.prerequisites = { gh: { available: true } } as any;
+    try {
+      await refreshWith(stacked());
+      expect(prStore.getPr(SID)).toBeNull();
+      expect(prStore.getPrs(SID).map((p) => p.number)).toEqual([52]);
+      expect(prStore.canCreatePr(SID)).toBe(true);
+      prStore.setPrimary(SID, 52);
+      expect(prStore.getPr(SID)?.number).toBe(52);
+      expect(prStore.canCreatePr(SID)).toBe(true);
+      await refreshWith(stacked(), open());
+      expect(prStore.getPr(SID)?.number).toBe(52);
+      expect(prStore.canCreatePr(SID)).toBe(false);
+      prStore.followBranch(SID);
+      expect(prStore.getPr(SID)?.number).toBe(50);
+    } finally {
+      sessionStore.prerequisites = null;
+    }
+  });
+
+  it('goes on following the picked PR after a restart, until told to go back', async () => {
+    setStatus('running');
+    await refreshWith(open(), stacked());
+    prStore.setPrimary(SID, 52);
+    await restart();
+    await refreshWith(open(), stacked());
+    expect(prStore.getPr(SID)?.number).toBe(52);
+    expect(prStore.isFollowing(SID)).toBe(true);
+    expect(prStore.getAuto(SID)).toEqual({ fixCi: false, addressReviews: false });
+
+    prStore.followBranch(SID);
+    expect(prStore.getPr(SID)?.number).toBe(50);
+    expect(localStorage.getItem(AUTO_KEY)).toBeNull();
+
+    prStore.setPrimary(SID, 52);
+    prStore.clear(SID);
+    expect(localStorage.getItem(AUTO_KEY)).toBeNull();
+  });
+
+  describe('once its worktree is back on the base branch', () => {
+    const on = (branch: string) => { sessionStore.sessions = [{ id: SID, branch, repoPath: 'C:/repo', status: 'running' }]; };
+    beforeEach(() => { sessionStore.prerequisites = { gh: { available: true } } as any; });
+    afterEach(() => {
+      sessionStore.prerequisites = null;
+      settingsStore.current = { ...settingsStore.current, defaultBaseBranch: '' };
+    });
+
+    it('keeps the last merged PR, and offers a push but no PR for commits made there', async () => {
+      on('main');
+      await refreshWith(merged(), pr({ number: 30, state: 'CLOSED', headRefName: 'feat/old' }));
+      expect(prStore.getPr(SID)?.number).toBe(41);
+      expect(prStore.isFollowing(SID)).toBe(false);
+      expect(prStore.moreSinceEnded(SID)).toBe(false);
+      expect(prStore.canCreatePr(SID)).toBe(false);
+      expect(prStore.branchShip(SID).track.next).toMatchObject({ action: 'tidy', tone: 'done' });
+
+      mockGroveBench.getGitSyncStatus.mockResolvedValue({ upstream: 'origin/main', ahead: 2, behind: 0 });
+      await refreshWith(merged());
+      expect(prStore.moreSinceEnded(SID)).toBe(true);
+      expect(prStore.branchShip(SID).track.next).toMatchObject({ action: 'push', headline: '2 commits not pushed' });
+    });
+
+    it('goes by the base set for the project too, and not by another branch, or while a PR is open', async () => {
+      on('develop');
+      await refreshWith(merged());
+      expect(prStore.getPr(SID)).toBeNull();
+      expect(prStore.canCreatePr(SID)).toBe(true);
+      settingsStore.current = { ...settingsStore.current, defaultBaseBranch: 'develop' };
+      expect(prStore.getPr(SID)?.number).toBe(41);
+      await refreshWith(stacked(), merged());
+      expect(prStore.getPr(SID)).toBeNull();
+    });
   });
 
   it('only watches the primary PR: feedback on another PR raises no alert', async () => {
@@ -489,6 +593,7 @@ describe('multiple PRs per session', () => {
   it('addresses the primary PR on its own head branch, not the session branch', async () => {
     setStatus('running');
     await refreshWith(stacked(), open());
+    prStore.setPrimary(SID, 52);
     mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
     ], more: false });
@@ -518,6 +623,27 @@ describe('multiple PRs per session', () => {
     await prStore.createPr(SID, { title: 't', body: 'b', base: 'main' });
     expect(prStore.getPr(SID)?.number).toBe(60);
     expect(prStore.getPrs(SID).map((p) => p.number)).toEqual([60, 50, 41]);
+  });
+
+  it('reads the pull requests again when making one, or an action on one, fails', async () => {
+    await refreshWith(open());
+    mockGroveBench.getPrs.mockClear();
+    mockGroveBench.createPr.mockRejectedValueOnce(new Error('timed out'));
+    await expect(prStore.createPr(SID, { title: 't', body: 'b', base: 'main' })).rejects.toThrow('timed out');
+    await vi.waitFor(() => expect(mockGroveBench.getPrs).toHaveBeenCalledTimes(1));
+
+    const closing = { from: 'menu', label: 'Closing', doing: 'Closing…', left: () => false } as const;
+    expect(await prStore.runPrAction(SID, closing, () => Promise.reject(new Error('no answer')))).toBe(false);
+    await vi.waitFor(() => expect(mockGroveBench.getPrs).toHaveBeenCalledTimes(2));
+    expect(prStore.prActionBySession[SID].error).toContain('no answer');
+  });
+
+  it("tells the agent of the branch's merged PR when it asks for a new one", async () => {
+    setStatus('running');
+    await refreshWith(pr({ number: 41, state: 'MERGED', headRefName: prStore.branchOf(SID) }));
+    expect(await prStore.createPrWithAgent(SID)).toBe('sent');
+    expect(JSON.stringify(mockGroveBench.sendMessage.mock.calls.at(-1))).toContain('PR #41 for this branch is merged');
+    messageStore.destroySession(SID);
   });
 });
 
@@ -1162,6 +1288,124 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     expect(turns()[0][1]).toContain('please rename this');
   });
 
+  /** So many minutes before now, as GitHub writes it. */
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d+Z$/, 'Z');
+  const note = (id: string, body: string, over: Partial<PrReviewComment> = {}): PrReviewComment => ({ id, author: 'amy', authorAssociation: 'MEMBER', body, createdAt: ago(0), ...over });
+  /** Polls until nothing more would be sent. */
+  async function pollOn(signature: string[], over: Partial<PrInfo> = {}) {
+    for (let i = 0; i < 4; i++) {
+      await refreshWith(pr({ ...over, commentSignature: signature }));
+      await settle();
+      free();
+    }
+  }
+
+  it('leaves what was there before the box was ticked for you to send', async () => {
+    const old = Array.from({ length: 40 }, (_, i) => note(`comment-${i}`, `old ${i}.`, { createdAt: ago(60) }));
+    await refreshWith(pr({ commentSignature: ['c:old'] }));
+    prStore.setAuto(SID, { addressReviews: true });
+    comments(...old);
+    await pollOn(['c:old']);
+    expect(turns()).toHaveLength(0);
+
+    // In the same second as the tick still counts as after it.
+    comments(...old, note('comment-50', 'Rename this.'));
+    await pollOn(['c:old', 'c:new']);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('Rename this.');
+    expect(turns()[0][1]).not.toMatch(/old \d|for another turn/);
+    expect(prStore.getSentComments(SID)).toEqual(['comment-50']);
+
+    expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
+    expect(turns()[1][1]).toContain('old 0.');
+  });
+
+  it('sends the thread a new reply is in, and no other', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr({ commentSignature: ['c:1', 'c:2'] }));
+    comments(
+      note('comment-1', 'Why a loop?', { createdAt: ago(60), path: 'a.ts', line: 1 }),
+      note('comment-2', 'Typo', { createdAt: ago(60), path: 'b.ts', line: 1 }),
+      note('comment-3', 'Use a map', { path: 'a.ts', line: 1, replyTo: 'comment-1' }),
+    );
+    await pollOn(['c:1', 'c:2', 'c:3']);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('Why a loop?');
+    expect(turns()[0][1]).toContain('Use a map');
+    expect(turns()[0][1]).not.toContain('Typo');
+  });
+
+  it('sends what came in while the app was closed, and not what was there before the box was ticked', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    const old = note('comment-1', 'Before', { createdAt: ago(60) });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await restart();
+    comments(old, note('comment-2', 'While closed', { createdAt: ago(30) }));
+    await pollOn(['c:1', 'c:2']);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('While closed');
+    expect(turns()[0][1]).not.toContain('Before');
+
+    // Once: another restart has nothing new.
+    await restart();
+    await pollOn(['c:1', 'c:2']);
+    expect(turns()).toHaveLength(1);
+  });
+
+  it("doesn't send a backlog for a box ticked in a version that kept no time", async () => {
+    localStorage.setItem(AUTO_KEY, JSON.stringify({ fixCi: false, addressReviews: true }));
+    await restart();
+    comments(note('comment-1', 'Before', { createdAt: ago(60) }));
+    await pollOn(['c:1']);
+    expect(turns()).toHaveLength(0);
+
+    // From here on it has one.
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await restart();
+    comments(note('comment-1', 'Before', { createdAt: ago(200) }), note('comment-2', 'After the update', { createdAt: ago(30) }));
+    await pollOn(['c:1', 'c:2']);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).not.toContain('Before');
+  });
+
+  it('starts from now for a PR you follow, and sends what came for one closed and opened again', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    comments(note('comment-1', 'On the other PR', { createdAt: ago(30) }));
+    const other = { number: 9, headRefName: 'feat/y', commentSignature: ['c:1'] };
+    await refreshWith(pr({ headRefName: 'feat/x' }), pr(other));
+    prStore.setPrimary(SID, 9);
+    await pollOn(['c:1'], other);
+    expect(turns()).toHaveLength(0);
+
+    await refreshWith(pr({ ...other, state: 'CLOSED' }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    comments(note('comment-1', 'On the other PR', { createdAt: ago(31) }), note('comment-2', 'Reopened this', { createdAt: ago(0) }));
+    await pollOn(['c:1', 'c:2'], other);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('Reopened this');
+    expect(turns()[0][1]).not.toContain('On the other PR');
+  });
+
+  it("doesn't bring back after a restart what Stop dropped", async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr());
+    busy();
+    comments(note('comment-1', 'Rename this'));
+    await refreshWith(pr({ commentSignature: ['c:1'] }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    const stops = vi.spyOn(messageStore, 'userStopCount').mockReturnValue(messageStore.userStopCount(SID) + 1);
+    try {
+      free();
+      await pollOn(['c:1']);
+      await restart();
+      await pollOn(['c:1']);
+      expect(turns()).toHaveLength(0);
+    } finally {
+      stops.mockRestore();
+    }
+  });
+
   /** Each edit is a new version of the same comment. */
   const c1 = (body: string) => ({ id: 'comment-1', author: 'ci', authorAssociation: 'MEMBER', body });
   const comments = (...list: PrReviewComment[]) => mockGroveBench.getPrReviewComments.mockResolvedValue({ list, more: false });
@@ -1170,7 +1414,7 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     prStore.setAuto(SID, { addressReviews: true });
     await refreshWith(pr({ commentSignature: ['c:1#0'] })); // seeds
     for (const n of [1, 2, 3]) {
-      comments(c1(`Coverage 8${n}%`));
+      comments({ ...c1(`Coverage 8${n}%`), createdAt: ago(1) });
       await refreshWith(pr({ commentSignature: [`c:1#${n}`] }));
       await settle();
       expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'new_comments', count: 1 }]);
@@ -1218,6 +1462,44 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     await settle();
     expect(turns()).toHaveLength(1);
     expect(turns()[0][1]).toContain('Rename that');
+  });
+
+  const many = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ id: `comment-${from + i}`, author: 'amy', authorAssociation: 'MEMBER', body: `note ${from + i}.` }));
+
+  it('sends what is new first when one turn can\'t hold them all, and only calls those sent', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr({ commentSignature: [] })); // seeds
+    comments(...many(1, 30));
+    await refreshWith(pr({ commentSignature: ['c:1'] }));
+    await settle();
+    free();
+    comments(...many(1, 31));
+    await refreshWith(pr({ commentSignature: ['c:1', 'c:31'] }));
+    await settle();
+    expect(turns()).toHaveLength(2);
+    expect(turns()[1][1]).toContain('note 31.');
+    expect(turns()[1][1]).not.toContain('for another turn');
+  });
+
+  it('sends the rest in later turns, each comment once, and then stops', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr({ commentSignature: [] })); // seeds
+    comments(...many(1, 70));
+    await refreshWith(pr({ commentSignature: ['c:1'] }));
+    await settle();
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('40 more comments are for another turn');
+    expect(prStore.getSentComments(SID)).toEqual(many(1, 30).map((c) => c.id));
+    for (let i = 0; i < 5; i++) {
+      free();
+      await refreshWith(pr({ commentSignature: ['c:1'] }));
+      await settle();
+    }
+    expect(turns()).toHaveLength(3);
+    for (const { id, body } of many(1, 70)) {
+      expect(prStore.getSentComments(SID), id).toContain(id);
+      expect(turns().filter(([, text]) => String(text).includes(body)).length, body).toBeGreaterThan(0);
+    }
   });
 
   /** A review comments fetch that answers when told to. */
@@ -1368,6 +1650,30 @@ describe('push errors', () => {
     mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: null, ahead: 0, behind: 0 });
     await prStore.refresh(SID, true);
     expect(prStore.getPushError(SID)).toContain('rejected');
+  });
+
+  it('is told in a message, naming the branch, when the thread is on another one by then', async () => {
+    setStatus('running');
+    sessionStore.clearError();
+    await failPush();
+    expect(sessionStore.error).toBeNull();
+
+    const failsElsewhere = async (push: 'push' | 'pushBaseBranch', said: string) => {
+      setStatus('running');
+      mockGroveBench[push].mockImplementationOnce(async () => {
+        sessionStore.sessions = [{ id: SID, branch: 'feat/y', repoPath: 'C:/repo', status: 'running' }];
+        throw new Error(said);
+      });
+      await expect(push === 'push' ? prStore.push(SID) : prStore.pushBase(SID)).rejects.toThrow();
+      return sessionStore.error;
+    };
+    expect(await failsElsewhere('push', '2 tests failed')).toBe('Pushing feat/x failed: 2 tests failed');
+    expect(await failsElsewhere('push', `${'x'.repeat(4000)}2 tests failed`)).toMatch(/^Pushing feat\/x failed: …x+2 tests failed$/);
+    expect(await failsElsewhere('pushBaseBranch', 'refused')).toBe('Pushing the base branch failed: refused');
+    // Still there under its own branch.
+    setStatus('running');
+    expect(prStore.getPushError(SID)).toBe('refused');
+    sessionStore.clearError();
   });
 
   it('only applies to the branch it was pushing', async () => {

@@ -1,11 +1,14 @@
 import { isSkipped, runProcess } from './process-host.js';
+import { logger } from './logger.js';
+import { runInAgentHost, type AgentHostRunOptions } from './process-host-run.js';
+import { runUnattendedGit, unattendedEnv } from './unattended-git.js';
 import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { MAX_LISTED_COMMITS, type BranchCommit, type CommitEntry, type FileDiffResult, type GitOperation, type GitOpResult, type GitSyncStatus, type SyncPr } from '../shared/types.js';
 import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
 import { copyIndex } from './index-copy.js';
-import { withLockRetry } from './fs-utils.js';
+import { pathExists, withLockRetry } from './fs-utils.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
@@ -141,6 +144,14 @@ export async function isGitRepo(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Whether the repository that was at `repoPath` is gone, so nothing there can
+ *  say what its worktrees hold. A bare one has no `.git`, and is its own git
+ *  folder; in a folder inside another repository, that one's git answers. */
+export async function isRepoGone(repoPath: string): Promise<boolean> {
+  if (await pathExists(path.join(repoPath, '.git'))) return false;
+  return git(['rev-parse', '--git-dir'], repoPath).then((dir) => dir.trim() !== '.', () => true);
 }
 
 /** The ref a local branch's name is short for. Commands that take any commit
@@ -319,12 +330,11 @@ export async function isWorkingTreeClean(cwd: string, opts: { ignoreUntracked?: 
 const DIRTY_TREE_ERROR = 'The working tree has uncommitted changes. Commit or stash them first.';
 
 /** Shared guard for history-rewriting operations. One already under way is
- *  refused too: between a rebase's steps the tree is clean, and the abort
- *  that unwinds a failed operation (failedOp) would unwind that one. */
+ *  refused too: between a rebase's steps the tree is clean. */
 async function requireReadyTree(cwd: string): Promise<GitOpResult | null> {
   try {
     const op = await gitOperation(cwd);
-    if (op) return { success: false, error: `A ${op.kind} is already in progress. Finish or abort it in the Changes tab first.` };
+    if (op) return alreadyUnderWay(op);
     if (!(await isWorkingTreeClean(cwd))) return { success: false, error: DIRTY_TREE_ERROR };
   } catch (e) {
     const err = e as GitError | null;
@@ -333,29 +343,63 @@ async function requireReadyTree(cwd: string): Promise<GitOpResult | null> {
   return null;
 }
 
+const alreadyUnderWay = (op: GitOperation): GitOpResult =>
+  ({ success: false, error: `A ${op.kind} is already in progress. Finish or abort it in the Changes tab first.` });
+
 /** Turn a failed operation into a GitOpResult: conflicts when git left the
- *  tree mid-operation (which `abortArgs` then unwinds), otherwise the error. */
-async function failedOp(cwd: string, opErr: unknown, abortArgs: string[]): Promise<GitOpResult> {
+ *  tree mid-operation (which is then unwound), otherwise the error. `isOurs`:
+ *  whether the one under way is what the failed command started. An agent can
+ *  start one just before it, and that is never touched. */
+async function failedOp(cwd: string, opErr: unknown, isOurs: (op: GitOperation) => boolean): Promise<GitOpResult> {
+  const op = await gitOperation(cwd).catch(() => null);
+  if (op && !isOurs(op)) return alreadyUnderWay(op);
   const err = opErr as GitError | null;
   const errMsg = err?.stderr || err?.message || String(opErr);
   const looksLikeConflict = /CONFLICT|could not apply|conflict/i.test(errMsg);
-  const conflicts = looksLikeConflict ? await detectConflicts(cwd, opErr) : [];
+  const conflicts = op && looksLikeConflict ? await detectConflicts(cwd, opErr) : [];
   // Always unwind so the worktree is usable again; the user can redo the
   // operation in the terminal if they want to resolve by hand.
-  await git(abortArgs, cwd).catch(() => {});
-  if (conflicts.length > 0 && looksLikeConflict) return { success: false, conflicts };
+  if (op) await git([op.kind, '--abort'], cwd).catch(() => {});
+  if (conflicts.length > 0) return { success: false, conflicts };
   return { success: false, error: errMsg.trim().slice(0, 500) };
 }
 
-/** Rebase the current branch onto `onto`. Conflicts abort the rebase. */
-export async function rebaseOnto(cwd: string, onto: string): Promise<GitOpResult> {
-  const notReady = await requireReadyTree(cwd);
-  if (notReady) return notReady;
+/** Where to rebase onto: the local branch, or what `onto` names by itself (a
+ *  tag, a commit, origin/main), or else origin's copy of it. With
+ *  `takeOrigins`, origin's copy of a local branch that is strictly behind it
+ *  too, as the base branch checked out in the project folder often is. */
+async function rebaseTarget(cwd: string, onto: string, takeOrigins: boolean): Promise<string> {
+  const there = async (ref: string) => (await gitExit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd)).exitCode === 0;
+  const copy = `refs/remotes/origin/${onto}`;
+  if (await localBranchExists(cwd, onto)) {
+    const local = localRef(onto);
+    return takeOrigins && await there(copy) && await isAncestor(cwd, local, copy) ? copy : local;
+  }
+  return !(await there(onto)) && await there(copy) ? copy : onto;
+}
+
+/** Rebase the current branch onto `onto` (rebaseTarget). `fetchFailed`: what
+ *  origin has of it couldn't be fetched before this. Conflicts abort the
+ *  rebase. */
+export async function rebaseOnto(cwd: string, onto: string, { takeOrigins = false, fetchFailed = false } = {}): Promise<GitOpResult> {
+  const head = async () => (await git(['rev-parse', 'HEAD'], cwd)).trim();
   try {
-    await git(['rebase', await branchRef(cwd, onto)], cwd);
-    return { success: true };
+    const target = await rebaseTarget(cwd, onto, takeOrigins);
+    // Right before the rebase: an agent can start on the files at any time.
+    const notReady = await requireReadyTree(cwd);
+    if (notReady) return notReady;
+    const before = await head();
+    await git(['rebase', target], cwd);
+    return {
+      success: true,
+      ...(await head() === before ? { upToDate: true } : {}),
+      // A local branch taken over origin's copy isn't what may be behind.
+      ...(fetchFailed && target !== localRef(onto) ? { notFetched: true } : {}),
+    };
   } catch (e) {
-    return failedOp(cwd, e, ['rebase', '--abort']);
+    // git exits with 1 when its rebase stops part way, and with 128 when it
+    // won't start one because another is under way.
+    return failedOp(cwd, e, (op) => op.kind === 'rebase' && (e as { exitCode?: number }).exitCode === 1);
   }
 }
 
@@ -368,7 +412,14 @@ export async function cherryPick(cwd: string, sha: string): Promise<GitOpResult>
     await git(['cherry-pick', sha], cwd);
     return { success: true };
   } catch (e) {
-    return failedOp(cwd, e, ['cherry-pick', '--abort']);
+    const isOurs = (op: GitOperation | null) => op?.kind === 'cherry-pick' && !!op.commit?.startsWith(sha.slice(0, 7).toLowerCase());
+    // Stopped with nothing to commit. Git's words for it speak of a conflict.
+    const empty = isOurs(await gitOperation(cwd).catch(() => null)) && await isWorkingTreeClean(cwd).catch(() => false);
+    if (empty) {
+      await git(['cherry-pick', '--abort'], cwd).catch(() => {});
+      return { success: false, error: 'that commit changes nothing here, as this branch already has what it does.' };
+    }
+    return failedOp(cwd, e, isOurs);
   }
 }
 
@@ -412,17 +463,15 @@ export async function squashSince(cwd: string, base: string, message: string): P
  *  says before each signed commit. */
 const LOG = ['log', '--no-show-signature'];
 
-/** Commits reachable from `ref` but not from `base`, newest first, with ids
- *  (for cherry-pick pickers). Falls back to origin/<base> like branchCommits. */
+/** Commits on `ref` since it left `base`, newest first, with ids: what
+ *  squashSince folds, so by the same merge base. Against HEAD, those to pick
+ *  from: not ones whose change the branch has already, as another commit. */
 export async function logCommits(cwd: string, ref: string, base: string): Promise<CommitEntry[]> {
-  const [from, to] = await Promise.all([branchRef(cwd, base), branchRef(cwd, ref)]);
-  for (const baseRef of [from, `origin/${base}`]) {
-    try {
-      const raw = await git([...LOG, '--format=%H%x1f%h%x1f%s%x1e', `${baseRef}..${to}`], cwd);
-      return parseLogCommits(raw);
-    } catch { /* base ref missing — try the remote-tracking name */ }
-  }
-  return [];
+  const to = await branchRef(cwd, ref);
+  const list = async (range: string[]) => parseLogCommits(await git([...LOG, '--format=%H%x1f%h%x1f%s%x1e', ...range], cwd));
+  if (base === 'HEAD') return list(['--cherry-pick', '--right-only', `HEAD...${to}`]);
+  const from = await resolveMergeBase(cwd, base, {}, to);
+  return from ? list([`${from.mergeBase}..${to}`]) : [];
 }
 
 /** HEAD's commits since `ref` that one can look at by itself, newest first.
@@ -1003,16 +1052,39 @@ async function keepHookStaging(cwd: string, env: Record<string, string>, tree: s
   }
 }
 
+/** A git command that origin answers and the user can stop (`signal`). In the
+ *  agent host: a hook or a sign-in can keep it waiting for ever, which there
+ *  holds no other git up. Nobody sees a terminal to answer in, but the windows
+ *  git's credential manager and ssh ask in still show. */
+export async function gitToOrigin(args: string[], cwd: string, opts?: Pick<AgentHostRunOptions, 'timeout' | 'signal' | 'keepLastChars'>): Promise<string> {
+  const { stdout } = await runInAgentHost('git', args, { cwd, env: { GIT_TERMINAL_PROMPT: '0' }, ...opts }).catch(throwWithoutSignIns);
+  return stdout;
+}
+
 /** Push the branch to the one of the same name on origin, and make that its
  *  upstream. The name is given for both sides: with only the local one,
  *  push.default=upstream sends it to the branch it tracks, which for one
- *  started from origin/main is main itself. */
-export async function push(cwd: string, branch: string): Promise<void> {
+ *  started from origin/main is main itself. `signal` stops it. */
+export async function push(cwd: string, branch: string, signal?: AbortSignal): Promise<void> {
   try {
-    await git(['push', '--set-upstream', 'origin', `${localRef(branch)}:${localRef(branch)}`], cwd);
+    await gitToOrigin(['push', '--set-upstream', 'origin', `${localRef(branch)}:${localRef(branch)}`], cwd, { signal, keepLastChars: 2 * MAX_PUSH_ERROR_CHARS });
   } catch (e) {
-    const err = e as GitError | null;
-    throw new Error(err?.stderr?.trim() || err?.message || 'git push failed', { cause: e });
+    if (signal?.aborted) throw signal.reason;
+    throw new Error(pushErrorText(e), { cause: e });
+  }
+}
+
+/** Read from origin where `branch` is after a push that was stopped, which
+ *  may have got there. Asks for no sign-in: the push may have been stopped
+ *  at that question. */
+export async function fetchAfterStop(cwd: string, branch: string): Promise<void> {
+  try {
+    const ownSsh = (await gitExit(['config', '--get', 'core.sshCommand'], cwd)).exitCode === 0;
+    await runUnattendedGit(['fetch', 'origin', localRef(branch)], {
+      cwd, env: { ...unattendedEnv(process.env, ownSsh), GCM_INTERACTIVE: 'never' }, signal: AbortSignal.timeout(AFTER_STOP_MS),
+    }).finished;
+  } catch (e) {
+    logger.info(`Could not read ${branch} from origin after its push was stopped:`, e);
   }
 }
 
@@ -1131,6 +1203,29 @@ async function refName(cwd: string, oid: string): Promise<string> {
     return oid.slice(0, 7);
   }
 }
+
+/** How long fetchAfterStop may take: the user is waiting for the Stop. */
+const AFTER_STOP_MS = 10_000;
+
+/** The most characters a failed push shows of each of its two outputs. */
+const MAX_PUSH_ERROR_CHARS = 4000;
+
+/** What a failed push wrote. A pre-push hook's own words, such as the test
+ *  that failed, are often on stdout, and come last in a long output. */
+function pushErrorText(e: unknown): string {
+  const { stdout, stderr, message } = (e ?? {}) as { stdout?: unknown; stderr?: unknown; message?: string };
+  const end = (text: unknown) => {
+    const said = typeof text === 'string' ? text.trim() : '';
+    if (said.length <= MAX_PUSH_ERROR_CHARS) return said;
+    const kept = said.slice(-MAX_PUSH_ERROR_CHARS);
+    return `…\n${kept.slice(kept.indexOf('\n') + 1)}`;
+  };
+  return [end(stdout), end(stderr)].filter(Boolean).join('\n') || message || 'git push failed';
+}
+
+/** Origin refused the push because its branch has commits this one lacks.
+ *  Git doesn't translate these. */
+export const isPushRefused = (e: unknown): boolean => /^\s*! \[rejected\].*\((?:fetch first|non-fast-forward)\)\s*$/m.test((e as GitError | null)?.message ?? '');
 
 /** git's own words from a failed call. */
 function gitErrorText(e: unknown): string {
@@ -1255,7 +1350,8 @@ export function parseCheckoutBranches(raw: string, sinceMs: number): string[] {
  * the one it was made from. `pr`, the PR of the branch, says where GitHub has
  * it now. That tells what is not pushed once the copy here was pruned (its
  * branch deleted after a merge), and that GitHub has commits never fetched.
- * One that is over says no more than where the branch was when it ended.
+ * One that is over says no more than where the branch was when it ended, and
+ * so what was pushed since.
  *
  * Throws when git can't count: no answer isn't nothing to push.
  */
@@ -1307,11 +1403,23 @@ export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 
     if (exitCode !== 0 && exitCode !== 1) throw new Error(stderr.trim() || 'git cat-file failed');
     return exitCode === 0;
   };
-  /** The copy has commits from after the PR's head. */
-  let newer = false;
+  const beyond = async (from: string, ...has: string[]) =>
+    Number((await git(['rev-list', '--count', '--no-merges', '--ignore-missing', from, '--not', headSha, ...has], cwd, opts)).trim());
+  /** Only commits made since the PR ended. */
+  const made = pr.endedAt && `--since=${pr.endedAt}`;
+  /** The copy has commits from after the PR's head, or may: that was never
+   *  fetched. */
+  let newer: boolean | 'maybe' = false;
   // One it follows by another name is the branch it was made from.
   if (!upstream?.endsWith(`/${pr.headRefName}`)) {
-    if (!(await fetched())) return { upstream: null, ahead: 0, behind: 0, ...(pr.over ? {} : { unfetched: true }) };
+    if (!(await fetched())) {
+      if (!pr.over) return { upstream: null, ahead: 0, behind: 0, unfetched: true };
+      // Where the PR left off isn't here to count from: what was committed
+      // since it ended is new, and whether anything older is in it is unknown.
+      const left = await beyond(tip, '--remotes=origin');
+      const ahead = left > 0 && made ? await beyond(tip, '--remotes=origin', made) : 0;
+      return { upstream: null, ahead, behind: 0, ...(left > 0 && ahead === 0 ? { uncounted: true } : {}) };
+    }
     copy = headSha;
     upstream = null;
     position = await count(copy);
@@ -1323,15 +1431,18 @@ export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 
     else if (exitCode === 1) newer = true;
     else if (await fetched()) throw new Error(stderr.trim() || 'git merge-base failed');
     else if (!pr.over) return { upstream, ...position, unfetched: true };
+    else newer = 'maybe';
   }
-  const beyond = async (from: string, ...has: string[]) =>
-    Number((await git(['rev-list', '--count', '--no-merges', '--ignore-missing', from, '--not', headSha, ...has], cwd, opts)).trim());
   // The base's own commits, brought in since the merge, are no new work.
   if (pr.mergedInto && position.ahead > 0) position.ahead = await beyond(tip, copy, `refs/remotes/origin/${pr.mergedInto}`);
   // What was merged is in the base, and a branch that is gone has nothing to
   // give: only what was pushed since is there to pull.
-  if (position.behind > 0 && (pr.mergedInto || (pr.over && !upstream))) position.behind = newer ? await beyond(copy, tip) : 0;
-  return { upstream, ...position };
+  if (position.behind > 0 && (pr.mergedInto || (pr.over && !upstream))) position.behind = newer === true ? await beyond(copy, tip) : 0;
+  // Pushed since the merge: in the copy, and in neither the PR nor its base.
+  const sinceMerge = pr.mergedInto && upstream && (newer === true || (newer && made))
+    ? await beyond(copy, `refs/remotes/origin/${pr.mergedInto}`, ...(newer === 'maybe' && made ? [made] : []))
+    : 0;
+  return { upstream, ...position, ...(sinceMerge > 0 ? { sinceMerge } : {}) };
 }
 
 /** branchCommits found neither <base> nor origin/<base> in a repository git

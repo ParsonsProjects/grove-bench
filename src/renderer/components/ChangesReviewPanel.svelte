@@ -7,10 +7,11 @@
   import { otherTabHint, scopeWith } from '../lib/changes-tabs.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
   import { reviewStore } from '../stores/review.svelte.js';
+  import type { ReviewComment } from '../lib/diff-types.js';
   import { backgroundAgentStore } from '../stores/background-agent.svelte.js';
   import { changesFocusStore } from '../stores/changesFocus.svelte.js';
   import { gitRequestStore } from '../stores/gitRequests.svelte.js';
-  import type { DiffScope, GitStatusEntry, PrReviewEvent, PrReviewSubmitResult } from '../../shared/types.js';
+  import type { DiffScope, GitStatusEntry, PrInfo, PrReviewEvent, PrReviewSubmitResult } from '../../shared/types.js';
   import ReviewDiffPanel from './ReviewDiffPanel.svelte';
   import LinkedChangesPanel from './LinkedChangesPanel.svelte';
   import { lazyComponent } from '../lib/lazy-component.js';
@@ -160,7 +161,13 @@
     if (!isBranchScope) return [];
     return reviewStore.getComments(sessionId).filter((c) => (c.context ?? '') === (commentContext ?? ''));
   });
-  let reviewOpen = $state(false);
+  /** The PR the dialog is open for, and the comments that go with it. Kept
+   *  from when it opened: a PR merged or closed meanwhile would take the
+   *  dialog, and what you wrote in it, away. */
+  let reviewing = $state.raw<{ pr: PrInfo; comments: ReviewComment[] } | null>(null);
+  function openReview() {
+    if (reviewablePr) reviewing = { pr: reviewablePr, comments: branchComments };
+  }
   let reviewButton = $state<HTMLElement | null>(null);
   const loadPrReviewDialog = lazyComponent(() => import('./PrReviewDialog.svelte'));
   let posted = $state<{ prNumber: number; event: PrReviewEvent; result: PrReviewSubmitResult } | null>(null);
@@ -283,7 +290,7 @@
       if (commitBoxEl?.contains(document.activeElement)) void moveFocus(() => commitBoxEl?.querySelector('textarea'));
       if (andPush) {
         pushing = true;
-        await prStore.push(sessionId);
+        await prStore.runOnce(sessionId, 'push', () => prStore.push(sessionId));
       }
     } catch (e) {
       // A failed push after a good commit is kept by prStore and shown in
@@ -418,9 +425,9 @@
           variant="subtle"
           onclick={() => doCommit(true)}
           busy={committing}
-          disabled={!committing && (!commitMessage.trim() || mergeConflicts || noRemote)}
+          disabled={!committing && (!commitMessage.trim() || mergeConflicts || noRemote || prStore.isUnderWay(sessionId, 'push'))}
           class="disabled:cursor-not-allowed"
-          title={noRemote ? "This project isn't on GitHub. Publish it from the Branch tab to push" : 'Commit staged files, then push the branch to origin'}
+          title={noRemote ? "This project isn't on GitHub. Publish it from the Branch tab to push" : prStore.isUnderWay(sessionId, 'push') ? 'The branch is being pushed. The Branch tab can stop it' : 'Commit staged files, then push the branch to origin'}
         >
           {pushing ? 'Pushing…' : '& Push'}
         </Button>
@@ -468,7 +475,7 @@
       <Button
         bind:ref={reviewButton}
         size="xs"
-        onclick={() => reviewOpen = true}
+        onclick={openReview}
         class="w-full"
         title="Comment on, approve, or request changes on this PR on GitHub"
       >
@@ -489,7 +496,7 @@
 
 {#snippet reviewBarActions()}
   {#if reviewablePr && branchComments.length > 0}
-    <Button size="2xs" variant="subtle" onclick={() => reviewOpen = true} title="Post these comments to PR #{reviewablePr.number} on GitHub, with a summary">
+    <Button size="2xs" variant="subtle" onclick={openReview} title="Post these comments to PR #{reviewablePr.number} on GitHub, with a summary">
       Post to PR #{reviewablePr.number}…
     </Button>
   {/if}
@@ -574,14 +581,14 @@
     {/await}
   {/if}
 
-  {#if reviewOpen && reviewablePr}
-    {@const reviewPr = reviewablePr}
+  {#if reviewing}
+    {@const { pr: reviewPr, comments } = reviewing}
     {#await loadPrReviewDialog() then PrReviewDialog}
       <PrReviewDialog
         {sessionId}
         pr={reviewPr}
-        comments={branchComments}
-        onclose={() => reviewOpen = false}
+        {comments}
+        onclose={() => reviewing = null}
         onposted={(p: Parameters<typeof onReviewPosted>[1]) => onReviewPosted(reviewPr.number, p)}
       />
     {/await}

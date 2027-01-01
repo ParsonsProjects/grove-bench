@@ -31,7 +31,8 @@ export type ShipStageIcon = 'branch' | 'draft' | 'pr' | 'merged' | 'closed';
 /** The icon's colour, the step that matters most now: a failure, then one
  *  waiting on you, then one running, then how the PR ended. done (green)
  *  once every step before the merge is and the PR isn't a draft, which
- *  can't be merged yet; todo (plain) otherwise. */
+ *  can't be merged yet, nor blocked for a reason not seen here; todo (plain)
+ *  otherwise. */
 export type ShipStageState = Exclude<ShipStepState, 'next'>;
 
 export interface ShipStage {
@@ -97,6 +98,10 @@ function pushRefused({ sync, branch, pr }: Pick<ShipTrackInput, 'sync' | 'branch
   return sync.ahead > 0 && moreThere(sync) && !!branch && (sync.upstream === `origin/${branch}` || (pr?.state === 'OPEN' && (!sync.upstream || !!pr.headRepo)));
 }
 
+/** The branch has commits its PR, merged or closed, doesn't: here, or pushed
+ *  since the merge. */
+export const moreWork = (sync: GitSyncStatus) => sync.ahead > 0 || (sync.sinceMerge ?? 0) > 0;
+
 /** GitHub has commits of the branch it doesn't have here. */
 const moreThere = (sync: GitSyncStatus) => sync.behind > 0 || !!sync.unfetched;
 
@@ -113,8 +118,15 @@ const BEFORE_MERGE = new Set<ShipAction | undefined>([undefined, 'push', 'retry-
 const mergeable = (pr: PrInfo) => !pr.isDraft && (pr.mergeState === 'clean' || pr.mergeState === 'has_hooks' || pr.mergeState === 'unstable');
 
 /** GitHub counts a check that hasn't passed, and none of those it listed is
- *  it: gh reads the first 100 only. */
+ *  it. */
 const unseenCheck = ({ mergeState, checks }: PrInfo) => mergeState === 'unstable' && !checks?.failed && !checks?.pending;
+
+/** GitHub says the base branch's rules stop the merge, and nothing it told of
+ *  the PR is why: a required check that never reported isn't in its list, nor
+ *  is a conversation left open. */
+export const unseenBlock = ({ mergeState, isDraft, checks, reviewDecision }: Pick<PrInfo, 'mergeState' | 'isDraft' | 'checks' | 'reviewDecision'>) =>
+  mergeState === 'blocked' && !isDraft && !checks?.failed && !checks?.pending
+  && reviewDecision !== 'REVIEW_REQUIRED' && reviewDecision !== 'CHANGES_REQUESTED';
 
 /** The checks that run: a skipped one is in no count but its own. */
 export const checksRun = (checks: PrChecksSummary) => checks.total - (checks.skipped ?? 0);
@@ -144,7 +156,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branc
       : sync.unfetched
         ? { id: 'push', label: 'Push', state: 'done', detail: 'GitHub has newer commits' }
       : !sync.upstream && sync.behind === 0
-        ? { id: 'push', label: 'Push', state: pr ? 'done' : 'todo', detail: pr ? '' : sync.unpublished === 'no-remote' ? 'project not on GitHub' : 'not pushed yet' }
+        ? { id: 'push', label: 'Push', state: pr ? 'done' : 'todo', detail: pr ? (sync.uncounted ? "can't tell what isn't pushed" : '') : sync.unpublished === 'no-remote' ? 'project not on GitHub' : 'not pushed yet' }
         : { id: 'push', label: 'Push', state: 'done', detail: sync.behind > 0 ? `up to date, ${sync.behind} behind` : 'up to date' };
 
   const prStep: ShipStep = !pr
@@ -184,6 +196,8 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branc
         ? { id: 'merge', label: 'Merge', state: 'attention', detail: pr.mergeState === 'dirty' ? 'conflicts' : 'behind its base' }
         : open && pr && mergeable(pr) && !unseenCheck(pr)
           ? { id: 'merge', label: 'Merge', state: 'next', detail: 'ready' }
+        : open && pr && unseenBlock(pr)
+          ? { id: 'merge', label: 'Merge', state: 'todo', detail: 'blocked' }
           : { id: 'merge', label: 'Merge', state: 'todo', detail: '' };
 
   const steps = [push, prStep, checksStep, review, merge];
@@ -195,7 +209,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branc
       : has('running') ? 'running'
       : pr?.state === 'MERGED' ? 'merged'
       : pr?.state === 'CLOSED' ? 'closed'
-      : !pr?.isDraft && [push, prStep, checksStep, review].every((s) => s.state === 'done') ? 'done'
+      : !pr?.isDraft && !(pr && unseenBlock(pr)) && [push, prStep, checksStep, review].every((s) => s.state === 'done') ? 'done'
       : 'todo',
   };
   const step = nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }, open, pushed);
@@ -227,11 +241,12 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
   // first, and asks before a force push (buildCatchUpPrompt).
   const here = !pr || isBranchPr(pr, branch);
   const there = `GitHub has ${sync.unfetched ? 'commits' : plural(sync.behind, 'commit')} this branch doesn't`;
-  if (here && pushRefused({ sync, branch, pr })) {
+  // Once the PR shown is over, what there is to push is this branch's again.
+  if ((here || !open) && pushRefused({ sync, branch, pr })) {
     return {
       step: 'push',
       headline: there,
-      detail: `Git refuses a push until ${sync.behind === 1 && !sync.unfetched ? "it's" : "they're"} pulled in. The agent can do that. If the branch was rewritten (a rebase or an amend), it needs a force push instead, and the agent asks you first.`,
+      detail: `Git refuses a push until ${sync.behind === 1 && !sync.unfetched ? "it's" : "they're"} pulled in. The agent can do that. If commits were rewritten on one side (a rebase or an amend), the agent works out which, and asks you before any force push.`,
       action: 'catch-up',
       tone: 'act',
     };
@@ -257,10 +272,10 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
   if (pushFailed) return { step: 'push', headline: 'Push failed', detail: 'The error is above.', action: 'retry-push', tone: 'act' };
 
   if (!open) {
-    if (canCreatePr && (sync.ahead > 0 || (!pr && pushed))) {
+    if (canCreatePr && (moreWork(sync) || (!pr && pushed))) {
       return {
         step: 'pr',
-        headline: pr ? `More work since #${pr.number} ${pr.state === 'MERGED' ? 'merged' : 'closed'}` : 'No PR yet',
+        headline: pr && here ? `More work since #${pr.number} ${pr.state === 'MERGED' ? 'merged' : 'closed'}` : pr ? `No open PR from ${branch}` : 'No PR yet',
         detail: 'The agent commits, pushes and opens one.',
         action: 'create-pr',
         tone: 'act',
@@ -268,7 +283,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
     }
     if (sync.ahead > 0) return { step: 'push', headline: `${plural(sync.ahead, 'commit')} not pushed`, action: 'push', tone: 'act' };
     if (pr?.state === 'MERGED') {
-      return { step: 'merge', headline: `Merged into ${pr.baseRefName ?? 'its base'}`, action: 'tidy', tone: 'done' };
+      return { step: 'merge', headline: `Merged into ${pr.baseRefName ?? 'its base'}`, ...(here && sync.uncounted ? { detail: "Its last commit was never fetched, so Grove Bench can't tell if this branch has more work since." } : {}), action: 'tidy', tone: 'done' };
     }
     if (pr?.state === 'CLOSED') {
       return { step: 'merge', headline: `#${pr.number} closed without merging`, ...(canCreatePr ? { detail: 'Open a new PR for more work on this branch.', action: 'create-pr' as const } : {}), tone: 'wait' };
@@ -325,7 +340,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
   if (mergeable(pr!)) {
     return { step: 'merge', headline: 'Ready to merge', action: 'merge', tone: 'done' };
   }
-  if (pr!.mergeState === 'blocked') return { step: 'merge', headline: 'Blocked', detail: `A rule on ${base} stops the merge.`, action: 'auto-merge', tone: 'wait', skips: [`A rule on ${base} that blocks it`] };
+  if (pr!.mergeState === 'blocked') return { step: 'merge', headline: 'Blocked', detail: `A rule on ${base} isn't met, and GitHub doesn't say which here: a required check that hasn't started, say, or an open conversation. Open the pull request on GitHub to see it.`, action: 'auto-merge', tone: 'wait', skips: [`A rule on ${base} that blocks it`] };
   // GitHub hasn't given a verdict yet (unknown, or none).
   return { step: 'merge', headline: 'Waiting for GitHub', detail: 'It hasn\'t said yet whether the PR can merge.', action: 'open-pr', tone: 'wait' };
 }

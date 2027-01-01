@@ -5,7 +5,7 @@
  * request needs it there to go into. A thread's own branch is pushed
  * afterwards, as any other is.
  */
-import { git, gitExit, knownDefaultBranch, localBranchExists, localRef, push, unpublished } from './git.js';
+import { git, gitExit, gitToOrigin, knownDefaultBranch, localBranchExists, localRef, push, unpublished } from './git.js';
 import { ghCreateRepo, ghEmptyRepo, ghGitProtocol, ghRepoOwners, RepoMaybeMade, RepoNameTaken } from './gh.js';
 import * as settings from './settings.js';
 import { chosenBaseBranch } from '../shared/project-settings.js';
@@ -98,20 +98,20 @@ async function originUrl(page: string): Promise<string> {
  * fetched from. One added by hand can turn out to have branches: they are
  * fetched, and the base is pushed only when it isn't there by any name.
  */
-export async function pushBase(repoPath: string): Promise<void> {
-  const ask = { timeout: ASK_ORIGIN_MS };
+export async function pushBase(repoPath: string, signal?: AbortSignal): Promise<void> {
+  const ask = { timeout: ASK_ORIGIN_MS, signal };
   const pushFirst = async (base: string) => {
-    await push(repoPath, base);
+    await push(repoPath, base, signal);
     await git(['remote', 'set-head', 'origin', base], repoPath).catch(() => {});
   };
-  if (!(await git(['ls-remote', '--heads', 'origin'], repoPath, ask)).trim()) return pushFirst(await baseToPush(repoPath));
+  if (!(await gitToOrigin(['ls-remote', '--heads', 'origin'], repoPath, ask)).trim()) return pushFirst(await baseToPush(repoPath));
 
   // Before the fetch, which can change what the default is. Not known: what
   // origin has is the default.
   const base = await baseToPush(repoPath).catch(() => null);
-  await git(['fetch', 'origin'], repoPath, ask);
+  await gitToOrigin(['fetch', 'origin'], repoPath, ask);
   // Which is its default. Without it, main or master is guessed.
-  await git(['remote', 'set-head', 'origin', '--auto'], repoPath, ask).catch(() => {});
+  await gitToOrigin(['remote', 'set-head', 'origin', '--auto'], repoPath, ask).catch(() => signal?.throwIfAborted());
   if (!base) return;
   const theirs = `refs/remotes/origin/${base}`;
   // The same history can be there under another name, such as master for main.
@@ -124,10 +124,24 @@ export async function pushBase(repoPath: string): Promise<void> {
 const related = async (repoPath: string, branch: string, commit: string) =>
   (await gitExit(['merge-base', localRef(branch), commit], repoPath)).exitCode === 0;
 
+/** Why nothing can be pushed from a project whose remotes have other names
+ *  than origin, the only one Grove Bench pushes to. Null when it has one. */
+async function noOrigin(repoPath: string): Promise<string | null> {
+  const remotes = (await git(['remote'], repoPath)).split('\n').map((r) => r.trim()).filter(Boolean);
+  if (remotes.includes('origin')) return null;
+  const say = (has: string, todo: string, command: string) =>
+    `Grove Bench pushes to the remote called origin, and this project has ${has}. ${todo}, run this in the project's folder, then push again:\n${command}`;
+  return remotes.length === 0
+    ? say('no remote', 'To add one', 'git remote add origin <address>')
+    : say(remotes.length === 1 ? `only ${remotes[0]}` : `only ${remotes.slice(0, -1).join(', ')} and ${remotes.at(-1)}`, `To push to ${remotes[0]}`, `git remote rename ${remotes[0]} origin`);
+}
+
 /** Before a thread's branch is pushed: an origin with nothing on it gets the
  *  base branch first. Throws when there is nowhere to push. */
-export async function readyToPush(repoPath: string): Promise<void> {
+export async function readyToPush(repoPath: string, signal?: AbortSignal): Promise<void> {
   const state = await unpublished(repoPath);
   if (state === 'no-remote') throw new Error(NOT_PUBLISHED);
-  if (state === 'empty') await pushBase(repoPath);
+  if (state === 'empty') return pushBase(repoPath, signal);
+  const problem = await noOrigin(repoPath);
+  if (problem) throw new Error(problem);
 }

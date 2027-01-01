@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, it, expect } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -325,6 +325,74 @@ describe("decideToolCall with a thread's linked projects", () => {
     const edit = call('write', { kind: 'edit', path: path.join(linkedWt, 'a.ts') });
     expect(decideToolCall(edit, ctx({ approveEditsInWorktree: true, linkedWorktrees: [linkedWt] })).behavior).toBe('allow');
     expect(decideToolCall(edit, ctx({ approveEditsInWorktree: true })).behavior).toBe('ask');
+  });
+});
+
+describe("the user's rules in a thread's linked projects", () => {
+  const linkedWt = path.resolve('/wt/b1');
+  const decide = (tool: 'Read' | 'Write', file: string, extra: Partial<PolicyContext>) =>
+    decideToolCall(claude(tool, { file_path: file, content: '' }), ctx({ linkedWorktrees: [linkedWt], ...extra })).behavior;
+
+  it("deny in each linked worktree as in the thread's own, its subagents' worktrees too", () => {
+    const toolDenyRules = [{ pattern: 'edit(src/**)' }, { pattern: 'read(.env)' }];
+    expect(decide('Write', path.join(linkedWt, 'src', 'a.ts'), { toolDenyRules, toolAllowRules: [{ pattern: 'edit' }] })).toBe('deny');
+    expect(decide('Write', path.join(linkedWt, '.claude', 'worktrees', 'x', 'src', 'a.ts'), { toolDenyRules })).toBe('deny');
+    expect(decide('Read', path.join(linkedWt, '.env'), { toolDenyRules })).toBe('deny');
+    expect(decide('Write', path.join(linkedWt, 'docs', 'src', 'a.ts'), { toolDenyRules })).toBe('ask');
+    expect(decide('Write', path.resolve('/elsewhere/src/a.ts'), { toolDenyRules })).toBe('ask');
+  });
+
+  it('allow nothing more there', () => {
+    expect(decide('Write', path.join(linkedWt, 'src', 'a.ts'), { toolAllowRules: [{ pattern: 'edit(src/**)' }] })).toBe('ask');
+    expect(decide('Read', path.join(linkedWt, 'src', 'a.ts'), { toolAllowRules: [{ pattern: 'read(src/**)' }], toolDenyRules: [{ pattern: 'read(.env)' }] })).toBe('ask');
+  });
+
+  it('deny through a link, from one worktree into the other too', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-rules-'));
+    try {
+      for (const dir of ['a/secrets', 'b/secrets', 'out']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+      const [a, b] = [path.join(root, 'a'), path.join(root, 'b')];
+      fs.symlinkSync(path.join(b, 'secrets'), path.join(b, 'notes'), 'junction');
+      fs.symlinkSync(path.join(b, 'secrets'), path.join(a, 'theirs'), 'junction');
+      fs.symlinkSync(path.join(a, 'secrets'), path.join(b, 'theirs'), 'junction');
+      fs.symlinkSync(path.join(root, 'out'), path.join(b, 'out'), 'junction');
+      const read = (file: string, pattern: string) => decide('Read', file, { cwd: a, linkedWorktrees: [b], toolDenyRules: [{ pattern }] });
+      for (const file of [path.join(b, 'notes', 'k'), path.join(a, 'theirs', 'k'), path.join(b, 'theirs', 'k')]) expect(read(file, 'read(secrets/**)'), file).toBe('deny');
+      const out = fs.realpathSync.native(path.join(root, 'out')).split(path.sep).join('/');
+      expect(read(path.join(b, 'out', 'k'), `read(${out}/**)`)).toBe('deny');
+      expect(read(path.join(b, 'out', 'k'), 'read(secrets/**)')).toBe('ask');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("deny a file named by another path to one of the thread's folders", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grove-rules-'));
+    try {
+      for (const dir of ['real/a/src', 'real/b/src', 'elsewhere/src']) fs.mkdirSync(path.join(root, dir), { recursive: true });
+      fs.symlinkSync(path.join(root, 'real'), path.join(root, 'wt'), 'junction');
+      const write = (file: string) => decide('Write', path.join(root, file), {
+        cwd: path.join(root, 'wt', 'a'), linkedWorktrees: [path.join(root, 'wt', 'b')], toolDenyRules: [{ pattern: 'edit(src/**)' }],
+      });
+      for (const file of ['wt/a/src/new.ts', 'real/a/src/new.ts', 'real/b/src/new.ts']) expect(write(file), file).toBe('deny');
+      for (const file of ['real/a/docs/new.ts', 'elsewhere/src/new.ts']) expect(write(file), file).toBe('ask');
+      expect(decide('Write', path.join(root, 'real', 'a', 'src', 'new.ts'), {
+        cwd: path.join(root, 'wt', 'a'), linkedWorktrees: null, toolDenyRules: [{ pattern: 'edit(src/**)' }],
+      })).toBe('deny');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // Only Windows has such paths.
+  it.runIf(process.platform === 'win32')("don't look for a path on another computer", () => {
+    const look = vi.spyOn(fs.realpathSync, 'native');
+    try {
+      decide('Read', '\\\\server\\share\\src\\a.ts', { toolDenyRules: [{ pattern: 'read(src/**)' }] });
+      expect(look.mock.calls.filter(([p]) => String(p).startsWith('\\\\server'))).toEqual([]);
+    } finally {
+      look.mockRestore();
+    }
   });
 });
 

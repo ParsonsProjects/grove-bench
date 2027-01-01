@@ -1,11 +1,12 @@
 import { app, ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import { isSkipped } from './process-host.js';
 import { inBackground } from './background-work.js';
-import { IPC, isPermissionMode } from '../shared/types.js';
+import { IPC, isPermissionMode, PUSH_STOPPED } from '../shared/types.js';
 import { commandFor } from '../shared/shell-command.js';
-import { parseCheckoutId } from '../shared/checkout-id.js';
+import { parseCheckoutId, threadOf } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, PluginPlace, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
+import { NOT_ON_GITHUB } from '../shared/github-links.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
 import { linkChangeNote } from './session-config.js';
@@ -28,19 +29,19 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
+import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, knownDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, isPushRefused, fetchAfterStop, remoteTrackingRef, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, isRepoGone, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { bringOver, leftBehind } from './moved-project.js';
 import { projectPickerStart } from './folder-picker.js';
 import { cloneProject, createProject, stopClone } from './new-project.js';
 import { publishChoices, publishProject, pushBase, readyToPush } from './publish-project.js';
 import type { PublishOpts } from '../shared/publish.js';
-import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isNoRemoteError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
+import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isNoRemoteError, isNotGithubError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
 import { downloadImage, openAttachedFile, parseImageSource, readAttachedFile, removeAttachments, showAttachedFileInFolder, showImageInFolder } from './attachments.js';
-import { locateChangedFile, openWorktreeFile, readForMessage, showWorktreeFileInFolder } from './worktree-files.js';
+import { folderHolding, locateChangedFile, normalizeAgentPath, openWorktreeFile, readForMessage, resolveWorktreeFile, showWorktreeFileInFolder } from './worktree-files.js';
 import { generateCommitMessage } from './commit-message.js';
 import { JobAttempts } from './job-attempts.js';
 import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
@@ -48,7 +49,7 @@ import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } fro
 import { threadReference } from './thread-reference.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
+import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, GitOpResult, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, KeptBranch, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { shouldAnnounce, showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
@@ -73,7 +74,7 @@ import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
 import { skillMissing } from './skill-check.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
 import { accountLinkDirs } from './session-skills.js';
-import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
+import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, removedProjects, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
 import { logRendererError } from './crash-handling.js';
 import { freezeLog } from './freeze-log.js';
 import { isThreadId } from './session-event-store.js';
@@ -82,8 +83,8 @@ import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
 import { mayUseProjectSettings, trustOwnChange } from './project-trust.js';
 import { matchCopyFiles, unignoredFiles } from './copy-files.js';
-import { measureTree, refilledFolders } from './disk-usage.js';
-import { branchNamingRule } from '../shared/project-settings.js';
+import { ignoredFiles, measureTree, refilledFolders } from './disk-usage.js';
+import { branchNamingRule, chosenBaseBranch } from '../shared/project-settings.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
 import { applyAttentionBadge } from './attention-badge.js';
@@ -92,6 +93,9 @@ import { replaceMisspelling, addWordToDictionary } from './spellcheck.js';
 import crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { pathExists } from './fs-utils.js';
+import { within } from './within.js';
+import { samePath } from '../shared/project-path.js';
+import { isPathInside } from './agent-utils.js';
 import { isMarkdownFile } from '../shared/attachments.js';
 import * as path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -219,6 +223,13 @@ function addLineCounts(entries: GitStatusEntry[], numstat: string): void {
       entry.deletions = stat.deletions;
     }
   }
+}
+
+/** What git ignores that goes with a worktree (disk-usage.ts), for the checks
+ *  before it is deleted: only what there is some of. */
+async function ignoredWithWorktree(cwd: string, repoPath: string, timeout?: number): Promise<Pick<GitStatusResult, 'ignored' | 'changedCopies'>> {
+  const { ignored, changedCopies } = await ignoredFiles(cwd, repoPath, await worktreeManager.copyPatterns(repoPath), { timeout });
+  return { ...(ignored.length > 0 ? { ignored } : {}), ...(changedCopies.length > 0 ? { changedCopies } : {}) };
 }
 
 /** How many files these rows are of: one partly staged has two. */
@@ -367,7 +378,7 @@ export function registerHandlers() {
     const picked = await inspectProjectFolder(result.filePaths[0]);
     // Remembered from the start, so it survives a restart before it has
     // any conversations.
-    rememberProject(picked.path);
+    picked.path = rememberProject(picked.path);
 
     if (picked.kind === 'git') {
       // Clean up any orphan worktrees from previous crashes
@@ -386,8 +397,7 @@ export function registerHandlers() {
     const cloned = await cloneProject({ address, parent, name }, (progress) => {
       if (!event.sender.isDestroyed()) event.sender.send(IPC.REPO_CLONE_PROGRESS, progress);
     });
-    if (cloned) rememberProject(cloned.path);
-    return cloned;
+    return cloned && { ...cloned, path: rememberProject(cloned.path) };
   });
 
   ipcMain.handle(IPC.REPO_CLONE_STOP, () => stopClone());
@@ -396,8 +406,7 @@ export function registerHandlers() {
     const { parent, name } = (opts ?? {}) as Record<string, unknown>;
     if (typeof parent !== 'string' || typeof name !== 'string') throw new Error('Needs a folder');
     const created = await createProject({ parent, name });
-    rememberProject(created.path);
-    return created;
+    return { ...created, path: rememberProject(created.path) };
   });
 
   ipcMain.handle(IPC.REPO_NEW_PARENT, () => projectPickerStart(lastAddedProject(), app.getPath('home')));
@@ -456,7 +465,7 @@ export function registerHandlers() {
       throw new Error('Cannot remove a project while it has active threads');
     }
     // A thread in another project working in this one through a worktree.
-    const names = await worktreeManager.threadsLinking(repoPath);
+    const names = await worktreeManager.threadsLinking(repoPath, removedProjects());
     if (names.length > 0) {
       throw new Error(`${names.length === 1 ? 'A thread in another project works' : `${names.length} threads in other projects work`} in this project: ${names.join(', ')}. Delete ${names.length === 1 ? 'it' : 'them'} first.`);
     }
@@ -474,9 +483,12 @@ export function registerHandlers() {
     });
     await worktreeManager.forgetDirectThreads(repoPath);
     // Last, so a failed cleanup leaves the project both shown and remembered.
-    forgetProject(repoPath);
+    // Threads with a copy of their own stay when its folder isn't there, as
+    // they can hold work nobody could look at.
+    const threadsStay = (await worktreeManager.listRepos()).includes(repoPath);
+    const listedStill = forgetProject(repoPath, { threadsStay });
     try {
-      const left = settings.forgetProjectSettings(repoPath);
+      const left = listedStill ? null : settings.forgetProjectSettings(repoPath);
       if (left) event.sender.send(IPC.SETTINGS_CHANGED, { projectSettings: left });
     } catch (e) {
       logger.warn(`[settings] couldn't drop the settings of removed project ${repoPath}:`, e);
@@ -629,6 +641,7 @@ export function registerHandlers() {
 
     // Other projects it also works in, checked now so the draft gets the reason.
     const links = await planLinks(opts.repoPath, opts.linkedRepos, branch);
+    const unlinked = new Set(links.map((l) => l.repoPath));
 
     stopIfDeleted();
     logger.info(`Creating session: branch=${branch}, repo=${opts.repoPath}, useExisting=${useExisting}${links.length > 0 ? `, linked=${links.map((l) => l.repoPath).join(', ')}` : ''}`);
@@ -751,6 +764,7 @@ export function registerHandlers() {
           emitPrelaunch({ type: 'status', message: `Making a worktree of ${project}…` });
           try {
             const { hookError, notice, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
+            unlinked.delete(plan.repoPath);
             perfSteps.step(id, `link ${project}`);
             if (notice) emitPrelaunch({ type: 'status', level: 'warning', message: `${project}: ${notice}` });
             if (hookError) emitPrelaunch({ type: 'error', message: linkHookFailed(project, hookError) });
@@ -797,7 +811,7 @@ export function registerHandlers() {
         if (signal.reason === SETUP_QUIT) {
           perfSteps.fail(id, 'quit');
           logger.info(`Session setup stopped for ${id}: Grove Bench is closing`);
-          sessionManager.noteSetupCutOff(id);
+          sessionManager.noteSetupCutOff(id, [...unlinked].map((p) => path.basename(p)));
           return;
         }
         if (signal.aborted) {
@@ -984,6 +998,7 @@ export function registerHandlers() {
   ipcMain.handle(IPC.SESSION_UNLINK_PROJECT, async (_event, sessionId: unknown, repoPath: unknown, deleteBranch: unknown) => {
     await linkableThread(sessionId, repoPath, 'Remove');
     const id = sessionId as string;
+    await endPushes((p) => threadOf(p) === id && samePath(parseCheckoutId(p).linkedRepo ?? '', repoPath as string));
     // With the agent stopped, so nothing it runs holds files there.
     await sessionManager.unlinkStopped(id, async () => {
       const unlinked = await worktreeManager.unlinkProject(id, repoPath as string, deleteBranch === true);
@@ -995,25 +1010,31 @@ export function registerHandlers() {
     });
   });
 
-  ipcMain.handle(IPC.SESSION_DESTROY, async (_event, id: string, deleteBranch: boolean = false) => {
+  ipcMain.handle(IPC.SESSION_DESTROY, async (_event, id: string, deleteBranch: boolean = false, deleteConversation?: boolean, mergedHeads?: unknown) => {
     logger.info(`Destroying session: id=${id}, deleteBranch=${deleteBranch}`);
     // Refuse before stopping anything if other conversations share its worktree.
     await worktreeManager.assertRemovable(id);
     deletingThreads.add(id);
+    let kept: KeptBranch[];
+    // Read while the manifest still has it: its usage stays under its name.
+    const label = deleteConversation === true ? (await worktreeManager.threadLabels()).get(id) : undefined;
     try {
       previewManager.close(id);
+      await endPushes((p) => threadOf(p) === id);
       await terminalManager.killAllForSession(id);
       await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
-      await worktreeManager.remove(id, deleteBranch);
+      kept = await worktreeManager.remove(id, deleteBranch, ...(Array.isArray(mergedHeads) ? [mergedHeads.filter((sha) => typeof sha === 'string' && COMMIT_ID.test(sha))] : []));
     } finally {
       deletingThreads.delete(id);
     }
     // Cascade: no orphan bookmarks. The conversation is already gone, so a
     // bookmarks file that can't be read right now doesn't fail the delete.
     try { bookmarks.removeBookmarksForSession(id); } catch (err) { logger.warn(`Could not remove bookmarks for ${id}:`, err); }
+    if (deleteConversation === true) sessionManager.deleteConversation(id, label);
     void removeAttachments(id); // images and files shown in its thread
     goalAutoAttempts.delete(id);
     logger.info(`Session destroyed: id=${id}`);
+    return kept;
   });
 
   ipcMain.handle(IPC.SESSION_LIST, async (): Promise<SessionInfo[]> => {
@@ -1215,6 +1236,8 @@ export function registerHandlers() {
     return getDefaultBranch(repoPath);
   });
 
+  ipcMain.handle(IPC.BRANCH_DEFAULT_KNOWN, async (_event, repoPath: string) => knownDefaultBranch(repoPath));
+
   ipcMain.handle(IPC.PROJECT_COPY_FILES, async (_event, repoPath: string, patterns: unknown): Promise<ProjectCopyFiles> => {
     const list = Array.isArray(patterns) ? patterns.filter((p) => typeof p === 'string') : [...await worktreeManager.defaultCopyPatterns(repoPath)];
     try {
@@ -1288,7 +1311,7 @@ export function registerHandlers() {
     // Renaming the checked-out branch while the agent works could break a git
     // command it is running (a push of the old name, say). The
     // renderer asks again after the next turn ends.
-    if (sessionManager.isWorking(sessionId)) return null;
+    if (sessionManager.isWorking(sessionId) || isPushing(sessionId)) return null;
     const attempts = branchAutoNameAttempts.get(sessionId);
     if (attempts >= MAX_BRANCH_AUTO_NAME_ATTEMPTS) return null;
     // As the chat showed it: attached files as a name label, not their content,
@@ -1309,6 +1332,7 @@ export function registerHandlers() {
       const title = seen.length === events.length ? (await worktreeManager.getDisplayNameState(sessionId))?.displayName ?? null : null;
       const name = branchAutoNamePending.get(sessionId) ?? await generateBranchName({
         repoPath: live.repoPath,
+        linkedRepos: live.linked?.map((l) => l.repoPath),
         cwd: live.worktreePath,
         task,
         title,
@@ -1317,14 +1341,16 @@ export function registerHandlers() {
       branchAutoNamePending.delete(sessionId);
       // The user may have renamed it while the name was being generated.
       if (sessionManager.getSession(sessionId)?.branch !== tempBranchName(sessionId)) return null;
-      // A queued message may have started a turn meanwhile: try again after
-      // it, without using up an attempt.
-      if (sessionManager.isWorking(sessionId)) {
+      // A queued message may have started a turn meanwhile, or the user a
+      // push: try again after it, without using up an attempt.
+      if (sessionManager.isWorking(sessionId) || isPushing(sessionId)) {
         branchAutoNameAttempts.set(sessionId, attempts);
         branchAutoNamePending.set(sessionId, name);
         return null;
       }
-      const newName = await worktreeManager.renameBranch(sessionId, name);
+      const renaming = worktreeManager.renameBranch(sessionId, name);
+      autoRenames.add(renaming);
+      const newName = await renaming.finally(() => autoRenames.delete(renaming));
       sessionManager.setBranch(sessionId, newName);
       logger.info(`Named branch for ${sessionId}: ${newName}`);
       return newName;
@@ -1559,12 +1585,13 @@ export function registerHandlers() {
   ipcMain.handle(IPC.WORKTREE_FILE_OPEN, async (_event, sessionId: unknown, filePath: unknown): Promise<OpenWorktreeFileResult> => {
     const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
     if (!worktree || typeof filePath !== 'string') return { kind: 'missing' };
-    return openWorktreeFile(worktree.path, filePath);
+    const checkout = folderHolding(worktree, filePath);
+    return openWorktreeFile(checkout.path, filePath, !!checkout.linkedRepo);
   });
 
   ipcMain.handle(IPC.WORKTREE_FILE_SHOW_IN_FOLDER, (_event, sessionId: unknown, filePath: unknown) => {
     const worktree = typeof sessionId === 'string' ? worktreeManager.getWorktree(sessionId) : undefined;
-    return worktree && typeof filePath === 'string' ? showWorktreeFileInFolder(worktree.path, filePath) : false;
+    return worktree && typeof filePath === 'string' ? showWorktreeFileInFolder(folderHolding(worktree, filePath).path, filePath) : false;
   });
 
   ipcMain.handle(IPC.WORKTREE_FILE_LOCATE, (_event, sessionId: unknown, filePath: unknown): ChangedFileLocation | null => {
@@ -1573,8 +1600,12 @@ export function registerHandlers() {
   });
 
   // An image in the thread: a saved copy (checked against the stored-name
-  // pattern), or a file in the worktree (checked to be an image inside it).
-  const worktreeOf = (id: string) => worktreeManager.getWorktree(id)?.path;
+  // pattern), or a file in one of the thread's worktrees (checked to be an
+  // image inside it).
+  const worktreeOf = (id: string, filePath: string) => {
+    const worktree = worktreeManager.getWorktree(id);
+    return worktree && folderHolding(worktree, filePath).path;
+  };
   ipcMain.handle(IPC.IMAGE_DOWNLOAD, (_event, sessionId: unknown, source: unknown, name: unknown) => {
     const image = parseImageSource(source);
     return typeof sessionId === 'string' && image
@@ -1961,11 +1992,11 @@ export function registerHandlers() {
   ipcMain.handle(IPC.FILE_OPEN_IN_EDITOR, async (_event, sessionId: string, filePath: string, line?: number, opts?: { linkedRepo?: unknown }) => {
     const worktree = readCheckout(sessionId, opts?.linkedRepo);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
-    const resolved = path.resolve(worktree.path, filePath);
-    const normalizedResolved = path.normalize(resolved);
-    const normalizedWorktree = path.normalize(worktree.path) + path.sep;
-    if (!normalizedResolved.startsWith(normalizedWorktree)) {
-      throw new Error('Path traversal not allowed');
+    // A full path the agent gave can be in a linked project's worktree.
+    const root = opts?.linkedRepo === undefined ? folderHolding(worktree, filePath).path : worktree.path;
+    const resolved = path.resolve(root, normalizeAgentPath(filePath, process.platform) ?? '');
+    if (!isPathInside(root, resolved) || (await pathExists(resolved) && !(await resolveWorktreeFile(root, filePath)))) {
+      throw new Error("Could not open the file: it is outside this thread's folders.");
     }
 
     if (!(await openInEditor(resolved, line))) throw new Error('Could not open the file: it is gone.');
@@ -2057,11 +2088,11 @@ export function registerHandlers() {
    *  (docs/linked-projects-plan.md). Undefined for a thread that isn't
    *  known, or a project it doesn't link. Writes (stage, revert, commit)
    *  only ever take the thread's own. */
-  function readCheckout(sessionId: string, linkedRepo: unknown): { path: string; noGit?: boolean } | undefined {
+  function readCheckout(sessionId: string, linkedRepo: unknown): { path: string; repoPath: string; noGit?: boolean } | undefined {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree || linkedRepo === undefined) return worktree;
     const link = typeof linkedRepo === 'string' ? worktree.linked?.find((l) => l.repoPath === linkedRepo) : undefined;
-    return link ? { path: link.path } : undefined;
+    return link ? { path: link.path, repoPath: link.repoPath } : undefined;
   }
 
   ipcMain.handle(IPC.FILE_REVERT, async (_event, sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean) => {
@@ -2249,12 +2280,83 @@ export function registerHandlers() {
       : `No branch is checked out, so nothing was pushed. Commits made like this are on no branch: make a branch to keep them, or switch back to ${checkout.branch}.`);
   }
 
-  ipcMain.handle(IPC.GIT_PUSH, async (_event, id: string) => {
+  /** A push under way, until the PR it is for is made too. `stop` while it
+   *  can still be stopped: making the PR can't be. */
+  interface RunningPush { id: string; path: string; stop?: AbortController; ended: Promise<void> }
+  const pushes = new Set<RunningPush>();
+  /** The automatic branch renames under way, which a push waits for. */
+  const autoRenames = new Set<Promise<unknown>>();
+
+  /** Whether one of the thread's checkouts is being pushed, by it or by
+   *  another thread there. */
+  function isPushing(threadId: string): boolean {
+    const worktree = worktreeManager.getWorktree(threadId);
+    const paths = [worktree?.path, ...(worktree?.linked ?? []).map((l) => l.path)];
+    return [...pushes].some((p) => paths.includes(p.path));
+  }
+
+  /** Run a push from `path` that stopPush can stop, until it says it has
+   *  `pushed`. */
+  async function whilePushing<T>(id: string, path: string, run: (signal: AbortSignal, pushed: () => void) => Promise<T>): Promise<T> {
+    refuseIfDeleting(threadOf(id));
+    const stop = new AbortController();
+    let end!: () => void;
+    const entry: RunningPush = { id, path, stop, ended: new Promise((resolve) => { end = resolve; }) };
+    pushes.add(entry);
+    try {
+      return await run(stop.signal, () => { delete entry.stop; });
+    } finally {
+      pushes.delete(entry);
+      end();
+    }
+  }
+
+  /** Why a push is stopped when its worktree is about to be deleted. */
+  const WORKTREE_GOING = new Error(PUSH_STOPPED);
+  /** The longest to wait for such a push: one that won't end must not keep
+   *  the thread from being deleted. */
+  const PUSH_END_WAIT_MS = 15_000;
+
+  /** Stop the pushes from these checkouts, and wait until they have ended: on
+   *  Windows git and its hooks hold the worktree they run in. */
+  async function endPushes(isGoing: (checkout: string) => boolean): Promise<void> {
+    const running = [...pushes].filter((p) => isGoing(p.id));
+    for (const { stop } of running) stop?.abort(WORKTREE_GOING);
+    if (running.length > 0 && !(await within(Promise.all(running.map((p) => p.ended)), PUSH_END_WAIT_MS))) {
+      logger.warn(`A push from ${running.map((p) => p.path).join(', ')} hasn't ended, though its worktree is being deleted`);
+    }
+  }
+
+  /** Push what is checked out, then do what it was pushed for. */
+  async function pushCheckout<T>(id: string, then: (checkout: Checkout, branch: string) => T | Promise<T>): Promise<T> {
     const checkout = checkoutOf(id);
     if (!checkout) throw new Error(`Worktree not found for session ${id}`);
-    const branch = await branchToPush(checkout);
-    await readyToPush(checkout.repoPath);
-    await push(checkout.path, branch);
+    return whilePushing(id, checkout.path, async (signal, pushed) => {
+      await Promise.allSettled(autoRenames);
+      const branch = await branchToPush(checkout);
+      await readyToPush(checkout.repoPath, signal);
+      try {
+        await push(checkout.path, branch, signal);
+        signal.throwIfAborted();
+      } catch (e) {
+        // So where the branch stands can be read again: origin has commits
+        // never fetched here, or may have got these before the stop.
+        if (signal.reason === WORKTREE_GOING) throw e;
+        if (signal.aborted) await fetchAfterStop(checkout.path, branch);
+        else if (isPushRefused(e)) await worktreeManager.fetchBranch(checkout.repoPath, branch);
+        throw e;
+      }
+      pushed();
+      return then(checkout, branch);
+    });
+  }
+
+  ipcMain.handle(IPC.GIT_PUSH, (_event, id: string) => pushCheckout(id, () => {}));
+
+  ipcMain.handle(IPC.GIT_PUSH_STOP, (_event, id: string): boolean => {
+    const running = [...pushes].filter((p) => p.id === id && p.stop);
+    for (const { stop } of running) stop?.abort(new Error(PUSH_STOPPED));
+    return running.length > 0;
   });
 
   // ─── Publishing a project to GitHub (publish-project.ts) ───
@@ -2266,7 +2368,10 @@ export function registerHandlers() {
     return publishProject(prRepo(id).repoPath, opts);
   });
 
-  ipcMain.handle(IPC.GIT_PUSH_BASE, async (_event, id: string) => pushBase(prRepo(id).repoPath));
+  ipcMain.handle(IPC.GIT_PUSH_BASE, async (_event, id: string) => {
+    const { repoPath } = prRepo(id);
+    return whilePushing(id, repoPath, (signal) => pushBase(repoPath, signal));
+  });
 
   // Polled to keep what's shown current: background work (background-work.ts).
   ipcMain.handle(IPC.GIT_SYNC_STATUS, (_event, sessionId: string, pr?: SyncPr) => inBackground(async () => {
@@ -2274,7 +2379,8 @@ export function registerHandlers() {
     if (!worktree || worktree.noGit) return { upstream: null, ahead: 0, behind: 0 };
     try {
       const known = pr && COMMIT_ID.test(pr.headSha) && isRefArg(pr.headRefName) && (pr.mergedInto === undefined || isRefArg(pr.mergedInto));
-      return await syncStatus(worktree.path, known ? { pr } : undefined);
+      const ended = Date.parse(pr?.endedAt ?? '');
+      return await syncStatus(worktree.path, known ? { pr: { ...pr, endedAt: Number.isNaN(ended) ? undefined : new Date(ended).toISOString() } } : undefined);
     } catch (e) {
       // The renderer keeps the last one, and a merge says it couldn't be read.
       if (!isSkipped(e)) logger.warn(`git sync status failed for session ${sessionId}:`, e);
@@ -2294,8 +2400,8 @@ export function registerHandlers() {
     const deleting = opts?.loose === true;
     return Promise.all(links.map(async (link): Promise<LinkedProjectStatus> => {
       const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null };
-      if (!(await pathExists(link.path))) return { ...empty, missing: true };
-      const [branch, porcelain, sync, base, loose, inSubmodules] = await Promise.all([
+      if (!(await pathExists(link.path))) return { ...empty, missing: true, ...(await worktreeManager.linkOutOfReach(link) ? { away: true } : {}) };
+      const [branch, porcelain, sync, base, loose, inSubmodules, ignored] = await Promise.all([
         currentBranch(link.path, timed).catch(() => null),
         // As the Changes tab reads it: every untracked file, and no lock
         // taken that would get in the agent's way.
@@ -2304,17 +2410,20 @@ export function registerHandlers() {
         linkBase(link.repoPath).catch(() => null),
         looseCommits(link.path, timed).catch(() => null),
         deleting ? submoduleCommits(link.path, timed).catch(() => null) : undefined,
+        deleting ? ignoredWithWorktree(link.path, link.repoPath, timeout).catch(() => null) : undefined,
       ]);
       const unmerged = base ? await branchCommits(link.path, base, { ...timed, branch: link.branch }).then((c) => c.length, () => null) : null;
       return {
         ...empty,
         branch,
-        uncommitted: porcelain === null ? null : filesIn(parseGitStatusPorcelain(porcelain).entries),
+        uncommitted: porcelain === null || ignored === null ? null : filesIn(parseGitStatusPorcelain(porcelain).entries),
         sync,
         base,
         unmerged,
         loose,
         ...(inSubmodules === undefined ? {} : { submoduleCommits: inSubmodules }),
+        ...(porcelain === null && await isRepoGone(link.repoPath) ? { projectMissing: true } : {}),
+        ...ignored,
       };
     }));
   }));
@@ -2336,19 +2445,40 @@ export function registerHandlers() {
     }
   });
 
+  /** These rewrite files an agent there may be editing. The dialog waits for
+   *  it too, but one can have started since. */
+  async function checkoutBusy(sessionId: string): Promise<GitOpResult | null> {
+    const sharers = await worktreeManager.checkoutSharers(sessionId);
+    return [sessionId, ...sharers].some((id) => sessionManager.isWorking(id))
+      ? { success: false, error: 'An agent is working in this checkout. Wait for it to finish, then try again.' } : null;
+  }
+
   ipcMain.handle(IPC.GIT_REBASE, async (_event, sessionId: string, onto: string) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     if (typeof onto !== 'string' || !onto.trim() || onto.startsWith('-')) return { success: false, error: 'Pick a branch to rebase onto.' };
     logger.info(`Rebasing session ${sessionId} (${worktree.branch}) onto ${onto}`);
-    return rebaseOnto(worktree.path, onto.trim());
+    const branch = onto.trim();
+    const { repoPath } = worktree;
+    // A branch checked out in a worktree is as it is there: what it lacks of
+    // origin's can have been dropped on purpose. Not so the base branch,
+    // which the project folder often has checked out and behind.
+    const takeOrigins = branch === chosenBaseBranch(settings.getSettings(), repoPath)
+      || branch === await knownDefaultBranch(repoPath) || !(await worktreeBranches(repoPath)).has(branch);
+    // Fetched only when origin has it: a commit, a tag or a branch of your own is as it is.
+    const name = branch.replace(/^origin\//, '');
+    const failed = takeOrigins && await remoteTrackingRef(repoPath, name) === `origin/${name}`
+      ? await worktreeManager.fetchBranch(repoPath, name) : null;
+    return await checkoutBusy(sessionId)
+      // Deleted there, once merged: what was last fetched is all there is.
+      ?? rebaseOnto(worktree.path, branch, { takeOrigins, fetchFailed: !!failed && !/couldn't find remote ref/i.test(failed) });
   });
 
   ipcMain.handle(IPC.GIT_CHERRY_PICK, async (_event, sessionId: string, sha: string) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     logger.info(`Cherry-picking ${sha} into session ${sessionId} (${worktree.branch})`);
-    return cherryPick(worktree.path, typeof sha === 'string' ? sha.trim() : '');
+    return await checkoutBusy(sessionId) ?? cherryPick(worktree.path, typeof sha === 'string' ? sha.trim() : '');
   });
 
   ipcMain.handle(IPC.GIT_SQUASH, async (_event, sessionId: string, base: string, message: string) => {
@@ -2356,7 +2486,7 @@ export function registerHandlers() {
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     if (typeof base !== 'string' || !base.trim() || base.startsWith('-')) return { success: false, error: 'Pick a base branch.' };
     logger.info(`Squashing session ${sessionId} (${worktree.branch}) since ${base}`);
-    return squashSince(worktree.path, base.trim(), typeof message === 'string' ? message : '');
+    return await checkoutBusy(sessionId) ?? squashSince(worktree.path, base.trim(), typeof message === 'string' ? message : '');
   });
 
   ipcMain.handle(IPC.GIT_BRANCH_COMMITS, async (_event, sessionId: string, base: string, opts?: { timeout?: unknown; merged?: unknown; asPr?: unknown }): Promise<BranchCommitsResult> => {
@@ -2488,6 +2618,7 @@ export function registerHandlers() {
       if (opts?.loose) {
         result.loose = await looseCommits(cwd, { timeout });
         result.submoduleCommits = await submoduleCommits(cwd, { timeout });
+        Object.assign(result, await ignoredWithWorktree(cwd, worktree.repoPath, timeout));
       }
       if (!branch && result.entries.length > 0) {
         const sinceHead = await attachNumstat(cwd, result.entries, timeout);
@@ -2551,12 +2682,12 @@ export function registerHandlers() {
     // Own comments are excluded from the feedback signature so the agent
     // replying on the PR doesn't trigger (and then auto-answer) a "new
     // comments" event about itself.
-    const selfLogin = await ghLogin();
     const branches = await sessionPrBranches(worktree);
     try {
-      return await prsForBranches(worktree.repoPath, branches, selfLogin);
+      return await prsForBranches(worktree.repoPath, branches, ghLogin, worktree.createdAt);
     } catch (e) {
       if (isNoRemoteError(e)) return [];
+      if (isNotGithubError(e)) throw new Error(NOT_ON_GITHUB, { cause: e });
       rethrowGhFailure(e);
     }
   }));
@@ -2593,7 +2724,7 @@ export function registerHandlers() {
     const worktree = checkoutOf(sessionId);
     if (!worktree) return [];
     try {
-      return await prReviewComments(worktree.repoPath, prNumber, await ghLogin().catch(() => null));
+      return await prReviewComments(worktree.repoPath, prNumber, ghLogin);
     } catch (e) {
       rethrowGhFailure(e);
     }
@@ -2625,13 +2756,8 @@ export function registerHandlers() {
   });
 
   ipcMain.handle(IPC.PR_CREATE, async (_event, sessionId: string, opts: PrCreateOpts) => {
-    const worktree = checkoutOf(sessionId);
-    if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     // The branch must exist on origin before gh can open a PR for it.
-    const branch = await branchToPush(worktree);
-    await readyToPush(worktree.repoPath);
-    await push(worktree.path, branch);
-    return prCreate(worktree.repoPath, branch, opts);
+    return pushCheckout(sessionId, (checkout, branch) => prCreate(checkout.repoPath, branch, opts));
   });
 
   // ─── PR actions from the PR tab (pr-actions.ts) ───
@@ -3169,12 +3295,19 @@ export function registerHandlers() {
   ipcMain.handle(IPC.TRASHED_THREADS_SHOWN, () => worktreeManager.trashedThreadsShown());
   ipcMain.handle(IPC.TRASHED_THREADS_DISMISS, () => worktreeManager.dismissTrashedThreads());
   ipcMain.handle(IPC.TRASHED_THREADS_OPEN, () => {
-    const first = worktreeManager.trashedThreads()[0];
-    if (first) shell.showItemInFolder(first.path);
+    const first = worktreeManager.trashedThreads().find((t) => t.path)?.path;
+    if (first) shell.showItemInFolder(first);
   });
   worktreeManager.onThreadsTrashed = () => {
     for (const w of BrowserWindow.getAllWindows()) {
       if (!w.isDestroyed()) w.webContents.send(IPC.TRASHED_THREADS_CHANGED);
+    }
+  };
+
+  ipcMain.handle(IPC.KEPT_BRANCHES_TAKE, () => worktreeManager.takeKeptBranches());
+  worktreeManager.onBranchesKept = () => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send(IPC.KEPT_BRANCHES_CHANGED);
     }
   };
 

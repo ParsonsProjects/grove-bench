@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, Menu, nativeTheme, powerMonitor, screen } 
 import path from 'node:path';
 import { registerHandlers, appEvents } from './ipc.js';
 import { sessionManager } from './agent-session.js';
+import { folderHolding } from './worktree-files.js';
 import { worktreeManager } from './worktree-manager.js';
 import { keepOnScreen, loadWindowState, trackWindowState } from './window-state.js';
 import { flushPendingSaves, loadTrayIntroduced, saveTrayIntroduced } from './app-state.js';
@@ -29,6 +30,7 @@ import { measureSystem } from './perf-system.js';
 import { agentHostPid, startProcessHost, stopProcessHost } from './process-host.js';
 import { measureProcesses, windowsExeName } from './process-memory.js';
 import { startSkillScheduler, stopSkillScheduler } from './skill-schedules.js';
+import { recheckGhLogin } from './gh.js';
 import { ChildProcess } from 'node:child_process';
 
 // Time every process launch from the start: on Windows each one blocks the
@@ -148,6 +150,7 @@ function createWindow() {
   mainWindow.on('focus', () => {
     mainWindow?.flashFrame(false);
     mainWindow?.webContents.send(IPC.WINDOW_FOCUS);
+    recheckGhLogin();
   });
 
   initAutoUpdater(mainWindow, { shutdown: () => shutdown('update') });
@@ -207,7 +210,10 @@ void app.whenReady().then(() => {
   // starts asking for git status: what it asks for before the host is up
   // waits for it.
   startProcessHost();
-  handleAttachmentProtocol((id) => worktreeManager.getWorktree(id)?.path);
+  handleAttachmentProtocol((id, filePath) => {
+    const worktree = worktreeManager.getWorktree(id);
+    return worktree && folderHolding(worktree, filePath).path;
+  });
   void removeDeletedFolders();
   // Before the window: without one, Electron adds a menu that reloads it.
   Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(app.isPackaged)));
@@ -232,6 +238,7 @@ void app.whenReady().then(() => {
     worktreeManager.sweepStaleWorktrees().catch((e) => {
       logger.warn('Background worktree sweep failed:', e);
     });
+    void sessionManager.finishDeletedConversations();
   };
   let firstSweepScheduled = false;
   const scheduleFirstSweep = () => {

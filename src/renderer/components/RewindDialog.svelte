@@ -7,7 +7,7 @@
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { canRewindThread } from '../lib/agent-commands.js';
-  import { FILES_REPLACED, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
+  import { FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
   import { otherThreadsHere } from '../lib/folder-sharers.js';
   import ReopenFollowUps from './ReopenFollowUps.svelte';
   import { endedSince, reopenFollowUps } from '../lib/rewind-follow-ups.js';
@@ -34,7 +34,7 @@
    *  conversation can be rewound; its files stay as they are. */
   let noGit = $derived(!!store.sessions.find((s) => s.id === sessionId)?.noGit);
   /** Linked projects' worktrees aren't checkpointed: their files stay. */
-  let linkedNames = $derived((store.sessions.find((s) => s.id === sessionId)?.linkedRepos ?? []).map((r) => store.repoDisplayName(r)).join(', '));
+  let linkedNames = $derived((store.sessions.find((s) => s.id === sessionId)?.linkedRepos ?? []).map((r) => store.repoDisplayName(r)));
   /** An agent that can't forget part of a thread starts afresh after a rewind. */
   let canForget = $derived(canRewindThread(sessionId));
   let agentName = $derived(agentsStore.get(store.sessions.find((s) => s.id === sessionId)?.agentType)?.displayName ?? 'The agent');
@@ -146,9 +146,9 @@
             </span>
           {/if}
         {/if}
-        {#if linkedNames && !noGit && !conversationOnly}
+        {#if linkedNames.length > 0 && !noGit && !conversationOnly}
           <span class="text-muted-foreground text-xs block mt-1" data-testid="rewind-linked-stay">
-            Only this project's files go back. Changes in {linkedNames} stay as they are.
+            {linkedStay(linkedNames)}
           </span>
         {/if}
         {#if others.length > 0 && !noGit && !conversationOnly}

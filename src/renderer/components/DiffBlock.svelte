@@ -9,7 +9,7 @@
   import { editSize } from '../lib/diff-highlight.js';
   import type { ToolView } from '../../shared/tool-view.js';
   import { isMarkdownFile } from '../../shared/attachments.js';
-  import { openWorktreeFile } from '$lib/worktree-files.js';
+  import { openFileInEditor, openWorktreeFile } from '$lib/worktree-files.js';
   import { keepFocus } from '../lib/return-focus.js';
   import { changesFocusStore } from '../stores/changesFocus.svelte.js';
   import { store as sessionStore } from '../stores/sessions.svelte.js';
@@ -59,7 +59,7 @@
   let copyContent = $derived(isWrite ? (view.write ?? '') : (view.edits ?? []).map((e) => e.newText).join('\n'));
 
   function openInEditor() {
-    window.groveBench.openInEditor(sessionId, filePath).catch(() => {});
+    openFileInEditor(sessionId, filePath);
   }
 
   /** An edit that went through can be seen in full in the Changes tab: not

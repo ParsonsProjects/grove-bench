@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { shell } from 'electron';
-import { locateChangedFile, normalizeAgentPath, openWorktreeFile, showWorktreeFileInFolder, resolveWorktreeFile, worktreeImageResponse } from './worktree-files.js';
+import { folderHolding, locateChangedFile, normalizeAgentPath, openWorktreeFile, showWorktreeFileInFolder, resolveWorktreeFile, worktreeImageResponse } from './worktree-files.js';
 
 // A 1×1 transparent PNG.
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
@@ -119,6 +119,16 @@ describe('locateChangedFile', () => {
   it('works with POSIX paths too', () => {
     expect(locateChangedFile({ path: '/home/me/wt/ab12' }, '/home/me/wt/ab12/src/app.ts', 'linux')).toEqual({ path: 'src/app.ts' });
     expect(locateChangedFile({ path: '/home/me/wt/ab12' }, '/home/me/wt/AB12/src/app.ts', 'linux')).toBeNull();
+  });
+});
+
+describe('folderHolding', () => {
+  const thread = { path: 'C:\\wt\\a', linked: [{ repoPath: 'C:\\code\\b', path: 'C:\\wt\\b' }] };
+  it("is the linked project's worktree for a full path into it, else the thread's own", () => {
+    expect(folderHolding(thread, 'c:/WT/b/out/chart.png', 'win32')).toEqual({ path: 'C:\\wt\\b', linkedRepo: 'C:\\code\\b' });
+    for (const file of ['out/chart.png', '../b/../../x.png', 'C:\\wt\\a\\x.png', 'C:\\wt\\b-old\\x.png', 'C:\\code\\b\\x.png']) {
+      expect(folderHolding(thread, file, 'win32'), file).toEqual({ path: 'C:\\wt\\a' });
+    }
   });
 });
 

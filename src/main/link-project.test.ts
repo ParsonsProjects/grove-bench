@@ -5,11 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const manager = vi.hoisted(() => ({
   getWorktreeOrManifest: vi.fn(), listRepos: vi.fn(), createLink: vi.fn(), copyConfigFiles: vi.fn(async () => {}), getWorktree: vi.fn(),
+  clearHalfMadeLinks: vi.fn(async () => 0),
 }));
 const install = vi.hoisted(() => vi.fn());
 vi.mock('./deps-install.js', () => ({ detectPackageManager: async () => 'npm', installDependencies: install }));
+/** Branches checked out in the other project. */
+const held = vi.hoisted(() => new Map<string, string>());
 vi.mock('./project-path.js', () => ({ projectKind: async () => 'git' }));
-vi.mock('./git.js', () => ({ branchExistsAnywhere: async () => false, getDefaultBranch: async () => 'main', worktreeBranches: async () => new Map() }));
+vi.mock('./git.js', () => ({ branchExistsAnywhere: async (_repo: string, branch: string) => held.has(branch), getDefaultBranch: async () => 'main', worktreeBranches: async () => held }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('./worktree-manager.js', () => ({ worktreeManager: manager, ThreadBranchMovedError: class extends Error {} }));
 vi.mock('./app-state.js', () => ({ listProjects: (repos: string[]) => repos }));
@@ -77,6 +80,16 @@ describe('linkProject', () => {
     expect(await one).toBe(await two);
     expect(manager.createLink).toHaveBeenCalledTimes(1);
     expect(isLinking('t', api)).toBe(false);
+  });
+
+  it('first clears away one that was cut off, whose worktree holds the branch', async () => {
+    held.set('feat', '/wt/half-made');
+    manager.clearHalfMadeLinks.mockImplementationOnce(async () => { held.clear(); return 1; });
+    try {
+      expect((await linkProject(open(), api)).link.repoPath).toBe(api);
+    } finally {
+      held.clear();
+    }
   });
 
   it("takes a repository that isn't one of the projects only when told to", async () => {

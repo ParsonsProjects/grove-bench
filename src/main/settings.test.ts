@@ -482,4 +482,9 @@ describe("a project's own settings", () => {
     expect(getSettings().projectSettings).toEqual({ '/b': { baseBranch: 'main' } });
     expect(forgetProjectSettings('/a')).toBeNull();
   });
+
+  it('go with it however its folder was spelled when they were saved', () => {
+    saveSettings({ ...getSettings(), projectSettings: { 'c:\\code\\a': { baseBranch: 'dev' }, 'C:\\code\\b': {} } });
+    expect(forgetProjectSettings('C:\\Code\\a')).toEqual({ 'C:\\code\\b': {} });
+  });
 });

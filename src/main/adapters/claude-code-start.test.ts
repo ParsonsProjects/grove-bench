@@ -513,6 +513,17 @@ describe('ClaudeCodeAdapter.start(): what it asks the SDK for', () => {
       expect(await check('Read', { file_path: path.join(root, 'a.ts') })).toBeNull();
     });
 
+    it('holds deny rules in a project linked while it runs', async () => {
+      const linkedWorktrees: string[] = [];
+      const check = await refuses({ linkedWorktrees, toolDenyRules: [{ pattern: 'edit(src/**)' }, { pattern: 'read(.env)' }], permissionMode: 'auto' });
+      const inB = (...parts: string[]) => ({ file_path: path.resolve('/wt/b1', ...parts), content: '' });
+      expect(await check('Write', inB('src', 'a.ts'))).toBeNull();
+      linkedWorktrees.push(path.resolve('/wt/b1'));
+      expect(await check('Write', inB('src', 'a.ts'))).toEqual(['deny', 'Denied by settings rule: edit(src/**)']);
+      expect(await check('Read', inB('.env'))).toEqual(['deny', 'Denied by settings rule: read(.env)']);
+      expect(await check('Write', inB('docs', 'a.md'))).toBeNull();
+    });
+
     it("asks about a command that can't be split while a deny rule might be inside it", async () => {
       const toolDenyRules = [{ pattern: 'edit(*.lock)' }];
       const check = await refuses({ toolDenyRules, permissionMode: 'auto' });

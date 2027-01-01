@@ -172,6 +172,10 @@ describe('shipTrack next', () => {
     expect(next({ sync, branch: 'feat', pr: pr(), pushFailed: true })).toEqual(refused);
     expect(track({ sync, branch: 'feat', pr: pr() }).steps[0]).toMatchObject({ state: 'attention', detail: '2 commits to push, 1 to pull first' });
 
+    // The base branch, under the merged PR of another one: still its own.
+    const merged = pr({ state: 'MERGED', headRefName: 'feat', baseRefName: 'main' });
+    expect(next({ sync: { ...sync, upstream: 'origin/main' }, branch: 'main', pr: merged })).toEqual(refused);
+
     // A new branch still following origin/main: its push makes its own copy.
     expect(next({ sync: { ...sync, upstream: 'origin/main' }, branch: 'feat', pr: pr() })).toEqual({ next: 'act: 2 commits not pushed [push]', marked: true });
   });
@@ -239,6 +243,16 @@ describe('shipTrack next', () => {
     expect(next({ canCreatePr: true, sync: { upstream: null, ahead: 1, behind: 0 }, pr: pr({ state: 'MERGED' }) })).toEqual({ next: 'act: More work since #42 merged [create-pr]', marked: true });
   });
 
+  it('knows of more work pushed since the merge, and when it can\'t tell', () => {
+    const merged = pr({ state: 'MERGED', baseRefName: 'main', headRefName: 'feat' });
+    expect(next({ canCreatePr: true, branch: 'feat', sync: { ...pushed, sinceMerge: 2 }, pr: merged })).toEqual({ next: 'act: More work since #42 merged [create-pr]', marked: true });
+    const unsure = track({ canCreatePr: true, branch: 'feat', sync: { upstream: null, ahead: 0, behind: 0, uncounted: true }, pr: merged });
+    expect(unsure.steps[0].detail).toBe("can't tell what isn't pushed");
+    expect(unsure.next).toMatchObject({ headline: 'Merged into main', action: 'tidy', detail: expect.stringContaining("can't tell if this branch has more work") });
+    // One followed from another branch isn't what this branch's work came after.
+    expect(next({ canCreatePr: true, branch: 'feat', sync: { ...pushed, ahead: 1 }, pr: { ...merged, headRefName: 'other' } }).next).toBe('act: No open PR from feat [create-pr]');
+  });
+
   it("doesn't hold up a PR from another branch for the commits on this one", () => {
     const other = pr({ checks: green, mergeState: 'clean', headRefName: 'part-2' });
     expect(next({ sync: { ...pushed, ahead: 2 }, branch: 'feat', pr: other }).next).toBe('done: Ready to merge [merge]');
@@ -285,6 +299,17 @@ describe('shipTrack next', () => {
     expect(track({ pr: pr({ checks: green, mergeState: 'behind' }) }).steps[4]).toMatchObject({ state: 'attention', detail: 'behind its base' });
     expect(track({ pr: pr({ checks: green, mergeState: 'clean' }) }).steps[4]).toMatchObject({ state: 'next', detail: 'ready' });
     expect(track({ pr: pr({ checks: green, mergeState: 'blocked' }) }).steps[4].state).toBe('todo');
+  });
+
+  it("isn't green for a PR GitHub blocks for a reason it doesn't list, and says so", () => {
+    const blocked = pr({ checks: green, reviewDecision: 'APPROVED', mergeState: 'blocked', baseRefName: 'main' });
+    const t = track({ sync: pushed, pr: blocked });
+    expect(t.stage.state).toBe('todo');
+    expect(t.steps[4]).toMatchObject({ state: 'todo', detail: 'blocked' });
+    expect(t.next?.detail).toContain("A rule on main isn't met, and GitHub doesn't say which here");
+    expect(track({ sync: pushed, pr: { ...blocked, mergeState: 'clean' } }).stage.state).toBe('done');
+    // One it does list is said in its own words.
+    expect(track({ sync: pushed, pr: { ...blocked, reviewDecision: 'REVIEW_REQUIRED' } }).steps[4].detail).toBe('');
   });
 
   it('waits on a rule or on GitHub\'s verdict, and finishes on a merged PR', () => {
