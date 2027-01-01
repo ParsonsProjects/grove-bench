@@ -2400,7 +2400,7 @@ export function registerHandlers() {
     const deleting = opts?.loose === true;
     return Promise.all(links.map(async (link): Promise<LinkedProjectStatus> => {
       const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null };
-      if (!(await pathExists(link.path))) return { ...empty, missing: true };
+      if (!(await pathExists(link.path))) return { ...empty, missing: true, ...(await worktreeManager.linkOutOfReach(link) ? { away: true } : {}) };
       const [branch, porcelain, sync, base, loose, inSubmodules, ignored] = await Promise.all([
         currentBranch(link.path, timed).catch(() => null),
         // As the Changes tab reads it: every untracked file, and no lock

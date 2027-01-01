@@ -5,6 +5,15 @@ import { store } from './sessions.svelte.js';
  *  status is (pr.svelte.ts). */
 const POLL_MS = 60_000;
 
+/** Whether the checks before deleting couldn't tell what a linked worktree
+ *  holds. One that was deleted holds nothing. */
+export const linkUnread = (l: LinkedProjectStatus): boolean =>
+  (!l.missing || l.away === true) && (l.uncommitted === null || l.loose === null || l.submoduleCommits === null);
+
+/** Nor whether its branch has commits that would go with it. Main keeps the
+ *  branch of a deleted one unless it is merged. */
+export const linkBranchUnread = (l: LinkedProjectStatus): boolean => (!l.missing || l.away === true) && l.unmerged === null;
+
 /**
  * The state of each thread's linked projects (git:linkedStatus,
  * docs/linked-projects-plan.md), for the header's list of the thread's

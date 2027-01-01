@@ -31,7 +31,7 @@ const m = vi.hoisted(() => {
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'clearHalfMadeLinks', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote', 'fetchBranch',
-      'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'unlinkProject',
+      'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'unlinkProject', 'linkOutOfReach',
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads', 'threadLabels',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
@@ -2645,6 +2645,10 @@ describe('git handlers', () => {
       expect(gh.prsForBranches).not.toHaveBeenCalled();
       // Its folder is gone: said, nothing read.
       expect(c).toMatchObject({ repoPath: '/c', missing: true, branch: null, uncommitted: null });
+      expect(c).not.toHaveProperty('away');
+      // Or only away, with its drive.
+      m.worktreeManager.linkOutOfReach.mockResolvedValueOnce(true);
+      expect((await invoke(IPC.GIT_LINKED_STATUS, 's1'))[1]).toMatchObject({ repoPath: '/c', missing: true, away: true });
     });
 
     it("compares with the base branch set for the linked project, which its branch started from", async () => {

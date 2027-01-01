@@ -2176,6 +2176,20 @@ describe('Sidebar clean-up dialog', () => {
       }
     });
 
+    it("leaves a thread unticked when a linked worktree's drive is away", async () => {
+      store.sessions = store.sessions.map((t) => (t.id === 'a' ? { ...t, linkedRepos: ['/repo-b'] } : t));
+      mockGroveBench.getLinkedStatus.mockResolvedValue([{ repoPath: '/repo-b', path: '/wt/b/a', missing: true, away: true, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null }]);
+      try {
+        const dialog = await openDialog();
+        await waitFor(() => expect(within(dialog).getByText('1 of 3 selected')).toBeInTheDocument());
+        expect(within(dialog).getByLabelText(/Alpha one/)).not.toBeChecked();
+        expect(within(dialog).getByText('· changes unknown')).toBeInTheDocument();
+      } finally {
+        mockGroveBench.getLinkedStatus.mockReset();
+        mockGroveBench.getLinkedStatus.mockResolvedValue([]);
+      }
+    });
+
     it('deletes their branches when asked, and says so before removing', async () => {
       const dialog = await openChecked();
       await fireEvent.click(deleteBranchesBox(dialog));
@@ -2558,6 +2572,31 @@ describe('Sidebar delete conversation', () => {
     expect(await screen.findByTestId('destroy-linked-ignored')).toHaveTextContent('Files git ignores in its worktree of repo-b go too: notes.md.');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(await screen.findByRole('button', { name: 'Delete' })).toBeEnabled();
+  });
+
+  it("asks for Delete anyway when a linked worktree's drive is away, and only says so of one that was deleted", async () => {
+    const gone = { repoPath: '/repo-b', path: '/wt/b/s2', missing: true, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null };
+    store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
+    store.activeSessionId = null;
+    useView('projects');
+    render(Sidebar);
+    mockGroveBench.getLinkedStatus.mockResolvedValueOnce([{ ...gone, away: true }]);
+    await fireEvent.click(await screen.findByTitle('Delete thread'));
+    expect(await screen.findByTestId('destroy-linked-failed')).toBeInTheDocument();
+    const del = () => within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' });
+    await waitFor(() => expect(del()).toBeDisabled());
+    await fireEvent.click(screen.getByLabelText('Delete anyway'));
+    expect(del()).toBeEnabled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    mockGroveBench.getLinkedStatus.mockResolvedValueOnce([gone]);
+    await fireEvent.click(await screen.findByTitle('Delete thread'));
+    const note = await screen.findByTestId('destroy-linked-gone');
+    expect(note).toHaveTextContent('Its worktree of repo-b was deleted already, so there are no files to lose there.');
+    await fireEvent.click(screen.getByLabelText('Also delete the branch'));
+    expect(note).toHaveTextContent("The branch there only goes if it's merged.");
+    await waitFor(() => expect(del()).toBeEnabled());
+    expect(screen.queryByLabelText('Delete anyway')).toBeNull();
   });
 
   it("warns about commits only in submodules, the thread's own and a linked project's", async () => {
@@ -3016,6 +3055,19 @@ describe('Sidebar remove project', () => {
     expect(remove).not.toBeDisabled();
     await fireEvent.click(remove);
     await waitFor(() => expect(removeRepo).toHaveBeenCalledWith('/repo-a'));
+  });
+
+  it("counts a thread whose linked worktree's drive is away as one it could not check", async () => {
+    store.sessions = store.sessions.map((t: { id: string }) => (t.id === 'w1' ? { ...t, linkedRepos: ['/repo-b'] } : t)) as any;
+    mockGroveBench.getLinkedStatus.mockResolvedValue([{ repoPath: '/repo-b', path: '/wt/b/w1', missing: true, away: true, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null }]);
+    try {
+      await openRemoveDialog();
+      expect(await screen.findByText("Couldn't check 1 thread for uncommitted changes. Any it has will be lost.")).toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: 'Remove' })).toBeDisabled();
+    } finally {
+      mockGroveBench.getLinkedStatus.mockReset();
+      mockGroveBench.getLinkedStatus.mockResolvedValue([]);
+    }
   });
 
   it('keeps a new thread with a message when its project goes, and drops an empty one', async () => {

@@ -1404,8 +1404,11 @@ export interface LinkedProjectStatus {
   repoPath: string;
   /** The thread's worktree of it. */
   path: string;
-  /** The worktree's folder is gone. */
+  /** The worktree's folder isn't there. */
   missing?: boolean;
+  /** Nor is the folder it was made in (a drive that isn't connected), so it
+   *  may still hold work. Without this it was deleted, and holds none. */
+  away?: boolean;
   /** The project's own folder is gone, so git can't read the worktree. */
   projectMissing?: boolean;
   /** The branch checked out there now (null: none, or detached). */

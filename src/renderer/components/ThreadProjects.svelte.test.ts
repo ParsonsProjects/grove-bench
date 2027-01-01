@@ -225,6 +225,22 @@ describe('Removing a project from a thread', () => {
     expect(screen.getByRole('button', { name: 'Remove' })).toBeEnabled();
   });
 
+  it("waits for the drive of a worktree that is away, and removes one that was deleted", async () => {
+    const gone = { missing: true, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null };
+    groveBench().getLinkedStatus.mockImplementation(async (_id, opts) => [status(opts?.loose ? { ...gone, away: true } : {})]);
+    await openProjects();
+    await askRemove();
+    expect(await screen.findByTestId('remove-away')).toHaveTextContent("on a drive that isn't connected");
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeDisabled();
+    cleanup();
+
+    groveBench().getLinkedStatus.mockImplementation(async (_id, opts) => [status(opts?.loose ? gone : {})]);
+    await openProjects();
+    await askRemove();
+    expect(await screen.findByTestId('remove-gone')).toHaveTextContent('The worktree was deleted already');
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeEnabled();
+  });
+
   it("says so when it can't check the branch to delete", async () => {
     groveBench().getLinkedStatus.mockResolvedValue([status({ unmerged: null })]);
     await openProjects();

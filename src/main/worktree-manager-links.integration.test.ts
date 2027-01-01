@@ -324,6 +324,49 @@ describe('a linked worktree that cannot be removed at once', () => {
     expect(worktreesOf(repoB)).not.toContain(ID);
     expect(git(repoB, 'branch', '--list', 'feat')).toBe('');
   });
+
+  it("keeps its unmerged branch when its drive was away as the thread was deleted, as nobody could check it", async () => {
+    const drive = path.join(tmp, 'drive');
+    fs.mkdirSync(drive);
+    const manager = new WorktreeManager(() => path.join(drive, 'wt'));
+    fs.mkdirSync(path.join(drive, 'wt'));
+    const { linked } = await linkedThread(manager);
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    fs.renameSync(drive, `${drive}-away`);
+    await manager.remove(ID, true);
+
+    fs.renameSync(`${drive}-away`, drive);
+    expect(await manager.processPendingRemovals()).toBe(1);
+
+    expect(fs.existsSync(linked.path)).toBe(false);
+    expect(worktreesOf(repoB)).not.toContain(ID);
+    expect(git(repoB, 'log', '-1', '--format=%s', 'feat')).toBe('work in b');
+  });
+
+  it('keeps the unmerged branch of one whose folder was deleted, and says so', async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    fs.rmSync(linked.path, { recursive: true });
+
+    expect(await manager.remove(ID, true)).toEqual([{ branch: 'feat', repoPath: repoB, reason: 'unmerged' }]);
+    expect(git(repoB, 'log', '-1', '--format=%s', 'feat')).toBe('work in b');
+  });
+
+  it('deletes the branch it was on when the thread was deleted, however late git lets go of the worktree', async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    vi.spyOn(manager as unknown as { forgetWorktree(): Promise<boolean> }, 'forgetWorktree').mockRejectedValueOnce(new Error('locked'));
+    await manager.remove(ID, true);
+    await manager.backgroundRemovalsDone();
+    expect(fs.existsSync(linked.path)).toBe(false);
+
+    await manager.processPendingRemovals();
+
+    expect(readManifest()[ID]).toBeUndefined();
+    expect(git(repoB, 'branch', '--list', 'feat')).toBe('');
+  });
 });
 
 describe('the sweep with linked projects', () => {

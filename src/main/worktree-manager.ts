@@ -178,6 +178,10 @@ interface ManifestLink extends LinkedCheckout {
   pendingRemoval?: boolean;
   /** Whether that retry also deletes the branch. */
   pendingBranchDelete?: boolean;
+  /** The branch it was on when removing it began, as the delete dialog
+   *  checked. Absent when git couldn't read the worktree then: a retry
+   *  force-deletes nothing, even if the worktree can be read by now. */
+  removingBranch?: string;
 }
 
 /** A thread's linked projects, as WorktreeInfo carries them: those not
@@ -1448,8 +1452,16 @@ export class WorktreeManager {
   /** A worktree, linked or a thread's own, outside the data folder whose
    *  folder of worktrees isn't there (a drive not connected): nothing can be said about it yet,
    *  and git must keep its lock on it, so it is left as it is. */
-  private async linkOutOfReach(link: Readonly<LinkedCheckout>): Promise<boolean> {
+  async linkOutOfReach(link: Readonly<LinkedCheckout>): Promise<boolean> {
     return !isPathInside(this.getWorktreeRoot(), link.path) && !(await pathExists(rootOf(link.path)));
+  }
+
+  /** A link about to be removed, with the branch its worktree is on now if
+   *  git can read it. Not read again once its removal has begun. */
+  private async withBranchNow(link: Readonly<ManifestLink>): Promise<ManifestLink> {
+    if (link.pendingRemoval) return link;
+    const now = await currentBranch(link.path).catch(() => null);
+    return { ...link, removingBranch: now ?? (await isGitRepo(link.path) ? link.branch : undefined) };
   }
 
   /**
@@ -1465,7 +1477,8 @@ export class WorktreeManager {
     const links = (await this.loadManifest())[id]?.linked ?? [];
     if (links.length === 0) return 0;
     const left: ManifestLink[] = [];
-    for (const link of links) {
+    for (const saved of links) {
+      const link = await this.withBranchNow(saved);
       const withBranch = deleteBranch || !!link.pendingBranchDelete;
       const removed = await this.removeLink(id, link, withBranch, true, kept).catch((e: unknown) => {
         logger.warn(`Could not remove linked worktree ${link.path} of thread ${id}; the sweep will retry: ${String(e)}`);
@@ -1502,7 +1515,7 @@ export class WorktreeManager {
       await this.trashLink(entry?.displayName || entry?.branch || link.branch, link);
     } else if (await git(['rev-parse', '--git-dir'], link.repoPath).then(() => false, () => true)) {
       throw new Error(`Git can't read ${link.repoPath}, so its worktree wasn't removed. Try again once it can.`);
-    } else if (!(await this.removeLink(id, link, deleteBranch, false))) {
+    } else if (!(await this.removeLink(id, await this.withBranchNow(link), deleteBranch, false))) {
       throw new Error(`The worktree of ${path.basename(repoPath)} is in ${rootOf(link.path)}, which isn't there. Connect its drive and try again.`);
     }
     await this.withManifest((manifest) => {
@@ -1521,8 +1534,8 @@ export class WorktreeManager {
     return { repoPath: link.repoPath, path: link.path, branch: link.branch };
   }
 
-  /** Remove one linked worktree (removeLinks). False when its folder or
-   *  git's record of it is still there. */
+  /** Remove one linked worktree (removeLinks), given as withBranchNow()
+   *  found it. False when its folder or git's record of it is still there. */
   private async removeLink(id: string, link: Readonly<ManifestLink>, deleteBranch: boolean, inPlace = true, kept: KeptBranch[] = []): Promise<boolean> {
     return this.withRepoLock(link.repoPath, async () => {
       const there = await pathExists(link.path);
@@ -1532,9 +1545,6 @@ export class WorktreeManager {
         logger.info(`Linked worktree ${link.path} is on a drive that isn't connected; will retry`);
         return false;
       }
-      // The branch it has now, which the delete dialog's "Also delete the
-      // branch" means, else the one it was linked on.
-      const current = (there ? await currentBranch(link.path).catch(() => null) : null) ?? link.branch;
       if (there) {
         await this.unlockWorktree(link.repoPath, link.path);
         const moved = path.basename(link.path) === id ? await this.moveAside(link.path) : null;
@@ -1554,9 +1564,14 @@ export class WorktreeManager {
           await removeTree(link.path);
         }
       }
-      await this.forgetWorktree(link.repoPath, link.path);
+      const recorded = await this.forgetWorktree(link.repoPath, link.path);
       if (deleteBranch) {
-        kept.push(...await this.deleteConversationBranches(link.repoPath, link.path, current, link.createdBranch ? [link.branch] : []));
+        // The branch it was on, which the delete dialog's "Also delete the
+        // branch" means, else the one it was linked on. Nobody could check
+        // one that wasn't read, and with no record of the worktree this may
+        // be another clone by now, so those only go if merged.
+        const checked = recorded && link.removingBranch !== undefined;
+        kept.push(...await this.deleteConversationBranches(link.repoPath, link.path, link.removingBranch ?? link.branch, checked && link.createdBranch ? [link.branch] : []));
       }
       await this.removeEmptyHashDir(path.dirname(link.path));
       return true;

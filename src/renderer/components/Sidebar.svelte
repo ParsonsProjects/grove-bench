@@ -34,7 +34,7 @@
   import { menuItem } from '$lib/components/ui/menu/index.js';
   import TerminalIcon from '@lucide/svelte/icons/terminal';
   import Link2Icon from '@lucide/svelte/icons/link-2';
-  import { linkedStore } from '../stores/linked.svelte.js';
+  import { linkedStore, linkUnread, linkBranchUnread } from '../stores/linked.svelte.js';
   import BookmarkIcon from '@lucide/svelte/icons/bookmark';
   import NotebookTextIcon from '@lucide/svelte/icons/notebook-text';
   import SearchIcon from '@lucide/svelte/icons/search';
@@ -938,11 +938,11 @@
     const linked = session.linkedRepos?.length
       ? withTimeout(window.groveBench.getLinkedStatus(id, { ...timeout, loose: true }), DELETE_CHECK_GIVE_UP_MS)
         .then((statuses) => {
-          if (statuses.some((l) => !l.missing && (l.uncommitted === null || l.loose === null || l.submoduleCommits === null))) throw new Error("couldn't read a linked worktree");
+          if (statuses.some(linkUnread)) throw new Error("couldn't read a linked worktree");
           if (!current()) return;
           destroyLinked = statuses;
           // Matters only when the branches go too, as for the thread's own.
-          if (statuses.some((l) => !l.missing && l.unmerged === null)) destroyCheckFailed = { ...destroyCheckFailed, linkedUnmerged: true };
+          if (statuses.some(linkBranchUnread)) destroyCheckFailed = { ...destroyCheckFailed, linkedUnmerged: true };
         })
         .catch(failed('linked'))
       : Promise.resolve();
@@ -958,7 +958,7 @@
     if (!s.linkedRepos?.length) return nothingAtRisk();
     try {
       const statuses = await withTimeout(window.groveBench.getLinkedStatus(s.id, { timeout: DELETE_CHECK_TIMEOUT_MS, loose: true }), DELETE_CHECK_GIVE_UP_MS);
-      if (statuses.some((l) => !l.missing && (l.uncommitted === null || l.loose === null || l.submoduleCommits === null))) return null;
+      if (statuses.some(linkUnread)) return null;
       return {
         dirty: statuses.some((l) => (l.uncommitted ?? 0) > 0),
         loose: statuses.reduce((n, l) => n + (l.loose ?? 0), 0),
@@ -979,7 +979,7 @@
     if (!s.linkedRepos?.length) return 0;
     try {
       const statuses = await withTimeout(window.groveBench.getLinkedStatus(s.id, { timeout: DELETE_CHECK_TIMEOUT_MS }), DELETE_CHECK_GIVE_UP_MS);
-      if (statuses.some((l) => !l.missing && l.unmerged === null)) return null;
+      if (statuses.some(linkBranchUnread)) return null;
       return statuses.reduce((n, l) => n + (l.unmerged ?? 0), 0);
     } catch {
       return null;
@@ -2882,6 +2882,11 @@
           {/if}
           {#each destroyLinked as link (link.repoPath)}
             {@const name = store.repoDisplayName(link.repoPath)}
+            {#if link.missing}
+              <p class="text-xs text-muted-foreground mt-2" data-testid="destroy-linked-gone">
+                Its worktree of {name} was deleted already, so there are no files to lose there.{#if deleteBranchOnDestroy}{' '}The branch there only goes if it's merged.{/if}
+              </p>
+            {/if}
             {#if link.uncommitted}
               <p class="text-xs text-amber-500 mt-2" role="alert" data-testid="destroy-linked-uncommitted">
                 Its worktree of {name} goes too, and {link.uncommitted} {link.uncommitted === 1 ? 'file has' : 'files have'} uncommitted changes there that will be lost.
