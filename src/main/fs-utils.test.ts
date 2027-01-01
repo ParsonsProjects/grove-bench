@@ -118,7 +118,7 @@ describe('writeFileAtomic', () => {
 
     const tmp = mockFs.writeFile.mock.calls[0][0] as string;
     expect(tmp).toMatch(/^\/data\/manifest\.json\..+\.tmp$/);
-    expect(mockFs.writeFile).toHaveBeenCalledWith(tmp, '{}');
+    expect(mockFs.writeFile).toHaveBeenCalledWith(tmp, '{}', { flush: true });
     expect(mockFs.rename).toHaveBeenCalledWith(tmp, '/data/manifest.json');
   });
 

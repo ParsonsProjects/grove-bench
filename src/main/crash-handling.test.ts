@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { BrowserWindow } from 'electron';
+import { EventEmitter } from 'node:events';
+import { app, dialog, type BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import { describeError, buildReport, ForwardLimiter, handleMainError, installProcessErrorHandlers, isExpectedTeardownRejection, logRendererError } from './crash-handling.js';
+import { describeError, buildReport, ForwardLimiter, handleMainError, installProcessErrorHandlers, isExpectedTeardownRejection, logRendererError, reloadWhenPageCrashes, tellOfDamagedFiles } from './crash-handling.js';
 import { logger } from './logger.js';
 
 vi.mock('./logger.js', () => ({
@@ -16,6 +17,43 @@ function makeWin(destroyed = false) {
 }
 
 beforeEach(() => vi.clearAllMocks());
+
+describe('reloadWhenPageCrashes', () => {
+  function crashing() {
+    const webContents = Object.assign(new EventEmitter(), { reload: vi.fn() });
+    const win = { isDestroyed: () => false, webContents } as unknown as BrowserWindow;
+    reloadWhenPageCrashes(win);
+    return { webContents, crash: (reason = 'crashed') => webContents.emit('render-process-gone', {}, { reason, exitCode: 5 }) };
+  }
+
+  it('loads the page again, but not one that ended by itself', () => {
+    const { webContents, crash } = crashing();
+    crash('clean-exit');
+    expect(webContents.reload).not.toHaveBeenCalled();
+    crash('oom');
+    expect(webContents.reload).toHaveBeenCalledOnce();
+  });
+
+  it('asks once it keeps crashing', async () => {
+    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false });
+    const { webContents, crash } = crashing();
+    for (let i = 0; i < 4; i++) crash();
+    expect(webContents.reload).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(app.quit).toHaveBeenCalledOnce());
+  });
+});
+
+describe('tellOfDamagedFiles', () => {
+  it("says what was lost and where it is kept, but not of a list that is fetched again", () => {
+    vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0, checkboxChecked: false });
+    tellOfDamagedFiles(makeWin(), ['/data/catalogs/models.json']);
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+    tellOfDamagedFiles(makeWin(), ['/data/app-state.json']);
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      detail: expect.stringMatching(/your projects, open threads and layout[^]*\/data\/app-state\.json\.corrupt/),
+    }));
+  });
+});
 
 describe('describeError', () => {
   it('reads message and stack off an Error', () => {

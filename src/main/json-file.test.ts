@@ -7,7 +7,7 @@ vi.mock('./logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { readJsonFile, readJsonFileAsync, writeFileAtomic, writeFileAtomicSync } from './json-file.js';
+import { readJsonFile, readJsonFileAsync, takeDamagedFiles, writeFileAtomic, writeFileAtomicSync } from './json-file.js';
 
 let dir: string;
 let file: string;
@@ -45,6 +45,8 @@ describe('readJsonFile', () => {
     fs.writeFileSync(file, '{"a":');
     expect(readJsonFile(file)).toEqual({ kind: 'corrupt' });
     expect(fs.readFileSync(`${file}.corrupt`, 'utf8')).toBe('{"a":');
+    expect(takeDamagedFiles()).toEqual([file]);
+    expect(takeDamagedFiles()).toEqual([]);
   });
 
   it('reports a file that stays locked as unreadable, not missing', () => {
