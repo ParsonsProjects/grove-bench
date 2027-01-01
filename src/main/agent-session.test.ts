@@ -9886,6 +9886,29 @@ describe('AgentSessionManager streamed text and thinking', () => {
       await destroy('part-late');
     });
 
+    it('stays with its turn when the next message goes while the files that made are still being listed', async () => {
+      let listed!: () => void;
+      turnFiles.listing = new Promise<void>((r) => { listed = r; });
+      const { control } = await startSession('part-listing');
+      await sessionManager.sendMessage('part-listing', 'go');
+      control.emitEvent({ type: 'partial_text', text: 'First half' });
+      control.emitEvent({ ...stoppedResult, isError: true } as AgentEvent);
+      await vi.waitFor(() => expect(turnFiles.instances[0]?.finished).toBe(true));
+      await sessionManager.sendMessage('part-listing', 'next');
+      listed();
+      await vi.waitFor(() => expect(types('part-listing')).toContain('result'));
+      control.emitEvent({ type: 'partial_text', text: 'Second half' });
+      await processed();
+      await sessionManager.interruptQuery('part-listing');
+      control.emitEvent({ ...stoppedResult });
+      await vi.waitFor(() => expect(types('part-listing').filter((t) => t === 'result')).toHaveLength(2));
+
+      expect(kept('part-listing').filter((e) => e.type !== 'result')).toMatchObject([
+        { type: 'user_message', text: 'go' }, unfinished('First half'), { type: 'user_message', text: 'next' }, unfinished('Second half'),
+      ]);
+      await destroy('part-listing');
+    });
+
     it("doesn't take the next reply for the rest of a stopped one it starts like", async () => {
       const { control } = await startSession('part-next');
       await sessionManager.sendMessage('part-next', 'go');

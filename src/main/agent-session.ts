@@ -1490,8 +1490,12 @@ class AgentSessionManager {
         logger.warn(`Failed to persist last activity for ${id}:`, e);
       });
       this.denyEndedTurnPermissions(session, emit);
-      // The files the turn made go just ahead of its result.
-      if (!late) await this.endTurnFiles(session, emit);
+      // The next message can go while its files are listed: the reply it left
+      // unfinished is this turn's. They go just ahead of its result.
+      if (!late) {
+        this.keepUnfinishedReply(session);
+        await this.endTurnFiles(session, emit);
+      }
       void this.countUsage(session, event);
       // After a new conversation's first turn: what its context holds
       // before it grows (the token log).
