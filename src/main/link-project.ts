@@ -219,6 +219,11 @@ export async function stopAllLinking(): Promise<void> {
   await Promise.allSettled(links.map(({ made }) => made));
 }
 
+const saveSettingUp = (threadId: string, project: string, underway: boolean) =>
+  worktreeManager.saveSettingUp(threadId, [project], underway).catch((e: unknown) => {
+    logger.warn(`Couldn't note that ${project} ${underway ? 'is being' : 'was'} set up for ${threadId}:`, e);
+  });
+
 async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSignal, closed: AbortSignal, opts?: { anyRepo?: boolean }): Promise<MadeLink> {
   // Said as it is, not as its branch being checked out in its own worktree.
   if (thread.linked?.some((l) => folderKey(l.repoPath) === folderKey(repoPath))) {
@@ -243,12 +248,18 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
     }
   }
   const project = path.basename(link.repoPath);
-  const warning = [
-    notice,
-    hookError && linkHookFailed(project, hookError),
-    await linkSubmodules(link.path, project, signal, undefined, closed),
-    ...await setUpLink(link, project, signal, closed),
-  ].filter(Boolean).join('\n\n');
+  let warning: string;
+  await saveSettingUp(thread.id, project, true);
+  try {
+    warning = [
+      notice,
+      hookError && linkHookFailed(project, hookError),
+      await linkSubmodules(link.path, project, signal, undefined, closed),
+      ...await setUpLink(link, project, signal, closed),
+    ].filter(Boolean).join('\n\n');
+  } finally {
+    await saveSettingUp(thread.id, project, false);
+  }
   signal.throwIfAborted();
   logger.info(`Linked ${link.repoPath} to thread ${thread.id} at ${link.path}`);
   return { link, links: worktreeManager.getWorktree(thread.id)?.linked ?? [], ...(warning ? { warning } : {}) };

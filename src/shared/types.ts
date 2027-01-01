@@ -24,6 +24,8 @@ export interface WorktreeConfig {
   id?: string;
   /** Which adapter will run in this worktree (for generating agent-specific settings). */
   adapterType?: string;
+  /** What is set up in the worktree once it is made (the manifest's settingUp). */
+  settingUp?: string[];
 }
 
 /** A folder the user picked to add as a project. A folder outside any git

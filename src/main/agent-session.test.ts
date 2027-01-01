@@ -79,6 +79,8 @@ vi.mock('./worktree-manager.js', () => ({
     getToldConventions: vi.fn().mockResolvedValue(undefined),
     saveLinkNote: vi.fn().mockResolvedValue(undefined),
     getLinkNote: vi.fn().mockResolvedValue(undefined),
+    saveSettingUp: vi.fn().mockResolvedValue(undefined),
+    getSettingUp: vi.fn().mockResolvedValue([]),
     writeAgentSettings: vi.fn().mockResolvedValue(undefined),
     list: vi.fn().mockResolvedValue([]),
     getWorktreeOrManifest: vi.fn().mockResolvedValue(undefined),
@@ -1920,6 +1922,22 @@ describe('AgentSessionManager: a project change the agent has not heard of yet',
     kept = 'Note: a is gone.\n';
     await sessionManager.setLinked('test-note-closed', [], 'Note: b is linked.\n');
     expect(kept).toBe('Note: a is gone.\nNote: b is linked.\n');
+  });
+
+  it("says once that a crash cut the thread's setup off, to the user and with the agent's next message", async () => {
+    vi.mocked(worktreeManager.getSettingUp).mockResolvedValueOnce(['', 'web']);
+    await open('test-note-crash');
+    const said = sessionManager.getEventHistory('test-note-crash').filter((e) => e.type === 'status' && e.level === 'warning');
+    expect(said).toEqual([{ type: 'status', level: 'warning', message: expect.stringMatching(/^Grove Bench closed while this thread was being set up.*doesn't work in web yet/) }]);
+    expect(worktreeManager.saveSettingUp).toHaveBeenCalledWith('test-note-crash', ['', 'web'], false);
+    await sessionManager.sendMessage('test-note-crash', 'Carry on');
+    expect(sent('test-note-crash').at(-1)).toMatch(/^Note from Grove Bench: setting up this thread didn't all work\..*was being set up.*\n\nCarry on$/s);
+    await sessionManager.destroySession('test-note-crash');
+
+    vi.mocked(worktreeManager.getSettingUp).mockResolvedValueOnce(['web']);
+    await open('test-note-crash-link');
+    expect(JSON.stringify(sessionManager.getEventHistory('test-note-crash-link'))).toContain('closed while web was being added');
+    await sessionManager.destroySession('test-note-crash-link');
   });
 });
 
@@ -4478,6 +4496,16 @@ describe('a project being added to a thread', () => {
   };
   afterEach(() => { linkProject.underway = []; });
 
+  it('counts as a thread at work, which closing the window asks about', async () => {
+    const before = sessionManager.workingCount;
+    await open('test-count-link');
+    // The thread, idle, and the other one.
+    expect(sessionManager.workingCount).toBe(before + 2);
+    linkProject.underway.push({ threadId: 'test-count-link', project: 'docs' });
+    expect(sessionManager.workingCount).toBe(before + 2);
+    await sessionManager.destroySession('test-count-link');
+  });
+
   it('is cut short as the thread is closed, which waits for it and says so', async () => {
     const window = await open('test-close-link');
     let stopped!: () => void;
@@ -4489,7 +4517,7 @@ describe('a project being added to a thread', () => {
     expect(closed).toBe(false);
     stopped();
     await closing;
-    const said = window._send.mock.calls.map((call: unknown[]) => call[1] as { message?: string } | undefined).filter((e) => e?.message?.includes('closed while'));
+    const said = window._send.mock.calls.map((call: unknown[]) => call[1] as { message?: string } | undefined).filter((e: { message?: string } | undefined) => e?.message?.includes('closed while'));
     expect(said).toEqual([{ type: 'status', level: 'warning', message: expect.stringMatching(/^This thread was closed while web was being added/) }]);
   });
 });
@@ -4569,14 +4597,15 @@ describe('AgentSessionManager.closeAll()', () => {
     expect(late.status).toBe('stopped');
   });
 
-  it("says in a thread's history that a quit stopped its setup", () => {
+  it("says in a thread's history that a quit stopped its setup", async () => {
     vi.mocked(fs.appendFileSync).mockClear();
-    sessionManager.noteSetupCutOff('test-quit-note');
+    void sessionManager.noteSetupCutOff('test-quit-note');
     const [file, line] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
     expect(String(file)).toContain('test-quit-note');
     expect(JSON.parse(String(line))).toMatchObject({ type: 'status', level: 'warning', message: expect.stringContaining('was being set up') });
+    await vi.waitFor(() => expect(worktreeManager.saveLinkNote).toHaveBeenCalledWith('test-quit-note', expect.stringContaining('was being set up')));
 
-    sessionManager.noteSetupCutOff('test-quit-note', ['web', 'docs']);
+    void sessionManager.noteSetupCutOff('test-quit-note', ['web', 'docs']);
     const [, named] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
     expect(JSON.parse(String(named)).message).toMatch(/doesn't work in web, docs yet: to add them, .* Add a project…$/);
   });

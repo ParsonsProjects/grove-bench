@@ -10,7 +10,7 @@ import { NOT_ON_GITHUB } from '../shared/github-links.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { leftRunningNote, runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
 import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
-import { linkChangeNote } from './session-config.js';
+import { linkChangeNote, setupNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
 import { SETUP_QUIT } from './session-types.js';
 import { todaySpend } from './session-limits.js';
@@ -677,7 +677,13 @@ export function registerHandlers() {
     /** A problem that doesn't stop the thread from starting. Not an error:
      *  before the agent is up, the window takes one for the end of the
      *  setup, and the thread would look idle while the rest of it runs. */
-    const warn = (message: string) => emitPrelaunch({ type: 'status', level: 'warning', message });
+    const warn = (message: string) => {
+      warnings.push(message);
+      emitPrelaunch({ type: 'status', level: 'warning', message });
+    };
+    const warnings: string[] = [];
+    /** What a crash would cut off, for the thread to say when it's opened. */
+    const settingUp = ['', ...links.map((l) => path.basename(l.repoPath))];
     const setupPromise = (async () => {
       try {
         emitPrelaunch({ type: 'status', message: 'Creating worktree…' });
@@ -689,10 +695,11 @@ export function registerHandlers() {
           useExisting,
           id,
           adapterType: opts.adapterType,
+          settingUp,
         });
         perfSteps.step(id, 'worktree');
         signal.throwIfAborted();
-        if (worktree.notice) emitPrelaunch({ type: 'status', level: 'warning', message: worktree.notice });
+        if (worktree.notice) warn(worktree.notice);
         if (worktree.hookError) {
           warn(`The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\n${worktree.hookError}`);
         }
@@ -715,11 +722,7 @@ export function registerHandlers() {
             perfSteps.step(id, 'submodules (failed)');
             logger.warn(`Submodule setup failed for worktree ${worktree.id}:`, e);
             const detail = (e as Error | null)?.message || String(e);
-            emitPrelaunch({
-              type: 'status',
-              level: 'warning',
-              message: `Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`,
-            });
+            warn(`Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`);
           }
           signal.throwIfAborted();
         }
@@ -800,7 +803,7 @@ export function registerHandlers() {
             const { hookError, notice, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
             unlinked.delete(plan.repoPath);
             perfSteps.step(id, `link ${project}`);
-            if (notice) emitPrelaunch({ type: 'status', level: 'warning', message: `${project}: ${notice}` });
+            if (notice) warn(`${project}: ${notice}`);
             if (hookError) warn(linkHookFailed(project, hookError));
             const submoduleError = await linkSubmodules(link.path, project, signal,
               () => emitPrelaunch({ type: 'status', message: `Setting up ${project}'s submodules…` }));
@@ -822,6 +825,8 @@ export function registerHandlers() {
 
         // Start agent in the worktree
         signal.throwIfAborted();
+        // Ahead of its first message, as what the thread shows isn't sent to it.
+        if (warnings.length > 0) await sessionManager.tellWithFirstMessage(id, setupNote(warnings));
         emitPrelaunch({ type: 'status', message: 'Starting agent…' });
         await sessionManager.createSession({
           id: worktree.id,
@@ -846,7 +851,7 @@ export function registerHandlers() {
         if (signal.reason === SETUP_QUIT) {
           perfSteps.fail(id, 'quit');
           logger.info(`Session setup stopped for ${id}: Grove Bench is closing`);
-          sessionManager.noteSetupCutOff(id, [...unlinked].map((p) => path.basename(p)));
+          await sessionManager.noteSetupCutOff(id, [...unlinked].map((p) => path.basename(p)));
           return;
         }
         if (signal.aborted) {
@@ -865,6 +870,7 @@ export function registerHandlers() {
         // Clean up prelaunch buffer — events are now in the session's
         // own eventHistory or no longer needed.
         prelaunchEvents.delete(id);
+        await worktreeManager.saveSettingUp(id, settingUp, false).catch((e: unknown) => logger.warn(`Couldn't note that ${id} is set up:`, e));
       }
     })();
 
@@ -1026,7 +1032,7 @@ export function registerHandlers() {
     const { link, links, warning } = await linkProject(worktree, repoPath as string);
     const adapter = sessionManager.getSessionAdapter(id);
     const [note] = linkedProjectNotes([link], adapter?.capabilities.additionalDirectoryInstructions === true);
-    await sessionManager.setLinked(id, links, linkChangeNote({ linked: note }));
+    await sessionManager.setLinked(id, links, linkChangeNote({ linked: note, warning }));
     return { link, ...(warning ? { warning } : {}) };
   });
 

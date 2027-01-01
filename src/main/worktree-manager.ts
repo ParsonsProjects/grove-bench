@@ -134,6 +134,10 @@ interface ManifestEntry {
   /** What its agent is still to be told of projects linked or unlinked
    *  (linkChangeNote), ahead of the thread's next message. */
   linkNote?: string;
+  /** What is being set up now: the thread's own worktree as '', other
+   *  projects by name. Still there when the thread is next opened: a crash
+   *  cut it off. */
+  settingUp?: string[];
   /** One-line goal pinned at the top of the Thread tab (see session-goal). */
   goal?: string;
   /** Who wrote the goal. Absent until one is generated or typed, which is
@@ -710,6 +714,7 @@ export class WorktreeManager {
           // setting may name another folder by the time it's read back.
           ...(inDataFolder ? {} : { path: wtPath }),
           ...(useExisting ? {} : { createdBranches: [branchName] }),
+          ...(config.settingUp ? { settingUp: config.settingUp } : {}),
         };
       });
 
@@ -1191,6 +1196,27 @@ export class WorktreeManager {
 
   async getLinkNote(worktreeId: string): Promise<string | undefined> {
     return (await this.loadManifest())[worktreeId]?.linkNote;
+  }
+
+  /** Note that setting up `what` (see ManifestEntry.settingUp) began, or has
+   *  ended, however it went. */
+  async saveSettingUp(worktreeId: string, what: string[], underway: boolean): Promise<void> {
+    await this.withManifest((manifest) => {
+      const entry = manifest[worktreeId];
+      if (!entry) return false;
+      const before = entry.settingUp ?? [];
+      const now = [...before.filter((name) => !what.includes(name)), ...(underway ? what : [])];
+      if (now.length === before.length && !underway) return false;
+      if (now.length > 0) entry.settingUp = now;
+      else delete entry.settingUp;
+      return true;
+    }, (written) => written);
+  }
+
+  /** What was being set up when Grove Bench last stopped. Ask only once
+   *  nothing is any more. */
+  async getSettingUp(worktreeId: string): Promise<string[]> {
+    return [...(await this.loadManifest())[worktreeId]?.settingUp ?? []];
   }
 
   /** The agent a session runs, or undefined for an unknown session. */

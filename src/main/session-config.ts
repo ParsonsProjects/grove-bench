@@ -214,7 +214,7 @@ export interface LinkedProjectNote {
  * restart on, but an ACP agent gets Grove's instructions only with a new
  * session, and a resumed one carries its first.
  */
-export function linkChangeNote(change: { linked: LinkedProjectNote } | { unlinked: { name: string; path: string } }): string {
+export function linkChangeNote(change: { linked: LinkedProjectNote; warning?: string } | { unlinked: { name: string; path: string } }): string {
   if ('unlinked' in change) {
     const { name, path: wt } = change.unlinked;
     return `Note from Grove Bench: this thread no longer works in ${name}. Its worktree at ${wt} was removed, so don't read or edit files there.\n`;
@@ -223,9 +223,19 @@ export function linkChangeNote(change: { linked: LinkedProjectNote } | { unlinke
   return [
     `Note from Grove Bench: this thread now also works in ${l.name}, through a git worktree made for it at ${l.path}, on the same branch name as this project.`,
     ...linkedWorktreeRules(l),
+    ...(change.warning ? [`Setting it up didn't all work: ${clipOutput(change.warning)}`] : []),
     '',
   ].join('\n');
 }
+
+/** What the agent is told, ahead of its first message, when setting up the
+ *  thread's worktree didn't all work. */
+export const setupNote = (warnings: string[]): string =>
+  `Note from Grove Bench: setting up this thread didn't all work. The user was shown this:\n${warnings.map(clipOutput).join('\n\n')}\nThat is the end of the note.\n\n`;
+
+/** An error with a command's output, cut in its middle: how it begins says
+ *  what failed, and the end of the output why. */
+const clipOutput = (text: string): string => (text.length > 4_000 ? `${text.slice(0, 500)}\n[…]\n${text.slice(-3_500)}` : text);
 
 /** How the agent works in a linked project, when told of it part way. */
 export function linkedWorktreeRules(l: LinkedProjectNote): string[] {

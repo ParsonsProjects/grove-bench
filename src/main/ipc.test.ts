@@ -23,11 +23,11 @@ const m = vi.hoisted(() => {
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
       'getSessionAdapter', 'getWorktreePath', 'analyzeSkillSuggestionsForRepo', 'respondToPermission',
       'respondToElicitation', 'rewindFiles', 'bringBackFiles', 'getCheckpointDiff', 'listCheckpoints', 'getDiffHistory',
-      'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'usageRecords', 'getSystemInfo', 'setLinked', 'unlinkStopped',
+      'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'usageRecords', 'getSystemInfo', 'setLinked', 'unlinkStopped', 'tellWithFirstMessage',
     ),
     worktreeManager: fns(
       'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'copyPatterns', 'defaultCopyPatterns',
-      'copyConfigFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
+      'copyConfigFiles', 'saveSettingUp', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'clearHalfMadeLinks', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote', 'fetchBranch',
@@ -247,6 +247,7 @@ beforeEach(() => {
     id: c.id, path: wt, branch: c.branchName, repoPath: '/repo', createdAt: 0,
   }));
   m.worktreeManager.copyConfigFiles.mockResolvedValue(0);
+  m.worktreeManager.saveSettingUp.mockResolvedValue(undefined);
   m.worktreeManager.copyPatterns.mockResolvedValue(['.env']);
   vi.mocked(ignoredFiles).mockResolvedValue({ ignored: [], changedCopies: [] });
   m.worktreeManager.threadsLinking.mockResolvedValue([]);
@@ -492,7 +493,7 @@ describe('SESSION_LINK_PROJECT and SESSION_UNLINK_PROJECT', () => {
 
     expect(result.link).toEqual({ repoPath: '/b', path: linkDir, branch: 'feat' });
     expect(result.warning).toContain("b's post-checkout hook failed, so its worktree may not be fully set up:\ngit-lfs was not found\n\nNot all of b's submodules");
-    expect(m.sessionManager.setLinked).toHaveBeenCalled();
+    expect(m.sessionManager.setLinked).toHaveBeenCalledWith('s1', expect.anything(), expect.stringContaining('git-lfs was not found'));
   });
 
   it('refuses mid-turn, for a thread not open, in the project folder, or for its own project', async () => {
@@ -851,6 +852,7 @@ describe('SESSION_CREATE', () => {
     expect(tabEvents(result.id).map((e) => (e as { message?: string }).message)).toEqual([
       'Creating worktree…', 'Starting agent…',
     ]);
+    expect(m.sessionManager.tellWithFirstMessage).not.toHaveBeenCalled();
   });
 
   it('installs dependencies only when enabled and the project has a package.json', async () => {
@@ -959,6 +961,23 @@ describe('SESSION_CREATE', () => {
       { type: 'status', level: 'warning', message: "b's setup command failed with exit code 2, so it is not set up." },
     ]);
     expect(m.sessionManager.createSession).toHaveBeenCalled();
+    // The agent reads both ahead of its first message.
+    const [told] = m.sessionManager.tellWithFirstMessage.mock.calls;
+    expect(told).toEqual([id, expect.stringMatching(/^Note from Grove Bench: .*left a program running.*b's setup command failed with exit code 2/s)]);
+    expect(m.sessionManager.tellWithFirstMessage.mock.invocationCallOrder[0]).toBeLessThan(m.sessionManager.createSession.mock.invocationCallOrder[0]);
+    // Noted from the moment there is a worktree until the end, for a crash.
+    expect(m.worktreeManager.create).toHaveBeenCalledWith(expect.objectContaining({ settingUp: ['', 'b'] }));
+    expect(m.worktreeManager.saveSettingUp.mock.calls).toEqual([[id, ['', 'b'], false]]);
+  });
+
+  it('tells the agent how a long failure begins and ends, not all of it', async () => {
+    m.settings.getSettings.mockReturnValue({ projectSettings: { '/repo': { setupCommand: 'make' } } });
+    vi.mocked(runSetupCommand).mockRejectedValueOnce(new Error(`failed with exit code 2:\n${'x'.repeat(9_000)}\nno rule for target`));
+    await create();
+    await lastSetup().promise;
+    const note = m.sessionManager.tellWithFirstMessage.mock.calls[0][1] as string;
+    expect(note).toMatch(/The setup command failed with exit code 2:.*\[…\].*no rule for target\n/s);
+    expect(note.length).toBeLessThan(4_500);
   });
 
   it('starts no agent when the thread is deleted during the setup command', async () => {

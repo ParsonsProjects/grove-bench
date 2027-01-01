@@ -146,6 +146,24 @@ describe('saveLinkNote / getLinkNote', () => {
   });
 });
 
+describe('saveSettingUp / getSettingUp', () => {
+  it('keeps what is being set up until each has ended', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
+    expect(await manager.getSettingUp('wt-1')).toEqual([]);
+    await manager.saveSettingUp('wt-1', ['', 'web'], true);
+    await manager.saveSettingUp('wt-1', ['web'], true);
+    expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000, settingUp: ['', 'web'] } });
+    await manager.saveSettingUp('wt-1', [''], false);
+    expect(await manager.getSettingUp('wt-1')).toEqual(['web']);
+    await manager.saveSettingUp('wt-1', ['web'], false);
+    expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } });
+    mockFs.writeFile.mockClear();
+    await manager.saveSettingUp('wt-1', ['web'], false);
+    await manager.saveSettingUp('gone', ['web'], true);
+    expect(mockFs.writeFile).not.toHaveBeenCalled();
+  });
+});
+
 describe('saveContextUsage / getContextUsage', () => {
   it('records how full a thread\'s context is, reads it back, and forgets it', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));

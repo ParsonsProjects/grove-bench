@@ -66,7 +66,7 @@ import { nextContextUsage, sameContextUsage } from './session-context-usage.js';
 import { contextBreakdownLines, promptPartSizes } from './token-usage-log.js';
 import {
   readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode, restoredPermissionMode,
-  initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote,
+  initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote, setupNote,
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
 import { gitRepoOf, hasCommits, inOtherCheckout, inTempFolder } from './git-repo-of.js';
@@ -294,6 +294,16 @@ async function killAgentTree(handle: AgentQueryHandle, id: string): Promise<void
  *  conventions was told: like none of them, so its next message says what they
  *  are now. */
 const UNSURE_CONVENTIONS = 'unsure';
+
+/** Said in a thread whose setup Grove Bench stopped in. `unlinked`: the other
+ *  projects it was to work in and doesn't yet. */
+const setupCutOff = (unlinked: string[]): string =>
+  'Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules, dependencies or what its setup command does.'
+  + (unlinked.length > 0 ? ` It doesn't work in ${unlinked.join(', ')} yet: to add ${unlinked.length > 1 ? 'them' : 'it'}, open the thread, click the project's name beside its title and pick Add a project…` : '');
+
+/** The same for a project that was being added to one. */
+const linkCutOff = (project: string): string =>
+  `Grove Bench closed while ${project} was being added to this thread, so its worktree may lack copied files, dependencies or its setup command's work.`;
 
 class AgentSessionManager {
   /** How long destroySession waits once the agent is stopped, so Windows
@@ -638,6 +648,11 @@ class AgentSessionManager {
       logger.warn(`Couldn't read what ${id}'s agent is to be told of its projects:`, e);
       return undefined;
     });
+    // Setup nothing finished: Grove Bench crashed or was killed during it.
+    const cutOffSetup = opts.adoptSetupEvents ? [] : await worktreeManager.getSettingUp(id).catch((e: unknown) => {
+      logger.warn(`Couldn't read whether ${id} was set up:`, e);
+      return [];
+    });
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
       threadId: id,
@@ -745,6 +760,16 @@ class AgentSessionManager {
     if (openCutOff(session.eventHistory, true)?.inferred) {
       emit({ type: 'turn_cut_off', reason: 'unknown' });
       emit({ type: 'process_exit' });
+    }
+    if (cutOffSetup.length > 0) {
+      const has = new Set(session.linked.map((l) => path.basename(l.repoPath)));
+      const messages = cutOffSetup.includes('') ? [setupCutOff(cutOffSetup.filter((name) => name && !has.has(name)))] : cutOffSetup.map(linkCutOff);
+      for (const message of messages) emit({ type: 'status', level: 'warning', message });
+      session.linkNote = `${session.linkNote ?? ''}${setupNote(messages)}`;
+      this.keepLinkNote(session);
+      worktreeManager.saveSettingUp(id, cutOffSetup, false).catch((e) => {
+        logger.warn(`Failed to record that ${id}'s setup was seen to be cut off:`, e);
+      });
     }
 
     // Tell the renderer which mode the conversation starts in. It shows
@@ -2894,7 +2919,7 @@ class AgentSessionManager {
     const session = this.sessions.get(id);
     if (!session) {
       // Closed meanwhile: its agent hears of it once the thread is opened.
-      await this.saveLinkNote(id, `${await worktreeManager.getLinkNote(id).catch(() => undefined) ?? ''}${note}`);
+      await this.tellWithFirstMessage(id, note);
       return;
     }
     if (session.destroying) return;
@@ -2905,6 +2930,12 @@ class AgentSessionManager {
       return;
     }
     await this.stopQuery(id);
+  }
+
+  /** Have `note` put ahead of the next message to the agent of a thread that
+   *  isn't up. The thread itself doesn't show it. */
+  async tellWithFirstMessage(id: string, note: string): Promise<void> {
+    await this.saveLinkNote(id, `${await worktreeManager.getLinkNote(id).catch(() => undefined) ?? ''}${note}`);
   }
 
   /** How the thread's agent asks to work in another project. `take` gives a
@@ -2946,11 +2977,11 @@ class AgentSessionManager {
   /** Give the run that asked for a link its folders, without ending its turn.
    *  An agent that can't take them all as it runs restarts once it ends. One
    *  that hasn't been `told` hears of the project with the next message. */
-  private async takeLink(session: ManagedSession, handle: AgentQueryHandle, { link, links }: MadeLink, told: boolean): Promise<void> {
+  private async takeLink(session: ManagedSession, handle: AgentQueryHandle, { link, links, warning }: MadeLink, told: boolean): Promise<void> {
     const running = session.queryHandle === handle && !this.stoppedRuns.has(handle) && !session.destroying;
     // One taken as it runs doesn't have the project's CLAUDE.md loaded.
     const [note] = linkedProjectNotes([link], !running && session.adapter.capabilities.additionalDirectoryInstructions === true);
-    this.applyLinks(session, links, told && running ? '' : linkChangeNote({ linked: note }));
+    this.applyLinks(session, links, told && running ? '' : linkChangeNote({ linked: note, warning }));
     if (!running) {
       // The run that has taken its place started without it.
       if (session.queryHandle || session.isStartingQuery) session.restartAfterTurn = true;
@@ -3677,7 +3708,7 @@ class AgentSessionManager {
       for (const { threadId, project } of linksUnderway()) {
         this.sessions.get(threadId)?.emit?.({
           type: 'status', level: 'warning',
-          message: `Grove Bench closed while ${project} was being added to this thread, so its worktree may lack copied files, dependencies or its setup command's work.`,
+          message: linkCutOff(project),
         });
       }
       const links = stopAllLinking();
@@ -3700,16 +3731,13 @@ class AgentSessionManager {
   }
 
   /** Say in a new thread's history that a quit stopped its setup: nothing
-   *  picks it up again, and its worktree may lack what was still to come.
-   *  `unlinked`: the other projects it was to work in and doesn't yet. */
-  noteSetupCutOff(id: string, unlinked: string[] = []): void {
+   *  picks it up again. Its agent is told with its first message. */
+  async noteSetupCutOff(id: string, unlinked: string[] = []): Promise<void> {
+    const message = setupCutOff(unlinked);
     const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
-    this.events.append(log, {
-      type: 'status', level: 'warning',
-      message: 'Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules, dependencies or what its setup command does.'
-        + (unlinked.length > 0 ? ` It doesn't work in ${unlinked.join(', ')} yet: to add ${unlinked.length > 1 ? 'them' : 'it'}, open the thread, click the project's name beside its title and pick Add a project…` : ''),
-    });
+    this.events.append(log, { type: 'status', level: 'warning', message });
     this.events.flushSync(log);
+    await this.tellWithFirstMessage(id, setupNote([message]));
   }
 
   /** The threads working when Windows last asked whether its session can end,
@@ -4463,13 +4491,14 @@ class AgentSessionManager {
     return this.pendingSetups.size;
   }
 
-  /** Threads working now, new ones still being set up too: what closing the
+  /** Threads working now, new ones still being set up and those a project is
+   *  being added to too: what closing the
    *  window would stop, and what the tray menu counts. */
   get workingCount(): number {
-    let n = 0;
-    for (const id of this.pendingSetupAborts.keys()) if (!this.sessions.has(id)) n++;
-    for (const session of this.sessions.values()) if (working(session)) n++;
-    return n;
+    const ids = new Set([...this.pendingSetupAborts.keys()].filter((id) => !this.sessions.has(id)));
+    for (const session of this.sessions.values()) if (working(session)) ids.add(session.id);
+    for (const { threadId } of linksUnderway()) ids.add(threadId);
+    return ids.size;
   }
 }
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const manager = vi.hoisted(() => ({
   getWorktreeOrManifest: vi.fn(), listRepos: vi.fn(), createLink: vi.fn(), copyConfigFiles: vi.fn(async () => {}), getWorktree: vi.fn(),
-  clearHalfMadeLinks: vi.fn(async () => 0),
+  clearHalfMadeLinks: vi.fn(async () => 0), saveSettingUp: vi.fn(async (_id: string, _what: string[], _underway: boolean) => {}),
 }));
 const install = vi.hoisted(() => vi.fn());
 vi.mock('./deps-install.js', () => ({ detectPackageManager: async () => 'npm', installDependencies: install }));
@@ -88,6 +88,9 @@ describe('linkProject', () => {
     setup.mockRejectedValue(new Error('failed with exit code 2.'));
     const { warning } = await linkProject(open(), api);
     expect(setup).toHaveBeenCalledWith('make', api, expect.any(AbortSignal), expect.any(AbortSignal));
+    // Noted while it lasts, so a crash meanwhile can be said.
+    expect(manager.saveSettingUp.mock.calls.slice(-2)).toEqual([['t', ['api'], true], ['t', ['api'], false]]);
+    expect(manager.saveSettingUp.mock.invocationCallOrder.at(-2)).toBeLessThan(install.mock.invocationCallOrder.at(-1)!);
     expect(warning).toMatch(/npm install failed in api.*no network\n\napi's setup command failed with exit code 2\.$/s);
   });
 
