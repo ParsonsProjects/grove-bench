@@ -215,6 +215,22 @@ describe('cloneProject', () => {
     expect(nameless?.warning).toMatch(/is empty.*name and email/);
   });
 
+  it('says when submodules were left empty, and how to get them', async () => {
+    const address = source();
+    const app = path.join(tmp, 'with-lib');
+    git(tmp, 'init', '-q', app);
+    git(app, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', address, 'lib');
+    git(app, 'commit', '-q', '-m', 'lib');
+    const cloned = await cloneProject({ address: pathToFileURL(app).href, parent, name: 'app' }, vi.fn());
+    expect(cloned?.warning).toContain(`run this in ${path.join(parent, 'app')}:\ngit submodule update --init --recursive`);
+
+    // A .gitmodules that no submodule is left of.
+    git(app, 'rm', '-q', '--cached', 'lib');
+    git(app, 'commit', '-q', '-m', 'no lib');
+    const without = await cloneProject({ address: pathToFileURL(app).href, parent, name: 'app2' }, vi.fn());
+    expect(without).toEqual({ kind: 'git', path: path.join(parent, 'app2') });
+  });
+
   it('adds one whose default branch is unknown, with no commit of its own', async () => {
     const address = source();
     git(path.join(tmp, 'source'), 'symbolic-ref', 'HEAD', 'refs/heads/gone');

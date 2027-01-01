@@ -10,7 +10,7 @@ import { getGitIdentity, git, gitExit } from './git.js';
 import { inspectProjectFolder } from './project-path.js';
 import { pathExists } from './fs-utils.js';
 import { createRemoveTree } from './remove-tree.js';
-import { readSubmoduleConfig } from './worktree-submodules.js';
+import { hasSubmodules, readSubmoduleConfig } from './worktree-submodules.js';
 import { runUnattendedGit, unattendedEnv, UnattendedGitError } from './unattended-git.js';
 import { logger } from './logger.js';
 import { cloneAddress, cloneProgress, folderNameProblem, NO_GIT_IDENTITY, type CloneProgress } from '../shared/new-project.js';
@@ -98,7 +98,7 @@ async function runClone(url: string, { parent, name }: NewProjectOpts, signal: A
     throw new Error(left ? `${why}\n${left}` : why, { cause: e });
   }
   const cloned = await inspectClone(folder);
-  const warning = await hasCommits(folder) ? null : await startEmptyClone(folder);
+  const warning = await hasCommits(folder) ? await emptySubmodules(folder) : await startEmptyClone(folder);
   return warning ? { ...cloned, warning } : cloned;
 }
 
@@ -126,6 +126,17 @@ async function hasOwnSsh(folder: string, url: string): Promise<boolean> {
   const { sshCommand } = await readSubmoduleConfig(folder);
   await fs.rm(path.join(folder, '.git'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   return sshCommand;
+}
+
+/** What to tell the user when git left the clone's submodules as empty
+ *  folders: it only fetches them when asked, and they can be large or need a
+ *  sign-in of their own. */
+async function emptySubmodules(folder: string): Promise<string | null> {
+  if (!(await hasSubmodules(folder))) return null;
+  // A line that starts with a dash is one that isn't checked out.
+  const status = await git(['submodule', 'status'], folder).catch(() => '-');
+  if (!/^-/m.test(status)) return null;
+  return `This project has submodules, and their folders are still empty. To download them, run this in ${folder}:\ngit submodule update --init --recursive`;
 }
 
 /** A clone with nothing checked out: a repository that is still empty gets
