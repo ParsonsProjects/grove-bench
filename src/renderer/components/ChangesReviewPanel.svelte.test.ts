@@ -784,6 +784,20 @@ describe('ChangesReviewPanel — commit and push errors', () => {
     await waitFor(() => expect(prStore.getSync(SID).ahead).toBe(1));
   });
 
+  it('commits but offers no push in a project with no remote', async () => {
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: null, ahead: 0, behind: 0, unpublished: 'no-remote' });
+    await prStore.readPosition(SID);
+    try {
+      const { getByPlaceholderText, getByRole } = renderStaged();
+      await fireEvent.input(getByPlaceholderText('Commit message…'), { target: { value: 'Fix it' } });
+      expect(getByRole('button', { name: 'Commit 1 file' })).toBeEnabled();
+      expect(getByRole('button', { name: '& Push' })).toBeDisabled();
+      expect(getByRole('button', { name: '& Push' }).title).toContain('Publish it from the Branch tab');
+    } finally {
+      prStore.clear(SID);
+    }
+  });
+
   it('hands a push that fails after a good commit to the status bar, not the commit box', async () => {
     mockGroveBench.push.mockRejectedValueOnce(new Error('! [rejected] feat -> feat (fetch first)'));
     const { getByPlaceholderText, getByRole, queryByText } = renderStaged();

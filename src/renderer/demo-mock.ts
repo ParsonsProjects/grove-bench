@@ -377,6 +377,9 @@ const DEMO_SIGN_INS: Record<string, unknown> = {
     wsl: 'powershell.exe -NoProfile -Command "irm https://claude.ai/install.ps1 | iex"',
   }, cliSignIn: DEMO_CLAUDE_CLI_SIGN_IN, apiKey: { ...DEMO_ANTHROPIC_KEY, saved: false } },
 };
+/** ?local=1: the projects have no remote, for Publish to GitHub. */
+const DEMO_LOCAL = new URLSearchParams(location.search).has('local');
+let demoPublished: 'no-remote' | 'empty' | undefined = DEMO_LOCAL ? 'no-remote' : undefined;
 const DEMO_SIGN_IN_PICKED = new URLSearchParams(location.search).get('signin') ?? '';
 const DEMO_CLAUDE_SIGN_IN = Object.hasOwn(DEMO_SIGN_INS, DEMO_SIGN_IN_PICKED)
   ? DEMO_SIGN_INS[DEMO_SIGN_IN_PICKED]
@@ -942,7 +945,16 @@ const api: Record<string, unknown> = {
   linkProject: async (_sessionId: string, repoPath: string) => ({ link: { repoPath, path: repoPath, branch: 'main' } }),
   unlinkProject: async () => {},
   onLinksChanged: () => () => {},
-  getGitSyncStatus: async (id: string) => ({ upstream: id === 's-readme' ? null : 'origin/demo', ahead: id === 's-sidebar' ? 3 : id === 's-oauth' ? 1 : 0, behind: 0 }),
+  getGitSyncStatus: async (id: string) => ({ upstream: id === 's-readme' ? null : 'origin/demo', ahead: id === 's-sidebar' ? 3 : id === 's-oauth' ? 1 : 0, behind: 0, ...(demoPublished ? { upstream: null, ahead: 0, unpublished: demoPublished } : {}) }),
+  getPublishChoices: async () => ({ accounts: ['demo', 'acme'], base: 'main' }),
+  publishProject: async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    demoPublished = 'empty';
+  },
+  pushBaseBranch: async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    demoPublished = undefined;
+  },
   listCheckpoints: async () => [],
   getCheckpointDiff: async () => [
     'diff --git a/src/renderer/components/Sidebar.svelte b/src/renderer/components/Sidebar.svelte',

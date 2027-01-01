@@ -244,6 +244,8 @@
   let commitMessage = $state('');
   let committing = $state(false);
   let pushing = $state(false);
+  /** The project is only on this computer, so there is nowhere to push. */
+  let noRemote = $derived(prStore.getSync(sessionId).unpublished === 'no-remote');
   let generatingMsg = $state(false);
   let commitError = $state('');
   /** Said after a commit that was made: what is still staged, and why. */
@@ -416,9 +418,9 @@
           variant="subtle"
           onclick={() => doCommit(true)}
           busy={committing}
-          disabled={!committing && (!commitMessage.trim() || mergeConflicts)}
+          disabled={!committing && (!commitMessage.trim() || mergeConflicts || noRemote)}
           class="disabled:cursor-not-allowed"
-          title="Commit staged files, then push the branch to origin"
+          title={noRemote ? "This project isn't on GitHub. Publish it from the Branch tab to push" : 'Commit staged files, then push the branch to origin'}
         >
           {pushing ? 'Pushing…' : '& Push'}
         </Button>

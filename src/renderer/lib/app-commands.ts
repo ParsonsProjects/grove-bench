@@ -31,6 +31,7 @@ import { goalStore } from '../stores/goals.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { pickedProjectStore } from '../stores/pickedProject.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
+import { prStore } from '../stores/pr.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { skillsPanelStore } from '../stores/skillsPanel.svelte.js';
 import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
@@ -222,6 +223,9 @@ function gitCommands(id: string): Command[] {
   return [
     ...(next ? [
       { id: 'git:next-step', label: next.text, group, keywords: 'pr branch github next step', run: () => openNextStep(id, next) } satisfies Command,
+    ] : []),
+    ...(prStore.canPublish(id) ? [
+      { id: 'git:publish', label: 'Publish to GitHub…', group, keywords: 'repository remote create push upload', run: () => { prStore.publishingFor = id; } } satisfies Command,
     ] : []),
     // A switch moves files under an agent at work, so the picker is off then.
     ...(threadWorking(id) ? [] : [

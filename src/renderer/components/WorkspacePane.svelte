@@ -51,6 +51,7 @@
   let readingColumn = $derived(messageStore.getViewMode(sessionId) !== 'detailed');
 
   /** The checkout of this thread whose Create PR dialog is open. */
+  let publishingFor = $derived(prStore.publishingFor && threadOf(prStore.publishingFor) === sessionId ? prStore.publishingFor : null);
   let creatingPrFor = $derived(prStore.creatingPrFor && threadOf(prStore.creatingPrFor) === sessionId ? prStore.creatingPrFor : null);
 
   // ── Beside the chat, or over it ──
@@ -127,6 +128,7 @@
   const loadPreviewPanel = lazyComponent(() => import('./PreviewPanel.svelte'));
   const loadRewindDialog = lazyComponent(() => import('./RewindDialog.svelte'));
   const loadCreatePrDialog = lazyComponent(() => import('./CreatePrDialog.svelte'));
+  const loadPublishDialog = lazyComponent(() => import('./PublishDialog.svelte'));
   let rewindOpened = $state(false);
   $effect(() => { if (messageStore.rewindDialogOpen[sessionId]) rewindOpened = true; });
   $effect(() => {
@@ -399,6 +401,7 @@
   onDestroy(() => {
     destroyed = true;
     if (prStore.creatingPrFor && threadOf(prStore.creatingPrFor) === sessionId) prStore.creatingPrFor = null;
+    if (prStore.publishingFor && threadOf(prStore.publishingFor) === sessionId) prStore.publishingFor = null;
     window.removeEventListener('keydown', handleKeydown);
     messageStore.unsubscribe(sessionId);
     // The thread was closed or deleted (its row stopped or gone): a prompt
@@ -612,6 +615,11 @@
   {#if creatingPrFor}
     {#await loadCreatePrDialog() then CreatePrDialog}
       <CreatePrDialog id={creatingPrFor} onclose={() => (prStore.creatingPrFor = null)} />
+    {/await}
+  {/if}
+  {#if publishingFor}
+    {#await loadPublishDialog() then PublishDialog}
+      <PublishDialog id={publishingFor} onclose={() => (prStore.publishingFor = null)} />
     {/await}
   {/if}
   {#if rewindOpened}

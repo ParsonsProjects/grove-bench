@@ -91,8 +91,10 @@
   let pushError = $derived(prStore.getPushError(id));
 
   async function doPush() {
+    // An origin with nothing on it gets the base branch before this one.
+    const base = gitSync.unpublished === 'empty';
     try {
-      await prStore.runOnce(id, 'push', () => prStore.push(id));
+      await prStore.runOnce(id, 'push', () => (base ? prStore.pushBase(id) : prStore.push(id)));
     } catch {
       // Kept in prStore and shown as "push failed".
     }
@@ -152,7 +154,7 @@
   /** The branch against origin, said on its line only when the next step
    *  doesn't say it. */
   let syncText = $derived.by((): string | null => {
-    if (pushError || retrying) return null;
+    if (pushError || retrying || gitSync.unpublished) return null;
     const { ahead, behind, upstream, unfetched } = gitSync;
     const both = ahead > 0 && (behind > 0 || unfetched);
     if (!both && (track.next?.action === 'push' || track.next?.action === 'catch-up')) return null;
@@ -421,7 +423,7 @@
   {:else}
     <p class="px-4 py-3 text-muted-foreground">
       {#if noGh}
-        Pull requests need the GitHub CLI (gh), installed and signed in. Then this tab can open one and follow its checks and comments.
+        {gitSync.unpublished === 'no-remote' ? 'Publishing the project and opening pull requests need' : 'Pull requests need'} the GitHub CLI (gh), installed and signed in. Then this tab can open one and follow its checks and comments.
       {:else}
         Once there is a pull request, its checks and comments show here.
       {/if}
@@ -446,6 +448,7 @@
     onretrypush={retryPush}
     onask={ask}
     oncreatepr={() => (prStore.creatingPrFor = id)}
+    onpublish={() => (prStore.publishingFor = id)}
     {onlost}
   />
 </div>

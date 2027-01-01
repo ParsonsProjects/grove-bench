@@ -39,7 +39,7 @@ Click **Add** beside the project tiles at the top of the sidebar, or **Add a pro
 
 - **A folder on this computer**: browse to your project's folder and select it. Pick a folder inside a git repository and the repository's top-level folder is added.
 - **Clone a repository**: paste its address, or `owner/repo` for one on GitHub. A link to one of its pages on GitHub or GitLab works too, and so does a whole `git clone` line with nothing after the address.
-- **A new project**: an empty folder with git set up and a first commit, which threads branch from. Git needs your name and email for that commit.
+- **A new project**: an empty folder with git set up and a first commit, which threads branch from. Git needs your name and email for that commit. It stays on this computer until you [publish it to GitHub](status-bar.md#publishing-a-project-to-github).
 
 The project then appears in the sidebar, ready for new threads. **Clone a repository** and **New project** are in the [command palette](keyboard-shortcuts.md#command-palette) too, and both need git.
 
