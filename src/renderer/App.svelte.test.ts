@@ -52,6 +52,11 @@ afterEach(() => {
   agentMonitorStore.open = false;
 });
 
+// App loads the settings as it opens: whichever test comes first needs some.
+beforeEach(() => {
+  mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+});
+
 describe('App: closing a thread while its agent starts', () => {
   type Start = { resolve: (r: { id: string }) => void; reject: (e: Error) => void };
   let starts: Start[];
