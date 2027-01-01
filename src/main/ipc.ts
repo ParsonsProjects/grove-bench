@@ -2625,7 +2625,7 @@ export function registerHandlers() {
     // comments" event about itself.
     const branches = await sessionPrBranches(worktree);
     try {
-      return await prsForBranches(worktree.repoPath, branches, ghLogin);
+      return await prsForBranches(worktree.repoPath, branches, ghLogin, worktree.createdAt);
     } catch (e) {
       if (isNoRemoteError(e)) return [];
       rethrowGhFailure(e);

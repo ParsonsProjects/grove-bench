@@ -1,6 +1,6 @@
 import type { PrInfo } from '../shared/types.js';
 import { parsePrUrl } from '../shared/github-links.js';
-import { git } from './git.js';
+import { git, gitExit, localRef } from './git.js';
 import { isSkipped } from './process-host.js';
 
 /** OWNER/NAME in lower case from a remote's address, in any of git's forms. */
@@ -102,4 +102,36 @@ export async function ownPrs(repoPath: string, branch: string, prs: PrInfo[], fu
     else if (others.includes(head) || (await remotesWithIt()).includes(head)) own.push(pr);
   }
   return own;
+}
+
+/**
+ * The PRs without those of an earlier branch of the same name: merged or
+ * closed before the thread was made (`since`), and with a last commit this
+ * branch doesn't have. A thread opened on a branch to go on with it has that
+ * commit, so it keeps its PR, and one whose PR was squashed and its branch
+ * started over keeps it by the time. Where it can't tell, the PR is kept.
+ */
+export async function withoutEarlierPrs(repoPath: string, branch: string, prs: PrInfo[], since: number): Promise<PrInfo[]> {
+  const kept: PrInfo[] = [];
+  for (const pr of prs) {
+    const ended = pr.state === 'MERGED' || pr.state === 'CLOSED' ? Date.parse(pr.closedAt ?? '') : NaN;
+    if (!(ended < since) || !pr.headSha || !(await lacksCommit(repoPath, branch, pr.headSha))) kept.push(pr);
+  }
+  return kept;
+}
+
+/** Whether the branch is here and, for certain, doesn't have the commit. */
+async function lacksCommit(repoPath: string, branch: string, sha: string): Promise<boolean> {
+  try {
+    const { exitCode } = await gitExit(['merge-base', '--is-ancestor', sha, localRef(branch)], repoPath);
+    if (exitCode === 0 || exitCode === 1) return exitCode === 1;
+    // git knows one of the two not at all. A commit that isn't here isn't in
+    // the branch, unless the clone leaves out older ones.
+    if ((await gitExit(['rev-parse', '--verify', '--quiet', localRef(branch)], repoPath)).exitCode !== 0) return false;
+    if ((await gitExit(['cat-file', '-e', sha], repoPath)).exitCode !== 1) return false;
+    return (await git(['rev-parse', '--is-shallow-repository'], repoPath)).trim() === 'false';
+  } catch (e) {
+    if (isSkipped(e)) throw e;
+    return false;
+  }
 }

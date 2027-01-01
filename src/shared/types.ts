@@ -1131,6 +1131,8 @@ export interface PrInfo {
   checks?: PrChecksSummary | null;
   /** Head commit the checks ran against. */
   headSha?: string;
+  /** When it was merged or closed. */
+  closedAt?: string;
   /** Names of the currently failing checks. */
   failingChecks?: string[];
   /** The GitHub Actions runs behind the failing checks, in the PR's own

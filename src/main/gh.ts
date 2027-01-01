@@ -4,7 +4,7 @@ import { runInAgentHost } from './process-host-run.js';
 import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrDetails, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewComments, PrReviewer, PrReviewEvent } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
-import { ownPrs, remoteHost } from './pr-heads.js';
+import { ownPrs, remoteHost, withoutEarlierPrs } from './pr-heads.js';
 import { HIDDEN_MARK } from '../shared/comment-signature.js';
 import { isTrustedAssociation } from '../shared/author-association.js';
 import { CI_RERUN_UNANSWERED, tailCiLog, type CiLogTail } from '../shared/ci-log.js';
@@ -251,7 +251,7 @@ export type SelfLogin = string | null | undefined | ((host?: string) => Promise<
 const loginOn = async (self: SelfLogin, host: string | undefined): Promise<string | null | undefined> =>
   typeof self === 'function' ? self(host) : self;
 
-const PR_BASE_FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author';
+const PR_BASE_FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,closedAt';
 /** What the PR tab shows of merging and reviewing, and which repository the
  *  PR's branch is in. Fields a gh too old to know them would refuse the
  *  whole call over ("Unknown JSON field"), so prFields drops them once one
@@ -517,6 +517,7 @@ interface GhPrJson {
   title?: string;
   reviewDecision?: string;
   headRefOid?: string;
+  closedAt?: string | null;
   headRefName?: string;
   baseRefName?: string;
   statusCheckRollup?: unknown;
@@ -612,6 +613,7 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
     reviewDecision: reviewers.some((r) => r.state === 'changes_requested') ? 'CHANGES_REQUESTED' : (data.reviewDecision ?? ''),
     checks: summarize(checks),
     headSha: data.headRefOid,
+    ...(typeof data.closedAt === 'string' && data.closedAt ? { closedAt: data.closedAt } : {}),
     failingChecks: checks.filter((item) => FAILED_VERDICTS.has(checkVerdict(item))).map(checkName),
     ...(failingRuns.length > 0 ? { failingRuns } : {}),
     ...(failingRuns.length > 0 && otherFailingChecks.length > 0 ? { otherFailingChecks } : {}),
@@ -790,13 +792,15 @@ async function repoFullName(repoPath: string, host: string, repo: string): Promi
 }
 
 /** All PRs for a set of head branches (deduplicated by number), those from
- *  other people's forks left out (ownPrs), sorted with sortPrs. One gh call per branch, in sequence, so a session with a few
+ *  other people's forks left out (ownPrs), and with `since`, when the thread
+ *  was made, those from before it (withoutEarlierPrs), sorted with sortPrs. One gh call per branch, in sequence, so a session with a few
  *  branches doesn't fan out into parallel gh processes. */
-export async function prsForBranches(repoPath: string, branches: string[], self?: SelfLogin): Promise<PrInfo[]> {
+export async function prsForBranches(repoPath: string, branches: string[], self?: SelfLogin, since?: number): Promise<PrInfo[]> {
   const byNumber = new Map<number, PrInfo>();
   for (const branch of [...new Set(branches.filter(Boolean))]) {
     const listed = await prList(repoPath, branch, self);
-    for (const pr of await ownPrs(repoPath, branch, listed, (host, repo) => repoFullName(repoPath, host, repo))) {
+    const own = await ownPrs(repoPath, branch, listed, (host, repo) => repoFullName(repoPath, host, repo));
+    for (const pr of since === undefined ? own : await withoutEarlierPrs(repoPath, branch, own, since)) {
       if (!byNumber.has(pr.number)) byNumber.set(pr.number, pr);
     }
   }

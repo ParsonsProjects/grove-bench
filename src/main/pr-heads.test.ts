@@ -73,6 +73,56 @@ describe("the host of a project's remote", () => {
   });
 });
 
+describe('a PR of an earlier branch of the same name', () => {
+  const MADE = Date.parse('2026-06-10T12:00:00Z');
+  const BEFORE = '2026-06-01T12:00:00Z';
+  const AFTER = '2026-06-11T12:00:00Z';
+  const commit = (message: string) => {
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', message);
+    return run('rev-parse', 'HEAD');
+  };
+  const over = (number: number, headRefOid: string, closedAt: string | null, state = 'MERGED') => pr(number, 'acme/app', { state, headRefOid, closedAt });
+  const kept = async () => (await prsForBranches(repo, ['patch-1'], null, MADE)).map((p) => p.number);
+  let old: string;
+
+  beforeEach(() => {
+    commit('base');
+    run('checkout', '-q', '-b', 'patch-1');
+    old = commit('the old work');
+    run('checkout', '-q', '-B', 'patch-1', 'main');
+    commit('the new work');
+  });
+
+  it("isn't the thread's, whether or not its last commit is still here", async () => {
+    listed = [over(4, old, BEFORE), over(3, 'a'.repeat(40), BEFORE, 'CLOSED'), pr(9, 'acme/app', { headRefOid: 'b'.repeat(40) })];
+    expect(await kept()).toEqual([9]);
+  });
+
+  it("is, when the thread was opened on that branch to go on with it", async () => {
+    run('checkout', '-q', '-B', 'patch-1', old);
+    commit('more of it');
+    listed = [over(4, old, BEFORE)];
+    expect(await kept()).toEqual([4]);
+  });
+
+  it("is the thread's own if it ended since, though its branch was started over after a squash", async () => {
+    listed = [over(4, old, AFTER)];
+    expect(await kept()).toEqual([4]);
+  });
+
+  it("is kept when there is no telling: no time, no commit, no branch here, or a clone that leaves out older commits", async () => {
+    listed = [over(4, old, null), over(3, '', BEFORE)];
+    expect(await kept()).toEqual([4, 3]);
+    listed = [over(4, 'a'.repeat(40), BEFORE)];
+    fs.writeFileSync(path.join(repo, '.git', 'shallow'), `${run('rev-parse', 'main')}\n`);
+    expect(await kept()).toEqual([4]);
+    fs.rmSync(path.join(repo, '.git', 'shallow'));
+    run('checkout', '-q', 'main');
+    run('branch', '-q', '-D', 'patch-1');
+    expect(await kept()).toEqual([4]);
+  });
+});
+
 describe('the PRs of a branch', () => {
   it("leaves out a stranger's PR from a fork's branch of the same name", async () => {
     listed = [pr(9, 'stranger/app'), pr(8, 'stranger/app', { state: 'CLOSED' }), pr(5, 'acme/app', { state: 'MERGED' })];
