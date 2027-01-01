@@ -2623,10 +2623,9 @@ export function registerHandlers() {
     // Own comments are excluded from the feedback signature so the agent
     // replying on the PR doesn't trigger (and then auto-answer) a "new
     // comments" event about itself.
-    const selfLogin = await ghLogin();
     const branches = await sessionPrBranches(worktree);
     try {
-      return await prsForBranches(worktree.repoPath, branches, selfLogin);
+      return await prsForBranches(worktree.repoPath, branches, ghLogin);
     } catch (e) {
       if (isNoRemoteError(e)) return [];
       rethrowGhFailure(e);
@@ -2665,7 +2664,7 @@ export function registerHandlers() {
     const worktree = checkoutOf(sessionId);
     if (!worktree) return [];
     try {
-      return await prReviewComments(worktree.repoPath, prNumber, await ghLogin().catch(() => null));
+      return await prReviewComments(worktree.repoPath, prNumber, ghLogin);
     } catch (e) {
       rethrowGhFailure(e);
     }

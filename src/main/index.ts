@@ -30,6 +30,7 @@ import { measureSystem } from './perf-system.js';
 import { agentHostPid, startProcessHost, stopProcessHost } from './process-host.js';
 import { measureProcesses, windowsExeName } from './process-memory.js';
 import { startSkillScheduler, stopSkillScheduler } from './skill-schedules.js';
+import { recheckGhLogin } from './gh.js';
 import { ChildProcess } from 'node:child_process';
 
 // Time every process launch from the start: on Windows each one blocks the
@@ -149,6 +150,7 @@ function createWindow() {
   mainWindow.on('focus', () => {
     mainWindow?.flashFrame(false);
     mainWindow?.webContents.send(IPC.WINDOW_FOCUS);
+    recheckGhLogin();
   });
 
   initAutoUpdater(mainWindow, { shutdown: () => shutdown('update') });

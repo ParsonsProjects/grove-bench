@@ -4,7 +4,7 @@ import { runInAgentHost } from './process-host-run.js';
 import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrDetails, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewComments, PrReviewer, PrReviewEvent } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
-import { ownPrs } from './pr-heads.js';
+import { ownPrs, remoteHost } from './pr-heads.js';
 import { HIDDEN_MARK } from '../shared/comment-signature.js';
 import { isTrustedAssociation } from '../shared/author-association.js';
 import { CI_RERUN_UNANSWERED, tailCiLog, type CiLogTail } from '../shared/ci-log.js';
@@ -59,7 +59,37 @@ export const GH_OFFLINE_COOLDOWN_MS = 60_000;
  *  per sweep is what fills the log when the network drops. */
 export const GH_OFFLINE_MESSAGE = 'GitHub is unreachable, retrying shortly';
 
-let offlineUntil = 0;
+/** The host gh asks when nothing says which. */
+const GITHUB = 'github.com';
+
+/** What holds calls to one host back. Apart, as an Enterprise host behind a
+ *  VPN that is off says nothing about github.com. */
+interface Resting { offlineUntil: number; rateLimitedUntil: number; /** Rate-limit hits in a row, for the doubling. */ strikes: number }
+/** By host. A success takes a host out. */
+const resting = new Map<string, Resting>();
+
+/** The host each project's PRs are on, as their own addresses say. */
+const prHosts = new Map<string, string>();
+
+function notePrHost(repoPath: string, prUrl: unknown): string | undefined {
+  const host = typeof prUrl === 'string' ? parsePrUrl(prUrl)?.host.toLowerCase() : undefined;
+  if (host) prHosts.set(repoPath, host);
+  return host;
+}
+
+/** For `gh api`, which fills in {owner}/{repo} from the folder but asks
+ *  github.com whatever host they are on, once gh is signed in to several. */
+function hostArgs(repoPath: string): string[] {
+  const host = prHosts.get(repoPath);
+  return host ? ['--hostname', host] : [];
+}
+
+/** The host a gh call goes to. */
+async function hostOfCall(args: string[], cwd?: string): Promise<string> {
+  const named = args.indexOf('--hostname');
+  if (named >= 0) return args[named + 1].toLowerCase();
+  return (cwd && (prHosts.get(cwd) ?? await remoteHost(cwd))) || GITHUB;
+}
 
 /** First back-off after GitHub rate-limits us. gh does not say when the limit
  *  resets, so each further hit doubles the wait, up to the max. Without it,
@@ -70,10 +100,6 @@ export const GH_RATE_LIMIT_MAX_COOLDOWN_MS = 30 * 60_000;
 /** Thrown while the rate-limit back-off holds. Short for the same reason as
  *  GH_OFFLINE_MESSAGE. */
 export const GH_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached, retrying later';
-
-let rateLimitedUntil = 0;
-/** Rate-limit hits in a row, for the doubling. A success resets it. */
-let rateLimitStrikes = 0;
 
 /** gh failing because it could not reach GitHub (DNS, connection, TLS, or our
  *  own timeout), as opposed to an auth, no-PR, or bad-argument failure. Only
@@ -104,19 +130,18 @@ export function isRateLimitError(e: unknown): boolean {
 }
 
 /** True while a recent network failure's cooldown still holds. */
-export function ghOffline(): boolean {
-  return Date.now() < offlineUntil;
+export function ghOffline(host = GITHUB): boolean {
+  return Date.now() < (resting.get(host)?.offlineUntil ?? 0);
 }
 
 /** True while the back-off after a rate-limit hit still holds. */
-export function ghRateLimited(): boolean {
-  return Date.now() < rateLimitedUntil;
+export function ghRateLimited(host = GITHUB): boolean {
+  return Date.now() < (resting.get(host)?.rateLimitedUntil ?? 0);
 }
 
 export function resetGhOfflineCooldownForTests(): void {
-  offlineUntil = 0;
-  rateLimitedUntil = 0;
-  rateLimitStrikes = 0;
+  resting.clear();
+  prHosts.clear();
 }
 
 /** gh for calls that need GitHub itself. Fails in microseconds while the
@@ -126,23 +151,28 @@ export function resetGhOfflineCooldownForTests(): void {
  *  usually just noticed (and maybe fixed) the connection, so they always get
  *  a real attempt. */
 async function ghOnline(args: string[], cwd?: string, opts?: { bypassCooldown?: boolean; input?: string }): Promise<string> {
-  if (!opts?.bypassCooldown) {
-    if (ghOffline()) throw new Error(GH_OFFLINE_MESSAGE);
-    if (ghRateLimited()) throw new Error(GH_RATE_LIMITED_MESSAGE);
+  // Which host it is only matters, and is only looked up, while one rests.
+  if (!opts?.bypassCooldown && resting.size > 0) {
+    const host = await hostOfCall(args, cwd);
+    if (ghOffline(host)) throw new Error(GH_OFFLINE_MESSAGE);
+    if (ghRateLimited(host)) throw new Error(GH_RATE_LIMITED_MESSAGE);
   }
   try {
     const out = await gh(args, cwd, opts?.input);
-    offlineUntil = 0;
-    rateLimitedUntil = 0;
-    rateLimitStrikes = 0;
+    if (resting.size > 0) resting.delete(await hostOfCall(args, cwd));
     return out;
   } catch (e) {
-    if (isRateLimitError(e)) {
-      rateLimitStrikes++;
-      const wait = Math.min(GH_RATE_LIMIT_COOLDOWN_MS * 2 ** (rateLimitStrikes - 1), GH_RATE_LIMIT_MAX_COOLDOWN_MS);
-      rateLimitedUntil = Date.now() + wait;
-    } else if (isNetworkError(e)) {
-      offlineUntil = Date.now() + GH_OFFLINE_COOLDOWN_MS;
+    const rateLimited = isRateLimitError(e);
+    if (rateLimited || isNetworkError(e)) {
+      const host = await hostOfCall(args, cwd);
+      const rest = resting.get(host) ?? { offlineUntil: 0, rateLimitedUntil: 0, strikes: 0 };
+      if (rateLimited) {
+        rest.strikes++;
+        rest.rateLimitedUntil = Date.now() + Math.min(GH_RATE_LIMIT_COOLDOWN_MS * 2 ** (rest.strikes - 1), GH_RATE_LIMIT_MAX_COOLDOWN_MS);
+      } else {
+        rest.offlineUntil = Date.now() + GH_OFFLINE_COOLDOWN_MS;
+      }
+      resting.set(host, rest);
     }
     throw e;
   }
@@ -175,25 +205,51 @@ export async function ghAuthenticated(): Promise<boolean> {
   }
 }
 
-let cachedLogin: string | null = null;
+/** How long an account is taken as the one gh uses: `gh auth switch` in a
+ *  terminal changes it. */
+export const GH_LOGIN_FRESH_MS = 5 * 60_000;
 
-/** The gh-authenticated user's login, cached after the first success.
- *  Failures (not authenticated, offline) return null without caching, so a
- *  later login is picked up. */
-export async function ghLogin(): Promise<string | null> {
-  if (cachedLogin) return cachedLogin;
+/** The account gh uses on each host ('' for the one it picks itself). */
+const logins = new Map<string, { login: string; readAt: number }>();
+/** Every account gh was seen to use. What the agent wrote as the one before
+ *  a switch is still no news. */
+const ownLogins = new Set<string>();
+
+/** The gh-authenticated user's login on a host, kept for GH_LOGIN_FRESH_MS.
+ *  When it can't be read, the last one known, or null, and the next call
+ *  asks again. */
+export async function ghLogin(host?: string): Promise<string | null> {
+  const key = host?.toLowerCase() ?? '';
+  const known = logins.get(key);
+  if (known && Date.now() - known.readAt < GH_LOGIN_FRESH_MS) return known.login;
   try {
-    const login = at(JSON.parse(await ghOnline(['api', 'user'])), 'login');
-    if (typeof login === 'string' && login) cachedLogin = login;
+    const login = at(JSON.parse(await ghOnline(['api', ...(host ? ['--hostname', host] : []), 'user'])), 'login');
+    if (typeof login !== 'string' || !login) return known?.login ?? null;
+    logins.set(key, { login, readAt: Date.now() });
+    ownLogins.add(login);
+    return login;
   } catch {
-    return null;
+    return known?.login ?? null;
   }
-  return cachedLogin;
+}
+
+/** Ask for the account again when it is next needed: the user is back in the
+ *  window, perhaps from switching it in a terminal. */
+export function recheckGhLogin(): void {
+  for (const known of logins.values()) known.readAt = 0;
 }
 
 export function resetGhLoginCacheForTests(): void {
-  cachedLogin = null;
+  logins.clear();
+  ownLogins.clear();
 }
+
+/** The gh account: its login, or how to ask for it once the PRs say which
+ *  host they are on (ghLogin). */
+export type SelfLogin = string | null | undefined | ((host?: string) => Promise<string | null>);
+
+const loginOn = async (self: SelfLogin, host: string | undefined): Promise<string | null | undefined> =>
+  typeof self === 'function' ? self(host) : self;
 
 const PR_BASE_FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author';
 /** What the PR tab shows of merging and reviewing, and which repository the
@@ -402,6 +458,9 @@ function editMark(comment: unknown): string {
   return `#${createHash('sha1').update(body).digest('hex').slice(0, 12)}`;
 }
 
+const isOwn = (login: unknown, selfLogin: string | null | undefined) =>
+  typeof login === 'string' && ((!!selfLogin && login === selfLogin) || ownLogins.has(login));
+
 /** Ids for conversation comments + submitted reviews, for new-feedback
  *  detection, each with its editMark after a `#`, or HIDDEN_MARK for a comment
  *  hidden on GitHub, which the PR tab doesn't show. gh doesn't say it of a
@@ -414,7 +473,7 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
   if (Array.isArray(comments)) {
     for (const c of comments as unknown[]) {
       const author = at(c, 'author', 'login');
-      if (ignoreLogin && author === ignoreLogin) continue;
+      if (isOwn(author, ignoreLogin)) continue;
       sig.push(`c:${String(at(c, 'id') ?? `${author}@${at(c, 'createdAt')}`)}${at(c, 'isMinimized') === true ? HIDDEN_MARK : editMark(c)}`);
     }
   }
@@ -422,7 +481,7 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
     for (const r of reviews as unknown[]) {
       if (String(at(r, 'state')).toUpperCase() === 'PENDING') continue;
       const author = at(r, 'author', 'login');
-      if (ignoreLogin && author === ignoreLogin) continue;
+      if (isOwn(author, ignoreLogin)) continue;
       sig.push(`r:${String(at(r, 'id') ?? `${author}@${at(r, 'submittedAt')}`)}${editMark(r)}`);
     }
   }
@@ -598,7 +657,7 @@ export async function prStatus(repoPath: string, branch: string, selfLogin?: str
 
 /** Every PR (open, merged, or closed) whose head is `branch`. Empty when
  *  none exist; throws on any gh failure, like prStatus. */
-export async function prList(repoPath: string, branch: string, selfLogin?: string | null): Promise<PrInfo[]> {
+export async function prList(repoPath: string, branch: string, self?: SelfLogin): Promise<PrInfo[]> {
   let stdout: string;
   try {
     stdout = await ghPrJson(['pr', 'list', '--head', branch, '--state', 'all', '--limit', String(PR_LIST_LIMIT)], repoPath);
@@ -612,7 +671,9 @@ export async function prList(repoPath: string, branch: string, selfLogin?: strin
   } catch {
     return [];
   }
-  if (!Array.isArray(data)) return [];
+  if (!Array.isArray(data) || data.length === 0) return [];
+  const host = notePrHost(repoPath, at(data[0], 'url'));
+  const selfLogin = await loginOn(self, host);
   return data.map((item) => parsePr(item, selfLogin)).filter((pr): pr is PrInfo => pr !== null);
 }
 
@@ -631,6 +692,7 @@ export async function prDetails(repoPath: string, prNumber: number): Promise<PrD
     throw e;
   }
   const pr = JSON.parse(stdout) as Omit<PrDetails, 'author' | 'files'> & { author?: { login?: string } | null; files?: PrDetails['files'] | null };
+  notePrHost(repoPath, pr.url);
   return { ...pr, author: pr.author?.login ?? '', files: pr.files ?? [] };
 }
 
@@ -713,10 +775,10 @@ async function repoFullName(repoPath: string, host: string, repo: string): Promi
 /** All PRs for a set of head branches (deduplicated by number), those from
  *  other people's forks left out (ownPrs), sorted with sortPrs. One gh call per branch, in sequence, so a session with a few
  *  branches doesn't fan out into parallel gh processes. */
-export async function prsForBranches(repoPath: string, branches: string[], selfLogin?: string | null): Promise<PrInfo[]> {
+export async function prsForBranches(repoPath: string, branches: string[], self?: SelfLogin): Promise<PrInfo[]> {
   const byNumber = new Map<number, PrInfo>();
   for (const branch of [...new Set(branches.filter(Boolean))]) {
-    const listed = await prList(repoPath, branch, selfLogin);
+    const listed = await prList(repoPath, branch, self);
     for (const pr of await ownPrs(repoPath, branch, listed, (host, repo) => repoFullName(repoPath, host, repo))) {
       if (!byNumber.has(pr.number)) byNumber.set(pr.number, pr);
     }
@@ -801,7 +863,7 @@ async function commentStates(repoPath: string, prNumber: number): Promise<{ reso
   try {
     for (let page = 0; page < MAX_STATE_PAGES; page++) {
       const answer: unknown = JSON.parse(await ghOnline([
-        'api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-F', `number=${prNumber}`,
+        'api', 'graphql', ...hostArgs(repoPath), '-F', 'owner={owner}', '-F', 'repo={repo}', '-F', `number=${prNumber}`,
         ...Object.entries(after).flatMap(([list, cursor]) => ['-f', `${list}=${cursor}`]), '-f', `query=${COMMENT_STATES_QUERY}`,
       ], repoPath));
       const pr = at(answer, 'data', 'repository', 'pullRequest');
@@ -844,15 +906,15 @@ const MAX_COMMENT_PAGES = 10;
  *  fetch the rest when more exist. `all` reads on, up to MAX_COMMENT_PAGES.
  *  Throws when a list can't be read, rather than pass off part of the
  *  feedback as all of it. Those hidden on GitHub are left out and counted.
- *  selfLogin marks the gh account's own (`mine`).
+ *  `self` marks the gh account's own (`mine`).
  *  gh substitutes {owner}/{repo} from the repo's origin remote. */
-export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null, { all = false } = {}): Promise<PrReviewComments> {
+export async function prReviewComments(repoPath: string, prNumber: number, self?: SelfLogin, { all = false } = {}): Promise<PrReviewComments> {
   let more = false;
   const fetchList = async (endpoint: string): Promise<unknown> => {
     const items: unknown[] = [];
     for (let page = 1; ; page++) {
       const query = `per_page=${COMMENTS_PAGE}${page > 1 ? `&page=${page}` : ''}`;
-      const read: unknown = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?${query}`], repoPath));
+      const read: unknown = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?${query}`, ...hostArgs(repoPath)], repoPath));
       if (!Array.isArray(read)) return items;
       items.push(...(read as unknown[]));
       if (read.length < COMMENTS_PAGE) return items;
@@ -868,12 +930,13 @@ export async function prReviewComments(repoPath: string, prNumber: number, selfL
     fetchList(`issues/${prNumber}/comments`),
     commentStates(repoPath, prNumber),
   ]);
+  const selfLogin = await loginOn(self, prHosts.get(repoPath));
   const common = (c: GhApiComment) => ({
     author: c.user?.login ?? 'unknown',
     authorAssociation: c.author_association ?? 'NONE',
     ...((c.created_at ?? c.submitted_at) ? { createdAt: c.created_at ?? c.submitted_at } : {}),
     ...(c.html_url ? { url: c.html_url } : {}),
-    ...(selfLogin && c.user?.login === selfLogin ? { mine: true as const } : {}),
+    ...(isOwn(c.user?.login, selfLogin) ? { mine: true as const } : {}),
   });
 
   const result: PrReviewComment[] = [];
@@ -1142,7 +1205,7 @@ export async function prFilePatches(repoPath: string, prNumber: number): Promise
     let stdout: string;
     try {
       stdout = await ghOnline(
-        ['api', `repos/{owner}/{repo}/pulls/${prNumber}/files?per_page=${PR_FILES_PER_PAGE}&page=${page}`],
+        ['api', ...hostArgs(repoPath), `repos/{owner}/{repo}/pulls/${prNumber}/files?per_page=${PR_FILES_PER_PAGE}&page=${page}`],
         repoPath,
         { bypassCooldown: true },
       );
@@ -1188,7 +1251,7 @@ export async function prSubmitReview(
   let stdout: string;
   try {
     stdout = await ghOnline(
-      ['api', '-X', 'POST', `repos/{owner}/{repo}/pulls/${prNumber}/reviews`, '--input', '-'],
+      ['api', ...hostArgs(repoPath), '-X', 'POST', `repos/{owner}/{repo}/pulls/${prNumber}/reviews`, '--input', '-'],
       repoPath,
       { bypassCooldown: true, input: JSON.stringify(payload) },
     );

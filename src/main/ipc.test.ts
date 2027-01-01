@@ -2670,7 +2670,7 @@ describe('pull requests', () => {
   it('PR_LIST looks up the conversation\'s branches, never the default branch', async () => {
     vi.mocked(gh.prsForBranches).mockResolvedValue([]);
     await invoke(IPC.PR_LIST, 's1');
-    expect(gh.prsForBranches).toHaveBeenCalledWith('/repo', ['feat', 'feat-2'], 'me');
+    expect(gh.prsForBranches).toHaveBeenCalledWith('/repo', ['feat', 'feat-2'], gh.ghLogin);
   });
 
   it('turns GitHub being unreachable into one short error, logged once per cooldown', async () => {
@@ -2952,7 +2952,7 @@ describe('pull requests', () => {
     it("reads and changes it in the linked project, on its own branch", async () => {
       vi.mocked(gh.prsForBranches).mockResolvedValue([]);
       await invoke(IPC.PR_LIST, LINKED);
-      expect(gh.prsForBranches).toHaveBeenCalledWith('/b', ['feat-b'], 'me');
+      expect(gh.prsForBranches).toHaveBeenCalledWith('/b', ['feat-b'], gh.ghLogin);
 
       const pr = { number: 9, url: 'https://github.com/acme/b/pull/9' };
       const target = { number: 9, repo: { host: 'github.com', owner: 'acme', name: 'b' } };

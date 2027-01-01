@@ -15,6 +15,29 @@ const currentNames = new Map<string, string | null>();
 
 export function resetRepoNamesForTests(): void {
   currentNames.clear();
+  remoteHosts.clear();
+}
+
+/** The host in a remote's address: https://host/..., ssh://git@host:22/... or git@host:... */
+function hostInAddress(address: string): string | null {
+  const m = /^(?:[a-z+]+:\/\/(?:[^@/]*@)?([^:/]+)|(?:[^@/\\]+@)([^:/\\]+):)/i.exec(address.trim());
+  return (m?.[1] ?? m?.[2])?.toLowerCase().replace(/^ssh\.github\.com$/, 'github.com') ?? null;
+}
+
+/** The host each project's remotes are on, once read. */
+const remoteHosts = new Map<string, string>();
+
+/** The host gh would ask about a project, by its remotes, in the order gh
+ *  takes them. Null when they don't say. */
+export async function remoteHost(repoPath: string): Promise<string | null> {
+  const known = remoteHosts.get(repoPath);
+  if (known) return known;
+  const settings = await pushSettings(repoPath).catch(() => null);
+  const remotes = [...settings?.keys() ?? []].flatMap((key) => /^remote\.(.+)\.url$/.exec(key)?.[1] ?? []);
+  const name = ['upstream', 'github', 'origin'].find((n) => remotes.includes(n)) ?? remotes[0];
+  const host = name === undefined ? null : hostInAddress(settings!.get(`remote.${name}.url`)!);
+  if (host) remoteHosts.set(repoPath, host);
+  return host;
 }
 
 /** git's settings for where branches are pushed, by key. */

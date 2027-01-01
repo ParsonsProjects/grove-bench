@@ -10,7 +10,7 @@ vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 
 import { runInAgentHost } from './process-host-run.js';
 import { prsForBranches, resetGhOfflineCooldownForTests, resetPrFieldsForTests } from './gh.js';
-import { resetRepoNamesForTests } from './pr-heads.js';
+import { remoteHost, resetRepoNamesForTests } from './pr-heads.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -50,6 +50,28 @@ beforeEach(() => {
   });
 });
 afterEach(() => fs.rmSync(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+describe("the host of a project's remote", () => {
+  it.each([
+    ['https://github.com/acme/app.git', 'github.com'],
+    ['https://token@GHE.corp.io/acme/app', 'ghe.corp.io'],
+    ['git@ghe.corp.io:acme/app.git', 'ghe.corp.io'],
+    ['ssh://git@ssh.github.com:443/acme/app.git', 'github.com'],
+    ['C:\\repos\\app.git', null],
+  ])('of %s is %s', async (address, host) => {
+    run('remote', 'set-url', 'origin', address);
+    expect(await remoteHost(repo)).toBe(host);
+  });
+
+  it("is upstream's before origin's, as gh picks, and none without a remote", async () => {
+    run('remote', 'add', 'upstream', 'https://ghe.corp.io/acme/app');
+    expect(await remoteHost(repo)).toBe('ghe.corp.io');
+    resetRepoNamesForTests();
+    run('remote', 'remove', 'upstream');
+    run('remote', 'remove', 'origin');
+    expect(await remoteHost(repo)).toBeNull();
+  });
+});
 
 describe('the PRs of a branch', () => {
   it("leaves out a stranger's PR from a fork's branch of the same name", async () => {

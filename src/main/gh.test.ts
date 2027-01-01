@@ -4,11 +4,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // process: execa is mocked only to see that nothing reaches it.
 vi.mock('execa', () => ({ execa: vi.fn() }));
 vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
+// The project's remote, which git reads: pr-heads.test.ts has the real one.
+const remoteHost = vi.hoisted(() => vi.fn<(repoPath: string) => Promise<string | null>>());
+vi.mock('./pr-heads.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./pr-heads.js')>()), remoteHost }));
 
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
 import type { ProcessResult } from './process-host-protocol.js';
-import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, ghCreateRepo, ghEmptyRepo, ghGitProtocol, ghRepoOwners, prReviewComments, prDetails, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
+import { gh, ghVersion, ghAuthenticated, ghLogin, recheckGhLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, ghCreateRepo, ghEmptyRepo, ghGitProtocol, ghRepoOwners, prReviewComments, prDetails, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, prFilePatches, prSubmitReview, GH_LOGIN_FRESH_MS, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
 
 const mockRun = vi.mocked(runInAgentHost);
 /** What runInAgentHost resolves with when gh prints `stdout` and exits 0. */
@@ -30,6 +33,7 @@ function exited(code: number, stderr: string, stdout = '') {
 beforeEach(() => {
   vi.clearAllMocks();
   mockRun.mockReset();
+  remoteHost.mockReset().mockResolvedValue(null);
   resetGhLoginCacheForTests();
   resetGhOfflineCooldownForTests();
   resetPrFieldsForTests();
@@ -147,6 +151,44 @@ describe('ghLogin()', () => {
     expect(await ghLogin()).toBeNull();
     mockRun.mockResolvedValueOnce(printed(JSON.stringify({ login: 'alan' })));
     expect(await ghLogin()).toBe('alan');
+  });
+
+  it('notices another account after a while, or once the window is back, and keeps the last one while it can\'t ask', async () => {
+    vi.useFakeTimers();
+    try {
+      const account = (login: string) => mockRun.mockResolvedValue(printed(JSON.stringify({ login })));
+      account('personal');
+      expect(await ghLogin()).toBe('personal');
+      account('work');
+      expect(await ghLogin()).toBe('personal');
+      vi.advanceTimersByTime(GH_LOGIN_FRESH_MS);
+      expect(await ghLogin()).toBe('work');
+      account('personal');
+      recheckGhLogin();
+      expect(await ghLogin()).toBe('personal');
+      recheckGhLogin();
+      mockRun.mockRejectedValue(new Error('not logged in'));
+      expect(await ghLogin()).toBe('personal');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks each host for its own account', async () => {
+    mockRun.mockImplementation(async (_cmd, args) => printed(JSON.stringify({ login: args.includes('ghe.corp.io') ? 'alan_corp' : 'alan' })));
+    expect(await ghLogin()).toBe('alan');
+    expect(await ghLogin('ghe.corp.io')).toBe('alan_corp');
+    expect(mockRun.mock.calls.map(([, args]) => args)).toEqual([['api', 'user'], ['api', '--hostname', 'ghe.corp.io', 'user']]);
+  });
+
+  it('takes what an account wrote before the switch as its own still', async () => {
+    for (const login of ['personal', 'work']) {
+      mockRun.mockResolvedValue(printed(JSON.stringify({ login })));
+      recheckGhLogin();
+      await ghLogin();
+    }
+    const by = (login: string) => ({ id: login, author: { login } });
+    expect(commentSignature([by('personal'), by('work'), by('alice')], [], 'work')).toEqual(['c:alice']);
   });
 });
 
@@ -439,6 +481,19 @@ describe('offline cooldown', () => {
     mockRun.mockRejectedValue(netFail());
     await expect(prsForBranches('/repo', ['a', 'b', 'c'])).rejects.toThrow();
     expect(mockRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the projects on another host alone', async () => {
+    remoteHost.mockImplementation(async (repoPath) => (repoPath === '/ghe' ? 'ghe.corp.io' : 'github.com'));
+    mockRun.mockImplementation(async (_cmd, _args, options) => {
+      if (options?.cwd === '/ghe') throw netFail();
+      return printed('[]');
+    });
+    await expect(prList('/ghe', 'feat/x')).rejects.toThrow(/error connecting/);
+    expect(await prList('/repo', 'feat/x')).toEqual([]);
+    // Nor does one that answers say the other is back.
+    await expect(prList('/ghe', 'feat/x')).rejects.toThrow(GH_OFFLINE_MESSAGE);
+    expect([ghOffline(), ghOffline('ghe.corp.io')]).toEqual([false, true]);
   });
 
   it('does not back off for a failure that is not the network', async () => {
@@ -833,6 +888,23 @@ describe('prReviewComments()', () => {
       return printed(args[1].includes('pulls/42/comments') ? JSON.stringify([1, 2, 3].map((id) => ({ id, body: `c${id}`, path: 'a.ts', line: 3 }))) : '[]');
     });
     expect((await prReviewComments('/repo', 42)).list.map((c) => !!c.resolved)).toEqual([true, true, false]);
+  });
+});
+
+describe('a PR on another host than github.com', () => {
+  it('is asked for there by every gh api call about it', async () => {
+    mockRun.mockImplementation(async (_cmd, args) => printed(
+      args[0] === 'pr' ? JSON.stringify([{ number: 42, url: 'https://ghe.corp.io/team/app/pull/42', state: 'OPEN', headRefOid: 'abc' }])
+        : args.includes('user') ? JSON.stringify({ login: 'alan_corp' })
+        : args.includes('POST') || args.includes('graphql') ? '{}' : '[]',
+    ));
+    await prList('/repo', 'feat/x', ghLogin);
+    await prReviewComments('/repo', 42, ghLogin);
+    await prFilePatches('/repo', 42);
+    await prSubmitReview('/repo', 42, { event: 'APPROVE', body: '', comments: [] });
+    const api = mockRun.mock.calls.map(([, args]) => args).filter(([sub]) => sub === 'api');
+    expect(api).toHaveLength(7);
+    for (const args of api) expect(args[args.indexOf('--hostname') + 1], args.join(' ')).toBe('ghe.corp.io');
   });
 });
 
