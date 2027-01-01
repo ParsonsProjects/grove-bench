@@ -1173,8 +1173,9 @@ export async function abortGitOperation(cwd: string, kind: GitOperation['kind'])
 /** The branch HEAD points at, or null when detached. */
 export async function currentBranch(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string | null> {
   try {
-    // In full, as --abbrev-ref gives "heads/<name>" when a tag has the name.
-    const ref = (await git(['rev-parse', '--symbolic-full-name', 'HEAD'], cwd, opts)).trim();
+    // In full, as the short form is "heads/<name>" when a tag has the name.
+    // Not rev-parse, which fails on a branch with no commits yet.
+    const ref = (await git(['symbolic-ref', '--quiet', 'HEAD'], cwd, opts)).trim();
     return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null;
   } catch (e) {
     if (isSkipped(e)) throw e;

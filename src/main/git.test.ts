@@ -1128,7 +1128,7 @@ describe('currentBranch()', () => {
   it('returns the checked-out branch name', async () => {
     mockExeca.mockResolvedValue(printed('refs/heads/feat/x\n'));
     expect(await currentBranch('/wt')).toBe('feat/x');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', '--symbolic-full-name', 'HEAD'], { cwd: '/wt' });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: '/wt' });
   });
 
   it('returns null when HEAD is detached or git fails', async () => {

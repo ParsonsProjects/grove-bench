@@ -65,6 +65,22 @@ describe('DraftStartPicker', () => {
     expect(draftStore.draft?.start.kind).toBe('new');
   });
 
+  it("offers the branch a thread in the project folder was on, once the folder has left it", async () => {
+    store.sessions = [{ id: 'old', branch: 'taken', repoPath: '/repo/one', status: 'stopped', direct: true }];
+    mockGroveBench.listCheckedOutBranches.mockResolvedValueOnce({ main: '/repo/one' });
+    await openExisting();
+    expect(await screen.findByRole('button', { name: 'taken' })).toBeEnabled();
+  });
+
+  it('lists two pull requests from one branch that is checked out', async () => {
+    mockGroveBench.listOpenPrs.mockResolvedValue([
+      pr({ number: 7, title: 'To main', headRefName: 'taken' }), pr({ number: 9, title: 'To next', headRefName: 'taken' }),
+    ]);
+    await openExisting();
+    expect(await screen.findByRole('button', { name: /#7 To main/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /#9 To next/ })).toBeDisabled();
+  });
+
   it('lists open PRs and the branches not already covered or in use', async () => {
     await openExisting();
     expect(await screen.findByRole('button', { name: /#7 Add login/ })).toBeInTheDocument();

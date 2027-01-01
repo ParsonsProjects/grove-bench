@@ -67,10 +67,14 @@
 
   const pathKey = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
+  /** The thread whose own copy has `branch`. One in the project folder has
+   *  none: what is checked out there now is in `checkedOut`. */
+  const threadHolding = (branch: string) => store.sessions.find((s) => s.repoPath === repoPath && !s.direct && s.branch === branch);
+
   /** Where `branch` is checked out already, in words, or null when a
    *  thread can open it. */
   function heldBy(branch: string): string | null {
-    const thread = store.sessions.find((s) => s.repoPath === repoPath && s.branch === branch);
+    const thread = threadHolding(branch);
     if (thread) return thread.displayName ? `used by ${thread.displayName}` : 'used by another thread';
     const at = checkedOut[branch];
     if (!at) return null;
@@ -101,7 +105,7 @@
    *  project, or anywhere git knows of. Git allows a branch in only one
    *  worktree at a time. Listed apart (heldRows), not as choices. */
   const usedBranches = $derived(new Set([
-    ...store.sessions.filter((s) => s.repoPath === repoPath).map((s) => s.branch),
+    ...store.sessions.filter((s) => s.repoPath === repoPath && !s.direct).map((s) => s.branch),
     ...Object.keys(checkedOut),
   ]));
 
@@ -302,7 +306,7 @@
           {/if}
           {#if heldRows.length > 0}
             <SectionLabel class="px-2 pt-2 pb-0.5">Checked out already</SectionLabel>
-            {#each heldRows as row (row.branch)}
+            {#each heldRows as row (`${row.pr?.number ?? ''} ${row.branch}`)}
               <button
                 type="button"
                 disabled
@@ -326,7 +330,7 @@
       {/if}
     {:else if folderProject}
       <p class="text-muted-foreground">
-        For a separate copy per thread and undo, run <code class="text-foreground">git init</code> in the folder, commit its files, then remove and add the project again.
+        For a separate copy per thread and undo, run <code class="text-foreground">git init</code> in the folder, then commit its files.
       </p>
     {:else}
       <p class="text-muted-foreground">

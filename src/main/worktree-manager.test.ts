@@ -935,27 +935,15 @@ describe('create — pulling the base branch', () => {
     expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
 
-  it('fast-forwards the checked-out base branch in the main repo when it is behind', async () => {
+  it('leaves a base checked out in the project folder alone, and branches from the fetched origin commit', async () => {
     scriptGit({
       'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
       'merge-base --is-ancestor refs/heads/main origin/main': () => '',
-      'symbolic-ref -q HEAD': () => 'refs/heads/main\n',
-    });
-    await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
-    expect(mockGit).toHaveBeenCalledWith(['merge', '--ff-only', 'origin/main'], '/repo');
-    expect(calledWith('branch', '-f')).toBe(false);
-    expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
-  });
-
-  it('branches from the fetched origin commit when the checked-out base cannot be fast-forwarded', async () => {
-    scriptGit({
-      'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
-      'merge-base --is-ancestor refs/heads/main origin/main': () => '',
-      'symbolic-ref -q HEAD': () => 'refs/heads/main\n',
-      'merge --ff-only origin/main': () => { throw new Error('local changes would be overwritten'); },
+      'worktree list --porcelain': () => 'worktree /repo\nHEAD 111\nbranch refs/heads/main\n',
       'rev-parse --verify origin/main^{commit}': () => 'abcdef1234567890\n',
     });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
+    expect(calledWith('merge', '--ff-only')).toBe(false);
     expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'abcdef1234567890']);
   });
 
@@ -963,7 +951,6 @@ describe('create — pulling the base branch', () => {
     scriptGit({
       'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
       'merge-base --is-ancestor refs/heads/main origin/main': () => '',
-      'symbolic-ref -q HEAD': () => 'refs/heads/other\n',
       'worktree list --porcelain': () => 'worktree /repo\nHEAD 111\nbranch refs/heads/other\n',
     });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
@@ -976,7 +963,6 @@ describe('create — pulling the base branch', () => {
     scriptGit({
       'merge-base --is-ancestor origin/main refs/heads/main': () => { throw new Error('exit 1'); },
       'merge-base --is-ancestor refs/heads/main origin/main': () => '',
-      'symbolic-ref -q HEAD': () => 'refs/heads/other\n',
       'worktree list --porcelain': () =>
         'worktree /repo\nHEAD 111\nbranch refs/heads/other\n\nworktree /wt/x\nHEAD 222\nbranch refs/heads/main\n',
       'rev-parse --verify origin/main^{commit}': () => 'fedcba0987654321\n',

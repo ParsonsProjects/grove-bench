@@ -117,18 +117,18 @@ async function inCommit(repoPath: string, ref: string, folders: readonly string[
 }
 
 /** Whether a worktree made from `base` may have the skill. It starts as
- *  WorktreeManager.pullBaseBranch says: from the local branch, or from
+ *  WorktreeManager.pullStart says: from the local branch, or from
  *  origin's when that has only more. */
 async function onBase(repoPath: string, base: string, has: (ref: string) => Promise<boolean>): Promise<boolean> {
   const hasLocal = await localBranchExists(repoPath, base);
   if (hasLocal && await has(localRef(base))) return true;
   if (!(await branchHasRemote(repoPath, base))) return !hasLocal && has(base);
   // Merged on GitHub, it may not be here yet: a new thread fetches first.
-  const fetched = await git(['fetch', 'origin', localRef(base)], repoPath, { timeout: FETCH_TIMEOUT_MS }).then(() => true, () => false);
+  await git(['fetch', 'origin', localRef(base)], repoPath, { timeout: FETCH_TIMEOUT_MS }).catch(() => { /* goes by the last fetch, as the thread does */ });
   const remote = await remoteTrackingRef(repoPath, base);
   if (!remote) return !hasLocal;
   const ref = `refs/remotes/${remote}`;
-  if (hasLocal && !(fetched && await isAncestor(repoPath, localRef(base), ref))) return false;
+  if (hasLocal && !(await isAncestor(repoPath, localRef(base), ref))) return false;
   return has(ref);
 }
 
