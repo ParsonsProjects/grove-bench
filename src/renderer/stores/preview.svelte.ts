@@ -180,6 +180,11 @@ class PreviewStore {
       this.findHandlers.get(sessionId)?.();
       return;
     }
+    if (key.action === 'clicked') {
+      // Menus close on a click outside them, which they don't see in the page.
+      document.body.click();
+      return;
+    }
     // Grove still has the keyboard where it was before you clicked into the
     // page (the message box, say). It was in this panel: F6 goes on from
     // here, and a dialog that closes gives it back here.

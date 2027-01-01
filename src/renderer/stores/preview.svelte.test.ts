@@ -131,6 +131,14 @@ describe('previewStore', () => {
       expect(seen[0].code).toBe('Digit1');
     });
 
+    it('closes what a click outside it closes when you click in the page', () => {
+      const outside = vi.fn();
+      window.addEventListener('click', outside);
+      (previewStore as unknown as { handleKey: (id: string, k: unknown) => void }).handleKey('s1', { action: 'clicked' });
+      window.removeEventListener('click', outside);
+      expect(outside).toHaveBeenCalledOnce();
+    });
+
     it('hands the keyboard to the panel, and nothing else, as the page is hidden under it', () => {
       const [panel, key] = [vi.fn(), vi.fn()];
       window.addEventListener('keydown', key);

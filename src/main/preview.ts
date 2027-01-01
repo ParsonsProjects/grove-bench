@@ -788,6 +788,11 @@ export class PreviewManager {
       win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, forward);
     });
 
+    // Grove's menus don't see a click in here.
+    wc.on('before-mouse-event', (_event, mouse) => {
+      const win = this.window;
+      if (mouse.type === 'mouseDown' && win && !win.isDestroyed()) win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, { action: 'clicked' } satisfies PreviewKeyForward);
+    });
     wc.on('frame-created', (_event, { frame }) => {
       frame?.on('dom-ready', () => { frame.executeJavaScript(quietWhileHiddenScript()).catch(() => {}); });
     });

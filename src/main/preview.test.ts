@@ -471,6 +471,14 @@ describe('PreviewManager: the keyboard and your page', () => {
     expect(wc.focus).toHaveBeenCalledOnce();
   });
 
+  it('tells Grove of a press in the page, which its menus close on', () => {
+    const { wc, send } = setUp();
+    wc.emit('before-mouse-event', {}, { type: 'mouseMove' });
+    expect(send).not.toHaveBeenCalled();
+    wc.emit('before-mouse-event', {}, { type: 'mouseDown' });
+    expect(send).toHaveBeenCalledExactlyOnceWith('preview:key', 's1', { action: 'clicked' });
+  });
+
   it('comes back to Grove with F6 and Shift+F6, which Grove then acts on', () => {
     const { grove, send, press } = setUp();
     for (const shift of [false, true]) {

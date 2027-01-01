@@ -2137,9 +2137,11 @@ export interface PreviewFound {
 }
 
 /** What your page hands to Grove: a key pressed in it that Grove should
- *  handle, or the keyboard as the page is hidden under it (`left`). */
+ *  handle, the keyboard as the page is hidden under it (`left`), or that you
+ *  clicked in it (`clicked`). */
 export type PreviewKeyForward =
   | { action: 'left' }
+  | { action: 'clicked' }
   | { action: 'focusAddress' }
   | { action: 'find' }
   | { action: 'key'; key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
