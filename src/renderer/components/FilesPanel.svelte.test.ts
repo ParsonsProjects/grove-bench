@@ -16,7 +16,7 @@ const FILES: ThreadFile[] = [
   { kind: 'image', from: 'tool', image: { file: 'b.png' }, toolName: 'Screenshot', eventIndex: 8 },
   { kind: 'file', file: { file: 'c.pdf', name: 'spec.pdf', mediaType: 'application/pdf', size: 10 }, eventIndex: 5 },
   { kind: 'image', from: 'user', image: { file: 'a.png', name: 'mock.png' }, eventIndex: 2 },
-  { kind: 'text', name: 'notes.ts', size: 3, eventIndex: 2 },
+  { kind: 'text', name: 'notes.ts', size: 3, place: 0, eventIndex: 2 },
 ];
 
 // The lightbox loads its code the first time an image or its menu opens. Load
@@ -96,6 +96,16 @@ describe('FilesPanel', () => {
     await waitFor(() => expect(within(panel).getByTitle('spec.pdf is no longer available')).toBeDisabled());
   });
 
+  it('has a file that was gone back once the agent makes it again', async () => {
+    mockGroveBench.showWorktreeFileInFolder.mockResolvedValueOnce(false);
+    const panel = await openPanel();
+    await fireEvent.click(within(panel).getByRole('button', { name: 'Open the location of out/report.pdf' }));
+    await waitFor(() => expect(within(panel).getByTitle('out/report.pdf is no longer available')).toBeDisabled());
+    mockGroveBench.getThreadItems.mockResolvedValueOnce({ tasks: [], tasksEventIndex: null, files: [{ ...FILES[0], eventIndex: 12 }, ...FILES.slice(1)] });
+    await threadItemsStore.load(SID);
+    await waitFor(() => expect(within(panel).getByTitle(/^Open out\/report\.pdf/)).toBeEnabled());
+  });
+
   it('opens an image full size, stepping through every image listed', async () => {
     const panel = await openPanel();
     await fireEvent.click(within(panel).getByTitle(/^Open mock\.png/));
@@ -133,7 +143,7 @@ describe('FilesPanel', () => {
       totalCount: 10,
       startIndex: 2,
     } as never);
-    await openPanel([{ kind: 'text', name: 'plan.md', size: 6, eventIndex: 2 }]);
+    await openPanel([{ kind: 'text', name: 'plan.md', size: 6, place: 0, eventIndex: 2 }]);
     await fireEvent.click(screen.getByTitle(/^Open plan\.md/));
     await waitFor(() => expect(markdownPreviewStore.open).toBe(true));
     expect(markdownPreviewStore).toMatchObject({ title: 'plan.md', content: '# Plan', code: null });

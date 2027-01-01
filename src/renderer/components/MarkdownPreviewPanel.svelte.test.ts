@@ -54,6 +54,17 @@ describe('MarkdownPreviewPanel code view', () => {
   });
 });
 
+it("leaves out a file's hidden notes, and shows a response's", async () => {
+  const { container } = render(MarkdownPreviewPanel);
+  const text = '# Plan <!-- omit in toc -->';
+  markdownPreviewStore.show(text, 'PLAN.md', 's1', '');
+  await tick();
+  expect(container.querySelector('h1')?.textContent?.trim()).toBe('Plan');
+  markdownPreviewStore.show(text, 'Agent response', 's1');
+  await tick();
+  expect(container.querySelector('h1')?.textContent).toBe(text.slice(2));
+});
+
 describe('MarkdownPreviewPanel with the keyboard', () => {
   it('takes it when opened, and gives it back when closed', async () => {
     const opener = document.createElement('button');

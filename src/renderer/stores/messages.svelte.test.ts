@@ -44,7 +44,6 @@ beforeEach(() => {
   messageStore.promptSuggestionBySession = {};
   backgroundTaskStore.tasksBySession = {};
   messageStore.contextWindowBySession = {};
-  messageStore.turnsBySession = {};
   messageStore.controlsBySession = {};
   messageStore.rewindDialogOpen = {};
   messageStore.paginationBySession = {};
@@ -231,6 +230,127 @@ describe('ingestEvent — text streaming', () => {
     }
   });
 
+  describe('a reply shown in part before the whole of it comes', () => {
+    const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;
+    const user = (text: string) => ev({ type: 'user_message', text, uuid: `u-${text}` });
+    const partial = (text: string) => { messageStore.ingestEvent(SID, { type: 'partial_text', text }); messageStore.flushStreamBuffers(); };
+    const whole = ev({ type: 'assistant_text', text: 'Hello world', uuid: 'w1' });
+    const kept = ev({ type: 'assistant_text', text: 'Hello ', uuid: '', unfinished: true });
+    const ended = ev({ type: 'result', subtype: 'success', isError: false });
+    const asks = ev({ type: 'permission_request', toolName: 'Bash', toolInput: {}, toolUseId: 't1', requestId: 'r1' });
+    const shown = () => messageStore.getMessages(SID).map((m) => (m.kind === 'text' || m.kind === 'user' ? `${m.kind}: ${m.text}` : m.kind));
+    /** Send one, as main does, with its place in the history. */
+    const send = (event: AgentEvent, index: number) => (messageStore as unknown as { ingestLive(id: string, e: unknown): void }).ingestLive(SID, { event, index });
+    /** What the thread shows once it is opened again on `events`. */
+    const reopened = (events: AgentEvent[]) => {
+      messageStore.clearSession(SID);
+      messageStore.replayEvents(SID, events);
+      return shown();
+    };
+    const textIds = () => messageStore.getMessages(SID).filter((m) => m.kind === 'text').map((m) => m.id);
+
+    it('shows it once after a Stop, when the agent sends the whole', () => {
+      send(user('go'), 0);
+      partial('Hello ');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      const [id] = textIds();
+      partial('wor');
+      send(whole, 1);
+      send(ended, 2);
+      expect(textIds()).toEqual([id]);
+      expect(messageStore.getEventIndexForMessageId(SID, id)).toBe(1);
+      const live = shown();
+      expect(live).toEqual(['user: go', 'text: Hello world', 'result']);
+      expect(reopened([user('go'), whole, ended])).toEqual(live);
+    });
+
+    it('puts it after a prompt that came in the middle of it, as when reopened', () => {
+      send(user('go'), 0);
+      partial('Hel');
+      send(asks, 1);
+      const [id] = textIds();
+      partial('lo ');
+      send(ev({ type: 'files_kept', reason: 'bring_back', copy: 'c' }), 2);
+      partial('world');
+      send(whole, 3);
+      expect(textIds()).toEqual([id]);
+      const live = shown();
+      expect(live).toEqual(['user: go', 'permission', 'files_kept', 'text: Hello world']);
+      expect(reopened([user('go'), asks, ev({ type: 'files_kept', reason: 'bring_back', copy: 'c' }), whole])).toEqual(live);
+    });
+
+    it.each([['whole', { uuid: 'w1' }], ['as far as it got', { uuid: '', unfinished: true }]])('shows it once when only its end came in, as after the window loaded part way (%s)', (_, sent) => {
+      messageStore.replayEvents(SID, [user('go')]);
+      partial('lo world');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      const [id] = textIds();
+      send(ev({ type: 'assistant_text', text: 'Hello world', ...sent }), 1);
+      send(ended, 2);
+      expect(textIds()).toEqual([id]);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'result']);
+    });
+
+    it('stays ahead of the next message while main has yet to get that', () => {
+      send(user('go'), 0);
+      partial('Hello ');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      messageStore.addUserMessage(SID, 'next');
+      send(whole, 1);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'user: next']);
+    });
+
+    it("becomes what main kept of it, and then the whole one where that was", () => {
+      send(user('go'), 0);
+      partial('Hello ');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      const [id] = textIds();
+      send(kept, 1);
+      send(ended, 2);
+      expect(messageStore.getIsRunning(SID)).toBe(false);
+      expect(textIds()).toEqual([id]);
+      expect(shown()).toEqual(['user: go', 'text: Hello ', 'result']);
+
+      send(whole, 1);
+      expect(messageStore.getIsRunning(SID)).toBe(false);
+      expect(textIds()).toEqual([id]);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'result']);
+      expect(messageStore.getMessages(SID)[1]).toMatchObject({ uuid: 'w1' });
+    });
+
+    it('takes the whole one after the thread was opened again', () => {
+      messageStore.replayEvents(SID, [user('go'), kept, ended]);
+      send(whole, 1);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'result']);
+    });
+
+    it.each([
+      ['the whole one', [user('go'), whole, user('next')]],
+      ['the unfinished one', [user('go'), kept, user('next')]],
+    ])('shows it once when both came while the history loaded, and that has %s', (_name, page) => {
+      let live!: (e: AgentEvent, index: number) => void;
+      vi.mocked(window.groveBench.onAgentEvent).mockImplementationOnce((_id, cb) => { live = cb; return () => {}; });
+      messageStore.subscribe(SID);
+      messageStore.holdLiveEvents(SID);
+      live(kept, 1);
+      live(user('next'), 2);
+      live(whole, 1);
+      messageStore.replayEvents(SID, page);
+      messageStore.releaseLiveEvents(SID, page);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'user: next']);
+    });
+
+    it("doesn't take another reply for the rest of it", () => {
+      send(user('go'), 0);
+      partial('Hello ');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      send(kept, 1);
+      send(user('next'), 2);
+      partial('Hello world');
+      send(whole, 3);
+      expect(shown()).toEqual(['user: go', 'text: Hello ', 'user: next', 'text: Hello world']);
+    });
+  });
+
   it('applies buffered deltas before a non-streaming event is processed', () => {
     messageStore.ingestEvent(SID, { type: 'partial_text', text: 'buffered' });
     messageStore.ingestEvent(SID, { type: 'activity', activity: 'generating' });
@@ -289,6 +409,11 @@ describe('ingestEvent — thinking', () => {
     expect(messageStore.getStreamingThinking(SID)).toBe('');
     const msgs = messageStore.getMessages(SID);
     expect(msgs[0].kind).toBe('thinking');
+  });
+
+  it('keeps its uuid, which a bookmark on it is found by', () => {
+    messageStore.ingestEvent(SID, { type: 'thinking', thinking: 'Hmm', uuid: 'uuid-t' });
+    expect(messageStore.getMessages(SID)[0]).toMatchObject({ kind: 'thinking', uuid: 'uuid-t' });
   });
 
   it('skips thinking that arrived without text', () => {
@@ -651,6 +776,14 @@ describe('ingestEvent: files_kept', () => {
   });
 });
 
+describe('ingestEvent — thinking', () => {
+  it('keeps its uuid, so a bookmark finds it again', () => {
+    messageStore.ingestEvent(SID, { type: 'thinking', thinking: 'Hm', uuid: 'th1' });
+    messageStore.ingestEvent(SID, { type: 'thinking', thinking: 'Hm', uuid: 'th2', parentToolUseId: 'a1' });
+    expect(messageStore.getMessages(SID)).toMatchObject([{ kind: 'thinking', uuid: 'th1' }, { kind: 'thinking', uuid: 'th2' }]);
+  });
+});
+
 describe('ingestEvent — result', () => {
   it('marks session as not running and idle', () => {
     messageStore.setIsRunning(SID, true);
@@ -679,17 +812,15 @@ describe('ingestEvent — result', () => {
     expect(msgs[1].kind).toBe('result');
   });
 
-  it('stores context window and turns', () => {
+  it('stores the context window', () => {
     messageStore.ingestEvent(SID, {
       type: 'result',
       subtype: 'success',
       isError: false,
       contextWindow: 100000,
-      numTurns: 5,
     });
 
     expect(messageStore.getContextWindow(SID)).toBe(100000);
-    expect(messageStore.getTurns(SID)).toBe(5);
   });
 
   it('counts a finished turn as activity, but not one played back from history', () => {
@@ -2242,6 +2373,14 @@ describe('loadContextUsage', () => {
     expect(messageStore.getContextWindow(SID)).toBe(1_000_000);
   });
 
+  it('takes whose window it is from main, over what the replayed page said', async () => {
+    messageStore.setModelOverride(SID, 'small');
+    messageStore.replayEvents(SID, [{ type: 'result', subtype: 'success', isError: false, contextWindow: 1_000_000 }]);
+    mockGroveBench.getContextUsage.mockResolvedValueOnce({ inputTokens: 12, cacheReadTokens: 0, cacheCreationTokens: 0, contextWindow: 1_000_000, windowModel: 'big' });
+    await messageStore.loadContextUsage(SID);
+    expect(messageStore.reportedWindow(SID)).toEqual({ size: 1_000_000, model: 'big' });
+  });
+
   it('keeps live figures that came while it was asked for, and is quiet when there are none', async () => {
     let answer!: (u: import('../../shared/types.js').ThreadContextUsage | null) => void;
     mockGroveBench.getContextUsage.mockReturnValueOnce(new Promise((r) => { answer = r; }));
@@ -2403,6 +2542,16 @@ describe('ingestEvent — user_message UUID stamping', () => {
     expect((msgs[1] as any).uuid).toBe('uuid-replay-1');
     // First should still have no UUID
     expect((msgs[0] as any).uuid).toBeUndefined();
+  });
+
+  it("gives each of two messages on their way its own, whichever main has first", () => {
+    const sent = '<file path="a.txt" length="2">\nhi\n</file>\n\nfirst';
+    messageStore.addUserMessage(SID, sent);
+    messageStore.markSessionStopped(SID, { byUser: true });
+    messageStore.addUserMessage(SID, 'second');
+    messageStore.ingestEvent(SID, { type: 'user_message', text: sent, uuid: 'uuid-first' });
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'second', uuid: 'uuid-second' });
+    expect(messageStore.getMessages(SID)).toMatchObject([{ text: 'first', uuid: 'uuid-first' }, { text: 'second', uuid: 'uuid-second' }]);
   });
 
   it('stamps UUIDs in reverse order (findLastIndex) when replaying multiple', () => {
@@ -2570,14 +2719,14 @@ describe('ingestEvent — rewind', () => {
     const events: AgentEvent[] = [
       { type: 'user_message', text: 'first', uuid: 'cp-1' },
       { type: 'assistant_text', text: 'response 1', uuid: 'r-1' },
-      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false, numTurns: 1 },
+      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false },
       { type: 'user_message', text: 'second', uuid: 'cp-2' },
       { type: 'assistant_text', text: 'response 2', uuid: 'r-2' },
-      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false, numTurns: 1 },
+      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false },
       { type: 'rewind', toMessageId: 'cp-1' },
       { type: 'user_message', text: 'third', uuid: 'cp-3' },
       { type: 'assistant_text', text: 'response 3', uuid: 'r-3' },
-      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false, numTurns: 1 },
+      { type: 'result', subtype: 'success', totalCostUsd: 0, durationMs: 0, isError: false },
     ] as AgentEvent[];
 
     messageStore.replayEvents(SID, events);
@@ -3088,6 +3237,21 @@ describe('pagination — loadOlderEvents', () => {
     expect(messageStore.hasOlderEvents(SID)).toBe(true);
     expect(messageStore.olderEventCount(SID)).toBe(100);
     expect(messageStore.isLoadingOlder(SID)).toBe(false);
+  });
+
+  it('knows how a subagent ended whose call is in an older page than its end', async () => {
+    messageStore.replayEvents(SID, [{ type: 'task_notification', taskId: 'bg', taskStatus: 'failed', summary: 'x', outputFile: '' }]);
+    messageStore.setPagination(SID, 4, 3);
+    mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({
+      events: [
+        { type: 'assistant_tool_use', toolName: 'Agent', toolInput: {}, toolUseId: 'tu-agent', uuid: 'a1' },
+        { type: 'task_started', taskId: 'bg', toolUseId: 'tu-agent', description: 'Find it', taskType: 'local_agent' },
+        { type: 'tool_result', toolUseId: 'tu-agent', content: 'launched' },
+      ],
+      totalCount: 4, startIndex: 0, turn: IDLE_TURN,
+    });
+    await messageStore.loadOlderEvents(SID);
+    expect(backgroundTaskStore.endOf(SID, 'tu-agent', true)).toBe('failed');
   });
 
   it('sets hasOlderEvents to false when all events are loaded', async () => {
@@ -5636,6 +5800,13 @@ describe('Resume straight after Stop, before the stopped turn reports', () => {
     expect(sent()).toEqual(['go', 'a', 'b']);
   });
 
+  it("leaves the stopped turn's late result out when reopened, as it does live", () => {
+    const events: AgentEvent[] = [logged('go'), logged('a'), { ...ended, overtaken: true, totalCostUsd: 9 }];
+    messageStore.clearSession(SID);
+    messageStore.replayEvents(SID, events);
+    expect(messageStore.getMessages(SID).map((m) => m.kind)).toEqual(['user', 'user']);
+  });
+
   it('takes the result of a turn that had just ended when Stop came, and the next one', () => {
     for (const e of [ended, synced]) messageStore.ingestEvent(SID, e);
     expect(messageStore.getIsRunning(SID)).toBe(false);
@@ -5650,6 +5821,41 @@ describe('Resume straight after Stop, before the stopped turn reports', () => {
     messageStore.resumeQueue(SID);
     messageStore.ingestEvent(SID, ended);
     expect(sent()).toEqual(['go', 'a', 'b']);
+  });
+});
+
+describe('a tool call id used again (an agent that restarted)', () => {
+  const ev = (e: Record<string, unknown>) => e as unknown as AgentEvent;
+  const call = (name: string) => ev({ type: 'assistant_tool_use', toolName: name, toolInput: {}, toolUseId: 't1', uuid: name });
+  const asks = (requestId: string) => ev({ type: 'permission_request', toolName: 'Bash', toolInput: {}, toolUseId: 't1', requestId });
+  const before = [
+    ev({ type: 'user_message', text: 'one', uuid: 'u1' }), call('first'), asks('r1'),
+    ev({ type: 'permission_resolved', requestId: 'r1', toolUseId: 't1', decision: 'allow' }),
+    ev({ type: 'tool_result', toolUseId: 't1', content: 'old' }), ev({ type: 'result', subtype: 'success', isError: false }),
+    ev({ type: 'user_message', text: 'two', uuid: 'u2' }),
+    call('second'), asks('r2'), ev({ type: 'tool_update', toolUseId: 't1', toolInput: { command: 'new' } }),
+  ];
+  const done = ev({ type: 'tool_result', toolUseId: 't1', content: 'new' });
+  const of = (kind: string) => messageStore.getMessages(SID).filter((m) => m.kind === kind);
+  const live = (events: AgentEvent[]) => { for (const e of events) messageStore.ingestEvent(SID, e); };
+
+  it.each([['live', live], ['reopened', (events: AgentEvent[]) => messageStore.replayEvents(SID, events)]] as const)('changes only the newest call and its prompt, %s', (_how, ingest) => {
+    ingest(before);
+    expect(of('tool_call')).toMatchObject([
+      { toolName: 'first', toolInput: {}, result: 'old', awaitingPermission: false },
+      { toolName: 'second', toolInput: { command: 'new' }, pending: true, awaitingPermission: true },
+    ]);
+    expect(of('permission')).toMatchObject([
+      { requestId: 'r1', toolInput: {} }, { requestId: 'r2', toolInput: { command: 'new' }, resolved: false },
+    ]);
+    ingest([done]);
+    // A replay is a batch of its own: its result waits for the call.
+    if (ingest !== live) {
+      messageStore.clearSession(SID);
+      ingest([...before, done]);
+    }
+    expect(of('tool_call')).toMatchObject([{ result: 'old' }, { result: 'new', pending: false }]);
+    expect(of('permission')).toMatchObject([{ decision: 'allow' }, { resolved: true, decision: 'allow' }]);
   });
 });
 
@@ -5731,6 +5937,74 @@ describe('loadOlderEvents replays only messages', () => {
 
     const perm = messageStore.getMessages(ID).find((m) => m.kind === 'permission') as { resolved?: boolean; decision?: string };
     expect(perm).toMatchObject({ resolved: true, decision: 'allow' });
+  });
+
+  it('fills in a call in the older page as the newer page did', async () => {
+    newerPage([ev({ type: 'tool_update', toolUseId: 't1', toolName: 'npm test' }), toolResult('t1', 'ok'), result(), user('u2', 'next')], 200);
+    olderPage([user('u1', 'go'), toolUse('t1')]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    expect(toolCall('t1')).toMatchObject({ toolName: 'npm test', result: 'ok' });
+  });
+
+  it('settles the MCP question, limit and cut-off in the older page as the newer page did', async () => {
+    newerPage([
+      ev({ type: 'elicitation_resolved', requestId: 'e1', action: 'accept' }),
+      ev({ type: 'limit_resolved', requestId: 'l1', decision: 'continue' }),
+      ev({ type: 'turn_cut_off_dismissed' }), user('u2', 'next'), result(),
+    ], 200);
+    olderPage([
+      user('u1', 'go'),
+      ev({ type: 'elicitation_request', requestId: 'e1', request: { serverName: 'docs', message: 'Which?' } }),
+      ev({ type: 'limit_request', requestId: 'l1', limit: { kind: 'cost', usd: 1 }, used: 1 }),
+      ev({ type: 'turn_cut_off', reason: 'quit' }),
+    ]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    const of = (kind: string) => messageStore.getMessages(ID).find((m) => m.kind === kind);
+    expect(of('elicitation')).toMatchObject({ resolved: true, action: 'accept' });
+    expect(of('limit')).toMatchObject({ resolved: true, decision: 'continue' });
+    expect(of('cut_off')).toMatchObject({ dismissed: true });
+  });
+
+  it('leaves a cut-off that a prompt answered alone when a later one was dismissed', async () => {
+    newerPage([user('u2', 'next'), ev({ type: 'turn_cut_off', reason: 'quit' })], 200);
+    messageStore.dismissCutOff(ID);
+    messageStore.ingestEvent(ID, ev({ type: 'turn_cut_off_dismissed' }));
+    olderPage([user('u1', 'go'), ev({ type: 'turn_cut_off', reason: 'update' })]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    expect(messageStore.getMessages(ID).filter((m) => m.kind === 'cut_off').map((m) => (m as { dismissed?: true }).dismissed)).toEqual([undefined, true]);
+  });
+
+  it('gives a call in the older page the result and answer that came live', async () => {
+    newerPage([ev({ type: 'user_message', text: 'and this', uuid: 's1', steer: true })], 200);
+    messageStore.applyTurnState(ID, { midTurn: true, pendingPromptIds: ['r1'], agentLive: true }, false);
+    messageStore.ingestEvent(ID, ev({ type: 'permission_resolved', requestId: 'r1', toolUseId: 't1', decision: 'allow' }));
+    messageStore.ingestEvent(ID, ev({ type: 'tool_update', toolUseId: 't1', toolName: 'npm' }));
+    messageStore.ingestEvent(ID, ev({ type: 'tool_update', toolUseId: 't1', toolName: 'npm test' }));
+    messageStore.ingestEvent(ID, toolResult('t1', 'ok'));
+    messageStore.ingestEvent(ID, result());
+    olderPage([user('u1', 'go'), toolUse('t1'), ev({ type: 'permission_request', toolName: 'Bash', toolInput: {}, toolUseId: 't1', requestId: 'r1' })]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    expect(toolCall('t1')).toMatchObject({ pending: false, toolName: 'npm test', result: 'ok' });
+    expect(messageStore.getMessages(ID).find((m) => m.kind === 'permission')).toMatchObject({ resolved: true, decision: 'allow' });
+  });
+
+  it("keeps the thread's agent when the older page switches to one it had before", async () => {
+    sessionStore.sessions = [{ id: ID, agentType: 'claude-code' }] as never;
+    const changed = (from: string, to: string) => ev({ type: 'agent_changed', from, to, fromName: from, toName: to });
+    newerPage([changed('gemini', 'claude-code'), user('u2', 'next'), result()], 200);
+    olderPage([user('u1', 'go'), changed('claude-code', 'gemini')]);
+
+    await messageStore.loadOlderEvents(ID);
+
+    expect(sessionStore.sessions[0].agentType).toBe('claude-code');
   });
 
   it('drops a page that lands after the conversation was cleared', async () => {

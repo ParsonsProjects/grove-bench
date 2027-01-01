@@ -22,7 +22,7 @@ import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue, type QueueSaved
 import { buildRefTags, composeMessage, extractAtRefs, withRefTags } from '../lib/prompt-file-refs.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
-import { liveEventsMissingFrom } from '../../shared/live-events.js';
+import { finishesReply, liveEventsMissingFrom } from '../../shared/live-events.js';
 import { CONTINUE_PROMPT } from '../../shared/cut-off.js';
 import { isSlashCommand } from '../../shared/slash-command.js';
 import { agentCallInput, isAgentCall, isMessageVisible, subagentOf, threadMessages, type MessageViewMode } from '../lib/message-view.js';
@@ -170,6 +170,8 @@ export interface ChatThinkingMessage {
   kind: 'thinking';
   id: string;
   thinking: string;
+  /** Some agents give their thinking and their reply one uuid. */
+  uuid?: string;
   /** See ChatTextMessage.parentToolUseId. */
   parentToolUseId?: string;
 }
@@ -282,6 +284,15 @@ export type ChatMessage =
   | ChatLimitMessage
   | ChatFilesMadeMessage
   | ChatFilesKeptMessage;
+
+/** A message to go to in a thread. `searched`: what a search looked for, to
+ *  go to that text in the message. */
+export interface JumpRequest {
+  eventIndex: number | null;
+  uuid: string | null;
+  bookmarkId: string;
+  searched?: string;
+}
 
 // ─── Store ───
 
@@ -552,6 +563,11 @@ function openCutOffIn(msgs: readonly ChatMessage[]): ChatCutOffMessage | null {
   return null;
 }
 
+/** A prompt that main hasn't logged yet (its uuid comes with that). */
+function isUnsentPrompt(m: ChatMessage): boolean {
+  return m.kind === 'user' && !m.uuid;
+}
+
 /** An event as it arrives, with its index in the thread's history, or null
  *  when the history doesn't keep it. */
 interface LiveEvent { event: AgentEvent; index: number | null }
@@ -619,9 +635,8 @@ class MessageStore {
 
   /** Context window size per session (from result's modelUsage, or default 200k) */
   contextWindowBySession = $state<Record<string, number>>({});
-
-  /** Number of turns per session */
-  turnsBySession = $state<Record<string, number>>({});
+  /** The model each thread was on when its window was reported. */
+  private windowModelBySession = $state<Record<string, string | undefined>>({});
 
 
 
@@ -738,6 +753,11 @@ class MessageStore {
    *  agent at work. App reads it once main says the agent has gone. */
   private endedAtWork: Record<string, boolean> = {};
 
+  /** The reply that shows in part, as something else came while it streamed
+   *  or its turn ended: its messages and their text (see showReply). `index`:
+   *  main kept it in the history, there. */
+  private shownReply: Record<string, { ids: string[]; text: string; index?: number }> = {};
+
   /** Set when a user message has been submitted but the agent hasn't responded
    *  yet. Lets onSystemInit know not to clear isRunning — otherwise a query that
    *  (re)initializes *after* the user sent a message (e.g. the respawn following
@@ -757,9 +777,9 @@ class MessageStore {
 
   /** When true, pushMessage appends to a temporary array instead of triggering reactive updates. */
   private _replayBuffer: ChatMessage[] | null = null;
-  /** Replayed tool results and permission answers whose tool call or prompt
-   *  was not loaded (it sits in an older history page). Applied when that
-   *  page is loaded; cleared once the whole history is. */
+  /** Events that fill in, answer or settle a call or prompt which was not
+   *  loaded (it sits in an older history page). Applied when that page is
+   *  loaded; cleared once the whole history is. */
   private orphanReplayEvents = new Map<string, AgentEvent[]>();
   private _replaySessionId: string | null = null;
 
@@ -868,6 +888,7 @@ class MessageStore {
         scratch.ingestEvent(sessionId, event);
       }
       const older = scratch._replayBuffer;
+      backgroundTaskStore.addOlder(sessionId, page.events);
 
       // What still has no match waits for the next page.
       const stillOrphaned = page.startIndex > 0 ? scratch.orphanReplayEvents.get(sessionId) : undefined;
@@ -927,11 +948,16 @@ class MessageStore {
     } catch { /* keeps what it shows until the conversation is reopened */ }
   }
 
-  /** Remember a replayed result or answer that matched nothing loaded. */
+  /** Remember a result, update or answer that matched nothing loaded: one
+   *  replayed, or a live one while older pages are left to load. */
   private noteOrphan(sessionId: string, event: AgentEvent) {
+    if (this._replayBuffer === null && !this.hasOlderEvents(sessionId)) return;
     const list = this.orphanReplayEvents.get(sessionId);
-    if (list) list.push(event);
-    else this.orphanReplayEvents.set(sessionId, [event]);
+    const last = list?.at(-1);
+    if (!list) this.orphanReplayEvents.set(sessionId, [event]);
+    // A call can send an update for each line of its output: keep one.
+    else if (event.type === 'tool_update' && last?.type === 'tool_update' && last.toolUseId === event.toolUseId) list[list.length - 1] = { ...last, ...event };
+    else list.push(event);
   }
 
   /** Page older events until the given absolute event index is loaded into the
@@ -1314,7 +1340,10 @@ class MessageStore {
         cacheCreationTokens: saved.cacheCreationTokens,
         ...(saved.noCacheSplit ? { noCacheSplit: true } : {}),
       };
-      if (saved.contextWindow) this.contextWindowBySession[sessionId] = saved.contextWindow;
+      if (saved.contextWindow) {
+        this.contextWindowBySession[sessionId] = saved.contextWindow;
+        this.windowModelBySession[sessionId] = saved.windowModel;
+      }
     } catch (e) {
       console.warn('[loadContextUsage] failed:', e);
     }
@@ -1345,8 +1374,10 @@ class MessageStore {
     return this.contextWindowBySession[sessionId] ?? 200_000;
   }
 
-  getTurns(sessionId: string): number {
-    return this.turnsBySession[sessionId] ?? 0;
+  /** The window the thread's latest result named, and for which model. */
+  reportedWindow(sessionId: string): { size: number; model?: string } | undefined {
+    const size = this.contextWindowBySession[sessionId];
+    return size ? { size, model: this.windowModelBySession[sessionId] } : undefined;
   }
 
   getActivity(sessionId: string) {
@@ -2643,9 +2674,9 @@ class MessageStore {
   /** Cross-session bookmark jump requests, consumed by the active OutputPanel's
    *  $effect. Keyed by sessionId; the panel resolves the anchor (cached
    *  eventIndex → uuid re-resolution → text fallback) and then clears the entry. */
-  pendingJumpBySession = $state<Record<string, { eventIndex: number | null; uuid: string | null; bookmarkId: string }>>({});
+  pendingJumpBySession = $state<Record<string, JumpRequest>>({});
 
-  requestJump(sessionId: string, req: { eventIndex: number | null; uuid: string | null; bookmarkId: string }) {
+  requestJump(sessionId: string, req: JumpRequest) {
     this.pendingJumpBySession = { ...this.pendingJumpBySession, [sessionId]: req };
   }
 
@@ -2722,14 +2753,50 @@ class MessageStore {
   private flushStreamingText(sessionId: string) {
     const text = this.streamingText[sessionId];
     if (text) {
+      const id = nextId();
       this.pushMessage(sessionId, {
         kind: 'text',
-        id: nextId(),
+        id,
         text,
         uuid: '',
       }, false);
       this.streamingText[sessionId] = '';
+      const shown = this.shownReply[sessionId];
+      this.shownReply[sessionId] = shown && shown.index === undefined
+        ? { ids: [...shown.ids, id], text: shown.text + text }
+        : { ids: [id], text };
     }
+  }
+
+  /** Add a text the main agent sent. When part of it shows already, that
+   *  message becomes it and keeps its id, so scroll, bookmarks and comments
+   *  stay with it. It goes where the thread has it when opened again: last, or
+   *  where main kept the unfinished one. */
+  private showReply(sessionId: string, event: Extract<AgentEvent, { type: 'assistant_text' }>) {
+    const shown = this.shownReply[sessionId];
+    const index = this._currentEventIndex;
+    const kept = shown?.index !== undefined;
+    // Only its end shows when the window loaded part way through it.
+    const continues = !!shown && (kept ? shown.index === index
+      : finishesReply(event.text, shown.text) || event.text.trimEnd().endsWith(shown.text.trim()));
+    // One main kept, or that ends such a one, is of a turn that is over.
+    if (!event.unfinished && !(kept && continues)) this.setIsRunning(sessionId, true);
+    this.streamingText[sessionId] = '';
+    const msgs = continues ? this.getMessagesForMutation(sessionId) : [];
+    const at = continues ? msgs.findIndex((m) => m.id === shown.ids[0]) : -1;
+    const msg: ChatTextMessage = { kind: 'text', id: at >= 0 ? msgs[at].id : nextId(), text: event.text, uuid: event.uuid };
+    if (at < 0) {
+      this.pushMessage(sessionId, msg);
+    } else {
+      this.stampSource(sessionId, msg.id);
+      const rest = msgs.filter((m) => !shown.ids.includes(m.id));
+      let to = kept ? at : rest.length;
+      // Main has yet to get these, so they come after it.
+      while (!kept && to > 0 && isUnsentPrompt(rest[to - 1])) to--;
+      this.setMessagesForMutation(sessionId, rest.toSpliced(to, 0, msg));
+    }
+    if (event.unfinished && index !== null) this.shownReply[sessionId] = { ids: [msg.id], text: event.text, index };
+    else delete this.shownReply[sessionId];
   }
 
   /**
@@ -2858,12 +2925,10 @@ class MessageStore {
   /** Whether a call belongs to one of these subagents (their Agent calls),
    *  or to one they started. */
   private isCallUnder(sessionId: string, toolUseId: string, agents: ReadonlySet<string>): boolean {
-    const msgs = this.messagesBySession[sessionId] ?? [];
     let id: string | undefined = toolUseId;
     for (const seen = new Set<string>(); id && !seen.has(id);) {
       seen.add(id);
-      const callId: string = id;
-      const parent: string | undefined = msgs.find((m): m is ChatToolCallMessage => m.kind === 'tool_call' && m.toolUseId === callId)?.parentToolUseId;
+      const parent: string | undefined = this.findToolCall(sessionId, id)?.parentToolUseId;
       if (parent && agents.has(parent)) return true;
       id = parent;
     }
@@ -2973,15 +3038,8 @@ class MessageStore {
 
       case 'assistant_text':
         // assistant_text is the finalized version of what partial_text was streaming.
-        // Clear streaming text (it was a preview) and push the finalized message.
-        this.setIsRunning(sessionId, true);
-        this.streamingText[sessionId] = '';
-        this.pushMessage(sessionId, {
-          kind: 'text',
-          id: nextId(),
-          text: event.text,
-          uuid: event.uuid,
-        });
+        // Clear streaming text (it was a preview) and show the finalized message.
+        this.showReply(sessionId, event);
         break;
 
       case 'partial_text':
@@ -3057,6 +3115,7 @@ class MessageStore {
           kind: 'thinking',
           id: nextId(),
           thinking: event.thinking,
+          ...(event.uuid ? { uuid: event.uuid } : {}),
         });
         break;
 
@@ -3067,7 +3126,9 @@ class MessageStore {
         break;
 
       case 'turn_cut_off_dismissed':
-        this.markCutOffDismissed(sessionId);
+        // Neither one nor a prompt after it loaded: it is in an older page.
+        if (this.getMessagesForMutation(sessionId).some((m) => m.kind === 'cut_off' || (m.kind === 'user' && !m.steer))) this.markCutOffDismissed(sessionId);
+        else this.noteOrphan(sessionId, event);
         break;
 
       case 'files_kept':
@@ -3362,7 +3423,7 @@ class MessageStore {
         break;
 
       case 'elicitation_resolved':
-        this.markElicitationResolved(sessionId, event.requestId, event.action);
+        if (!this.markElicitationResolved(sessionId, event.requestId, event.action)) this.noteOrphan(sessionId, event);
         break;
 
       case 'elicitation_complete':
@@ -3388,7 +3449,8 @@ class MessageStore {
       case 'agent_changed': {
         // The conversation runs on another agent from here. The last switch
         // in the log wins, so a replay ends on the right one too.
-        const entry = sessionStore.sessions.find((s) => s.id === sessionId);
+        // Not one in an older page: this thread may have switched since.
+        const entry = this.sideEffects && sessionStore.sessions.find((s) => s.id === sessionId);
         if (entry) entry.agentType = event.to;
         // Its turn, if it was in one, was stopped for this.
         delete this.endedAtWork[sessionId];
@@ -3463,8 +3525,8 @@ class MessageStore {
     this.noteContextChange(sessionId);
     this.setMessagesForMutation(sessionId, []);
     this.streamingText[sessionId] = '';
+    delete this.shownReply[sessionId];
     delete this.usageBySession[sessionId];
-    delete this.turnsBySession[sessionId];
     delete this.paginationBySession[sessionId];
     this.orphanReplayEvents.delete(sessionId);
     this.pushMessage(sessionId, { kind: 'system', id: nextId(), text: 'Thread cleared' });
@@ -3480,7 +3542,6 @@ class MessageStore {
   /** Fill in a tool call the agent reported earlier (see the tool_update event). */
   private onToolUpdate(sessionId: string, event: Extract<AgentEvent, { type: 'tool_update' }>) {
     const msgs = this.getMessagesForMutation(sessionId);
-    let changed = false;
     const patch = {
       ...(event.toolName !== undefined ? { toolName: event.toolName } : {}),
       ...(event.toolInput !== undefined ? { toolInput: event.toolInput } : {}),
@@ -3488,17 +3549,18 @@ class MessageStore {
       ...(event.toolView !== undefined ? { toolView: event.toolView } : {}),
     };
     let call: ChatToolCallMessage | undefined;
-    const updated = msgs.map((m) => {
-      // The permission prompt for the call shows the same details.
-      if ((m.kind === 'tool_call' || m.kind === 'permission') && m.toolUseId === event.toolUseId) {
-        changed = true;
-        const next = { ...m, ...patch };
-        if (next.kind === 'tool_call') call = next;
-        return next;
+    const found = this.rowsOfToolCall(msgs, event.toolUseId);
+    if (found.length > 0) {
+      const updated = [...msgs];
+      for (const i of found) {
+        const m = msgs[i];
+        // The permission prompt for the call shows the same details.
+        if (m.kind === 'tool_call') updated[i] = call = { ...m, ...patch };
+        else if (m.kind === 'permission') updated[i] = { ...m, ...patch };
       }
-      return m;
-    });
-    if (changed) this.setMessagesForMutation(sessionId, updated);
+      this.setMessagesForMutation(sessionId, updated);
+    }
+    if (!call) this.noteOrphan(sessionId, event);
     // The sidebar and status bar read the activity, which was set from the
     // call as first reported: often just its kind ("execute") for ACP agents.
     // ACP sends an update for each change to what the call shows (its
@@ -3510,6 +3572,27 @@ class MessageStore {
         this.activityBySession[sessionId] = { ...activity, toolName: call.toolName, toolSummary };
       }
     }
+  }
+
+  /** Where the newest tool call with this id is in `msgs`, and the prompts for
+   *  it. An agent that restarts can use an id again: an earlier call with it,
+   *  and that one's prompts, are left out. */
+  private rowsOfToolCall(msgs: readonly ChatMessage[], toolUseId: string): number[] {
+    const found: number[] = [];
+    let call = false;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if ((m.kind !== 'tool_call' && m.kind !== 'permission' && m.kind !== 'question') || m.toolUseId !== toolUseId) continue;
+      if (m.kind !== 'tool_call') {
+        // Before its call: open, or it was the earlier call's.
+        if (!call || !m.resolved) found.push(i);
+      } else if (call) break;
+      else {
+        call = true;
+        found.push(i);
+      }
+    }
+    return found;
   }
 
   /** A tool call in the thread by its id, searched from the newest. */
@@ -3535,7 +3618,7 @@ class MessageStore {
         break;
       case 'thinking':
         if (!event.thinking.trim()) break;
-        this.pushMessage(sessionId, { kind: 'thinking', id: nextId(), thinking: event.thinking, parentToolUseId });
+        this.pushMessage(sessionId, { kind: 'thinking', id: nextId(), thinking: event.thinking, ...(event.uuid ? { uuid: event.uuid } : {}), parentToolUseId });
         break;
       case 'assistant_tool_use':
         this.pushMessage(sessionId, {
@@ -3558,40 +3641,35 @@ class MessageStore {
     // Build a single updated array that handles both the tool_call result
     // and any matching permission/question resolution in one pass.
     const msgs = this.getMessagesForMutation(sessionId);
-    let changed = false;
     let matchedCall: ChatToolCallMessage | undefined;
-    const updated = msgs.map((m) => {
-      // Update the matching tool_call (also clear awaitingPermission)
-      if (m.kind === 'tool_call' && m.toolUseId === event.toolUseId) {
-        changed = true;
-        matchedCall = m;
-        return {
-          ...m, result: event.content, isError: event.isError, pending: false, awaitingPermission: false,
-          ...(event.images?.length ? { images: event.images } : {}),
-        };
+    const found = this.rowsOfToolCall(msgs, event.toolUseId);
+    if (found.length > 0) {
+      const updated = [...msgs];
+      for (const i of found) {
+        const m = msgs[i];
+        // Update the matching tool_call (also clear awaitingPermission)
+        if (m.kind === 'tool_call') {
+          matchedCall = m;
+          updated[i] = {
+            ...m, result: event.content, isError: event.isError, pending: false, awaitingPermission: false,
+            ...(event.images?.length ? { images: event.images } : {}),
+          };
+        }
+        // Fallback: if the call worked, the tool ran, so the permission
+        // was allowed. permission_resolved is the primary path but this catches
+        // cases where that event is lost or from pre-refactor history. One that
+        // failed may never have run (the turn was stopped, say), so it says
+        // only that nobody answered.
+        if (m.kind === 'permission' && !m.resolved) {
+          updated[i] = event.isError
+            ? { ...m, resolved: true as const, decision: 'deny' as const, unanswered: true }
+            : { ...m, resolved: true as const, decision: 'allow' as const };
+        }
+        if (m.kind === 'question' && !m.resolved) updated[i] = { ...m, resolved: true as const };
       }
-      // Fallback: if the call worked, the tool ran, so the permission
-      // was allowed. permission_resolved is the primary path but this catches
-      // cases where that event is lost or from pre-refactor history. One that
-      // failed may never have run (the turn was stopped, say), so it says
-      // only that nobody answered.
-      if (m.kind === 'permission' && m.toolUseId === event.toolUseId && !m.resolved) {
-        changed = true;
-        return event.isError
-          ? { ...m, resolved: true as const, decision: 'deny' as const, unanswered: true }
-          : { ...m, resolved: true as const, decision: 'allow' as const };
-      }
-      if (m.kind === 'question' && m.toolUseId === event.toolUseId && !m.resolved) {
-        changed = true;
-        return { ...m, resolved: true as const };
-      }
-      return m;
-    });
-    if (changed) {
       this.setMessagesForMutation(sessionId, updated);
-    } else if (this._replayBuffer !== null) {
-      this.noteOrphan(sessionId, event);
     }
+    if (!matchedCall) this.noteOrphan(sessionId, event);
     // Clear tool progress for this tool
     const prog = this.toolProgressBySession[sessionId];
     if (prog?.[event.toolUseId]) {
@@ -3621,7 +3699,7 @@ class MessageStore {
     // Mark the matching tool_call as awaiting permission so it doesn't
     // render before the user has approved/denied.
     const permMsgs = this.getMessagesForMutation(sessionId);
-    const toolIdx = permMsgs.findIndex(
+    const toolIdx = permMsgs.findLastIndex(
       (m) => m.kind === 'tool_call' && m.toolUseId === event.toolUseId,
     );
     if (toolIdx >= 0) {
@@ -3686,16 +3764,18 @@ class MessageStore {
     });
   }
 
-  private markElicitationResolved(sessionId: string, requestId: string, action: McpElicitationResponse['action']) {
+  /** False when the question isn't loaded. */
+  private markElicitationResolved(sessionId: string, requestId: string, action: McpElicitationResponse['action']): boolean {
     this.dropHeldQuestion(sessionId, requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     const idx = msgs.findIndex((m) => m.kind === 'elicitation' && m.requestId === requestId && !m.resolved);
-    if (idx < 0) return;
+    if (idx < 0) return msgs.some((m) => m.kind === 'elicitation' && m.requestId === requestId);
     this.setMessagesForMutation(sessionId, [
       ...msgs.slice(0, idx),
       { ...(msgs[idx] as ChatElicitationMessage), resolved: true, action },
       ...msgs.slice(idx + 1),
     ]);
+    return true;
   }
 
   /** Answer an MCP elicitation. Main confirms with elicitation_resolved; when
@@ -3740,6 +3820,7 @@ class MessageStore {
 
   private onLimitResolved(sessionId: string, event: Extract<AgentEvent, { type: 'limit_resolved' }>) {
     const changed = this.markLimitResolved(sessionId, event.requestId, event.decision, event.reason === 'timeout');
+    if (!changed) this.noteOrphan(sessionId, event);
     // Stopping at a limit is a stop like the Stop button's: hold queued
     // prompts until the user resumes. Main is stopping the turn already. Not
     // one withdrawn with the subagent that hit it: the thread goes on.
@@ -3762,7 +3843,9 @@ class MessageStore {
   private onPermissionResolved(sessionId: string, event: Extract<AgentEvent, { type: 'permission_resolved' }>) {
     const msgs = this.getMessagesForMutation(sessionId);
     let changed = false;
+    let asked = false;
     const updated = msgs.map((m) => {
+      if ((m.kind === 'permission' || m.kind === 'question') && m.requestId === event.requestId) asked = true;
       if (m.kind === 'permission' && m.requestId === event.requestId && !m.resolved) {
         changed = true;
         return { ...m, resolved: true as const, decision: event.decision, ...(event.reason === 'timeout' ? { timedOut: true } : {}) };
@@ -3791,11 +3874,8 @@ class MessageStore {
       }
       return m;
     });
-    if (changed) {
-      this.setMessagesForMutation(sessionId, updated);
-    } else if (this._replayBuffer !== null) {
-      this.noteOrphan(sessionId, event);
-    }
+    if (changed) this.setMessagesForMutation(sessionId, updated);
+    if (!asked) this.noteOrphan(sessionId, event);
   }
 
   private onResult(sessionId: string, event: Extract<AgentEvent, { type: 'result' }>) {
@@ -3804,8 +3884,11 @@ class MessageStore {
     if (this._replayBuffer === null) {
       const stopped = this.stoppedTurns[sessionId];
       delete this.stoppedTurns[sessionId];
-      if (event.overtaken || (stopped && this.awaitingResponse[sessionId])) return;
+      if (stopped && this.awaitingResponse[sessionId]) return;
     }
+    // In a replay too: the line would end the wrong turn. Its cost counts all
+    // the same, in main (usage-ledger.ts, countUsage).
+    if (event.overtaken) return;
     // Desktop notification anchored to the SDK's authoritative end-of-turn
     // event (live only) — a crashed or stopped session never produces one, so
     // it can't claim a turn "finished" that actually died. Main gates on
@@ -3828,9 +3911,7 @@ class MessageStore {
     this.toolProgressBySession[sessionId] = {};
     if (event.contextWindow) {
       this.contextWindowBySession[sessionId] = event.contextWindow;
-    }
-    if (event.numTurns) {
-      this.turnsBySession[sessionId] = event.numTurns;
+      this.windowModelBySession[sessionId] = this.modelBySession[sessionId];
     }
     this.pushMessage(sessionId, {
       kind: 'result',
@@ -3894,17 +3975,18 @@ class MessageStore {
     this.firstMessageSent(sessionId, event.text);
     if (this._replayBuffer === null) delete this.stoppedTurns[sessionId];
     if (waits) return;
-    // When replay-user-messages is enabled, the SDK replays user messages
-    // with UUIDs. We stamp the UUID onto the most recent user message
-    // that doesn't already have one. Text matching is unreliable because
-    // the SDK sees the full message (with @-ref file tags prepended) while
-    // the store has the display text. So we match by position: the most
-    // recent UUID-less user message is the one the SDK is replaying.
+    // Main says what it logged, with the UUID, which goes onto the message
+    // added when it was sent. Two can wait for theirs (one sent, stopped and
+    // another sent before main had the first), so it is the one that reads
+    // the same. When none does, the most recent one without a UUID.
     if (event.uuid) {
       const msgs = this.getMessagesForMutation(sessionId);
-      const existingIdx = msgs.findLastIndex(
-        (m) => m.kind === 'user' && !m.uuid,
-      );
+      let existingIdx = msgs.findLastIndex((m) => m.kind === 'user' && !m.uuid);
+      if (existingIdx >= 0) {
+        const { typed } = attachedFilesFromSent(event.text);
+        const same = msgs.findLastIndex((m) => m.kind === 'user' && !m.uuid && m.text === typed);
+        if (same >= 0) existingIdx = same;
+      }
       if (existingIdx >= 0) {
         const updated = [...msgs];
         const msg = updated[existingIdx] as ChatUserMessage;
@@ -4020,6 +4102,7 @@ class MessageStore {
     }
     this.isRunning[sessionId] = false;
     this.streamingText[sessionId] = '';
+    delete this.shownReply[sessionId];
     this.streamingThinking[sessionId] = '';
     // A rewind rewrites history; queued follow-ups may no longer make sense.
     this.pauseQueue(sessionId);
@@ -4410,6 +4493,7 @@ class MessageStore {
     delete this.stoppingSession[sessionId];
     delete this.stoppedTurns[sessionId];
     delete this.askedWhileStopping[sessionId];
+    delete this.shownReply[sessionId];
     delete this.userExplicitMode[sessionId];
     this.streamBuf.delete(sessionId);
     // Preserve isRunning and isReady — caller controls these based on main's
@@ -4463,14 +4547,14 @@ class MessageStore {
       this.isRunning, this.activityBySession,
       this.toolProgressBySession, this.isReady, this.historyLoaded, this.modelBySession,
       this.modeBySession, this.controlsBySession, this.usageBySession,
-      this.systemInfoBySession, this.mcpLiveBySession, this.contextWindowBySession, this.turnsBySession,
+      this.systemInfoBySession, this.mcpLiveBySession, this.contextWindowBySession, this.windowModelBySession,
       this.promptSuggestionBySession,
       this.activeTabBySession, this.viewModeBySession,
       this.draftBySession, this.attachmentsBySession, this.preservedEditHistory, this.paginationBySession,
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
@@ -4511,7 +4595,15 @@ class MessageStore {
   /** Stop holding and show the held events the replayed page doesn't have.
    *  Without a page (it failed to load), show them all. */
   releaseLiveEvents(sessionId: string, page: readonly AgentEvent[] | null) {
-    const live = this.heldLive.get(sessionId);
+    const from = this.olderEventCount(sessionId);
+    // A whole reply goes in an unfinished one's place in the history, so the
+    // page can have either out of the order they came in.
+    const inPage = ({ event, index }: LiveEvent) => {
+      const there = event.type === 'assistant_text' && index !== null ? page?.[index - from] : undefined;
+      return there?.type === 'assistant_text' && event.type === 'assistant_text'
+        && (event.unfinished ? finishesReply(there.text, event.text) : there.uuid === event.uuid && there.text === event.text);
+    };
+    const live = this.heldLive.get(sessionId)?.filter((e) => !inPage(e));
     this.heldLive.delete(sessionId);
     if (!live?.length) return;
     const held = live.map(({ event }) => event);

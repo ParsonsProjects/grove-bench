@@ -361,6 +361,9 @@ export interface ThreadContextUsage {
   /** A count of the whole context (after a compaction), not split by cache. */
   noCacheSplit?: boolean;
   contextWindow?: number;
+  /** The thread's model when its result named the window. One saved by an
+   *  older version has none. */
+  windowModel?: string;
 }
 
 /** One model's part of a turn: its tokens (as TokenCounts) and, when the
@@ -456,8 +459,11 @@ export type AgentEvent =
   // parentToolUseId: set when a subagent produced the event, to the id of the
   // Agent call that started it. See subagentParent().
   /** `limitNotice`: the agent's program saying that a limit was reached, in
-   *  place of an answer. */
-  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string; limitNotice?: true }
+   *  place of an answer. `unfinished`: a reply as far as it was streamed when
+   *  its turn ended (stopped, cut off), with no uuid. If the agent sends the
+   *  whole of it after all, that takes its place in the history, and comes to
+   *  the window with the same index. */
+  | { type: 'assistant_text'; text: string; uuid: string; parentToolUseId?: string; limitNotice?: true; unfinished?: true }
   | { type: 'assistant_tool_use'; toolName: string; toolInput: unknown; toolUseId: string; uuid: string; toolCategory?: ToolCategory; toolView?: ToolView; parentToolUseId?: string }
   /** More about a tool call the agent already reported: a title, its input
    *  or its edits once known (ACP agents fill a call in as it runs). Only
@@ -491,7 +497,7 @@ export type AgentEvent =
    *  usage limit failed. `refusedTranscript`: that prompt carried the
    *  transcript. `overtaken`: the next message had joined the history
    *  already, so its turn is under way and this is not its end. */
-  | { type: 'result'; overtaken?: true; promptDropped?: true; promptRefused?: true; tookTranscript?: true; refusedTranscript?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; numTurns?: number; contextWindow?: number; at?: number }
+  | { type: 'result'; overtaken?: true; promptDropped?: true; promptRefused?: true; tookTranscript?: true; refusedTranscript?: true; subtype: string; result?: string; structured_output?: unknown; totalCostUsd?: number; sessionCostUsd?: number; turnTokens?: TokenCounts; sessionTokens?: TokenCounts; models?: ModelTurnUsage[]; sessionModels?: Record<string, ModelTotals>; durationMs?: number; isError: boolean; errors?: string[]; contextWindow?: number; at?: number }
   | { type: 'permission_request'; toolName: string; toolInput: unknown; toolUseId: string; requestId: string; decisionReason?: string; suggestions?: unknown[]; isPlanExecution?: boolean; toolCategory?: ToolCategory; toolView?: ToolView; planText?: string }
   | { type: 'thinking'; thinking: string; uuid: string; parentToolUseId?: string }
   | { type: 'partial_text'; text: string }
@@ -547,8 +553,10 @@ export type AgentEvent =
   | { type: 'task_notification'; taskId: string; toolUseId?: string; taskStatus: 'completed' | 'failed' | 'stopped'; summary: string; outputFile: string; totalTokens?: number; toolUses?: number; durationMs?: number }
   /** Authoritative list of every live background task (replace semantics).
    *  Foreground tasks, which the turn waits on, aren't in it. `at`: when the
-   *  agent sent it (epoch ms), which main adds (see openCutOff). */
-  | { type: 'background_tasks_changed'; tasks: LiveBackgroundTask[]; at?: number }
+   *  agent sent it (epoch ms), which main adds (see openCutOff). `restarted`:
+   *  main's own, empty, as a new agent process starts: the tasks that ran
+   *  went with the last one. */
+  | { type: 'background_tasks_changed'; tasks: LiveBackgroundTask[]; at?: number; restarted?: true }
   /** Every prompt the agent has scheduled for itself and that is still to
    *  run (replace semantics). Kept in the history, so main knows which of
    *  them the agent brings back when it starts again. */

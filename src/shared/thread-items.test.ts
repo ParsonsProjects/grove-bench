@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { taskListOf, taskProgress, threadItems, touchesThreadItems } from './thread-items.js';
+import { taskListOf, taskProgress, threadFileKey, threadItems, touchesThreadItems } from './thread-items.js';
 import { buildContentBlock } from './prompt-text.js';
 import type { AgentEvent } from './types.js';
 
@@ -123,6 +123,43 @@ describe('threadItems tasks', () => {
     expect(threadItems(events).tasksEventIndex).toBe(3);
   });
 
+  const switched: AgentEvent = { type: 'agent_changed', from: 'claude-code', to: 'claude-work', fromName: 'Claude Code', toName: 'Claude (work)', transcript: false };
+  const afresh: AgentEvent = { type: 'status', message: 'Starting afresh.', newConversation: true };
+  const created = (id: number, subject: string): AgentEvent[] => {
+    const call = use('TaskCreate', { subject, description: 'd' });
+    return [call, result(idOf(call), `Task #${id} created successfully: ${subject}`)];
+  };
+  const contents = (events: AgentEvent[]) => threadItems(events).tasks.map((t) => t.content);
+
+  it.each([['another agent', switched], ['a new conversation', afresh]])('starts the list again when %s numbers its tasks from the start', (_, change) => {
+    const old = [...created(1, 'old 1'), ...created(2, 'old 2'), ...created(3, 'old 3')];
+    expect(contents([...old, change])).toEqual(['old 1', 'old 2', 'old 3']);
+    expect(contents([...old, change, ...created(1, 'new 1')])).toEqual(['new 1']);
+    expect(contents([...old, change, ...created(1, 'new 1'), ...created(2, 'new 2')])).toEqual(['new 1', 'new 2']);
+  });
+
+  it('keeps the tasks made since the change when a later number shows the list began again', () => {
+    const drop = use('TaskUpdate', { taskId: '1', status: 'deleted' });
+    expect(contents([
+      ...created(1, 'old 1'), ...created(2, 'old 2'), ...created(3, 'old 3'), drop, result(idOf(drop), 'Updated task #1 deleted'),
+      afresh, ...created(1, 'new 1'), ...created(2, 'new 2'),
+    ])).toEqual(['new 1', 'new 2']);
+  });
+
+  it('keeps the old tasks when the agent after the change numbers on from them', () => {
+    expect(contents([...created(1, 'old 1'), ...created(2, 'old 2'), switched, ...created(3, 'next')])).toEqual(['old 1', 'old 2', 'next']);
+  });
+
+  it.each([
+    ['a plan', [use('plan', { entries: [{ content: 'old plan', status: 'pending', priority: 'high' }] })]],
+    ['todos with their own ids', [use('todowrite', { todos: [{ id: 'a', content: 'old a', status: 'pending' }, { id: 'b', content: 'old b', status: 'completed' }] })]],
+    ['tasks whose first was deleted', [...created(1, 'old 1'), ...created(2, 'old 2'), use('TaskUpdate', { taskId: '1', status: 'deleted' }, { toolUseId: 'drop' }), result('drop', 'Updated task #1 deleted')]],
+  ])('starts the list again after another agent that kept %s', (_, old) => {
+    expect(contents([...old, switched]).length).toBeGreaterThan(0);
+    expect(contents([...old, switched, ...created(1, 'new 1')])).toEqual(['new 1']);
+    expect(contents([...old, switched, ...created(1, 'new 1'), ...created(2, 'new 2')])).toEqual(['new 1', 'new 2']);
+  });
+
   it('has no list when the agent kept none', () => {
     expect(threadItems([use('Bash', { command: 'ls' })])).toEqual({ tasks: [], tasksEventIndex: null, files: [] });
   });
@@ -138,8 +175,19 @@ describe('threadItems files', () => {
     expect(threadItems(events).files).toEqual([
       { kind: 'file', file: { file: 'bb.pdf', name: 'spec.pdf', mediaType: 'application/pdf', size: 10 }, eventIndex: 1 },
       { kind: 'image', from: 'user', image: { file: 'aa.png', name: 'shot.png' }, eventIndex: 0 },
-      { kind: 'text', name: 'notes.md', size: 6, eventIndex: 0 },
+      { kind: 'text', name: 'notes.md', size: 6, place: 0, eventIndex: 0 },
     ]);
+  });
+
+  it('lists two different text files by one name, and the same one once', () => {
+    const attached = (...contents: string[]): AgentEvent => ({ type: 'user_message', text: `${contents.map((c) => buildContentBlock('file', 'log.txt', c)).join('\n\n')}\n\nRead` });
+    const { files } = threadItems([attached('one'), attached('two!', 'three'), attached('one')]);
+    expect(files).toEqual([
+      { kind: 'text', name: 'log.txt', size: 3, place: 0, eventIndex: 2 },
+      { kind: 'text', name: 'log.txt', size: 5, place: 1, eventIndex: 1 },
+      { kind: 'text', name: 'log.txt', size: 4, place: 0, eventIndex: 1 },
+    ]);
+    expect(new Set(files.map(threadFileKey)).size).toBe(3);
   });
 
   it('leaves @-references out of the attached text files', () => {

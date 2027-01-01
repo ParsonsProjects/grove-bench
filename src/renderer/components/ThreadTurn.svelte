@@ -9,8 +9,10 @@
    * counts from the prompt, and the newest text it wrote shows in one slot
    * at the bottom, replaced in place, rather than each note showing and then
    * folding away when the next step starts. While the turn waits on you, that
-   * text is back where it came, above the request it explains. A command that failed and then
-   * passed when run again links to that run, and back.
+   * text is back where it came, above the request it explains. If the agent carries
+   * on after the turn ended, what it had shown stays, and the new work goes
+   * under it. A command that failed and then passed when run again links to
+   * that run, and back.
    *
    * OutputPanel draws each message through `row`, so search, bookmarks and
    * the reader's place work as in the other views.
@@ -18,7 +20,7 @@
   import type { Snippet } from 'svelte';
   import type { ChatMessage } from '../stores/messages.svelte.js';
   import type { MessageViewMode } from '$lib/message-view.js';
-  import { formatTurnTime, isWorkStep, retryLinks, showsImagesFolded, tallyTurn, type Turn, type TurnStatus } from '$lib/turns.js';
+  import { formatTurnTime, isWorkStep, retryLinks, settledCount, showsImagesFolded, tallyTurn, type Turn, type TurnStatus } from '$lib/turns.js';
   import { writtenImageOf } from '$lib/written-image.js';
   import { formatSentTime } from '$lib/message-dates.js';
   import { isWaiting, waitingFor as waitingForRequest } from '$lib/waiting-request.js';
@@ -94,7 +96,7 @@
 
   /** The line goes: on to the first step it stood for. */
   function showEarlier() {
-    const first = shown.find(isFolded)?.id;
+    const first = shown.find((m) => isFolded(m) && !settled.has(m))?.id;
     onallsteps?.();
     void keepFocus(
       () => (first ? section?.querySelector(`[data-msg-id="${CSS.escape(first)}"] button`) : null),
@@ -105,13 +107,18 @@
   let links = $derived(retryLinks(turn.msgs));
   let tally = $derived(tallyTurn(turn.msgs, links));
   let running = $derived(status === 'working' || status === 'attention');
+  /** The messages from before the turn last ended (settledCount), while the
+   *  agent carries on with it. */
+  let settled = $derived(new Set(running ? turn.msgs.slice(0, settledCount(turn)) : []));
   /** A step, folded behind the summary line: while the turn runs, its text
    *  too (isWorkStep), shown meanwhile in the slot at the bottom. */
-  const isStep = (msg: ChatMessage) => isWorkStep(msg, notes, running);
+  const isStep = (msg: ChatMessage) => isWorkStep(msg, notes, running && !settled.has(msg));
   /** The newest text shows in its own slot: while the turn runs, unless its
    *  steps are open. */
   let slotOn = $derived(running && !workOpen);
   let hasWork = $derived(turn.msgs.some(isStep));
+  /** Where what the agent is doing now goes (nowLine). */
+  let nowAt = $derived(!running ? null : slotOn && settled.size === 0 ? 'top' : 'end');
 
   /** A turn's end shows in its summary line, unless it went wrong. */
   let shown = $derived(turn.msgs.filter((m) => m.kind !== 'result' || m.isError));
@@ -121,16 +128,15 @@
   const LIVE_STEPS = 5;
   let earlierSteps = $derived.by(() => {
     if (!running || allSteps || !workOpen) return 0;
-    return Math.max(0, shown.filter(isStep).length - LIVE_STEPS);
+    return Math.max(0, shown.filter((m) => isStep(m) && !settled.has(m)).length - LIVE_STEPS);
   });
 
   /** While the turn runs (slotOn): the newest text it wrote, in one slot at
-   *  the bottom (a note now, maybe its answer later). Not text that stays
-   *  where it is (isStep). */
+   *  the bottom (a note now, maybe its answer later). Not text from before
+   *  the turn last ended, which stays as it was. */
   let latestText = $derived.by(() => {
     if (!slotOn) return undefined;
-    const last = turn.msgs.findLast((m) => m.kind === 'text');
-    return last && isStep(last) ? last : undefined;
+    return turn.msgs.findLast((m) => m.kind === 'text' && !settled.has(m));
   });
   /** latestText, drawn where it came instead: while the turn waits on you, a
    *  long one at the bottom would push the buttons off the screen. */
@@ -151,7 +157,7 @@
     let skip = earlierSteps;
     for (const msg of shown) {
       const step = isFolded(msg);
-      if (step && skip > 0) {
+      if (step && skip > 0 && !settled.has(msg)) {
         if (skip === earlierSteps) out.push({ kind: 'earlier', count: earlierSteps });
         skip--;
         continue;
@@ -316,7 +322,7 @@
       <div class={SUMMARY}>{@render summary(false)}</div>
     {/if}
 
-    {#if slotOn}{@render nowLine()}{/if}
+    {#if nowAt === 'top'}{@render nowLine()}{/if}
 
     {#each segments as seg (seg.kind === 'earlier' ? 'earlier' : seg.msgs[0].id)}
       {#if seg.kind === 'earlier'}
@@ -354,7 +360,7 @@
       {/if}
     {/each}
 
-    {#if running && !slotOn}{@render nowLine()}{/if}
+    {#if nowAt === 'end'}{@render nowLine()}{/if}
 
     {#if slotOn}
       <!-- The newest text, in one place: the reply being written, else the
@@ -411,7 +417,8 @@
 {/snippet}
 
 <!-- What the agent is doing now: under the summary line with the steps
-     folded, after them with the steps open. -->
+     folded, after them with the steps open, and after what the turn had
+     shown if the agent carries on with it. -->
 {#snippet nowLine()}
   {#if waitingFor}
     <div class="flex items-center gap-2 pl-[30px] pr-3 py-1 text-xs min-w-0">

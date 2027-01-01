@@ -78,6 +78,9 @@ function layOut(container: HTMLElement, rowHeight = 100): HTMLElement {
     const height = this === el ? 500 : rowHeight * span;
     return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) };
   });
+  // At its end, where a thread opens: a scroll from there is one up.
+  el.scrollTop = Math.max(0, el.scrollHeight - 500);
+  el.dispatchEvent(new Event('scroll'));
   return el;
 }
 
@@ -216,11 +219,39 @@ describe('OutputPanel: day dividers', () => {
     }
   });
 
+  it.each([
+    ['summary', 'u2'],
+    ['detailed', 's1'],
+  ] as const)('marks a day whose first message was sent into a turn under way, in %s', (mode, below) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: at(22, 12) });
+    try {
+      store.activeSessionId = SID;
+      messageStore.setViewMode(SID, mode);
+      messageStore.messagesBySession = {
+        [SID]: [
+          { kind: 'user', id: 'u1', text: 'overnight', sentAt: at(21, 23) },
+          { kind: 'user', id: 's1', text: 'and this', sentAt: at(22, 0, 10), steer: true },
+          { kind: 'text', id: 't1', text: 'reply', uuid: 'a1' },
+          { kind: 'user', id: 'u2', text: 'next', sentAt: at(22, 8) },
+        ],
+      };
+      const { getAllByRole } = render(OutputPanel, { sessionId: SID });
+
+      const dividers = getAllByRole('separator');
+      expect(dividers.map((d) => d.textContent?.trim())).toEqual(['Yesterday', 'Today']);
+      expect(promptBelow(dividers[1])).toBe(below);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('marks the first prompt drawn when its day began above the messages drawn', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: at(22, 12) });
     try {
       store.activeSessionId = SID;
-      // 60 messages: the day's first prompt is the oldest, and only the newest 50 draw.
+      // 60 messages: the day's first prompt is the oldest, and only the newest 50 draw
+      // (Summary would draw the turn they start in whole).
+      messageStore.setViewMode(SID, 'detailed');
       const replies = Array.from({ length: 58 }, (_, i) => ({ kind: 'text' as const, id: `t${i}`, text: `reply ${i}`, uuid: `a${i}` }));
       messageStore.messagesBySession = {
         [SID]: [
@@ -573,6 +604,20 @@ describe('OutputPanel: a jump that goes nowhere', () => {
     await noJumpLeft();
   });
 
+  it('goes to no other message that now has the place of a bookmark with no uuid', async () => {
+    messageStore.messagesBySession = { [SID]: [{ kind: 'error', id: 'e1', text: 'another error' }] };
+    vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('e1');
+    bookmarkStore.list = [bookmark({ eventIndex: 4 })];
+    render(OutputPanel, { sessionId: SID });
+
+    messageStore.requestJump(SID, { eventIndex: 4, uuid: null, bookmarkId: 'b' });
+
+    expect(await screen.findByText(GONE)).toBeInTheDocument();
+    expect(screen.getByText('the saved words')).toBeInTheDocument();
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    await noJumpLeft();
+  });
+
   it('shows its text and its links', async () => {
     store.activeSessionId = SID;
     bookmarkStore.list = [{
@@ -627,6 +672,13 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
       Object.defineProperty(el, key, { configurable: true, writable: true, value });
     }
   }
+  /** The reader scrolls up from the end, to the top. */
+  function scrollUp(el: HTMLElement, scrollHeight = 2000) {
+    measure(el, { scrollTop: scrollHeight - 500, scrollHeight, clientHeight: 500 });
+    el.dispatchEvent(new Event('scroll'));
+    measure(el, { scrollTop: 0, scrollHeight, clientHeight: 500 });
+    el.dispatchEvent(new Event('scroll'));
+  }
   const scroller = (container: HTMLElement) => container.querySelector<HTMLElement>('.overflow-y-auto')!;
 
   it('jumps to the bottom when shown, over the offset the browser restores', () => {
@@ -642,8 +694,7 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
   it('leaves a reader who scrolled up where they are', async () => {
     const { container, findByTitle } = render(OutputPanel, { sessionId: SID });
     const el = scroller(container);
-    measure(el, { scrollTop: 0, scrollHeight: 2000, clientHeight: 500 });
-    el.dispatchEvent(new Event('scroll'));
+    scrollUp(el);
     await findByTitle('Scroll to bottom');
     resized();
     expect(el.scrollTop).toBe(0);
@@ -657,8 +708,7 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
     const { container, findByTitle } = render(OutputPanel, { sessionId: SID });
     const el = scroller(container);
     await vi.waitFor(() => expect(container.querySelector('[data-msg-id="m10"]')).not.toBeNull());
-    measure(el, { scrollTop: 0, scrollHeight: 5000, clientHeight: 500 });
-    el.dispatchEvent(new Event('scroll'));
+    scrollUp(el, 5000);
     await findByTitle('Scroll to bottom');
 
     messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'reply 60', uuid: 'a60' } as never);
@@ -710,6 +760,158 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
     messageStore.pendingJumpBySession = {};
   });
 
+  /** A thread at its end, 2000px tall in a 500px view. */
+  function atEnd() {
+    const view = render(OutputPanel, { sessionId: SID });
+    const el = scroller(view.container);
+    measure(el, { scrollTop: 1500, scrollHeight: 2000, clientHeight: 500 });
+    el.dispatchEvent(new Event('scroll'));
+    const scrollTo = async (scrollTop: number, scrollHeight = el.scrollHeight) => {
+      measure(el, { scrollTop, scrollHeight, clientHeight: 500 });
+      el.dispatchEvent(new Event('scroll'));
+      await tick();
+    };
+    return { ...view, el, scrollTo, following: () => view.queryByTitle('Scroll to bottom') === null };
+  }
+
+  it('goes on following when much comes at once', async () => {
+    const { scrollTo, following } = atEnd();
+    // The scroll to the last end, told of once the thread has grown again.
+    await scrollTo(1700, 3000);
+    expect(following()).toBe(true);
+  });
+
+  it('goes on following when the oldest message drawn goes as one comes', async () => {
+    const { scrollTo, following } = atEnd();
+    messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'more', uuid: 'a9' } as never);
+    await tick();
+    // The browser keeps the messages in view in place: up by the one gone.
+    await scrollTo(1300);
+    expect(following()).toBe(true);
+  });
+
+  it('stops following on a wheel up, before it has moved', async () => {
+    const { el, scrollTo, following } = atEnd();
+    await fireEvent.wheel(el, { deltaY: -4 });
+    expect(following()).toBe(false);
+    // The last of following the output before it.
+    await scrollTo(1500);
+    await scrollTo(1496);
+    expect(following()).toBe(false);
+
+    await fireEvent.wheel(el, { deltaY: 4 });
+    await scrollTo(1498);
+    expect(following()).toBe(true);
+  });
+
+  it('follows again on a wheel down at the very end, which scrolls nothing', async () => {
+    const { el, following } = atEnd();
+    await fireEvent.wheel(el, { deltaY: -0.4 });
+    expect(following()).toBe(false);
+    await fireEvent.wheel(el, { deltaY: 4 });
+    expect(following()).toBe(true);
+  });
+
+  it.each([
+    ['the wheel', (el: HTMLElement) => fireEvent.wheel(el, { deltaY: 100 })],
+    ['a key', (el: HTMLElement) => fireEvent.keyDown(el, { key: 'PageDown' })],
+    ['Space', (el: HTMLElement) => fireEvent.keyDown(el, { key: ' ' })],
+    ['touch', () => undefined],
+  ])('stops following when the reader goes down through something opened at the end, with %s', async (_, press) => {
+    const { el, scrollTo, following } = atEnd();
+    // Opening it made the thread longer, with no scroll.
+    measure(el, { scrollTop: 1500, scrollHeight: 4000, clientHeight: 500 });
+    await press(el);
+    await scrollTo(1600);
+    await scrollTo(1700);
+    expect(following()).toBe(false);
+    messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'more', uuid: 'a9' } as never);
+    await tick();
+    await tick();
+    expect(el.scrollTop).toBe(1700);
+    // Down at the end, it follows again.
+    await scrollTo(3500);
+    expect(following()).toBe(true);
+  });
+
+  it.each([
+    ['a message', () => messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'more', uuid: 'a9' } as never)],
+    ['streamed text', () => { messageStore.streamingText = { [SID]: 'more' }; }],
+  ])('goes on following on a wheel down as %s comes', async (_, comes) => {
+    const { el, scrollTo, following } = atEnd();
+    comes();
+    measure(el, { scrollTop: 1500, scrollHeight: 3000, clientHeight: 500 });
+    await fireEvent.wheel(el, { deltaY: 100 });
+    await scrollTo(1500, 3000);
+    expect(following()).toBe(true);
+  });
+
+  it('goes on following on a wheel up in a block that scrolls itself', async () => {
+    const { el, following } = atEnd();
+    const block = document.createElement('pre');
+    el.append(block);
+    measure(block, { scrollTop: 40, scrollHeight: 900, clientHeight: 300 });
+    await fireEvent.wheel(block, { deltaY: -100 });
+    expect(following()).toBe(true);
+    // At its top, the thread scrolls.
+    measure(block, { scrollTop: 0 } as never);
+    await fireEvent.wheel(block, { deltaY: -100 });
+    expect(following()).toBe(false);
+  });
+
+  it('leaves the scrollbar to a reader dragging it up as output comes', async () => {
+    const { el, following } = atEnd();
+    await fireEvent.mouseDown(el);
+    // Dragged, and output comes before the scroll is told of.
+    measure(el, { scrollTop: 1420, scrollHeight: 2300, clientHeight: 500 });
+    resized();
+    await tick();
+    expect(el.scrollTop).toBe(1420);
+    expect(following()).toBe(false);
+  });
+
+  describe('in a jump', () => {
+    beforeEach(() => {
+      Element.prototype.scrollIntoView = vi.fn();
+      vi.spyOn(messageStore, 'loadOlderUntil').mockResolvedValue();
+      vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('u1');
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      messageStore.pendingJumpBySession = {};
+    });
+    /** Jump to the message, `top` px into the thread. */
+    async function jump(el: HTMLElement, top: number) {
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const y = this === el ? 0 : top - el.scrollTop;
+        return { top: y, height: this === el ? 500 : 100 } as DOMRect;
+      });
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '' });
+      await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+      await tick();
+    }
+
+    it("doesn't follow again as its scroll leaves the end", async () => {
+      const { el, scrollTo, following } = atEnd();
+      await jump(el, 700);
+      await scrollTo(1499);
+      await scrollTo(1450);
+      expect(following()).toBe(false);
+      // It gets there, and the reader scrolls back near the end.
+      await scrollTo(500);
+      el.dispatchEvent(new Event('scrollend'));
+      await scrollTo(1450);
+      expect(following()).toBe(true);
+    });
+
+    it('follows again once it ends at the very end, also when it needs no scroll', async () => {
+      const { el, following } = atEnd();
+      await jump(el, 1900);
+      expect(following()).toBe(true);
+    });
+  });
+
   it('stays at the bottom when a thread image loads after the scroll', async () => {
     messageStore.messagesBySession = {
       [SID]: [{ kind: 'user', id: 'u1', text: 'look', images: [{ name: 'shot.png', dataUrl: 'data:image/png;base64,AA' }] }],
@@ -733,8 +935,7 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
     const el = scroller(container);
     // Let the scroll the first render queued happen before the reader moves.
     await new Promise((r) => requestAnimationFrame(r));
-    measure(el, { scrollTop: 0, scrollHeight: 2000, clientHeight: 500 });
-    el.dispatchEvent(new Event('scroll'));
+    scrollUp(el);
     await findByTitle('Scroll to bottom');
     await fireEvent.load(getByRole('img', { name: 'shot.png' }));
     await new Promise((r) => requestAnimationFrame(r));
@@ -744,8 +945,7 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
   it('ignores scroll events while hidden', async () => {
     const { container, findByTitle, getByTitle } = render(OutputPanel, { sessionId: SID });
     const el = scroller(container);
-    measure(el, { scrollTop: 0, scrollHeight: 2000, clientHeight: 500 });
-    el.dispatchEvent(new Event('scroll'));
+    scrollUp(el);
     await findByTitle('Scroll to bottom');
     measure(el, { scrollTop: 0, scrollHeight: 0, clientHeight: 0 });
     el.dispatchEvent(new Event('scroll'));
@@ -1051,6 +1251,63 @@ describe('OutputPanel: scrolling up loads older messages', () => {
   });
 });
 
+describe('OutputPanel: another view', () => {
+  /** Thirty turns: a prompt, four steps and an answer each. */
+  const turns = (): ChatMessage[] => Array.from({ length: 30 }, (_, t) => [
+    { kind: 'user', id: `u${t}`, text: `prompt ${t}` },
+    ...Array.from({ length: 4 }, (_, i) => ({ kind: 'tool_call', id: `t${t}-${i}`, toolName: 'Read', toolInput: { file_path: 'a.ts' }, toolUseId: `tu${t}-${i}`, uuid: '', pending: false, result: 'x' })),
+    { kind: 'text', id: `a${t}`, text: `answer ${t}`, uuid: `ua${t}` },
+  ] as ChatMessage[]).flat();
+  const topOf = (el: HTMLElement, id: string) => el.querySelector(`[data-msg-id="${id}"]`)!.getBoundingClientRect().top;
+
+  async function readingAt(id: string, mode: 'detailed' | 'summary' | 'focus') {
+    store.activeSessionId = SID;
+    messageStore.setViewMode(SID, mode);
+    messageStore.messagesBySession = { [SID]: turns() };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await vi.waitFor(() => expect(container.querySelector('[data-msg-id="a25"]')).not.toBeNull());
+    // The older ones too.
+    const more = screen.queryAllByRole('button', { name: /^(Show all|↑ Load)/ }).at(-1);
+    if (more) await fireEvent.click(more);
+    await vi.waitFor(() => expect(container.querySelector('[data-msg-id="u0"]')).not.toBeNull());
+    const el = layOut(container, 200);
+    el.scrollTop += topOf(el, id) + 20;
+    el.dispatchEvent(new Event('scroll'));
+    await tick();
+    expect(topOf(el, id)).toBe(-20);
+    return el;
+  }
+  const show = async (mode: 'detailed' | 'summary' | 'focus') => {
+    messageStore.setViewMode(SID, mode);
+    await tick();
+    await tick();
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps the message at the top of the view where it was', async () => {
+    const el = await readingAt('a12', 'detailed');
+    for (const mode of ['summary', 'focus', 'detailed'] as const) {
+      await show(mode);
+      expect(topOf(el, 'a12')).toBe(-20);
+    }
+  });
+
+  it('goes to the last message before one it leaves out', async () => {
+    const el = await readingAt('t12-2', 'detailed');
+    await show('summary');
+    // The step is folded into its turn.
+    expect(topOf(el, 'u12')).toBe(0);
+  });
+
+  it('stays at the end when it was there', async () => {
+    const el = await readingAt('a12', 'summary');
+    await fireEvent.click(screen.getByTitle('Scroll to bottom'));
+    await tick();
+    await show('detailed');
+    expect(el.scrollTop).toBeGreaterThanOrEqual(el.scrollHeight - 500);
+  });
+});
+
 describe('OutputPanel: a thread too short to scroll reads on', () => {
   /** Drawn a batch per frame: about half a second here, more on a busy machine. */
   const DRAWN = { timeout: 5000 };
@@ -1176,6 +1433,26 @@ describe('OutputPanel: a thread too short to scroll reads on', () => {
     // Not back to the newest 50, which start at n21.
     expect(drawn(container)).toContain('n0');
     expect(drawn(container)).toContain('u2');
+  });
+
+  it('keeps the turn it drew above a long one under way in Summary as that goes on', async () => {
+    messageStore.setViewMode(SID, 'summary');
+    const thread = (n: number): ChatMessage[] => [
+      { kind: 'user', id: 'u0', text: 'first' }, ...texts('a', 1),
+      { kind: 'user', id: 'u1', text: 'the big job' }, ...tools('t', n),
+    ];
+    messageStore.messagesBySession = { [SID]: thread(55) };
+    messageStore.setIsRunning(SID, true);
+    const { container } = render(OutputPanel, { sessionId: SID });
+    layOut(container);
+    // Its steps are folded: one row, too short to scroll.
+    await vi.waitFor(() => expect(drawn(container)).toContain('u0'), DRAWN);
+
+    for (let n = 56; n < 64; n++) {
+      messageStore.messagesBySession = { [SID]: thread(n) };
+      await tick();
+      expect(drawn(container)).toContain('u0');
+    }
   });
 
   it('stops reading by itself after 2000 events, until Load older is clicked', async () => {
@@ -1374,10 +1651,13 @@ describe("OutputPanel: a hidden conversation's chat", () => {
     messageStore.messagesBySession = { [SID]: replies(5) as never };
     const { container, findByTitle, queryByTitle } = render(OutputPanel, { sessionId: SID });
     const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
-    for (const [key, value] of Object.entries({ scrollTop: 0, scrollHeight: 2000, clientHeight: 500 })) {
-      Object.defineProperty(el, key, { configurable: true, writable: true, value });
+    // Up from the end, to the top.
+    for (const scrollTop of [1500, 0]) {
+      for (const [key, value] of Object.entries({ scrollTop, scrollHeight: 2000, clientHeight: 500 })) {
+        Object.defineProperty(el, key, { configurable: true, writable: true, value });
+      }
+      el.dispatchEvent(new Event('scroll'));
     }
-    el.dispatchEvent(new Event('scroll'));
     await findByTitle('Scroll to bottom');
     store.activeSessionId = 'another';
     await tick();
@@ -1405,10 +1685,13 @@ describe("OutputPanel: a hidden conversation's chat", () => {
     messageStore.messagesBySession = { [SID]: replies(5) as never };
     const { container, findByTitle } = render(OutputPanel, { sessionId: SID });
     const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
-    for (const [key, value] of Object.entries({ scrollTop: 0, scrollHeight: 2000, clientHeight: 500 })) {
-      Object.defineProperty(el, key, { configurable: true, writable: true, value });
+    // Up from the end, to the top.
+    for (const scrollTop of [1500, 0]) {
+      for (const [key, value] of Object.entries({ scrollTop, scrollHeight: 2000, clientHeight: 500 })) {
+        Object.defineProperty(el, key, { configurable: true, writable: true, value });
+      }
+      el.dispatchEvent(new Event('scroll'));
     }
-    el.dispatchEvent(new Event('scroll'));
     await findByTitle('Scroll to bottom');
     store.activeSessionId = 'another';
     await tick();
@@ -2117,30 +2400,67 @@ describe('OutputPanel: turns in Summary', () => {
     expect(turn.querySelector('[data-msg-id="b1"]')).not.toBeNull();
   });
 
-  it('keeps the steps the reader opened in a turn drawn without its prompt once older messages join it', async () => {
+  it('keeps the steps the reader opened in the rest of a turn once the messages held back join it', async () => {
     // Older batches wait until the test lets them draw.
     const frames: FrameRequestCallback[] = [];
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => frames.push(cb));
     vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
-    const steps = Array.from({ length: 15 }, (_, i) => bash(`b${i}`, `step ${i}`));
-    messageStore.messagesBySession = { [SID]: [prompt('u1'), ...steps, reply('a1'), done('r1')] };
+    const steps = Array.from({ length: 30 }, (_, i) => bash(`b${i}`, `step ${i}`));
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), steps[0]] };
     const { container } = render(OutputPanel, { sessionId: SID });
+    store.activeSessionId = 'another';
+    await tick();
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), ...steps, reply('a1'), done('r1')] };
+    store.activeSessionId = SID;
     await tick();
 
-    // The newest ten draw first: the turn, without its prompt.
-    expect(container.querySelector('[data-msg-id="u1"]')).toBeNull();
+    // Back at the thread, the newest ten draw first: the rest of the turn.
     const part = container.querySelector('[data-turn^="continued:"]') as HTMLElement;
     await fireEvent.click(within(part).getByRole('button', { name: /Worked/ }));
-    expect(container.querySelector('[data-msg-id="b14"]')).not.toBeNull();
+    expect(container.querySelector('[data-msg-id="b29"]')).not.toBeNull();
 
     await vi.waitFor(async () => {
       for (const frame of frames.splice(0)) frame(performance.now());
       await tick();
-      expect(container.querySelector('[data-msg-id="u1"]')).not.toBeNull();
+      expect(container.querySelector('[data-turn^="continued:"]')).toBeNull();
     });
     const whole = container.querySelector('[data-turn="u1"]') as HTMLElement;
     expect(within(whole).getByRole('button', { name: /Worked/ })).toHaveAttribute('aria-expanded', 'true');
     expect(whole.querySelector('[data-msg-id="b0"]')).not.toBeNull();
+  });
+
+  it('keeps a long turn under way in one piece as it goes on', async () => {
+    const steps = (n: number) => Array.from({ length: n }, (_, i) => bash(`b${i}`, `step ${i}`));
+    messageStore.messagesBySession = { [SID]: [prompt('u1'), ...steps(48)] };
+    messageStore.setIsRunning(SID, true);
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    const turn = container.querySelector('[data-turn="u1"]');
+    expect(turn).not.toBeNull();
+
+    // Past the fifty messages the view draws.
+    for (const n of [49, 50, 51, 60]) {
+      messageStore.messagesBySession = { [SID]: [prompt('u1'), ...steps(n)] };
+      await tick();
+      expect(container.querySelector('[data-turn]')).toBe(turn);
+      expect(container.querySelector('[data-msg-id="u1"]')).not.toBeNull();
+    }
+    expect(within(turn as HTMLElement).getByTitle(/60 commands/)).toBeInTheDocument();
+  });
+
+  it('draws a turn whole, however long, with what all its steps came to', async () => {
+    const steps = Array.from({ length: 120 }, (_, i) => bash(`b${i}`, `step ${i}`, i === 0));
+    messageStore.messagesBySession = { [SID]: [prompt('u0'), reply('a0'), done('r0'), prompt('u1'), ...steps, reply('a1'), done('r1')] };
+    const { container, getByRole } = render(OutputPanel, { sessionId: SID });
+    await tick();
+
+    const turn = container.querySelector('[data-turn]') as HTMLElement;
+    expect(turn.dataset.turn).toBe('u1');
+    expect(within(turn).getByTitle('120 commands, 1 failed')).toBeInTheDocument();
+    // Only what is above it is left to load.
+    await fireEvent.click(getByRole('button', { name: /Load 3 older messages/ }));
+    await tick();
+    expect(container.querySelector('[data-turn]')).toHaveAttribute('data-turn', 'u0');
   });
 
   it('says what a running turn is doing under its summary line', async () => {
@@ -2182,6 +2502,106 @@ describe('OutputPanel: turns in Summary', () => {
     await tick();
     expect(container.querySelector('[data-msg-id="n2"]')).toHaveTextContent('Fixed it');
     expect(container.querySelector('[data-msg-id="n1"]')).toBeNull();
+  });
+
+  it('keeps an answer where it is when the agent carries on after its turn ended, with the new work under it', async () => {
+    const ended = [prompt('u1'), reply('n1'), bash('b1', 'ls'), reply('a1'), reply('a2'), done('r1')];
+    messageStore.messagesBySession = { [SID]: ended };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    const row = (id: string) => container.querySelector(`[data-msg-id="${id}"]`);
+    const answer = row('a1');
+    expect(answer).not.toBeNull();
+
+    // A background task woke it: no prompt, so it's still this turn.
+    messageStore.setIsRunning(SID, true);
+    messageStore.activityBySession = { [SID]: { activity: 'tool_starting', toolName: 'Bash', toolSummary: 'npm test' } };
+    await tick();
+    expect(row('a1')).toBe(answer);
+    expect(row('a2')).not.toBeNull();
+    // What it does now is under the answer, where it carries on.
+    const now = Array.from(container.querySelectorAll('[data-turn="u1"] *')).findLast((e) => e.textContent?.includes('Running Bash'))!;
+    expect(row('a2')!.compareDocumentPosition(now) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // Its new text takes one slot under them, as in any running turn.
+    messageStore.messagesBySession = { [SID]: [...ended, reply('n2')] };
+    await tick();
+    expect(row('a1')).toBe(answer);
+    expect(row('a2')!.compareDocumentPosition(row('n2')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    messageStore.messagesBySession = { [SID]: [...ended, reply('n2'), bash('b2', 'npm test'), reply('a3')] };
+    await tick();
+    expect(row('n2')).toBeNull();
+    expect(row('a3')).not.toBeNull();
+
+    messageStore.messagesBySession = { [SID]: [...ended, reply('n2'), bash('b2', 'npm test'), reply('a3'), done('r2')] };
+    messageStore.setIsRunning(SID, false);
+    await tick();
+    expect(row('a1')).toBe(answer);
+    for (const id of ['a2', 'a3']) expect(row(id)).not.toBeNull();
+    for (const id of ['n1', 'n2']) expect(row(id)).toBeNull();
+  });
+
+  it("doesn't bring back an old note when the agent carries on after a turn with no answer", async () => {
+    const ended = [prompt('u1'), reply('n1'), bash('b1', 'ls'), done('r1')];
+    messageStore.messagesBySession = { [SID]: ended };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    const row = (id: string) => container.querySelector(`[data-msg-id="${id}"]`);
+    expect(row('n1')).toBeNull();
+
+    messageStore.setIsRunning(SID, true);
+    await tick();
+    expect(row('n1')).toBeNull();
+    messageStore.messagesBySession = { [SID]: [...ended, reply('n2')] };
+    await tick();
+    expect(row('n1')).toBeNull();
+    expect(row('n2')).not.toBeNull();
+  });
+
+  it('leaves a folded turn open once the agent has carried on with it', async () => {
+    const ended = [prompt('u1'), reply('a1'), done('r1')];
+    messageStore.messagesBySession = { [SID]: ended };
+    const { container, getByRole } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    await fireEvent.click(getByRole('button', { name: 'Fold this turn' }));
+    const row = (id: string) => container.querySelector(`[data-msg-id="${id}"]`);
+    expect(row('a1')).toBeNull();
+
+    messageStore.setIsRunning(SID, true);
+    messageStore.messagesBySession = { [SID]: [...ended, reply('a2')] };
+    await tick();
+    messageStore.messagesBySession = { [SID]: [...ended, reply('a2'), done('r2')] };
+    messageStore.setIsRunning(SID, false);
+    await tick();
+    expect(row('a2')).not.toBeNull();
+    // It can be folded again.
+    await fireEvent.click(getByRole('button', { name: 'Fold this turn' }));
+    expect(row('a2')).toBeNull();
+  });
+
+  it('keeps the open steps of a turn that ended when the agent carries on with it', async () => {
+    const steps = (from: string) => Array.from({ length: 8 }, (_, i) => bash(`${from}${i}`, `${from} ${i}`));
+    const ended = [prompt('u1'), ...steps('b'), reply('a1'), done('r1')];
+    messageStore.messagesBySession = { [SID]: ended };
+    const { container, getByRole, getByTitle, queryByRole } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    await fireEvent.click(getByTitle('Show the steps'));
+    const row = (id: string) => container.querySelector(`[data-msg-id="${id}"]`);
+    expect(row('b0')).not.toBeNull();
+
+    messageStore.setIsRunning(SID, true);
+    messageStore.messagesBySession = { [SID]: [...ended, ...steps('c')] };
+    await tick();
+    // Only the new ones are cut to the last few.
+    for (const id of ['b0', 'b7', 'a1', 'c3', 'c7']) expect(row(id)).not.toBeNull();
+    expect(row('c2')).toBeNull();
+    const earlier = getByRole('button', { name: 'Show 3 earlier steps' });
+    expect(row('a1')!.compareDocumentPosition(earlier) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    earlier.focus();
+    await fireEvent.click(earlier);
+    expect(queryByRole('button', { name: /earlier step/ })).toBeNull();
+    // The keyboard goes to the first step it stood for.
+    await vi.waitFor(() => expect(row('c0')!.contains(document.activeElement)).toBe(true));
   });
 
   it("shows an image the agent wrote while the turn's steps are folded", async () => {
@@ -2520,6 +2940,91 @@ describe('OutputPanel: comments and bookmarks on passages', () => {
     // Taken away with the bookmark.
     bookmarkStore.list = bookmarkStore.list.filter((b) => b.id !== 'b1');
     await vi.waitFor(() => expect(paintedText('grove-bookmark')).toEqual(['Use Redis?']));
+  });
+
+  it('highlights a bookmarked passage of a message with no uuid, found by its place', async () => {
+    const session = 'no-uuid';
+    store.activeSessionId = session;
+    messageStore.setHistoryLoaded(session, true);
+    messageStore.setViewMode(session, 'detailed');
+    messageStore.replayEvents(session, [
+      { type: 'user_message', text: 'go', uuid: 'u' },
+      { type: 'error', message: 'The disk is full' },
+    ]);
+    const at = (eventIndex: number, selectedText: string): Bookmark =>
+      ({ id: `b${eventIndex}`, sessionId: session, repoPath: '/r', sessionLabel: 'x', messageUuid: null, eventIndex, selectedText, createdAt: 0 });
+    // The second is on what had the prompt's place before.
+    bookmarkStore.list = [at(1, 'disk is full'), at(0, 'an old error')];
+    render(OutputPanel, { sessionId: session });
+
+    await vi.waitFor(() => expect(paintedText('grove-bookmark')).toEqual(['disk is full']));
+    messageStore.destroySession(session);
+  });
+
+  describe('a jump', () => {
+    const scrolledTo = () => vi.mocked(Element.prototype.scrollTo).mock.calls.at(-1)?.[0] as unknown as ScrollToOptions | undefined;
+    beforeEach(() => {
+      vi.spyOn(messageStore, 'loadOlderUntil').mockResolvedValue();
+      vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('m1');
+      // The row is far taller than the view; a passage is a line 2000px down.
+      Range.prototype.getBoundingClientRect = () => {
+        const top = 2000 - screen.getByLabelText('Messages').scrollTop;
+        return { top, bottom: top + 16, height: 16 } as DOMRect;
+      };
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      messageStore.pendingJumpBySession = {};
+      mockGroveBench.searchEventHistory.mockReset().mockResolvedValue([]);
+    });
+    function open() {
+      const { container } = render(OutputPanel, { sessionId: SID });
+      const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 5000 });
+      Object.defineProperty(el, 'clientHeight', { configurable: true, value: 600 });
+      return container;
+    }
+    const bash = (result: string): ChatMessage =>
+      ({ kind: 'tool_call', id: 'm1', toolName: 'Bash', toolInput: { command: 'npm test' }, toolUseId: 't', uuid: 'u1', pending: false, result });
+    const lines = Array.from({ length: 80 }, (_, i) => `line ${i + 1}.`).join('\n');
+
+    it('to a bookmark goes to its text, not to the middle of its message', async () => {
+      bookmarkStore.list = [{ id: 'b1', sessionId: SID, repoPath: '/r', sessionLabel: 'x', messageUuid: 'u1', eventIndex: 0, selectedText: 'Which port?', createdAt: 0 }];
+      open();
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: 'u1', bookmarkId: 'b1' });
+      await vi.waitFor(() => expect(scrolledTo()?.top).toBe(1800));
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it.each(['detailed', 'summary'] as const)('to a search result shows the output the text is in, in %s', async (mode) => {
+      messageStore.setViewMode(SID, mode);
+      messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'p', text: 'go', uuid: 'up' }, bash(lines)] };
+      mockGroveBench.searchEventHistory.mockResolvedValue([{ eventIndex: 1, kind: 'tool', snippet: 'line 61.' }]);
+      const container = open();
+      expect(container).not.toHaveTextContent('line 61.');
+      await fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+      await fireEvent.input(await screen.findByPlaceholderText('Search full history...'), { target: { value: 'LINE 61.' } });
+
+      await fireEvent.click(await screen.findByRole('option'));
+
+      await vi.waitFor(() => expect(scrolledTo()?.top).toBe(1800));
+      expect(container).toHaveTextContent('line 61.');
+    });
+
+    it("from the thread finder goes to the text it searched for, or to the message when it isn't in it as drawn", async () => {
+      open();
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '', searched: 'which PORT' });
+      await vi.waitFor(() => expect(scrolledTo()?.top).toBe(1800));
+
+      // Typed as its Markdown, which the row shows without the marks.
+      vi.mocked(Element.prototype.scrollTo).mockClear();
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '', searched: '**which** port' });
+      await vi.waitFor(() => expect(scrolledTo()?.top).toBe(1800));
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+
+      messageStore.requestJump(SID, { eventIndex: 0, uuid: null, bookmarkId: '', searched: 'not in the row' });
+      await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+    });
   });
 
   it('paints nothing while another thread is open', async () => {

@@ -16,6 +16,7 @@
   import { settingsStore } from '../stores/settings.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { keepFocus } from '../lib/return-focus.js';
+  import { threadLabel } from '../lib/thread-label.js';
   import { heldFocus, nearestLeft, type HeldFocus } from '../lib/list-focus.js';
   import { markdownWithLinks } from '$lib/selection-links.js';
   import CopyButton from './CopyButton.svelte';
@@ -32,6 +33,12 @@
 
   function repoColor(repoPath: string): string | null {
     return getRepoColor(store.repos, repoPath, settingsStore.current.repoColors);
+  }
+
+  /** What the thread is called now, or when it was bookmarked if it's gone. */
+  function threadName(sessionId: string, savedLabel: string): string {
+    const thread = store.sessions.find((s) => s.id === sessionId);
+    return thread ? threadLabel(thread) : savedLabel;
   }
 
   function jump(b: Bookmark) {
@@ -153,7 +160,7 @@
 
           {#each repo.sessions as session (session.sessionId)}
             <div class="ml-1 pl-2 border-l border-border/60">
-              <div dir="auto" class="text-caption text-muted-foreground mb-1 truncate">{session.sessionLabel}</div>
+              <div dir="auto" class="text-caption text-muted-foreground mb-1 truncate">{threadName(session.sessionId, session.sessionLabel)}</div>
 
               {#each session.bookmarks as b (b.id)}
                 <div

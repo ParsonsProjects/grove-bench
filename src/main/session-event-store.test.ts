@@ -436,6 +436,35 @@ describe('SessionEventStore', () => {
     expect(store.load('d')).toEqual([text('ok'), text('more')]);
   });
 
+  it('keeps the first event after a line cut off half way', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    fs.writeFileSync(eventLogPath('half'), `${JSON.stringify(text('ok'))}\n{"type":"assist`);
+    const s = liveSession('half');
+    s.eventHistory = store.startLive('half');
+
+    store.append(s, text('first'));
+    await store.flush(s);
+    store.append(s, text('second'));
+    await store.flush(s);
+
+    expect(store.load('half')).toEqual([text('ok'), text('first'), text('second')]);
+    // Nothing is added to a log that ends as it should.
+    expect(fs.readFileSync(eventLogPath('half'), 'utf-8')).not.toContain('\n\n');
+  });
+
+  it('keeps an event written at once after a line cut off half way', () => {
+    const store = new TestStore();
+    store.ensureDir();
+    fs.writeFileSync(eventLogPath('half-sync'), `${JSON.stringify(text('ok'))}\n{"type":"assist`);
+    const s = liveSession('half-sync');
+
+    store.append(s, text('last'));
+    store.flushSync(s);
+
+    expect(store.load('half-sync')).toEqual([text('ok'), text('last')]);
+  });
+
   it('load() gives an empty history for a conversation with no log', () => {
     expect(new TestStore().load('missing')).toEqual([]);
   });

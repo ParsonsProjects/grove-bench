@@ -70,11 +70,11 @@ export function showAttachedText(name: string, content: string, threadId: string
   else markdownPreviewStore.showCode(content, name, undefined, undefined, threadId);
 }
 
-/** The content of a text file attached to the message at `eventIndex`, or
- *  null when that message is gone (a rewind or /clear took it). */
-export async function attachedTextContent(sessionId: string, eventIndex: number, name: string): Promise<string | null> {
+/** The content of a text file attached to the message at `eventIndex`, by its
+ *  place among them, or null when that message is gone (a rewind or /clear took it). */
+export async function attachedTextContent(sessionId: string, eventIndex: number, place: number): Promise<string | null> {
   const page = await window.groveBench.getEventHistoryPage(sessionId, 1, eventIndex + 1);
   const event = page.startIndex === eventIndex ? page.events[0] : undefined;
   if (event?.type !== 'user_message') return null;
-  return attachedFilesFromSent(event.text).files.findLast((f) => f.path === name)?.content ?? null;
+  return attachedFilesFromSent(event.text).files[place]?.content ?? null;
 }

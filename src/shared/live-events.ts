@@ -43,6 +43,12 @@ export function liveEventsMissingFrom(page: readonly AgentEvent[], held: readonl
   return live;
 }
 
+/** Whether `whole`, a finished reply, is the one that `part` was streamed of.
+ *  The space around the text can differ between the two. */
+export function finishesReply(whole: string, part: string): boolean {
+  return whole.trimStart().startsWith(part.trim());
+}
+
 /** The agent's newest report of what it has (system_init). */
 export function lastSystemInit(
   events: readonly AgentEvent[],

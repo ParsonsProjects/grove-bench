@@ -5,6 +5,7 @@
   import { sanitizeComment } from '$lib/comment-text.js';
   import { openLink } from '$lib/preview-links.js';
   import { splitStreamingMarkdown } from '$lib/markdown-stream.js';
+  import { tagRules, type TagRules } from '$lib/markdown-tags.js';
   import { writeRichText, encodeCopyText } from '$lib/clipboard.js';
   import { COPY_MARK, isRenderedCopyButton, renderedCode, renderedTable } from '$lib/copy-mark.js';
   import { HIGHLIGHT_MARK, highlightWhenVisible } from '$lib/code-highlight.js';
@@ -44,7 +45,7 @@
     table(this: Renderer, token: Tokens.Table) {
       const encoded = encodeCopyText(token.raw.trim());
       const copyBtn = `<button class="table-copy-btn" data-copy="${COPY_MARK}" data-code="${encoded}" aria-label="Copy table" title="Copy table (Shift+click for Markdown)">${COPY_SVG}</button>`;
-      return `<div class="table-wrapper">${Renderer.prototype.table.call(this, token)}${copyBtn}</div>`;
+      return `<div class="table-wrapper"><div class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>${copyBtn}</div>`;
     },
   };
 
@@ -88,12 +89,23 @@
     },
   };
 
-  // One-time setup: configured marked instances with custom code, table, list, image and link renderers
-  const markedInstance = new Marked({ gfm: true, breaks: true });
-  markedInstance.use({ renderer: { ...codeRenderer(true), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
+  /** A marked instance with the renderers above. `rules` says which HTML tags
+   *  in the text work; without them all go to the sanitizer. */
+  function markdownWith(highlight: boolean, rules?: TagRules): Marked {
+    const instance = new Marked({ gfm: true, breaks: true });
+    instance.use({ renderer: { ...codeRenderer(highlight), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
+    if (rules) instance.use(tagRules(rules));
+    return instance;
+  }
 
-  const markedStreaming = new Marked({ gfm: true, breaks: true });
-  markedStreaming.use({ renderer: { ...codeRenderer(false), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
+  // One-time setup
+  const markedInstance = markdownWith(true, {});
+  const markedStreaming = markdownWith(false, { streaming: true });
+  const markedPlainTags = markdownWith(true, { tags: 'none' });
+  const markedFile = markdownWith(true, { tags: 'file' });
+  /** A PR comment, whose words the agent gets as well: sanitizeComment says
+   *  what they both see of its HTML, as GitHub does. */
+  const markedComment = markdownWith(true);
 
   /** Raw HTML a reply can't use: a form would navigate the app window, and
    *  so would an image map's link, which the click handler doesn't see (it isn't an <a>).
@@ -105,9 +117,11 @@
     FORBID_ATTR: ['style', 'popover', 'popovertarget', 'popovertargetaction', 'command', 'commandfor', 'for'],
   };
 
-  export function renderMarkdown(content: string, opts: { highlight?: boolean; media?: boolean } = {}): string {
+  export function renderMarkdown(content: string, opts: { highlight?: boolean; media?: boolean; tags?: TagRules['tags'] } = {}): string {
     const sanitize = opts.media === false ? sanitizeComment : (html: string) => DOMPurify.sanitize(html, SANITIZE);
-    const instance = opts.highlight === false ? markedStreaming : markedInstance;
+    const instance = opts.media === false ? markedComment
+      : opts.highlight === false ? markedStreaming
+        : opts.tags === 'none' ? markedPlainTags : opts.tags === 'file' ? markedFile : markedInstance;
     try {
       const raw = instance.parse(content) as string;
       return sanitize(raw);
@@ -127,10 +141,12 @@
    *  `baseDir`: the folder relative ones are read from, for a Markdown file
    *  from the worktree (its own folder); the worktree's when empty.
    *  `media` off: pictures and video become links, so showing it loads
-   *  nothing (a PR comment, which anyone may write). */
-  let { content, streaming = false, sessionId, baseDir = '', media = true }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean } = $props();
+   *  nothing (a PR comment, which anyone may write).
+   *  `tags`: which HTML tags in it work (lib/markdown-tags): a few useful ones
+   *  unless set, `none` for the user's own words, `file` for a Markdown file. */
+  let { content, streaming = false, sessionId, baseDir = '', media = true, tags }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean; tags?: TagRules['tags'] } = $props();
 
-  let html = $derived(streaming ? '' : renderMarkdown(content, { media }));
+  let html = $derived(streaming ? '' : renderMarkdown(content, { media, tags }));
   let streamParts = $derived(streaming ? splitStreamingMarkdown(content) : null);
   let container: HTMLDivElement;
 
@@ -394,7 +410,12 @@
     margin: 0.5em 0;
     padding-top: 1.6em;
   }
-  .markdown-content :global(.table-wrapper > table) {
+  /* One wider than the message scrolls sideways, under its copy button. The
+     keyboard can too: Chromium makes a box that scrolls a Tab stop. */
+  .markdown-content :global(.table-scroll) {
+    overflow-x: auto;
+  }
+  .markdown-content :global(.table-scroll > table) {
     margin: 0;
   }
   .markdown-content :global(.code-copy-btn),

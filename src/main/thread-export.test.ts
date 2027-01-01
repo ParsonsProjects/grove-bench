@@ -202,6 +202,33 @@ describe('threadMarkdown', () => {
     expect(md).not.toContain('ended with');
   });
 
+  it('says an error again when a later turn ends the same way', () => {
+    const failed: AgentEvent[] = [{ type: 'error', message: 'Sign in again.' }, { type: 'result', subtype: 'error', isError: true, result: 'Sign in again.' }];
+    const md = threadMarkdown([{ type: 'user_message', text: 'go' }, ...failed, { type: 'user_message', text: 'and now?' }, ...failed], info, when);
+    expect(md).toContain('go\n\n## Claude Agent\n\n> Error: Sign in again.\n\n## You\n\nand now?\n\n## Claude Agent\n\n> Error: Sign in again.\n');
+    expect(md.match(/Sign in again/g)).toHaveLength(2);
+  });
+
+  it('writes out what the agent asked, with the answers it offered', () => {
+    const md = threadMarkdown([
+      tool('AskUserQuestion', { questions: [
+        { question: 'Which database?', header: 'DB', options: [{ label: 'Postgres', description: 'One more *service*' }, { label: 'SQLite' }] },
+        { question: 'Add tests?', options: [] },
+      ] }),
+      { type: 'permission_resolved', requestId: 'r', toolUseId: 't', decision: 'deny', message: 'SQLite' },
+    ], info, when);
+    expect(md).toContain('## Claude Agent\n\nAsked: Which database?\n\n- Postgres: One more \\*service\\*\n- SQLite\n\nAsked: Add tests?\n\n## You\n\nSQLite\n');
+    expect(md).not.toContain('AskUserQuestion');
+  });
+
+  it('closes a code fence a message left open, so what follows is not in it', () => {
+    const reply = (text: string) => threadMarkdown([{ type: 'assistant_text', text, uuid: '' }, { type: 'user_message', text: 'next' }], info, when);
+    expect(reply('See:\n```ts\nconst a = 1;')).toContain('```ts\nconst a = 1;\n```\n\n## You');
+    expect(reply('````md\n```\na\n```')).toContain('````md\n```\na\n```\n````\n\n## You');
+    expect(reply('~~~\n```')).toContain('~~~\n```\n~~~\n\n## You');
+    for (const whole of ['```\na\n```', '```js\na\n````', 'Use ```a``` here', '```a``` first']) expect(reply(whole)).toContain(`${whole}\n\n## You`);
+  });
+
   it('leaves out an attachment with no name', () => {
     const md = threadMarkdown([{ type: 'user_message', text: 'see', files: [{ file: 'f', name: '' } as never] }], info, when);
     expect(md).not.toContain('Attached');
@@ -209,6 +236,17 @@ describe('threadMarkdown', () => {
 
   it('leaves the branch out for a folder without git', () => {
     expect(threadMarkdown([], { ...info, branch: '' }, when)).not.toContain('Branch:');
+  });
+
+  it.each([
+    ['opened on the bullet', '- ```bash\n  npm i\n  ```'],
+    ['opened on the number', '1. ```bash\n   npm i\n   ```'],
+    ['closed with less indent', '- Run:\n\n    ```bash\n    npm i\n  ```'],
+    ['left open in a list', '1. Run:\n\n   ```bash\n   npm i'],
+    ['in a quote', '> ```\n> npm i'],
+  ])('adds no fence after a code block in a list or quote, which ends with it (%s)', (_, text) => {
+    const md = threadMarkdown([{ type: 'assistant_text', text, uuid: 'a' }, { type: 'user_message', text: 'Next' }], info, when);
+    expect(md).toContain(`${text}\n\n## You\n\nNext`);
   });
 
   it('shows a command on one line, in a fence its backticks can\'t close', () => {

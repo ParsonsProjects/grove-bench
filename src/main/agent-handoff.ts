@@ -87,6 +87,9 @@ export function lastAgentChange(events: readonly AgentEvent[]): AgentChanged | n
 
 /** Events that show the new agent got a message and answered it. */
 const REPLIES: ReadonlySet<AgentEvent['type']> = new Set(['assistant_text', 'assistant_tool_use', 'thinking']);
+/** Not one Grove wrote down when its turn was stopped: whether the agent
+ *  remembers it isn't known. */
+const isReply = (e: AgentEvent) => REPLIES.has(e.type) && !subagentParent(e) && !(e.type === 'assistant_text' && e.unfinished);
 
 /** The switch whose transcript the agent is still due: the last agent_changed,
  *  when it asked for one, until a turn shows that the agent got it and kept it
@@ -126,7 +129,7 @@ function neverTook(history: readonly AgentEvent[], index: number): boolean {
 /** Whether the agent has begun to answer the latest message, in a turn that
  *  hasn't ended in `history` yet. */
 export function answering(history: readonly AgentEvent[]): boolean {
-  const i = history.findLastIndex((e) => REPLIES.has(e.type) && !subagentParent(e));
+  const i = history.findLastIndex((e) => isReply(e));
   return i !== -1 && !history.slice(i).some((e) => e.type === 'result' || (e.type === 'user_message' && !e.steer));
 }
 
@@ -151,7 +154,7 @@ export function instructionsDue(history: readonly AgentEvent[]): boolean {
 function unansweredSwitch(history: readonly AgentEvent[]): { index: number; event: AgentChanged } | null {
   for (let i = history.length - 1; i >= 0; i--) {
     const e = history[i];
-    if (REPLIES.has(e.type) && !subagentParent(e)) return null;
+    if (isReply(e)) return null;
     if (e.type === 'agent_changed') return { index: i, event: e };
   }
   return null;
@@ -253,7 +256,7 @@ function lastKeptReply(history: readonly AgentEvent[], index: number): number {
   for (const i of ownEventIndexes(history.slice(0, index + 1))) {
     const e = history[i];
     if (e.type === 'result') dropped = !!e.promptDropped;
-    else if (!dropped && REPLIES.has(e.type) && !subagentParent(e)) return i;
+    else if (!dropped && isReply(e)) return i;
   }
   return -1;
 }

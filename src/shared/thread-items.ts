@@ -40,8 +40,9 @@ export type ThreadFile =
   /** An image you attached, or one a tool returned. */
   | { kind: 'image'; from: 'user' | 'tool'; image: StoredImage; toolName?: string; eventIndex: number }
   /** A text file you attached. It went inside the message, so it has no
-   *  saved copy: its content is in that message's text. */
-  | { kind: 'text'; name: string; size: number; eventIndex: number }
+   *  saved copy: its content is in that message's text. `place`: which of
+   *  the message's files it is, as two can share a name. */
+  | { kind: 'text'; name: string; size: number; place: number; eventIndex: number }
   /** Any other file you attached (a PDF, audio), saved in the attachments folder. */
   | { kind: 'file'; file: StoredFile; eventIndex: number }
   /** A file the agent made in its worktree during a turn. */
@@ -110,13 +111,12 @@ function hasTaskList(toolInput: unknown): boolean {
 
 const byteLength = (text: string) => new TextEncoder().encode(text).length;
 
-/** One key per file, so a file that comes in again is listed once: an image
- *  by its saved copy (named by a hash of its bytes), a text file by its name,
- *  a file the agent made by its path. */
+/** One key per file: an image by its saved copy (named by a hash of its
+ *  bytes), a file the agent made by its path, a text file by where it is. */
 export function threadFileKey(f: ThreadFile): string {
   switch (f.kind) {
     case 'image': return `image:${f.image.file}`;
-    case 'text': return `text:${f.name}`;
+    case 'text': return `text:${f.eventIndex}:${f.place}`;
     case 'file': return `file:${f.file.file}`;
     case 'made': return `made:${f.made.path}`;
   }
@@ -126,6 +126,10 @@ export function threadFileKey(f: ThreadFile): string {
 export function threadItems(events: readonly AgentEvent[]): ThreadItems {
   let tasks: ThreadTask[] = [];
   let tasksEventIndex: number | null = null;
+  /** The tasks from before the last change of agent or conversation. */
+  let earlierTasks = new Set<string>();
+  /** The list was given whole, not a task at a time. */
+  let wholeList = false;
   /** Tool names by call id: a tool_update may leave its name out. */
   const toolNames = new Map<string, string>();
   /** Calls a subagent made, whose updates are its own. */
@@ -135,8 +139,7 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
   /** By a key per file, so a file that comes in again moves to its latest
    *  event (Map keeps insertion order; delete then set moves it last). */
   const files = new Map<string, ThreadFile>();
-  const addFile = (file: ThreadFile) => {
-    const key = threadFileKey(file);
+  const addFile = (file: ThreadFile, key = threadFileKey(file)) => {
     files.delete(key);
     files.set(key, file);
   };
@@ -167,7 +170,11 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
           break;
         }
         const list = taskListOf(event.toolName, event.toolInput);
-        if (list) setTasks(list, i);
+        if (list) {
+          setTasks(list, i);
+          wholeList = true;
+          earlierTasks = new Set();
+        }
         break;
       }
       case 'tool_update': {
@@ -175,7 +182,11 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         const name = toolNames.get(event.toolUseId);
         if (!name || subagentCalls.has(event.toolUseId) || !hasTaskList(event.toolInput)) break;
         const list = taskListOf(name, event.toolInput);
-        if (list) setTasks(list, i);
+        if (list) {
+          setTasks(list, i);
+          wholeList = true;
+          earlierTasks = new Set();
+        }
         break;
       }
       case 'tool_result': {
@@ -183,8 +194,15 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         if (call) {
           taskCalls.delete(event.toolUseId);
           if (!event.isError) {
-            const next = applyTaskCall(tasks, call.toolName, call.input, event.content);
+            // An agent that carries on numbers its tasks on. The first
+            // number, or one the list already has, says it began again, so
+            // the old ones go. So do those of an agent that numbers none.
+            const made = call.toolName === 'TaskCreate' ? TASK_CREATED_RE.exec(event.content)?.[1] : undefined;
+            const restarted = made !== undefined && earlierTasks.size > 0 && (wholeList || made === '1' || earlierTasks.has(made));
+            const next = applyTaskCall(restarted ? tasks.filter((t) => !earlierTasks.has(t.id)) : tasks, call.toolName, call.input, event.content);
             if (next) setTasks(next, i);
+            if (next && restarted) earlierTasks = new Set();
+            if (next && made !== undefined) wholeList = false;
           }
         }
         if (subagent) break;
@@ -198,15 +216,24 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         break;
       }
       case 'user_message': {
-        for (const sent of attachedFilesFromSent(event.text).files) {
-          addFile({ kind: 'text', name: sent.path, size: byteLength(sent.content), eventIndex: i });
-        }
+        attachedFilesFromSent(event.text).files.forEach((sent, place) => {
+          // The same file again is listed once; another by its name is not it.
+          addFile({ kind: 'text', name: sent.path, size: byteLength(sent.content), place, eventIndex: i }, `text:${sent.path}\n${sent.content}`);
+        });
         addAttached(event, i);
         break;
       }
       // An answer to the agent's question.
       case 'permission_resolved': {
         addAttached(event, i);
+        break;
+      }
+      case 'agent_changed': {
+        earlierTasks = new Set(tasks.map((t) => t.id));
+        break;
+      }
+      case 'status': {
+        if (event.newConversation) earlierTasks = new Set(tasks.map((t) => t.id));
         break;
       }
       case 'files_made': {

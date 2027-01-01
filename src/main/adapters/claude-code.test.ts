@@ -1220,6 +1220,57 @@ describe('transformMessage()', () => {
       expect(events[0]).toMatchObject({ type: 'result', contextWindow: 1_000_000 });
     });
 
+    describe('contextWindow once the model changed', () => {
+      // modelUsage counts from the query's start, so the old model leads it for long.
+      const used = (tokens: number, contextWindow: number, canonicalModel?: string) =>
+        ({ inputTokens: tokens, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow, ...(canonicalModel ? { canonicalModel } : {}) });
+      const init = (model: string) => sdk({ type: 'system', subtype: 'init', session_id: 's', model, tools: [] });
+      const reply = (model: string, extra: object = {}) => sdk({ type: 'assistant', message: { model, content: [], usage: { input_tokens: 1, output_tokens: 1 } }, ...extra });
+      const windowAfter = (messages: SDKMessage[], modelUsage: object, ctx: Parameters<typeof transformMessage>[1] = makeCtx()) => {
+        for (const m of messages) transformMessage(m, ctx);
+        const [result] = transformMessage(sdk({ type: 'result', subtype: 'success', is_error: false, modelUsage }), ctx);
+        return (result as { contextWindow?: number }).contextWindow;
+      };
+      const both = { 'claude-opus-5-5': used(900_000, 1_000_000), 'claude-haiku-4-5-20251001': used(9_000, 200_000) };
+
+      it('is the one of the model that replied, not of the one that did most so far', () => {
+        expect(windowAfter([init('claude-haiku-4-5'), reply('claude-haiku-4-5-20251001')], both)).toBe(200_000);
+        // A turn with no init of its own.
+        expect(windowAfter([reply('claude-haiku-4-5-20251001')], both)).toBe(200_000);
+      });
+
+      it('leaves out a subagent\'s model, and a message the CLI wrote itself', () => {
+        expect(windowAfter([
+          init('claude-opus-5-5'), reply('claude-opus-5-5'),
+          reply('claude-haiku-4-5-20251001', { parent_tool_use_id: 'tu-agent' }), reply('<synthetic>'),
+        ], both)).toBe(1_000_000);
+      });
+
+      it('tells a model with the [1m] suffix from the same one without', () => {
+        const usage = { 'claude-sonnet-5': used(900_000, 200_000), 'claude-sonnet-5[1m]': used(9_000, 1_000_000) };
+        // The API names both alike in its replies.
+        expect(windowAfter([init('claude-sonnet-5[1m]'), reply('claude-sonnet-5')], usage)).toBe(1_000_000);
+        expect(windowAfter([init('claude-sonnet-5'), reply('claude-sonnet-5')], usage)).toBe(200_000);
+      });
+
+      it('follows a fallback to another model', () => {
+        expect(windowAfter([init('claude-opus-5-5'), reply('claude-haiku-4-5-20251001')], both)).toBe(200_000);
+      });
+
+      it('knows a model by its canonical id, and takes the one that did most when it knows none', () => {
+        const usage = { 'eu.anthropic.opus': used(900_000, 1_000_000, 'claude-opus-5-5'), 'eu.anthropic.haiku': used(9_000, 200_000, 'claude-haiku-4-5') };
+        expect(windowAfter([reply('claude-haiku-4-5-20251001')], usage)).toBe(200_000);
+        expect(windowAfter([reply('something-else')], usage)).toBe(1_000_000);
+      });
+
+      it('names none for a turn whose model was changed before the new one replied', () => {
+        const ctx = { ...makeCtx(), model: { id: 'claude-haiku-4-5-20251001', picked: true } };
+        expect(windowAfter([reply('claude-opus-5-5')], { 'claude-opus-5-5': used(900_000, 1_000_000) }, ctx)).toBeUndefined();
+        // The next turn is all the new one's.
+        expect(windowAfter([init('claude-haiku-4-5-20251001'), reply('claude-haiku-4-5-20251001')], both, ctx)).toBe(200_000);
+      });
+    });
+
     it('transforms result with cost and duration', () => {
       const events = transformMessage(
         sdk({
@@ -1240,7 +1291,6 @@ describe('transformMessage()', () => {
         sessionCostUsd: 0.05,
         durationMs: 3000,
         isError: false,
-        numTurns: 3,
       });
     });
 

@@ -62,6 +62,30 @@ export const isThreadId = (id: unknown): id is string => typeof id === 'string' 
 /** Events as they stand in a log: a line of JSON each. */
 const logLines = (events: readonly AgentEvent[]) => events.map((e) => `${JSON.stringify(e)}\n`).join('');
 
+/** Whether a log ends half way through a line. */
+async function endsMidLine(handle: FileHandle): Promise<boolean> {
+  const { size } = await handle.stat();
+  if (size === 0) return false;
+  const last = Buffer.alloc(1);
+  await handle.read(last, 0, 1, size - 1);
+  return last.toString() !== '\n';
+}
+
+/** The same, on the main process: for flushSync only. */
+function endsMidLineSync(file: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'r');
+    const { size } = fs.fstatSync(fd);
+    const last = Buffer.alloc(1);
+    return size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last.toString() !== '\n';
+  } catch {
+    return false; // no log yet
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 /** The parts of a live session the store reads and writes. */
 type LoggedSession = Pick<ManagedSession, 'id' | 'eventHistory' | 'eventLogPath' | 'logBuffer' | 'logBufferBytes' | 'logFlushTimer'>;
 
@@ -167,8 +191,11 @@ export class SessionEventStore {
   flushSync(session: LoggedSession): void {
     this.stopFlushTimer(session);
     if (session.logBuffer.length === 0) return;
+    // A log nothing was appended to yet may end half way through a line (see
+    // appendTo).
+    const start = !this.handles.has(session.eventLogPath) && endsMidLineSync(session.eventLogPath) ? '\n' : '';
     try {
-      fs.appendFileSync(session.eventLogPath, session.logBuffer.join(''));
+      fs.appendFileSync(session.eventLogPath, start + session.logBuffer.join(''));
     } catch (e) {
       logger.warn(`Could not write the event log of ${session.id}:`, e);
       return;
@@ -219,12 +246,17 @@ export class SessionEventStore {
    *  handle, so the next one opens the file again. */
   private async appendTo(file: string, data: string): Promise<void> {
     let handle = this.handles.get(file);
+    let opened = false;
     if (!handle) {
-      handle = await fs.promises.open(file, 'a');
+      // Read too, for how it ends.
+      handle = await fs.promises.open(file, 'a+');
       this.handles.set(file, handle);
+      opened = true;
     }
     try {
-      await handle.appendFile(data);
+      // A line cut off half way (a crash, a full disk) would take the first
+      // of these with it: they start on a line of their own.
+      await handle.appendFile(opened && await endsMidLine(handle).catch(() => false) ? `\n${data}` : data);
     } catch (e) {
       await this.closeHandle(file);
       throw e;

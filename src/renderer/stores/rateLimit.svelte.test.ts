@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { flushSync } from 'svelte';
 import { rateLimitStore } from './rateLimit.svelte.js';
 
 const SID = 'test-session';
@@ -42,5 +43,72 @@ describe('rateLimitStore', () => {
     rateLimitStore.destroy(SID);
     expect(rateLimitStore.get(SID)).toBeNull();
     expect(rateLimitStore.bySession[SID]).toBeUndefined();
+  });
+});
+
+describe('rateLimitStore at the reset', () => {
+  const HOUR = 3600_000;
+  let seen: (string | null)[] = [];
+  let stop = () => {};
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-05-04T10:00:00Z'));
+    seen = [];
+    stop = $effect.root(() => {
+      $effect(() => { seen.push(rateLimitStore.get(SID)?.status ?? null); });
+    });
+    flushSync();
+  });
+
+  afterEach(() => {
+    stop();
+    rateLimitStore.destroy(SID);
+    vi.useRealTimers();
+  });
+
+  const limitedFor = (ms: number) => {
+    rateLimitStore.set(SID, { status: 'rejected', resetsAt: Math.floor((Date.now() + ms) / 1000) });
+    flushSync();
+  };
+
+  it('tells what shows it that the limit is over', () => {
+    limitedFor(HOUR);
+    vi.advanceTimersByTime(HOUR - 1000);
+    flushSync();
+    expect(seen).toEqual([null, 'rejected']);
+    vi.advanceTimersByTime(1000);
+    flushSync();
+    expect(seen).toEqual([null, 'rejected', null]);
+  });
+
+  it('holds a limit that resets later than a timer can wait', () => {
+    limitedFor(30 * 24 * HOUR);
+    vi.advanceTimersByTime(29 * 24 * HOUR);
+    flushSync();
+    expect(seen).toEqual([null, 'rejected']);
+    vi.advanceTimersByTime(24 * HOUR);
+    flushSync();
+    expect(seen.at(-1)).toBeNull();
+  });
+
+  // A PC asleep stops the timers, not the clock.
+  it.each([
+    ['the window has the focus again', () => window.dispatchEvent(new Event('focus'))],
+    ['the window shows again', () => document.dispatchEvent(new Event('visibilitychange'))],
+  ])('drops one that reset while the PC slept once %s', (_, look) => {
+    limitedFor(HOUR);
+    vi.setSystemTime(Date.now() + 5 * HOUR);
+    look();
+    flushSync();
+    expect(seen.at(-1)).toBeNull();
+  });
+
+  it('drops one that reset while the PC slept within a minute, looked at or not', () => {
+    limitedFor(HOUR);
+    vi.setSystemTime(Date.now() + 5 * HOUR);
+    vi.advanceTimersByTime(60_000);
+    flushSync();
+    expect(seen.at(-1)).toBeNull();
   });
 });

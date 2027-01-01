@@ -15,7 +15,8 @@
   }: {
     sessionId: string;
     onclose: () => void;
-    onjump: (hit: EventSearchHit) => void;
+    /** `searched`: what the hit was found with. */
+    onjump: (hit: EventSearchHit, searched: string) => void;
   } = $props();
 
   let query = $state('');
@@ -65,7 +66,7 @@
 
   function jumpTo(index: number) {
     const hit = hits[index];
-    if (hit && hitsQuery === query.trim()) onjump(hit);
+    if (hit && hitsQuery === query.trim()) onjump(hit, hitsQuery);
   }
 
   /** Move the selection with the keys, and keep it in view. */

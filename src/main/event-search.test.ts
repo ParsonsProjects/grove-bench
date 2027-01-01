@@ -32,6 +32,26 @@ describe('searchableEventText', () => {
     })).toBe('shots/home.png report.pdf');
   });
 
+  it('reads what a call shows from its view, when the agent sent no input', () => {
+    const base = { type: 'assistant_tool_use', toolUseId: 't', uuid: '' } as const;
+    const edit = searchableEventText({ ...base, toolName: 'edit', toolInput: undefined, toolView: { kind: 'edit', path: 'src/widget.ts', edits: [{ oldText: 'const old = 1', newText: 'const fresh = 1' }] } });
+    for (const part of ['src/widget.ts', 'const old = 1', 'const fresh = 1']) expect(edit).toContain(part);
+    expect(searchableEventText({ ...base, toolName: 'other', toolInput: {}, toolView: { kind: 'other', summary: 'Look up the weather' } })).toBe('other Look up the weather');
+    expect(searchableEventText({ type: 'tool_update', toolUseId: 't', toolView: { kind: 'shell', command: 'npm test' } })).toBe('npm test');
+    expect(searchableEventText({ type: 'permission_request', toolName: 'execute', toolInput: null, toolUseId: 't', requestId: 'r', toolView: { kind: 'shell', command: 'npm publish' } })).toContain('npm publish');
+    // Said once when the input has it.
+    expect(searchableEventText({ ...base, toolName: 'execute', toolInput: { command: 'npm test' }, toolView: { kind: 'shell', command: 'npm test' } })).toBe('execute npm test');
+  });
+
+  it("includes a question's options", () => {
+    const questions = [{ question: 'Which database?', header: 'DB', options: [{ label: 'Postgres', description: 'One more service' }, { label: 'SQLite' }] }];
+    const ask = { type: 'assistant_tool_use', toolName: 'AskUserQuestion', toolUseId: 't', uuid: '' } as const;
+    for (const event of [{ ...ask, toolInput: { questions } }, { ...ask, toolInput: undefined, toolView: { kind: 'question' as const, questions } }]) {
+      const text = searchableEventText(event);
+      for (const part of ['Which database?', 'Postgres', 'One more service', 'SQLite']) expect(text).toContain(part);
+    }
+  });
+
   it('includes plan text for permission requests', () => {
     const text = searchableEventText({
       type: 'permission_request', toolName: 'Bash', toolUseId: 't', requestId: 'r',
@@ -115,6 +135,52 @@ describe('searchEvents', () => {
     const multiline: AgentEvent[] = [{ type: 'assistant_text', text: 'fixed the\n\n   parser bug', uuid: '' }];
     expect(searchEvents(multiline, 'the parser')[0]?.snippet).toBe('fixed the parser bug');
     expect(searchEvents(multiline, 'the   parser')).toHaveLength(1);
+  });
+
+  describe('in formatted text', () => {
+    const reply = 'Run `npm test` first, then **read** the [docs page](https://x.example/docs).\n\n- fix *the* parser';
+    const events: AgentEvent[] = [{ type: 'user_message', text: 'Use `foo` **only** here' }, { type: 'assistant_text', text: reply, uuid: 'u' }];
+
+    it('finds the words as the thread shows them, with a snippet that has them', () => {
+      for (const query of ['Run npm test first', 'then read the docs page.', 'fix the parser']) {
+        const hits = searchEvents(events, query);
+        expect(hits.map((h) => h.eventIndex)).toEqual([1]);
+        expect(hits[0].snippet).toContain(query);
+      }
+      expect(searchEvents(events, 'use foo only here').map((h) => h.eventIndex)).toEqual([0]);
+    });
+
+    it('still finds the Markdown itself, and nothing twice', () => {
+      for (const query of ['Run `npm test` first', '**read**', '](https://x.example/docs)', 'parser', 'npm']) {
+        expect(searchEvents(events, query)).toHaveLength(1);
+      }
+    });
+
+    it('takes words found so for the query as typed, in a words search', () => {
+      expect(searchEvents(events, 'run npm test first', 10, { mode: 'words' })[0].wordsApart).toBeUndefined();
+    });
+
+    it('finds the words of a plan', () => {
+      const plan: AgentEvent = { type: 'permission_request', toolName: 'ExitPlanMode', toolInput: {}, toolUseId: 't', requestId: 'r', planText: '1. Move `a.ts` to **src**' };
+      expect(searchEvents([plan], 'move a.ts to src')).toHaveLength(1);
+    });
+
+    it('leaves output and code as written', () => {
+      expect(searchEvents([{ type: 'tool_result', toolUseId: 't', content: 'a `b` c' }], 'a b c')).toEqual([]);
+      expect(searchEvents([{ type: 'assistant_text', text: 'In `src/**/*.ts` and\n```\na `b` c\n```', uuid: '' }], 'a b c')).toEqual([]);
+    });
+
+    it('finds the words after a code block with a very long line', () => {
+      const text = `See:\n\`\`\`json\n${'x'.repeat(5000)}\n\`\`\`\nThen run \`npm test\` first`;
+      expect(searchEvents([{ type: 'assistant_text', text, uuid: '' }], 'run npm test first')).toHaveLength(1);
+    });
+
+    it('stays fast on a long line that makes the emphasis rules backtrack', () => {
+      const index = new EventSearchIndex();
+      const start = performance.now();
+      index.append(['call(**kwargs) '.repeat(16_000), '~~x '.repeat(64_000)].map((text) => ({ type: 'assistant_text', text, uuid: '' })));
+      expect(performance.now() - start).toBeLessThan(100);
+    });
   });
 
   it('treats regex characters in the query literally', () => {

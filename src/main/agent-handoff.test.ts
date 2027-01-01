@@ -43,6 +43,8 @@ describe('pendingHandoff', () => {
     expect(answering([asked, said, ended])).toBe(false);
     expect(answering([asked, said, asked])).toBe(false);
     expect(answering([asked, { ...said, parentToolUseId: 't1' }])).toBe(false);
+    // What Grove kept of a stopped reply doesn't show what the agent remembers.
+    expect(answering([asked, { type: 'assistant_text', text: 'y', uuid: '', unfinished: true }])).toBe(false);
   });
 
   it('knows the last switch', () => {

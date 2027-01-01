@@ -7,6 +7,7 @@ import {
   lastTurnFailed,
   lineChanges,
   retryLinks,
+  settledCount,
   showsImagesFolded,
   tallyTurn,
   turnStatus,
@@ -114,6 +115,8 @@ describe('lastTurnFailedIn', () => {
     ['a turn that worked after one that failed', [prompt, bad, prompt, ok], false],
     ['a crash after a message sent into the turn', [prompt, error, { type: 'user_message', text: 'And this', steer: true }, exit], true],
     ["a subagent's work after the turn", [prompt, bad, { type: 'user_message', text: 'Look', parentToolUseId: 'tu1' } as AgentEvent, { type: 'assistant_text', text: 'Found it', uuid: '', parentToolUseId: 'tu1' }], true],
+    ['a crash after the late result of the stopped turn before', [prompt, prompt, { ...ok, overtaken: true }, error, exit], true],
+    ['a turn that failed before the late result of the stopped one', [prompt, prompt, { ...bad, overtaken: true }, exit], false],
     ['a turn cut off', [prompt, { type: 'turn_cut_off', reason: 'quit' }, exit], false],
   ];
 
@@ -185,6 +188,16 @@ describe('isWorkStep', () => {
   it('counts any text as a step while the turn runs', () => {
     expect(isWorkStep(text('answer'), notes, true)).toBe(true);
     expect(isWorkStep(text('answer'), notes, false)).toBe(false);
+  });
+});
+
+describe('settledCount', () => {
+  const turn = (...msgs: ChatMessage[]): Turn => ({ id: 'u', msgs });
+
+  it('counts up to where the turn last ended', () => {
+    expect(settledCount(turn(text('a'), bash('b', 'ls')))).toBe(0);
+    expect(settledCount(turn(text('a'), result('r')))).toBe(2);
+    expect(settledCount(turn(text('a'), result('r'), text('b'), result('r2', true), bash('c', 'ls')))).toBe(4);
   });
 });
 

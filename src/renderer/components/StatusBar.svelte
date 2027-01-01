@@ -16,7 +16,7 @@
   import { agentModelsStore } from '../stores/agentModels.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { controlForKey, controlSpoken, findControl } from '../lib/control-shortcuts.js';
-  import { contextUsage } from '../lib/context-usage.js';
+  import { contextUsage, contextWindowFor } from '../lib/context-usage.js';
   import SessionControlsPopover from './SessionControlsPopover.svelte';
   import ContextGrove from './ContextGrove.svelte';
   import StatusBarActivity from './StatusBarActivity.svelte';
@@ -40,13 +40,7 @@
   });
 
   let model = $derived(messageStore.getModel(sessionId));
-  // SDK-reported window wins; before the first result, fall back to the
-  // selected model's known window (e.g. 1M for Opus), then 200k.
-  let contextWindow = $derived(
-    messageStore.contextWindowBySession[sessionId]
-      ?? modelOptions.find((o) => o.value === model)?.contextWindow
-      ?? 200_000
-  );
+  let contextWindow = $derived(contextWindowFor(model, messageStore.reportedWindow(sessionId), modelOptions));
   /** For the grove along the top, which grows as the context fills. */
   let usedPercent = $derived(contextUsage(messageStore.getUsage(sessionId), contextWindow).usedPercent);
 

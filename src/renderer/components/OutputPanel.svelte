@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, tick, untrack, type Snippet } from 'svelte';
-  import { messageStore } from '../stores/messages.svelte.js';
+  import { messageStore, type JumpRequest } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -22,12 +22,12 @@
   import { threadCommentStore, type ThreadComment } from '../stores/threadComments.svelte.js';
   import ThreadCommentBox from './ThreadCommentBox.svelte';
   import { ThreadMarks, type MarkAnchor } from '$lib/thread-marks.js';
-  import { MAX_QUOTE, quoteOf, stripSpace } from '$lib/text-anchor.js';
+  import { findPhrase, findQuote, MAX_QUOTE, quoteOf, sourceHolds, stripSpace } from '$lib/text-anchor.js';
   import { markdownWithLinks, type FoundLink } from '$lib/selection-links.js';
   import { arrivalScene } from '../stores/arrivalScene.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { filterVisibleMessages, foldNarration, hasAgentReply, narrationIds, threadMessages, type MessageViewMode, type ThreadRow } from '$lib/message-view.js';
-  import { drawnInTurn, groupTurns, isPrompt, isWorkStep, turnStatus, turnViewMessages, type Turn, type TurnStatus } from '$lib/turns.js';
+  import { drawnInTurn, groupTurns, isPrompt, isWorkStep, settledCount, turnStatus, turnViewMessages, type Turn, type TurnStatus } from '$lib/turns.js';
   import { coveredByPlan } from '$lib/plan-cost.svelte.js';
   import { usageStore } from '../stores/usage.svelte.js';
   import { dayDividers, dayStart } from '$lib/message-dates.js';
@@ -38,7 +38,7 @@
   import { focusAfterAnswer, isWaiting, requestLosesKeyboard } from '$lib/waiting-request.js';
   import { sessionRepoColor } from '$lib/session-repo-color.js';
   import { sessionSpriteState } from '$lib/session-sprite-state.js';
-  import type { Bookmark, EventSearchHit } from '../../shared/types.js';
+  import type { Bookmark, EventSearchHit, TextQuote } from '../../shared/types.js';
   import type { ChatMessage } from '../stores/messages.svelte.js';
 
   let { sessionId }: { sessionId: string } = $props();
@@ -101,7 +101,8 @@
 
   // ─── Lazy loading: only render recent messages, load older on demand ───
   const PAGE_SIZE = 50;
-  /** Within this many px of the bottom, the view follows new output. */
+  /** Scrolled down to within this many px of the bottom, the view follows
+   *  new output. */
   const FOLLOW_PX = 100;
   let visibleCount = $state(PAGE_SIZE);
   // The fill (fillView): a thread too short to scroll reads on by itself.
@@ -118,7 +119,19 @@
    *  prompt sent would drop them and the fill draw them all again. */
   let filledCount = 0;
 
-  let hasOlderMessages = $derived(filteredMessages.length > visibleCount);
+  /** Where the newest `count` messages start. In Summary, at the prompt of
+   *  the turn that falls in: a turn is drawn whole. Its steps are folded, so
+   *  a part of it would look like all of it, with the wrong counts, and one
+   *  under way would be drawn anew as each message came. */
+  function windowStart(count: number): number {
+    const start = Math.max(0, filteredMessages.length - count);
+    if (!turnView || start === 0) return start;
+    for (let i = start; i >= 0; i--) if (isPrompt(filteredMessages[i])) return i;
+    return start;
+  }
+  /** How many messages of the loaded ones are above the ones drawn. */
+  let olderCount = $derived(windowStart(visibleCount));
+  let hasOlderMessages = $derived(olderCount > 0);
 
   // ─── A loaded page draws newest first, a batch per frame ───
   // History arrives in one go (a conversation waking, the app starting).
@@ -252,7 +265,7 @@
    *  none are). */
   let drawn = $derived.by(() => {
     const all = filteredMessages;
-    const start = Math.max(0, all.length - renderedCount);
+    const start = windowStart(renderedCount);
     if (held && held.to > start && held.to <= all.length) {
       const before = all.slice(start, Math.max(start, held.from));
       return { msgs: [...before, ...all.slice(held.to)], gapAt: before.length };
@@ -329,6 +342,13 @@
    *  more then, and a running turn that read as done would draw its text
    *  where it had none, which throws. */
   let drawnGroups = $derived(groups.map((g) => (g.kind === 'turn' ? { ...g, at: turnState.get(g.turn.id)! } : g)));
+  // The agent carries on with a turn the reader folded: it stays open after,
+  // or its new answer would be out of sight.
+  $effect(() => {
+    for (const { key, status } of turnState.values()) {
+      if ((status === 'working' || status === 'attention') && foldedByReader[key]) foldedByReader[key] = false;
+    }
+  });
   /** On a plan, a turn's cost isn't billed, so turns leave it out. */
   let showCost = $derived(coveredByPlan(sessionId) !== true);
   // Whether it's a plan isn't known until plan usage is asked for, which a
@@ -350,7 +370,8 @@
       const at = turnState.get(g.turn.id);
       if (!at) return;
       foldedByReader[at.key] = false;
-      if (isWorkStep(msg, notes, at.status === 'working' || at.status === 'attention')) {
+      const running = at.status === 'working' || at.status === 'attention';
+      if (isWorkStep(msg, notes, running && g.turn.msgs.indexOf(msg) >= settledCount(g.turn))) {
         stepsByReader[at.key] = true;
         allStepsByReader[at.key] = true;
       }
@@ -371,11 +392,8 @@
     const timer = setInterval(check, 60_000);
     return () => clearInterval(timer);
   });
-  let dividers = $derived(dayDividers(messages, today));
-
-  let olderCount = $derived(
-    hasOlderMessages ? filteredMessages.length - visibleCount : 0
-  );
+  // Summary's go above a turn, so a message sent into one doesn't take it.
+  let dividers = $derived(dayDividers(turnView ? messages.filter(isPrompt) : messages, today));
 
   // Whether there are older events on disk that haven't been loaded into the store yet
   let hasUnloadedEvents = $derived(messageStore.hasOlderEvents(sessionId));
@@ -432,7 +450,7 @@
   }
 
   function loadOlderMessages() {
-    expandVisibleCount(visibleCount + PAGE_SIZE);
+    expandVisibleCount(filteredMessages.length - olderCount + PAGE_SIZE);
   }
 
   function showAllMessages() {
@@ -463,6 +481,8 @@
   // (drawing above would stop it short of it): the reader's next wheel,
   // click, touch or key goes on.
   let jumpScrolling = false;
+  /** Where the jump under way scrolls to (-1: it hasn't begun to). */
+  let jumpTop = -1;
 
   async function loadOlderOnScroll() {
     if (jumpScrolling || renderCap !== Infinity || held) return;
@@ -482,7 +502,7 @@
   /** Draw the next page of the loaded messages above the ones drawn: a
    *  batch now, the rest a batch per frame (drawOlderBatch). */
   function drawNextOlder() {
-    const drawn = Math.min(visibleCount, filteredMessages.length);
+    const drawn = filteredMessages.length - olderCount;
     visibleCount = Math.min(drawn + PAGE_SIZE, filteredMessages.length);
     renderCap = drawn + RENDER_BATCH;
   }
@@ -567,10 +587,43 @@
     jumpScrolling = false;
   }
 
-  /** The lowest scrollTop since a key scrolled up while following: not
-   *  following again until the reader is back at the very end. An arrow key
-   *  moves less than FOLLOW_PX, so new output would undo every press. */
-  let keyedUpTo: number | null = null;
+  /** Scroll to a row, or to a passage in one. New output isn't followed
+   *  from here, or the next of it would snap back to the bottom. */
+  function jumpTo(target: Element | Range) {
+    const el = scrollContainer;
+    if (!el) return;
+    shouldAutoScroll = false;
+    jumpScrolling = true;
+    const row = target instanceof Element;
+    const { top, height } = target.getBoundingClientRect();
+    // A row goes in the middle (one taller than the view, from its top), a
+    // passage a third of the way down.
+    const above = row ? Math.max(0, (el.clientHeight - height) / 2) : el.clientHeight / 3;
+    const to = el.scrollTop + top - el.getBoundingClientRect().top - above;
+    jumpTop = Math.max(0, Math.min(to, el.scrollHeight - el.clientHeight));
+    if (row) target.scrollIntoView({ behavior: 'smooth', block: height > el.clientHeight ? 'start' : 'center' });
+    else el.scrollTo({ top: jumpTop, behavior: 'smooth' });
+    // There already: no scroll comes, nor its end.
+    if (Math.abs(jumpTop - el.scrollTop) < 1) jumpOver();
+  }
+
+  /** A jump has got where it was going. At the very end, new output is
+   *  followed again. */
+  function jumpOver() {
+    endJumpScroll();
+    handleScroll();
+  }
+
+  function handleScrollEnd() {
+    // Not the end of a scroll from before the jump.
+    if (jumpScrolling && scrollContainer && Math.abs(scrollContainer.scrollTop - jumpTop) < 2) jumpOver();
+  }
+
+  /** The lowest scrollTop since a key or the wheel scrolled up while
+   *  following: not following again until the reader is back at the very end,
+   *  or wheels down near it. Known from the press, not its scroll, which new
+   *  output would undo before it got anywhere. */
+  let movedUpTo: number | null = null;
 
   function handleScrollerKey(e: KeyboardEvent) {
     endJumpScroll();
@@ -583,12 +636,31 @@
       scrollToBottom();
       return;
     }
-    if (scrollContainer.scrollTop <= 0) return;
     // Space on a control presses it.
     const up = e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home'
       || (e.key === ' ' && e.shiftKey && e.target === scrollContainer);
-    if (!up) return;
-    keyedUpTo = scrollContainer.scrollTop;
+    if (up) readerScrollsUp(scrollContainer);
+    else if (e.key === 'ArrowDown' || e.key === 'PageDown' || (e.key === ' ' && e.target === scrollContainer)) readerScrollsDown(scrollContainer);
+  }
+
+  /** What the thread held when the view was last at its end. */
+  let atEnd: { drawn: ChatMessage[] | null; streamed: string } = { drawn: null, streamed: '' };
+
+  function noteAtEnd() {
+    atEnd = { drawn: messages, streamed: streamingText };
+  }
+
+  /** The reader goes down with the end still far off, though no output has
+   *  come since the view was there: through something they opened at the end,
+   *  which made the thread longer with no scroll to tell of it. */
+  function readerScrollsDown(el: HTMLElement) {
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (below >= FOLLOW_PX && messages === atEnd.drawn && streamingText === atEnd.streamed) shouldAutoScroll = false;
+  }
+
+  function readerScrollsUp(el: HTMLElement) {
+    if (el.scrollTop <= 0) return;
+    movedUpTo = el.scrollTop;
     shouldAutoScroll = false;
   }
 
@@ -599,16 +671,48 @@
     maybeClearHighlight();
   }
 
+  function handleWheel(e: WheelEvent) {
+    readerMoved();
+    const el = scrollContainer;
+    // Ctrl zooms, Shift scrolls sideways.
+    if (!el || e.ctrlKey || e.shiftKey || e.deltaY === 0) return;
+    if (e.deltaY > 0) {
+      movedUpTo = null;
+      // At the very end, where no scroll comes to say so.
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 2) shouldAutoScroll = true;
+      else readerScrollsDown(el);
+    }
+    else if (shouldAutoScroll && !scrollsUpInside(e.target, el)) readerScrollsUp(el);
+  }
+
+  /** Whether a block in the thread with a scrollbar of its own (a command's
+   *  output) takes a wheel up at `target`. */
+  function scrollsUpInside(target: EventTarget | null, el: HTMLElement): boolean {
+    for (let node = target instanceof Element ? target : null; node && node !== el; node = node.parentElement) {
+      if (node.scrollTop > 0 && node.scrollHeight > node.clientHeight) return true;
+    }
+    return false;
+  }
+
+  /** The mouse is down on the thread's scrollbar (or the space around its
+   *  rows): a move up is the reader's, whatever came meanwhile. */
+  let dragging = false;
+
+  function handleMouseDown(e: MouseEvent) {
+    readerMoved();
+    dragging = e.target === scrollContainer;
+  }
+
   // Message search state — results come from the main-process full-history
   // search (dropdown in MessageSearchBar); currentMatchId rings the jumped-to row.
   let searchOpen = $state(false);
   let currentMatchId = $state<string | null>(null);
 
   /** Jump to a search result: page in only as deep as the match, reveal it, scroll. */
-  async function handleJump(hit: EventSearchHit) {
+  async function handleJump(hit: EventSearchHit, searched: string) {
     jumpNotice = null;
     try {
-      if (!await jumpToEventIndex(hit.eventIndex) && threadOpen) jumpNotice = { title: NOT_FOUND };
+      if (!await jumpToEventIndex(hit.eventIndex, { find: findSearched(searched) }) && threadOpen) jumpNotice = { title: NOT_FOUND };
     } catch (e) {
       jumpFailed(e);
     }
@@ -617,37 +721,117 @@
   /** Page in to the given event index, reveal the message it produced and scroll
    *  to it. Returns true if the message was located, false otherwise (so callers
    *  can re-resolve a stale index or fall back), as when it isn't the one with
-   *  `uuid`. Throws when the history can't be read. */
-  async function jumpToEventIndex(eventIndex: number, uuid?: string | null): Promise<boolean> {
+   *  `uuid`, or that the bookmark was made on. Throws when the history can't
+   *  be read. */
+  async function jumpToEventIndex(eventIndex: number, { uuid = null, saved, find }: { uuid?: string | null; saved?: Bookmark; find?: Finder } = {}): Promise<boolean> {
     await messageStore.loadOlderUntil(sessionId, eventIndex);
     const found = await messageStore.findMessageForEvent(sessionId, eventIndex);
     // Switched away meanwhile: this chat stands still, so the target may not
     // be in it yet. A bookmark's jump waits until it's open again.
     if (!found || !threadOpen) return false;
-    if (uuid && !messagesOf(uuid).some((m) => m.id === found)) return false;
-    await showMessage(found);
+    const id = saved || uuid ? markedMessage(found, uuid, saved) : found;
+    if (!id) return false;
+    await showMessage(id, find);
     return true;
+  }
+
+  /** The message a bookmark was made on: `found`, at its place in the
+   *  history, or another one with its uuid, if that has its text. None when
+   *  another message has the place now. */
+  function markedMessage(found: string, uuid: string | null, saved?: Bookmark): string | null {
+    const named = uuid ? messagesOf(uuid) : thread.filter((m) => m.id === found);
+    const at = named.find((m) => m.id === found);
+    if (!at) return null;
+    const quote = saved && quoteOfBookmark(saved);
+    const holds = (m: ChatMessage) => !!quote && sourceHolds(m, quote);
+    if (holds(at)) return found;
+    const held = named.find(holds);
+    if (held) return held.id;
+    // With no uuid, only its text says it's the one: as drawn too, as a line
+    // of Grove's own words ("Worked 41s") isn't in the message.
+    if (!uuid) {
+      const row = scrollContainer?.querySelector(`[data-msg-id="${found}"]`);
+      return quote && row && findQuote(row, quote) ? found : null;
+    }
+    // Some agents give their thinking and their reply one uuid, and older
+    // bookmarks on the reply have the thinking's place, the first with it: go
+    // to the reply if it's the only one.
+    const replies = named.filter((m) => m.kind !== 'thinking');
+    if (at.kind !== 'thinking' || replies.length === 0) return found;
+    return replies.length === 1 ? replies[0].id : null;
   }
 
   function messagesOf(uuid: string): ChatMessage[] {
     return thread.filter((m) => 'uuid' in m && m.uuid === uuid);
   }
 
-  /** Reveal a message, ring it and scroll to it. */
-  async function showMessage(target: string) {
+  /** Finds the text a jump is to in the row of its message. */
+  type Finder = (row: Element) => Range | null;
+
+  function findSearched(searched: string): Finder {
+    return (row) => findPhrase(row, searched);
+  }
+
+  function findBookmarked(saved: Bookmark): Finder {
+    return (row) => {
+      marks?.resolve();
+      return marks?.rangeOf(`b:${saved.id}`) ?? findQuote(row, quoteOfBookmark(saved));
+    };
+  }
+
+  /** Find a jump's text in its row, opening what hides it there (a step, its
+   *  output, the lines past the first), each of which may hold another. */
+  async function findInRow(row: Element, find: Finder): Promise<Range | null> {
+    for (let level = 0; level < 3; level++) {
+      const range = find(row);
+      if (range) return range;
+      const closed = row.querySelectorAll<HTMLElement>('button[aria-expanded="false"]:not([aria-haspopup])');
+      if (closed.length === 0) return null;
+      closed.forEach((button) => button.click());
+      await tick();
+    }
+    return find(row);
+  }
+
+  /** Unfold what a passage is in, and scroll any block with a scrollbar of
+   *  its own to it. */
+  async function bringOut(range: Range) {
+    const around: HTMLElement[] = [];
+    for (let node = range.startContainer.parentElement; node && node !== scrollContainer; node = node.parentElement) around.push(node);
+    const folds = around.filter((node) => node instanceof HTMLDetailsElement && !node.open);
+    for (const fold of folds) (fold as HTMLDetailsElement).open = true;
+    if (folds.length > 0) await tick();
+    for (const block of around) {
+      if (block.scrollHeight <= block.clientHeight) continue;
+      const box = block.getBoundingClientRect();
+      const { top } = range.getBoundingClientRect();
+      if (top < box.top || top > box.bottom - 16) block.scrollTop += top - box.top - block.clientHeight / 3;
+    }
+  }
+
+  /** Reveal a message, ring it and scroll to it, or to the text in it that
+   *  `find` finds. */
+  async function showMessage(target: string, find?: Finder) {
     const id = await revealMessage(target);
     currentMatchId = id;
-    // Stop following new output, or the next streamed chunk snaps back to the
-    // bottom before the smooth scroll has moved far enough to say so itself.
+    // Not following new output, nor drawing above, from here to the scroll.
     shouldAutoScroll = false;
     jumpScrolling = true;
-    requestAnimationFrame(() => {
+    jumpTop = -1;
+    requestAnimationFrame(() => void (async () => {
       const el = scrollContainer?.querySelector(`[data-msg-id="${id}"]`);
+      if (!el) {
+        endJumpScroll();
+        return;
+      }
       // A folded note: unfold it, or there is nothing to scroll to.
-      const fold = el?.closest<HTMLDetailsElement>('details[data-notes]');
+      const fold = el.closest<HTMLDetailsElement>('details[data-notes]');
       if (fold) fold.open = true;
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
+      const range = find ? await findInRow(el, find) : null;
+      if (range) await bringOut(range);
+      // Not if the reader moved, or jumped on, meanwhile.
+      if (jumpScrolling && currentMatchId === id) jumpTo(range ?? el);
+    })());
   }
 
   /** Draw a message of the thread, whatever the view leaves out of it (rows
@@ -731,7 +915,6 @@
     })();
   });
 
-  type JumpRequest = { eventIndex: number | null; uuid: string | null; bookmarkId: string };
   // By fields: search hits all share bookmarkId ''.
   function sameJump(a: JumpRequest, b: JumpRequest): boolean {
     return a.eventIndex === b.eventIndex && a.uuid === b.uuid && a.bookmarkId === b.bookmarkId;
@@ -743,6 +926,8 @@
   }
 
   async function resolveBookmarkJump(req: JumpRequest) {
+    const saved = bookmarkOf(req.bookmarkId).bookmark;
+    const find = saved ? findBookmarked(saved) : req.searched ? findSearched(req.searched) : undefined;
     // Resolve to a concrete event index — cached first, then via the durable uuid.
     let eventIndex = req.eventIndex;
     if (eventIndex == null && req.uuid) {
@@ -755,20 +940,21 @@
       return;
     }
 
-    if (await jumpToEventIndex(eventIndex, req.uuid)) {
+    if (await jumpToEventIndex(eventIndex, { uuid: req.uuid, saved, find })) {
       clearHighlightOnInteraction = true;
       finishJump(req);
       return;
     }
 
     // Cached index was stale (history shifted) — re-resolve via uuid once.
-    let gone = false;
+    // A bookmark with no uuid has nothing else to find it by.
+    let gone = !!saved && !req.uuid;
     if (req.uuid && threadOpen) {
       const ei = await window.groveBench.findEventIndexByUuid(sessionId, req.uuid);
       gone = ei == null;
       if (ei != null && ei !== eventIndex) {
         void bookmarkStore.patchEventIndex(req.bookmarkId, ei);
-        if (await jumpToEventIndex(ei, req.uuid)) {
+        if (await jumpToEventIndex(ei, { uuid: req.uuid, saved, find })) {
           clearHighlightOnInteraction = true;
           finishJump(req);
           return;
@@ -778,9 +964,9 @@
       // bookmarks on the reply have the thinking's place, the first with it.
       // From there on everything is loaded: go to the reply if it's the only
       // message with the uuid.
-      const named = ei != null && threadOpen ? messagesOf(req.uuid) : [];
+      const named = ei != null && threadOpen ? messagesOf(req.uuid).filter((m) => m.kind !== 'thinking') : [];
       if (named.length === 1) {
-        await showMessage(named[0].id);
+        await showMessage(named[0].id, find);
         clearHighlightOnInteraction = true;
         finishJump(req);
         return;
@@ -818,7 +1004,12 @@
   // rows change, and paints it (lib/thread-marks.ts). Comments wait in
   // threadCommentStore and go with the next message (PromptEditor).
   let comments = $derived(threadCommentStore.list(sessionId));
-  let threadBookmarks = $derived(bookmarkStore.list.filter((b) => b.sessionId === sessionId && b.messageUuid));
+  let threadBookmarks = $derived(bookmarkStore.list.filter((b) => b.sessionId === sessionId && (b.messageUuid || b.eventIndex != null)));
+
+  /** One saved before quotes were is found by its text alone. */
+  function quoteOfBookmark(b: Bookmark): TextQuote {
+    return b.quote ?? { exact: stripSpace(b.selectedText).slice(0, MAX_QUOTE), prefix: '', suffix: '' };
+  }
 
   /** The comment box open in the thread. Kept in threadCommentStore, so a
    *  message sent meanwhile takes what's typed in it. */
@@ -853,12 +1044,21 @@
     ];
   });
 
+  /** The rows by their place in the history, for bookmarks with no uuid. */
+  let rowsAt = $derived.by(() => {
+    const rows = new Map<number | null, string[]>();
+    if (threadBookmarks.every((b) => b.messageUuid)) return rows;
+    for (const m of thread) rows.set(messageStore.getEventIndexForMessageId(sessionId, m.id), [m.id]);
+    return rows;
+  });
+
   let anchors = $derived.by(() => {
     const list: MarkAnchor[] = [];
     for (const b of threadBookmarks) {
-      // One saved before quotes were is found by its text alone.
-      const quote = b.quote ?? { exact: stripSpace(b.selectedText).slice(0, MAX_QUOTE), prefix: '', suffix: '' };
-      if (quote.exact) list.push({ key: `b:${b.id}`, kind: 'bookmark', rows: rowsOf(null, b.messageUuid), quote });
+      const quote = quoteOfBookmark(b);
+      // One on a message with no uuid (an error) has only its place.
+      const rows = b.messageUuid ? rowsOf(null, b.messageUuid) : rowsAt.get(b.eventIndex) ?? [];
+      if (quote.exact) list.push({ key: `b:${b.id}`, kind: 'bookmark', rows, quote });
     }
     for (const c of comments) {
       const open = composer?.id === c.id;
@@ -997,16 +1197,8 @@
     }
     missingCommentId = null;
     openComment(id);
-    // A folded note: unfold it, or there is nothing to scroll to.
-    const fold = (range.startContainer.parentElement ?? null)?.closest<HTMLDetailsElement>('details:not([open])');
-    if (fold) {
-      fold.open = true;
-      await tick();
-    }
-    shouldAutoScroll = false;
-    jumpScrolling = true;
-    const top = range.getBoundingClientRect().top - el.getBoundingClientRect().top;
-    el.scrollTo({ top: el.scrollTop + top - el.clientHeight / 3, behavior: 'smooth' });
+    await bringOut(range);
+    jumpTo(range);
   }
 
   /** Draw the message a comment is on, as a jump to a bookmark does, and
@@ -1092,7 +1284,9 @@
       return;
     }
     untrack(() => {
-      if (shouldAutoScroll || !hasOlderMessages) return;
+      // Following, the window slides. Not off the turns the fill drew above a
+      // short one in Summary, or it would draw them again, over and over.
+      if (!hasOlderMessages || (shouldAutoScroll && !(turnView && filledCount > 0))) return;
       // Scrolled up to read: the window runs from the oldest message drawn
       // (maybe the one being read) to the end, so new output grows it
       // instead of sliding it, and an older page joining above stays out.
@@ -1105,6 +1299,51 @@
     });
   });
 
+  // ─── Another view, at the same place ───
+  // The rows are other ones, of other heights, so the browser would leave
+  // the reader at the same number of pixels, over other messages. Before
+  // drawing, to see the message at the top of the view first.
+  // Not state: only this effect reads it.
+  let drawnMode: MessageViewMode | undefined;
+  $effect.pre(() => {
+    const mode = viewMode;
+    untrack(() => {
+      if (drawnMode !== undefined && mode !== drawnMode) void keepPlaceInView();
+      drawnMode = mode;
+    });
+  });
+
+  async function keepPlaceInView() {
+    const el = scrollContainer;
+    if (!el || el.clientHeight === 0) return;
+    if (shouldAutoScroll) {
+      await tick();
+      if (shouldAutoScroll) toEnd(el);
+      return;
+    }
+    const viewTop = el.getBoundingClientRect().top;
+    const seen = [...el.querySelectorAll<HTMLElement>('[data-msg-id]')].find((m) => m.getBoundingClientRect().bottom > viewTop);
+    const at = seen ? thread.findIndex((m) => m.id === seen.dataset.msgId) : -1;
+    if (!seen || at < 0) return;
+    const before = seen.getBoundingClientRect().top - viewTop;
+    // The view may leave the message out: the last one before it, then.
+    const upTo = new Set(thread.slice(0, at + 1).map((m) => m.id));
+    const nearest = Math.max(0, filteredMessages.findLastIndex((m) => upTo.has(m.id)));
+    drawAll();
+    visibleCount = Math.max(PAGE_SIZE, filteredMessages.length - nearest);
+    await tick();
+    // Nor is all of it drawn: a turn's steps are folded.
+    const rows = new Map([...el.querySelectorAll<HTMLElement>('[data-msg-id]')].map((m) => [m.dataset.msgId, m]));
+    const shown = filteredMessages.slice(0, nearest + 1).findLast((m) => rows.has(m.id));
+    const message = rows.get(shown?.id);
+    const row = message?.closest<HTMLElement>('details[data-notes]:not([open])') ?? message;
+    if (!row) return;
+    const { top, height } = row.getBoundingClientRect();
+    // As far down as it was, if it's the same one, with some of it in view.
+    const to = shown?.id === seen.dataset.msgId ? Math.max(before, Math.min(0, FOLLOW_PX - height)) : 0;
+    el.scrollTop += top - viewTop - to;
+  }
+
   $effect(() => {
     // Hidden, there's nothing to scroll: the observer below pins it on showing.
     if (!paneShown) return;
@@ -1116,7 +1355,7 @@
         // Not if the reader scrolled up since (a page drawing in batches
         // asks for this on every batch).
         if (shouldAutoScroll && scrollContainer) {
-          scrollContainer.scrollTop = scrollContainer.scrollHeight;
+          toEnd(scrollContainer);
           // New output may still leave it too short to scroll.
           if (hasOlderMessages || hasUnloadedEvents) void fillView();
         }
@@ -1137,7 +1376,7 @@
     if (!el || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (el.clientHeight === 0) return;
-      if (shouldAutoScroll) el.scrollTop = el.scrollHeight;
+      if (shouldAutoScroll) toEnd(el);
       void fillView();
     });
     observer.observe(el);
@@ -1171,7 +1410,7 @@
     const observer = new ResizeObserver(() => {
       if (!scrollContainer || scrollContainer.clientHeight === 0) return;
       queueHeight = node.offsetHeight;
-      if (shouldAutoScroll) scrollContainer.scrollTop = scrollContainer.scrollHeight;
+      if (shouldAutoScroll) toEnd(scrollContainer);
       void fillView();
     });
     observer.observe(node);
@@ -1186,9 +1425,24 @@
     if (!(e.target instanceof HTMLImageElement)) return;
     requestAnimationFrame(() => {
       if (shouldAutoScroll && scrollContainer && scrollContainer.clientHeight > 0) {
-        scrollContainer.scrollTop = scrollContainer.scrollHeight;
+        toEnd(scrollContainer);
       }
     });
+  }
+
+  /** Where the view last was, and the thread it was over: a scroll up of the
+   *  same thread is the reader's. */
+  let last: { top: number; height: number; drawn: ChatMessage[] | null } = { top: 0, height: 0, drawn: null };
+
+  function toEnd(el: HTMLElement) {
+    // Dragged up since: this would take the scrollbar back.
+    if (dragging && el.scrollTop <= last.top - 1) {
+      shouldAutoScroll = false;
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
+    last = { top: el.scrollTop, height: el.scrollHeight, drawn: messages };
+    noteAtEnd();
   }
 
   function handleScroll() {
@@ -1197,18 +1451,33 @@
     // Hidden: no layout, so this says nothing about where the user is.
     if (clientHeight === 0) return;
     const below = scrollHeight - scrollTop - clientHeight;
-    if (keyedUpTo !== null) {
-      const back = below < 2 && scrollTop > keyedUpTo;
-      keyedUpTo = back ? null : Math.min(keyedUpTo, scrollTop);
+    const moved = scrollTop - last.top;
+    const sameThread = scrollHeight === last.height && messages === last.drawn;
+    last = { top: scrollTop, height: scrollHeight, drawn: messages };
+    if (movedUpTo !== null) {
+      const back = below < 2 && scrollTop > movedUpTo;
+      movedUpTo = back ? null : Math.min(movedUpTo, scrollTop);
     }
-    shouldAutoScroll = keyedUpTo === null && below < FOLLOW_PX;
+    // A jump's own scroll passes near the end without going there.
+    if (jumpScrolling) return;
+    // Only the reader's scroll stops it, up, or down through something they
+    // opened (readerScrollsDown), and getting to the end starts it. Not how
+    // far off the end is: when much comes at once, the scroll to where the
+    // end was finds the new end far below.
+    if (movedUpTo !== null) shouldAutoScroll = false;
+    else if (below < 2 || (moved > 0 && below < FOLLOW_PX)) {
+      shouldAutoScroll = true;
+      noteAtEnd();
+    } else if (moved <= -1 && (sameThread || dragging)) shouldAutoScroll = false;
+    else if (moved >= 1 && (sameThread || dragging)) readerScrollsDown(scrollContainer);
     if (!shouldAutoScroll && scrollTop < clientHeight) void loadOlderOnScroll();
   }
 
   function scrollToBottom() {
     if (scrollContainer) {
+      dragging = false;
       followLatest();
-      scrollContainer.scrollTop = scrollContainer.scrollHeight;
+      toEnd(scrollContainer);
       // The button goes.
       void keepFocus(() => scrollContainer);
     }
@@ -1220,11 +1489,14 @@
    *  the session. Only on a deliberate return (sending, Scroll to bottom):
    *  a jump's smooth scroll passes near the bottom and would lose its target. */
   function followLatest() {
+    endJumpScroll();
     shouldAutoScroll = true;
-    keyedUpTo = null;
+    movedUpTo = null;
     visibleCount = Math.max(PAGE_SIZE, filledCount);
   }
 </script>
+
+<svelte:window onmouseup={() => { dragging = false; }} />
 
 {#if searchOpen}
   <MessageSearchBar {sessionId} onclose={closeSearch} onjump={handleJump} />
@@ -1245,11 +1517,12 @@
   class:flex-col={arrival !== null}
   bind:this={scrollContainer}
   onscroll={handleScroll}
+  onscrollend={handleScrollEnd}
   onloadcapture={followImageLoad}
   onerrorcapture={followImageLoad}
-  onmousedown={readerMoved}
+  onmousedown={handleMouseDown}
   onclick={openCommentAt}
-  onwheel={readerMoved}
+  onwheel={handleWheel}
   onkeydown={handleScrollerKey}
   ontouchstart={endJumpScroll}
 >
@@ -1408,8 +1681,8 @@
   {/if}
 
   <!-- What the agent is doing now (its thinking, or the working line) and
-       the reply it's writing: in the running turn in Summary (the first
-       under its summary line, the second where its answer goes), else
+       the reply it's writing: in the running turn in Summary (where
+       ThreadTurn puts the first, the second where its answer goes), else
        under the thread. -->
   {#snippet liveActivity()}
     <!-- Streaming thinking (live) — suppressed in focus mode -->

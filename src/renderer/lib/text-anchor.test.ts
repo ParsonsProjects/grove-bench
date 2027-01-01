@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { findQuote, MAX_QUOTE, quoteOf, rangeHolds, stripSpace } from './text-anchor.js';
+import { findPhrase, findQuote, MAX_QUOTE, quoteOf, rangeHolds, sourceHolds, stripSpace } from './text-anchor.js';
 
 let root: HTMLDivElement;
 
@@ -117,6 +117,44 @@ describe('findQuote', () => {
     const el = mount('<p>Something else</p>');
     expect(findQuote(el, { exact: 'missing', prefix: '', suffix: '' })).toBeNull();
     expect(findQuote(el, { exact: '', prefix: '', suffix: '' })).toBeNull();
+  });
+});
+
+describe('findPhrase', () => {
+  it('finds a phrase in any case, across elements and line breaks', () => {
+    const el = mount('<p>Run <b>NPM</b>\n  Test twice</p>');
+    expect(findPhrase(el, 'npm test')?.toString()).toBe('NPM\n  Test');
+  });
+
+  it('takes the place spaced as the phrase is over one that only has its letters', () => {
+    const el = mount('<p>The therapist met the rapist.</p>');
+    expect(findPhrase(el, 'the rapist')?.startOffset).toBe('The therapist met '.length);
+    expect(findPhrase(el, 'met the')?.toString()).toBe('met the');
+  });
+
+  it('finds a phrase typed as its Markdown, where that only shows without it', () => {
+    const el = mount('<p>Run <code>npm test</code> <strong>first</strong>, not `this`</p>');
+    expect(findPhrase(el, 'run `npm test` **first**')?.toString()).toBe('Run npm test first');
+    expect(findPhrase(el, '`this`')?.toString()).toBe('`this`');
+  });
+
+  it('is null when the row has none, or nothing was searched', () => {
+    const el = mount('<p>Something</p><button>hidden words</button>');
+    expect(findPhrase(el, 'hidden')).toBeNull();
+    expect(findPhrase(el, '  ')).toBeNull();
+  });
+});
+
+describe('sourceHolds', () => {
+  const quote = (exact: string) => ({ exact: stripSpace(exact), prefix: '', suffix: '' });
+
+  it("looks in every text of the message, for the passage's start or end", () => {
+    const call = { kind: 'tool_call', toolInput: { command: 'npm run build -- --mode production' }, result: 'one\ntwo' };
+    expect(sourceHolds(call, quote('two'))).toBe(true);
+    // From the command on into its output.
+    expect(sourceHolds(call, quote('npm run build -- --mode production one'))).toBe(true);
+    expect(sourceHolds(call, quote('three'))).toBe(false);
+    expect(sourceHolds(call, quote(''))).toBe(false);
   });
 });
 

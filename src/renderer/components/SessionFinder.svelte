@@ -228,7 +228,7 @@
     // Reuse the cross-session jump path (same one bookmarks use): the active
     // pane pages in to the hit's event index and scrolls to the message. For a
     // stopped session this waits for auto-resume + history replay.
-    messageStore.requestJump(hit.sessionId, { eventIndex: hit.eventIndex, uuid: null, bookmarkId: '' });
+    messageStore.requestJump(hit.sessionId, { eventIndex: hit.eventIndex, uuid: null, bookmarkId: '', searched: hitsQuery });
     open(hit.sessionId);
   }
 

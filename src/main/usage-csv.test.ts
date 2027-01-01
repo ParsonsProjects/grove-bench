@@ -68,6 +68,8 @@ describe('usageCsv', () => {
     const records = [rec({ at: at(9) }), rec({ at: at(9, 1), betweenTurns: true })];
     expect(rowsOf(records).map((row) => row.at(-1))).toEqual(['1', '0']);
     expect(summarize(records, null, labels).total.turns).toBe(1);
+    // A range with nothing else still has its line.
+    expect(rowsOf(records.slice(1), at(9)).map((row) => [row[7], row.at(-1)])).toEqual([[String(records[1].usd), '0']]);
   });
 
   it('puts undated turns last with no date, and only in all time', () => {

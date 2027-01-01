@@ -65,18 +65,19 @@
     {/if}
     {#if pending}
       <Pulse />
-    {:else if isError}
-      <span class="text-destructive">error</span>
-    {:else if result !== undefined}
-      <Button
-        variant="quiet"
-        size="inline"
-        onclick={() => collapsed = !collapsed}
-        aria-expanded={!collapsed}
-        class="shrink-0"
-      >
-        {collapsed ? 'show' : 'hide'} ({resultLines.length} lines)
-      </Button>
+    {:else}
+      {#if isError}<span class="text-destructive">error</span>{/if}
+      {#if result !== undefined}
+        <Button
+          variant="quiet"
+          size="inline"
+          onclick={() => collapsed = !collapsed}
+          aria-expanded={!collapsed}
+          class="shrink-0"
+        >
+          {collapsed ? 'show' : 'hide'} ({resultLines.length} lines)
+        </Button>
+      {/if}
     {/if}
   </div>
 

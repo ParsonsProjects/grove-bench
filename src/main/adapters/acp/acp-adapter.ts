@@ -1036,7 +1036,6 @@ class AcpQuery {
    *  turn no end, so it ends once the agent has gone quiet (LATE_QUIET_MS):
    *  the thread would otherwise count as working for good. */
   private late: { timer: ReturnType<typeof setTimeout>; from: number; last: number } | null = null;
-  private turns = 0;
 
   // Per turn
   private tools = new Map<string, AcpToolCall>();
@@ -1442,7 +1441,6 @@ class AcpQuery {
       return;
     }
     const started = Date.now();
-    this.turns++;
     let stopReason: AcpStopReason | null = null;
     let error: string | null = null;
     /** The error was already shown, as an error the UI offers a fix for. */
@@ -1529,7 +1527,6 @@ class AcpQuery {
     // when it ended (a switch mid-turn is rare).
     const model = this.models?.current || this.config.model || '';
     return {
-      numTurns: this.turns,
       ...(this.contextSize ? { contextWindow: this.contextSize } : {}),
       ...(turnCostUsd !== undefined ? { totalCostUsd: turnCostUsd, sessionCostUsd: this.sessionCost } : {}),
       ...(turnTokens ? { turnTokens } : {}),
@@ -1637,13 +1634,12 @@ class AcpQuery {
       const controls = this.controlValues();
       this.takeSetup(setup, true);
       this.pendingInstructions = this.instructions();
-      this.turns = 0;
       const notTaken = await this.applyChoices(model, controls, picks);
       if (this.closing) return;
       this.emit({ type: 'system_init', sessionId: this.sessionId, model: this.models?.current ?? this.config.model ?? '', tools: [], slashCommands: this.commands });
       this.sayNotTaken(notTaken);
       this.reportControlChanges(controls);
-      this.emit({ type: 'result', subtype: 'success', isError: false, numTurns: 0 });
+      this.emit({ type: 'result', subtype: 'success', isError: false });
     } catch (e) {
       endOld();
       this.emit({ type: 'result', subtype: 'error_during_execution', isError: true, errors: [errorText(e)] });
@@ -1713,11 +1709,14 @@ class AcpQuery {
     const { sessionId } = this;
     if (!this.rpc || !sessionId) return;
     if (!this.models) throw new Error(`${this.def.displayName} has no models to choose from`);
+    const { current } = this.models;
     const options = await requestModel(this.rpc, sessionId, this.models, model);
     // Cleared since: that was the old session's.
     if (this.sessionId !== sessionId) return;
     if (options) this.takeConfigOptions(options);
     else this.models = { ...this.models, current: model };
+    // It was the last model's: the agent gives the new one's with its next usage.
+    if (this.models.current !== current) this.contextSize = undefined;
   }
 
   private async setControl(controlId: string, value: string): Promise<void> {

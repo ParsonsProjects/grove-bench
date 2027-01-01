@@ -48,7 +48,7 @@ import { SETUP_QUIT } from './session-types.js';
 import type { Emit, ManagedSession, SessionCompletionResult } from './session-types.js';
 import { SessionEventStore, TRANSIENT_EVENT_TYPES, eventLogPath, getEventsDir } from './session-event-store.js';
 import { UsageLedger, eventLogSources, recordOf, summarize, usageLedgerPath, type ThreadLabel } from './usage-ledger.js';
-import { lastSystemInit, systemInfoOf } from '../shared/live-events.js';
+import { finishesReply, lastSystemInit, systemInfoOf } from '../shared/live-events.js';
 import { StreamDeltas, isStreamDelta } from './session-stream.js';
 import {
   requestPermission, respondToPermission as answerPermission, answerWithFiles, denyPendingPermissions,
@@ -105,6 +105,9 @@ type RunError = {
  *  working. Windows gives an app about 5 s before it calls it unresponsive. */
 const SESSION_END_WRITE_MS = 2_000;
 
+/** Said when a running agent goes into Read-safe mode. */
+const READ_SAFE_BEFORE_RESTART = 'Read-safe mode on: read-only tool calls run without asking. The sandbox only applies once the agent restarts, and may not start at all on this machine.';
+
 /** A steer's uuid, as the renderer makes it (crypto.randomUUID). */
 const STEER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -116,6 +119,23 @@ const STEER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 function turnInFlight(session: ManagedSession): boolean {
   if (session.unsentPrompts?.size || session.resultLogging) return true;
   return !!session.turnHandle && session.turnHandle === session.queryHandle;
+}
+
+/** Whether `event`, of the main agent or the thread, comes after the end of
+ *  the reply being streamed, though it wasn't sent whole. A message sent into
+ *  a turn that runs on doesn't. */
+function endsReply(session: ManagedSession, event: AgentEvent): boolean {
+  switch (event.type) {
+    // One overtaken is of a turn whose message after it did that already.
+    case 'result':
+      return !event.overtaken;
+    case 'process_exit': case 'turn_cut_off': case 'files_made': case 'agent_changed': case 'assistant_tool_use':
+      return true;
+    case 'user_message':
+      return !event.steer && !!session.stoppedTurn;
+    default:
+      return false;
+  }
 }
 
 /** The background agents still running for `session` (subagents, workflows),
@@ -348,9 +368,14 @@ class AgentSessionManager {
       // (session-stream.ts). Anything else sends them first, keeping order.
       if (isStreamDelta(event)) {
         streamDeltas.add(event);
+        if (event.type === 'partial_text') (session.unfinishedReply ??= { text: '' }).text += event.text;
         return;
       }
       streamDeltas.flush();
+      if (subagentParent(event) === undefined) {
+        if (endsReply(session, event)) this.keepUnfinishedReply(session);
+        if (event.type === 'assistant_text' && this.finishReply(session, event)) return;
+      }
 
       // The provider refused the credentials. A saved key is used instead of
       // any other sign-in, so when one is saved it is the bad one: flag it so
@@ -374,6 +399,35 @@ class AgentSessionManager {
     };
     session.emit = emit;
     return emit;
+  }
+
+  /** The turn is over, or the reply is, and the agent never sent the whole of
+   *  what it streamed: write it to the history as far as it got, or it would
+   *  be gone when the thread is opened again. */
+  private keepUnfinishedReply(session: ManagedSession): void {
+    const reply = session.unfinishedReply;
+    if (!reply?.text) return;
+    this.flushStream(session);
+    const { text } = reply;
+    reply.text = '';
+    if (!text.trim()) return;
+    reply.logged = { type: 'assistant_text', text, uuid: '', unfinished: true };
+    this.events.append(session, reply.logged);
+    this.deliver(session, reply.logged, session.eventHistory.length - 1);
+  }
+
+  /** The agent sent a whole text. When it is one the history has unfinished,
+   *  it goes in its place, and this is true. */
+  private finishReply(session: ManagedSession, whole: Extract<AgentEvent, { type: 'assistant_text' }>): boolean {
+    const { text, logged } = session.unfinishedReply ?? {};
+    session.unfinishedReply = undefined;
+    // With what was streamed since: another reply can start the same.
+    if (!logged || !finishesReply(whole.text, logged.text + text)) return false;
+    const at = session.eventHistory.lastIndexOf(logged);
+    if (at === -1) return false;
+    void this.events.replace(session, session.eventHistory.with(at, whole));
+    this.deliver(session, whole, at);
+    return true;
   }
 
   /** Agent runs that started a new conversation (no resume) and have not
@@ -403,7 +457,7 @@ class AgentSessionManager {
    *  or a compaction's count comes (no reply follows that one). Not on every
    *  reply: a turn has dozens. */
   private noteContextUsage(session: ManagedSession, event: Extract<AgentEvent, { type: 'usage' | 'result' }>): void {
-    session.contextUsage = nextContextUsage(session.contextUsage ?? null, event);
+    session.contextUsage = nextContextUsage(session.contextUsage ?? null, event, session.model);
     if (event.type === 'result' || event.noCacheSplit) void this.saveContextUsage(session);
   }
 
@@ -1042,7 +1096,7 @@ class AgentSessionManager {
     setBackgroundTasks(session, []);
     session.backgroundTasksEndedAt = undefined;
     session.scheduledPrompts = scheduledPrompts;
-    if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [] });
+    if (historyShowsBackgroundTasks(session.eventHistory)) emit({ type: 'background_tasks_changed', tasks: [], restarted: true });
     // Only a resumed conversation can turn out to be missing.
     session.promptsBeforeInit = resumingProviderSession ? { handle, prompts: [] } : null;
     this.applyPicksSince(session, handle, given);
@@ -1256,6 +1310,7 @@ class AgentSessionManager {
       // The agent went mid-turn without an error of its own: say why the
       // turn ended. Not one that a stop, a sleep or a close ended.
       if (session.turnHandle === handle && session.queryHandle === handle && !session.interrupting && !session.destroying && !this.stoppedRuns.has(handle)) {
+        this.keepUnfinishedReply(session);
         emit({ type: 'error', message: 'The agent stopped before it finished.' });
       }
     } catch (err) {
@@ -1279,6 +1334,7 @@ class AgentSessionManager {
         const detail = stderr ? `${errMsg}\n${stderr}` : errMsg;
         logger.error(`[runQuery] session=${id} event loop error (exit=${exitCode}):`, detail);
 
+        this.keepUnfinishedReply(session);
         const isAuthError = isAuthFailure(detail);
         if (isAuthError) {
           emit(failureEvent(session.adapter, detail));
@@ -1437,8 +1493,12 @@ class AgentSessionManager {
         logger.warn(`Failed to persist last activity for ${id}:`, e);
       });
       this.denyEndedTurnPermissions(session, emit);
-      // The files the turn made go just ahead of its result.
-      if (!late) await this.endTurnFiles(session, emit);
+      // The next message can go while its files are listed: the reply it left
+      // unfinished is this turn's. They go just ahead of its result.
+      if (!late) {
+        this.keepUnfinishedReply(session);
+        await this.endTurnFiles(session, emit);
+      }
       void this.countUsage(session, event);
       // After a new conversation's first turn: what its context holds
       // before it grows (the token log).
@@ -2178,12 +2238,9 @@ class AgentSessionManager {
     // An agent Grove can't sandbox never gets one, restart or not.
     if (mode === 'readSafe' && prevMode !== 'readSafe' && session.queryHandle && !session.sandbox) {
       const canSandbox = session.adapter.capabilities.sandbox === true;
-      if (canSandbox) {
-        session.emit?.({
-          type: 'status',
-          level: 'warning',
-          message: 'Read-safe mode on: read-only tool calls run without asking. The sandbox only applies once the agent restarts, and may not start at all on this machine.',
-        });
+      // Once: the mode can go round many times.
+      if (canSandbox && !session.eventHistory.some((e) => e.type === 'status' && e.message === READ_SAFE_BEFORE_RESTART)) {
+        session.emit?.({ type: 'status', level: 'warning', message: READ_SAFE_BEFORE_RESTART });
       }
       if (!hasSandboxWarning(session.eventHistory)) {
         session.emit?.({ type: 'status', level: 'warning', message: readSafeWarning(canSandbox) });
@@ -3182,6 +3239,7 @@ class AgentSessionManager {
     session.queryHandle = null;
     // The old run sends nothing more: what it streamed before the stop goes now.
     this.flushStream(session);
+    this.keepUnfinishedReply(session);
 
     const emit = this.createEmitter(session);
 
@@ -3464,6 +3522,7 @@ class AgentSessionManager {
     session.abortController.abort();
     // The run sends nothing more after the abort: send what it streamed last.
     this.flushStream(session);
+    this.keepUnfinishedReply(session);
     // A turn cut off here has no result to save its context figures. Waited
     // for below: the app may quit once this returns.
     const contextSaved = this.saveContextUsage(session);
@@ -3569,6 +3628,7 @@ class AgentSessionManager {
         && !session.eventHistory.slice(asked).some((e) => e.type === 'result' && subagentParent(e) === undefined);
       if (session.cutOffLogged || !(working(session) || endedSince)) continue;
       session.cutOffLogged = true;
+      this.keepUnfinishedReply(session);
       this.events.append(session, { type: 'turn_cut_off', reason: 'windows', at: started });
       this.events.append(session, { type: 'process_exit' });
       this.events.flushSync(session);
@@ -3949,6 +4009,7 @@ class AgentSessionManager {
       // input. The disk log is rewritten to match, so save what the cut
       // turns cost first.
       this.saveThreadLimitsBeforeCut(session);
+      session.unfinishedReply = undefined;
       void this.events.replace(session, keptEvents);
     }
 
@@ -4184,6 +4245,7 @@ class AgentSessionManager {
       }
       this.saveThreadLimitsBeforeCut(session);
       const offers = keptFileOffers(session.eventHistory);
+      session.unfinishedReply = undefined;
       void this.events.replace(session, clearedHistory(session.eventHistory));
       // Sent again, as the window has emptied the thread by now.
       for (const e of offers) session.emit?.(e);

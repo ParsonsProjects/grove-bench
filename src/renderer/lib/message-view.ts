@@ -128,7 +128,9 @@ export function isMessageVisible(msg: ChatMessage, mode: MessageViewMode): boole
       // their own, without the tool call (focusImagesOnly).
       return isAgentCall(msg) || !!msg.images?.length;
     case 'system':
-      return false;
+      // What didn't go as asked (an image left out, a thread that starts
+      // afresh) is for the user to know; the rest is a log.
+      return msg.level === 'warning';
     case 'permission':
       return !msg.resolved;
     case 'question':

@@ -6,6 +6,7 @@
  * text does. Whitespace is left out on both sides: Selection.toString puts
  * line breaks between blocks that the rendered text nodes don't have.
  */
+import { stripMarkdown } from '../../shared/plain-text.js';
 import type { TextQuote } from '../../shared/types.js';
 
 /** Characters of context kept either side of a passage. */
@@ -123,12 +124,61 @@ export function findQuote(root: Element, quote: TextQuote): Range | null {
       if (score === full) break;
     }
   }
-  if (best < 0) return null;
-  const last = best + exact.length - 1;
-  const range = root.ownerDocument.createRange();
-  range.setStart(index.nodes[best], index.offsets[best]);
+  return best < 0 ? null : rangeAt(index, best, exact.length);
+}
+
+/** The range of `length` characters of the row's text from `at`. */
+function rangeAt(index: TextIndex, at: number, length: number): Range {
+  const last = at + length - 1;
+  const range = index.nodes[at].ownerDocument.createRange();
+  range.setStart(index.nodes[at], index.offsets[at]);
   range.setEnd(index.nodes[last], index.offsets[last] + 1);
   return range;
+}
+
+/** Where `root` has `phrase`, in any case, as a search matches it. The first
+ *  place spaced as the phrase is, or else the first ("the rapist" is in
+ *  "therapist", but so may it be further on). A search finds Markdown as it
+ *  is written too, which the row shows without its marks. */
+export function findPhrase(root: Element, phrase: string): Range | null {
+  const found = findShown(root, phrase);
+  if (found) return found;
+  const plain = stripMarkdown(phrase);
+  return plain === phrase ? null : findShown(root, plain);
+}
+
+function findShown(root: Element, phrase: string): Range | null {
+  const spaced = phrase.replace(/\s+/g, ' ').trim().toLowerCase();
+  const needle = stripSpace(spaced);
+  if (!needle) return null;
+  const index = indexText(root);
+  const lower = index.text.toLowerCase();
+  // A letter whose lower case is longer (İ) moves the rest along.
+  const text = lower.length === index.text.length ? lower : index.text;
+  let first: Range | null = null;
+  for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + 1)) {
+    const range = rangeAt(index, i, needle.length);
+    if (range.toString().replace(/\s+/g, ' ').toLowerCase() === spaced) return range;
+    first ??= range;
+  }
+  return first;
+}
+
+/** Characters at either end of a passage that tell it from another's. */
+const ENDS = 20;
+
+/** Whether a message, as the store has it, holds the passage `quote` was
+ *  made on: its start or its end, as a passage may run over several of the
+ *  message's texts (a command and its output). Markdown's marks aren't in a
+ *  quote, so for a reply with some this can be false though it is there. */
+export function sourceHolds(source: unknown, { exact }: TextQuote): boolean {
+  const texts: string[] = [];
+  const collect = (value: unknown) => {
+    if (typeof value === 'string') texts.push(stripSpace(value));
+    else if (value && typeof value === 'object') Object.values(value).forEach(collect);
+  };
+  collect(source);
+  return [exact.slice(0, ENDS), exact.slice(-ENDS)].some((part) => part !== '' && texts.some((t) => t.includes(part)));
 }
 
 /** Whether `range` still covers the passage `quote` names: its nodes are

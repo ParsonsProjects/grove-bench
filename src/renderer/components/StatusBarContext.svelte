@@ -18,7 +18,6 @@
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let usage = $derived(messageStore.getUsage(sessionId));
   let systemInfo = $derived(messageStore.getSystemInfo(sessionId));
-  let turns = $derived(messageStore.getTurns(sessionId));
   /** Summarise is offered only when the thread's agent can do it. */
   let compactable = $derived(canCompact(sessionId));
 
@@ -195,12 +194,6 @@
             <div class="flex justify-between">
               <span>MCP servers</span>
               <span class="text-foreground">{systemInfo.mcpServers.length}</span>
-            </div>
-          {/if}
-          {#if turns > 0}
-            <div class="flex justify-between">
-              <span>Turns</span>
-              <span class="text-foreground">{turns}</span>
             </div>
           {/if}
         </div>

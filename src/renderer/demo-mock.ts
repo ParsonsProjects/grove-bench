@@ -206,7 +206,7 @@ const THREAD_ITEMS: Record<string, ThreadItems> = {
       { kind: 'made', made: { path: 'out/sidebar-report.html', kind: 'html', size: 18_432 }, eventIndex: 14 },
       { kind: 'made', made: { path: 'out/row-heights.csv', kind: 'data', size: 2_310 }, eventIndex: 14 },
       { kind: 'file', file: { file: `${'a'.repeat(32)}.pdf`, name: 'sidebar-spec.pdf', mediaType: 'application/pdf', size: 248_000 }, eventIndex: 0 },
-      { kind: 'text', name: 'src/renderer/components/Sidebar.svelte', size: 41_200, eventIndex: 0 },
+      { kind: 'text', name: 'src/renderer/components/Sidebar.svelte', size: 41_200, place: 0, eventIndex: 0 },
     ],
   },
 };
