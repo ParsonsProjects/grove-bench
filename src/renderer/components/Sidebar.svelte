@@ -357,8 +357,8 @@
   /** The same for commits and stashes only their submodules, or other
    *  repositories inside them, have. */
   let cleanupSubmodule = $state<Record<string, number>>({});
-  /** sessionId → ignored files copied from its projects (.env) that were
-   *  changed there. They keep it back as changes do. `only`: it has no others. */
+  /** sessionId → ignored files copied from its projects (.env) that differ
+   *  from theirs now. They keep it back as changes do. `only`: it has no others. */
   let cleanupCopies = $state<Record<string, { files: string[]; only: boolean }>>({});
   /** And every ignored file and folder that goes with it. */
   let cleanupIgnored = $state<Record<string, string[]>>({});
@@ -2662,7 +2662,7 @@
                     <span class="text-amber-500 font-medium">· uncommitted changes</span>
                   {/if}
                   {#if cleanupCopies[session.id]}
-                    <span class="text-amber-500 font-medium" title="Copied from the project, and not the same as there any more. Git ignores {cleanupCopies[session.id].files.length === 1 ? 'it' : 'them'}, so no branch has the changes" data-testid="cleanup-copies-{session.id}">· changed {nameList(cleanupCopies[session.id].files)}</span>
+                    <span class="text-amber-500 font-medium" title="Copied from the project, and not the same as there: it may have changed here or in the project. Git ignores {cleanupCopies[session.id].files.length === 1 ? 'it' : 'them'}, so no branch has what is here" data-testid="cleanup-copies-{session.id}">· {nameList(cleanupCopies[session.id].files)} {cleanupCopies[session.id].files.length === 1 ? 'differs' : 'differ'} from the project's</span>
                   {/if}
                   {#if cleanupIgnored[session.id]}
                     <span title={cleanupIgnored[session.id].join('\n')} data-testid="cleanup-ignored-{session.id}">· ignored files go too: {nameList(cleanupIgnored[session.id])}</span>

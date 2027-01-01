@@ -2228,7 +2228,7 @@ describe('Sidebar clean-up dialog', () => {
       const ignored: Record<string, object> = { a: { ignored: ['.env', 'dist/'], changedCopies: ['.env'] }, b: { ignored: ['dist/'] } };
       mockGroveBench.getGitStatus.mockImplementation(async (id: string) => ({ ...(await status(id)), ...ignored[id] }));
       const dialog = await openDialog();
-      expect(await within(dialog).findByTestId('cleanup-copies-a')).toHaveTextContent('changed .env');
+      expect(await within(dialog).findByTestId('cleanup-copies-a')).toHaveTextContent("· .env differs from the project's");
       expect(await within(dialog).findByTestId('cleanup-ignored-b')).toHaveTextContent('ignored files go too: dist/');
       // Not as a change git shows, which only the dirty one has.
       expect(await within(dialog).findAllByText('· uncommitted changes')).toHaveLength(1);
