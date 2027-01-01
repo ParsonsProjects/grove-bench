@@ -430,13 +430,9 @@
     <PrChecks {id} {prInfo} state={stepState('checks')} offerFix={track.next?.action !== 'fix-ci'} onfix={() => ask('fix-ci')} />
     <PrComments {id} {prInfo} offerAll={track.next?.action !== 'address-reviews'} sending={preparing} onsend={(thread: PrCommentThread) => asked(prStore.sendComments(id, thread.comments))} onsendall={() => ask('address-reviews')} />
     {#if otherPrs.length > 0}<PrOthers {id} prs={otherPrs} />{/if}
-  {:else}
+  {:else if noGh}
     <p class="px-4 py-3 text-muted-foreground">
-      {#if noGh}
-        {gitSync.unpublished === 'no-remote' ? 'Publishing the project and opening pull requests need' : 'Pull requests need'} the GitHub CLI (gh), installed and signed in. Then this tab can open one and follow its checks and comments.
-      {:else}
-        Once there is a pull request, its checks and comments show here.
-      {/if}
+      {gitSync.unpublished === 'no-remote' ? 'Publishing the project and opening pull requests need' : 'Pull requests need'} the GitHub CLI (gh), installed and signed in.
     </p>
   {/if}
   </div>

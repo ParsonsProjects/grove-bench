@@ -21,8 +21,8 @@
 {#if store.repos.length === 0}
   <p class="text-sm mb-2 text-foreground/80">Add a project to start</p>
   <p class="text-xs text-muted-foreground max-w-sm">
-    A project is a folder on this computer, ideally a git repository. With git, each thread works in its own copy
-    (a git worktree), so the agent's changes stay apart from yours until you merge them.
+    A project is a folder on this computer. With git, each thread works in its own copy, so the agent's changes stay
+    apart from yours until you merge them.
   </p>
   <Button class="mt-4" size="sm" onclick={() => addProjectStore.show()}>Add a project</Button>
 {:else}

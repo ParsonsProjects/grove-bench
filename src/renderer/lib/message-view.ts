@@ -16,15 +16,15 @@ export const VIEW_MODE_LABELS: Record<MessageViewMode, string> = {
 /** Short description of what each mode shows, for pickers and hints. */
 export const VIEW_MODE_DESCRIPTIONS: Record<MessageViewMode, string> = {
   detailed: 'Everything: thinking, every tool call, system notes',
-  summary: 'Each prompt, one line of what the agent did for it (its steps folded behind it, with the files it changed, its time and cost), then its answer',
-  focus: 'Agent responses, questions and your answers only (no tool calls or thinking; notes while working fold into one line; images stay; subagents show as one line)',
+  summary: 'Each prompt, one line of what the agent did for it, then its answer',
+  focus: 'Agent responses, questions and your answers, without tool calls or thinking',
 };
 
 /** A subagent's panel has no prompts of its own to make turns of, so its
  *  Summary hides steps instead. */
 export const SUBAGENT_VIEW_MODE_DESCRIPTIONS: Record<MessageViewMode, string> = {
   ...VIEW_MODE_DESCRIPTIONS,
-  summary: 'Hides thinking and most tool calls (edits, writes, shell commands, images and subagents stay); notes while working fold into one line',
+  summary: 'Hides thinking and most tool calls; edits, commands and images stay',
 };
 
 /** Grove's own MCP servers (the Preview browser, project memory): local, and

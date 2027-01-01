@@ -63,7 +63,7 @@
     <Dialog.Header>
       <Dialog.Title>Memory backups</Dialog.Title>
       <Dialog.Description>
-        Taken before each compaction or restore, for the repo, conventions and architecture notes. Thread notes aren't included.
+        Taken before each compaction or restore. Thread notes aren't included.
       </Dialog.Description>
     </Dialog.Header>
 

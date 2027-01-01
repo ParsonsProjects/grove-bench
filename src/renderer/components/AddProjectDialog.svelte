@@ -64,9 +64,9 @@
 
   const TITLES = { choose: 'Add a Project', clone: 'Clone a Repository', new: 'New Project' } as const;
   const ABOUT = {
-    choose: 'Threads run in a project: a folder on this computer, ideally a git repository.',
-    clone: 'Downloads it from GitHub or another git server into a new folder, and adds that as a project.',
-    new: 'Makes an empty folder with git set up and a first commit, and adds it as a project.',
+    choose: 'A folder for threads to work in, ideally a git repository.',
+    clone: 'From GitHub or another git server, into a new folder.',
+    new: 'An empty folder with git set up and a first commit.',
   } as const;
 </script>
 
@@ -96,7 +96,7 @@
 
     {#if view === 'choose'}
       <div class="border border-border">
-        {@render way(FolderIcon, 'A folder on this computer', 'One you already have. It works without git too.', () => void add.addFolder())}
+        {@render way(FolderIcon, 'A folder on this computer', 'One you already have, with or without git', () => void add.addFolder())}
         {@render way(DownloadIcon, 'Clone a repository', add.cloning ? `Cloning ${add.cloning.name} now` : 'From GitHub or any other git address', () => add.show('clone'), noGit)}
         {@render way(FolderPlusIcon, 'A new project', 'An empty folder with git set up', () => add.show('new'), noGit)}
       </div>
@@ -166,7 +166,7 @@
         {#if noGit}<GitNotice boxed />{/if}
         {#if add.failed?.way === view}
           <Notice tone="danger"><p class="whitespace-pre-line">{add.failed.why}</p></Notice>
-          {#if add.failed.why === NO_GIT_IDENTITY}<GitIdentityNotice beforeStart />{/if}
+          {#if add.failed.why === NO_GIT_IDENTITY}<GitIdentityNotice />{/if}
         {/if}
 
         <Dialog.Footer>

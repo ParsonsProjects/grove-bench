@@ -61,8 +61,8 @@
     <Dialog.Header>
       <Dialog.Title>Disk Space</Dialog.Title>
       <Dialog.Description>
-        Each thread's worktree has its own packages and caches, such as node_modules. You can delete those of closed threads:
-        the thread, its branch and its changes stay. If you open the thread again, its packages need installing first.
+        Delete the packages and caches, such as node_modules, of closed threads. The thread, its branch and its changes stay,
+        but its packages need installing again if you reopen it.
       </Dialog.Description>
     </Dialog.Header>
 

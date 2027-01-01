@@ -473,7 +473,7 @@
         <p class="text-xs text-muted-foreground mt-4 text-center">Loading follow-ups…</p>
       {:else if projects.length === 0}
         <p class="text-xs text-muted-foreground mt-4 text-center">
-          No follow-ups yet. When an agent finds work that belongs in a later thread, such as a bug it noticed on the way, it adds it here for you to start when you're ready. To add one yourself, click <span class="text-foreground">+</span> above.
+          No follow-ups yet. Agents add work they find for a later thread. To add one yourself, click <span class="text-foreground">+</span> above.
         </p>
       {/if}
 

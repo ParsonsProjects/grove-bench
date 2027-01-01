@@ -76,6 +76,6 @@
 <CheckboxSetting
   setting="auto-download-updates"
   label="Download updates automatically"
-  description="New versions download in the background and install the next time you quit, or sooner with Restart to update in the title bar. When off, the title bar shows the new version and waits for you to download it."
+  description="New versions download in the background and install the next time you quit."
   bind:checked={settingsStore.draft.autoDownloadUpdates}
 />

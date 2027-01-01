@@ -78,7 +78,7 @@ describe('DraftWhere', () => {
     render(DraftWhere);
     await fireEvent.click(screen.getByRole('button', { name: 'Where this thread runs: one, new branch' }));
     const popup = screen.getByRole('dialog', { name: 'Where this thread runs' });
-    expect(popup).toHaveTextContent('Works on a new branch from main, in a separate copy. It is named from your message. Nothing is created until you send.');
+    expect(popup).toHaveTextContent('Works on a new branch from main, in a separate copy, named from your message.');
 
     await fireEvent.click(within(popup).getByRole('button', { name: /^Project one/ }));
     await fireEvent.click(within(popup).getByRole('button', { name: 'two' }));

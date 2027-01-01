@@ -260,7 +260,7 @@
     {#if groveAgent}
       <GroveEmptyState variant="agent" agent={groveAgent} tab="checkpoints">
         <p class="font-pixel text-base mt-5 mb-2 text-foreground/90">No checkpoints yet</p>
-        <p class="text-xs text-muted-foreground max-w-md">Each message you send saves one before the agent acts on it, so you can see what that turn changed and rewind to it.</p>
+        <p class="text-xs text-muted-foreground max-w-md">Each message you send saves one, so you can see what its turn changed and rewind to it.</p>
       </GroveEmptyState>
     {:else}
       No checkpoints yet — send a message to create one.

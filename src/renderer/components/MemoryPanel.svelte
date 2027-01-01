@@ -522,7 +522,7 @@
         {#snippet reaches(path: string)}
           {#if path.toLowerCase().startsWith('conventions/')}
             <p class="text-xs text-muted-foreground mb-2">
-              New threads get this at once. A thread that is open gets a change with its next message after a /clear, or after its agent starts again.
+              New threads get changes at once, open ones after a /clear or once their agent restarts.
             </p>
           {/if}
         {/snippet}

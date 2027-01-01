@@ -23,7 +23,7 @@
 
 <SettingsGroup
   title="Desktop notifications"
-  description="Shown only while the Grove Bench window isn't focused. Clicking one opens the thread. While it is focused, screen readers read them out instead."
+  description="Shown only while Grove Bench isn't focused. While it is, screen readers read them out."
 >
   <CheckboxSetting setting="notify-turn-complete" label="Agent finishes a turn, stops before it has, or can't start" bind:checked={settingsStore.draft.notifyOnTurnComplete} />
   <CheckboxSetting setting="notify-permission" label="Agent is waiting on a permission, question or limit" bind:checked={settingsStore.draft.notifyOnPermission} />
@@ -36,13 +36,11 @@
     </Button>
     <p class="text-xs leading-relaxed {testResult === 'failed' ? 'text-destructive' : 'text-muted-foreground'}" aria-live="polite">
       {#if testResult === 'sent'}
-        Sent. If it didn't appear, check Settings > System > Notifications in Windows: Grove Bench needs to be allowed, and Do not disturb (Focus assist on Windows 10) turned off.
+        Sent. If it didn't appear, open Settings > System > Notifications in Windows: allow Grove Bench and turn off Do not disturb.
       {:else if testResult === 'failed'}
-        Windows couldn't show it. Check Settings > System > Notifications in Windows, and that Grove Bench is allowed there.
+        Windows couldn't show it. Check that Grove Bench is allowed in Settings > System > Notifications in Windows.
       {:else if testResult === 'unsupported'}
         This system doesn't support desktop notifications.
-      {:else}
-        Shows one now, even with this window in front.
       {/if}
     </p>
   </div>
@@ -52,7 +50,6 @@
   <CheckboxSetting
     setting="taskbar-flash"
     label="Flash the taskbar button"
-    description="Stops when you switch back to Grove Bench."
     bind:checked={settingsStore.draft.notifyTaskbarFlash}
   />
   <CheckboxSetting

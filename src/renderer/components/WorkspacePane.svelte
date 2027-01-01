@@ -517,7 +517,7 @@
   <div class="flex-1 overflow-hidden flex flex-col {activeTab === 'changes' ? '' : 'hidden'}">
     <GitNotice />
     {#if noGit}
-      {@render noGitNote('changes', 'Changes', 'there is nothing to compare the files against. The agent edits your files in place; check them in your editor or file explorer.')}
+      {@render noGitNote('changes', 'Changes', 'there is nothing to compare the files against. The agent edits your files in place.')}
     {:else if changesMounted}
       <LazyTab load={loadChangesPanel} tab="Changes">
         {#snippet children(ChangesReviewPanel)}<ChangesReviewPanel {sessionId} />{/snippet}

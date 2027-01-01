@@ -61,7 +61,7 @@
     }
     return start.branchName.trim()
       ? `Works on a new branch from ${from}, in a separate copy.`
-      : `Works on a new branch from ${from}, in a separate copy. It is named from your message.`;
+      : `Works on a new branch from ${from}, in a separate copy, named from your message.`;
   });
 
   // ── Other projects the thread also works in (docs/linked-projects-plan.md) ──
@@ -149,6 +149,6 @@
         {/if}
       </PopupRow>
     {/if}
-    <p class="border-t border-border px-3 pt-2 pb-1 text-muted-foreground">{plan} Nothing is created until you send.</p>
+    <p class="border-t border-border px-3 pt-2 pb-1 text-muted-foreground">{plan}</p>
   </StatusBarPopover>
 {/if}

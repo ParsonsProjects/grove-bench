@@ -39,7 +39,7 @@ describe('MemoryCompactDialog', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Model for this compaction run' })).toHaveTextContent('Default (Haiku 4.5)'));
     expect(screen.getByTestId('compact-system-prompt')).toHaveTextContent('You are planning a clean-up of THE FILES');
     expect(screen.getByText('Plan the clean-up. Respond with JSON only.')).toBeInTheDocument();
-    expect(screen.getByText(/up to 6 merges, 3 at a time/)).toBeInTheDocument();
+    expect(screen.getByText(/one call to plan, then up to 6 merges/)).toBeInTheDocument();
     // What it does and costs comes first: planning is a call of its own.
     expect(screen.getByText(/Merges overlapping notes in web-app, rewriting or removing files/)).toHaveTextContent('Uses up to 7 model calls on your plan or API key.');
     expect(mockGroveBench.getModels).toHaveBeenCalledWith('claude-code');

@@ -88,7 +88,7 @@
 
 <div class="flex flex-col gap-1.5 max-w-2xl" role="group" aria-label="Environment variables">
   <p class="text-xs text-muted-foreground">
-    Environment variables it starts with, such as an API key (optional). Values are stored encrypted on this computer.
+    Environment variables (optional). Values are stored encrypted on this computer.
   </p>
   {#if shown.length > 0}
     <ul class="flex flex-wrap gap-1" aria-label="Variables to add">

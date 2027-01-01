@@ -354,7 +354,7 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 {#snippet userEmptyText()}
-  <p class="text-xs mb-4">Open a local dev server, any web address, or an HTML file in this worktree. Links to localhost in the thread open here too; Ctrl+click opens them in your system browser.</p>
+  <p class="text-xs mb-4">Open a local dev server, any web address, or an HTML file in this worktree.</p>
   {#if detected.length > 0}
     <SectionLabel class="mb-2">Seen in this thread</SectionLabel>
     <div class="flex flex-col gap-1 items-stretch">
@@ -365,7 +365,7 @@
       {/each}
     </div>
   {:else}
-    <p class="text-xs">Start a dev server in the Terminal tab (Alt+4), or ask the agent to, and its address will show up here.</p>
+    <p class="text-xs">Start a dev server, or ask the agent to, and its address will show up here.</p>
   {/if}
 {/snippet}
 
@@ -373,7 +373,7 @@
   {#if agentToolsOn && asleep}
     <p class="text-xs mb-4">The agent's page closes while the thread is asleep. It opens again when the agent next uses the browser.</p>
   {:else if agentToolsOn}
-    <p class="text-xs mb-4">When the agent checks its work in the browser, its page shows here and updates as it clicks and types. It opens local pages only. Try asking: "start the dev server and check the page in the preview".</p>
+    <p class="text-xs mb-4">When the agent checks its work in the browser, its page shows here. Try asking: "start the dev server and check the page in the preview".</p>
   {:else}
     <p class="text-xs mb-4">The agent's browser tools are turned off in Settings → Agents (Grovekeepers), so the agent can't open pages here.</p>
   {/if}

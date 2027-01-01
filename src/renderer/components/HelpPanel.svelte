@@ -50,9 +50,7 @@
   <Dialog.Content class="sm:max-w-4xl max-h-[90vh] flex flex-col">
     <Dialog.Header>
       <Dialog.Title>Help</Dialog.Title>
-      <Dialog.Description>
-        Learn how to use Grove Bench and what the interface elements mean.
-      </Dialog.Description>
+      <Dialog.Description class="sr-only">Learn how to use Grove Bench and what the interface elements mean.</Dialog.Description>
     </Dialog.Header>
 
     <div class="flex gap-3 flex-1 min-h-0 overflow-hidden">
