@@ -222,7 +222,7 @@
     // same name would use it.
     if (keySaved(account.id)) {
       try {
-        await prerequisitesStore.clearApiKey(account.id);
+        await prerequisitesStore.clearApiKey(account.id, true);
       } catch (e) {
         removeError = `The account is removed, but not its saved API key. ${errorMessage(e)}`;
         return;
@@ -600,6 +600,7 @@
     setting="working-directories"
     label="Additional working directories"
     layout="rows"
+    needsAdd
     items={settingsStore.draft.workingDirectories}
     placeholder="e.g. C:\dev\shared-config"
     removeLabel="Remove directory"

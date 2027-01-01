@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { projectName } from '../shared/follow-ups.js';
-import type { GroveBenchSettings, LeftBehind } from '../shared/types.js';
+import type { LeftBehind } from '../shared/types.js';
 import { getSettings, moveProjectSettings } from './settings.js';
 import { followUpsOf, listFollowUps, moveFollowUps } from './follow-ups.js';
 import { within } from './within.js';
@@ -65,9 +65,8 @@ export async function leftBehind(repoPath: string): Promise<LeftBehind | null> {
 }
 
 /** Move the memory, follow-ups and own settings of `from` to `to`. Never into
- *  some that are there. When it fails half way, doing it again does the rest.
- *  Returns every project's settings when those changed. */
-export async function bringOver(from: string, to: string): Promise<GroveBenchSettings['projectSettings'] | null> {
+ *  some that are there. When it fails half way, doing it again does the rest. */
+export async function bringOver(from: string, to: string): Promise<void> {
   const where = await whereIs(from);
   if (where === 'there') throw new Error(`${from} is there again, so nothing was moved.`);
   if (where === 'unknown') throw new Error(`${from} can't be checked just now, as its drive may not be connected, so nothing was moved.`);
@@ -76,9 +75,9 @@ export async function bringOver(from: string, to: string): Promise<GroveBenchSet
   if ((!moved && hasMemory(to)) || followUpsOf(to).length > 0) {
     throw new Error(`${projectName(to)} has memory or follow-ups of its own by now, so nothing was moved.`);
   }
-  const settings = moveProjectSettings(from, to);
   if (!moved && hasMemory(from)) moveMemory(from, to);
+  // Before the follow-ups, which stop a second try once they are there.
+  moveProjectSettings(from, to);
   moveFollowUps(from, to);
   settleMemoryMove(to);
-  return settings;
 }

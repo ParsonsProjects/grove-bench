@@ -190,6 +190,15 @@ export function applyUpdateSettings(settings: Pick<GroveBenchSettings, 'autoDown
   if (settings.autoDownloadUpdates && status?.state === 'available') void startDownload(false);
 }
 
+/** The app was started again while it was closing. With an update ready, the
+ *  installer runs now and would stop a copy opened beside it: it opens the
+ *  app itself when it's done. False without one, when the caller does. */
+export function reopenWithUpdate(): boolean {
+  if (!app.isPackaged || standing?.state !== 'downloaded' || (installer && !fs.existsSync(installer))) return false;
+  autoUpdater.quitAndInstall(true, true);
+  return true;
+}
+
 export function getUpdateState(): UpdateState {
   return { currentVersion: app.getVersion(), enabled: app.isPackaged, status };
 }

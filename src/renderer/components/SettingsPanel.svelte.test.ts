@@ -416,6 +416,26 @@ describe('SettingsPanel permission rules', () => {
     expect(settingsStore.draft.toolDenyRules).toHaveLength(1);
   });
 
+  it('adds an allow rule only on Add: one left says so, and is still in the field later', async () => {
+    await openRules();
+    const allow = () => screen.getByRole('textbox', { name: 'Tool allow rules' });
+    await fireEvent.input(allow(), { target: { value: 'shell' } });
+    await fireEvent.focusOut(allow(), { relatedTarget: null });
+    expect(screen.getByRole('status')).toHaveTextContent('Not added yet.');
+    await openSection('General');
+    await openSection('Permissions');
+    expect(allow()).toHaveValue('shell');
+    expect(screen.getByRole('status')).toHaveTextContent('Not added yet.');
+    expect(settingsStore.draft.toolAllowRules).toEqual([]);
+
+    await fireEvent.input(allow(), { target: { value: 'shell(npm run *)' } });
+    await fireEvent.keyDown(allow(), { key: 'Enter' });
+    await waitFor(() => expect(lastSaved().toolAllowRules).toEqual([{ pattern: 'shell(npm run *)' }]));
+    await openSection('General');
+    await openSection('Permissions');
+    expect(allow()).toHaveValue('');
+  });
+
   it('puts a clicked example in the field to edit', async () => {
     const field = await openRules();
     await fireEvent.click(screen.getByRole('button', { name: 'shell(git push *)' }));
@@ -736,7 +756,7 @@ describe('SettingsPanel Claude accounts', () => {
     expect(mockGroveBench.clearApiKey).not.toHaveBeenCalled();
 
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove account' }));
-    await waitFor(() => expect(mockGroveBench.clearApiKey).toHaveBeenCalledWith(work.id));
+    await waitFor(() => expect(mockGroveBench.clearApiKey).toHaveBeenCalledWith(work.id, true));
   });
 
   it('offers Add account only on the agent that can add accounts', async () => {

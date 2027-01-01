@@ -150,12 +150,22 @@ export function saveApiKey(adapterId: string, rawKey: unknown, opts: { unverifie
   else unverified.delete(adapterId);
 }
 
-export function clearApiKey(adapterId: string): void {
+function deleteFromFile(adapterId: string): void {
   const data = readCredentialsForUpdate();
-  if (adapterId in data.apiKeys) {
-    delete data.apiKeys[adapterId];
-    writeCredentials(data);
-  }
+  if (!(adapterId in data.apiKeys)) return;
+  delete data.apiKeys[adapterId];
+  writeCredentials(data);
+}
+
+/** Delete a removed account's key from the disk. Threads already on the
+ *  account work until Grove Bench restarts, so this run keeps the key for them. */
+export function deleteSavedApiKey(adapterId: string): void {
+  getApiKey(adapterId);
+  deleteFromFile(adapterId);
+}
+
+export function clearApiKey(adapterId: string): void {
+  deleteFromFile(adapterId);
   cache.set(adapterId, null);
   changes.set(adapterId, apiKeyVersion(adapterId) + 1);
   rejected.delete(adapterId);
