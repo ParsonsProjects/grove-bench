@@ -3460,7 +3460,7 @@ describe('outgoing message queue', () => {
       expect(mockGroveBench.sendMessage).toHaveBeenCalledTimes(1);
 
       messageStore.ingestEvent(SID, result);
-      expect(mockGroveBench.sendMessage).toHaveBeenLastCalledWith(SID, 'Use Postgres', undefined, undefined);
+      expect(mockGroveBench.sendMessage).toHaveBeenLastCalledWith(SID, 'Use Postgres', undefined, undefined, { uuid: expect.any(String) });
       messageStore.ingestEvent(SID, { type: 'user_message', text: 'Use Postgres', uuid: 'u2' });
       expect(texts()).toEqual(['plan it', 'Use Postgres']);
       messageStore.ingestEvent(SID, result);
@@ -3471,7 +3471,7 @@ describe('outgoing message queue', () => {
 
     it('goes at once when the agent ended its turn on the no', () => {
       messageStore.submitReply(SID, 'Use Postgres');
-      expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'Use Postgres', undefined, undefined);
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'Use Postgres', undefined, undefined, { uuid: expect.any(String) });
       expect(messageStore.getQueue(SID)).toEqual([]);
     });
 
