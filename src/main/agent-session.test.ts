@@ -8126,6 +8126,27 @@ describe('AgentSessionManager wake-from-sleep', () => {
     await sessionManager.destroySession('test-sleep-alive');
   });
 
+  it('leaves a thread alone whose agent was only starting when the PC went to sleep', async () => {
+    const id = 'test-sleep-waking';
+    const win = await makeRunningSession(id);
+    expect(await sessionManager.sleepSession(id)).toBe(true);
+    let openGate!: () => void;
+    mockAdapter.startGate = new Promise<void>((r) => { openGate = r; });
+    const sent = sessionManager.sendMessage(id, 'go');
+    await vi.waitFor(() => expect(sessionManager.getSession(id)!.status).toBe('running'));
+    expect(sessionManager.getSession(id)!.queryHandle).toBeNull();
+    win._send.mockClear();
+
+    sessionManager.captureSuspendState();
+    expect(sessionManager.healthCheckAll()).toEqual([]);
+    expect(win._send).not.toHaveBeenCalledWith(expect.any(String), id, 'stopped');
+    openGate();
+    expect(await sent).toBe(true);
+    expect(sessionManager.getSession(id)!.status).toBe('running');
+
+    await sessionManager.destroySession(id);
+  });
+
   it("doesn't count the time asleep toward a turn's minutes, said once or twice", async () => {
     await makeRunningSession('test-sleep-clock');
     await sessionManager.sendMessage('test-sleep-clock', 'go');

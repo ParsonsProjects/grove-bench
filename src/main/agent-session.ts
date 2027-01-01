@@ -4474,8 +4474,9 @@ class AgentSessionManager {
       if (session.status !== 'running') continue;
 
       // A running session should have a queryHandle. If it's null,
-      // the query finished/crashed but the status was never updated.
-      if (!session.queryHandle) {
+      // the query finished/crashed but the status was never updated. Or its
+      // agent is only starting (a wake), which says itself how that goes.
+      if (!session.queryHandle && !session.resolveQueryReady) {
         logger.warn(`[healthCheck] session ${id} has no queryHandle but status=running — marking stopped`);
         session.status = 'stopped';
         session.emit?.({ type: 'process_exit' });
