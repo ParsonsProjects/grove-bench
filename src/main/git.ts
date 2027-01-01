@@ -1,6 +1,6 @@
 import { isSkipped, runProcess } from './process-host.js';
 import { logger } from './logger.js';
-import { runInAgentHost } from './process-host-run.js';
+import { runInAgentHost, type AgentHostRunOptions } from './process-host-run.js';
 import { runUnattendedGit, unattendedEnv } from './unattended-git.js';
 import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
@@ -1024,18 +1024,22 @@ async function keepHookStaging(cwd: string, env: Record<string, string>, tree: s
   }
 }
 
+/** A git command that origin answers and the user can stop (`signal`). In the
+ *  agent host: a hook or a sign-in can keep it waiting for ever, which there
+ *  holds no other git up. Nobody sees a terminal to answer in, but the windows
+ *  git's credential manager and ssh ask in still show. */
+export async function gitToOrigin(args: string[], cwd: string, opts?: Pick<AgentHostRunOptions, 'timeout' | 'signal' | 'keepLastChars'>): Promise<string> {
+  const { stdout } = await runInAgentHost('git', args, { cwd, env: { GIT_TERMINAL_PROMPT: '0' }, ...opts }).catch(throwWithoutSignIns);
+  return stdout;
+}
+
 /** Push the branch to the one of the same name on origin, and make that its
  *  upstream. The name is given for both sides: with only the local one,
  *  push.default=upstream sends it to the branch it tracks, which for one
  *  started from origin/main is main itself. `signal` stops it. */
 export async function push(cwd: string, branch: string, signal?: AbortSignal): Promise<void> {
   try {
-    // In the agent host: a hook or a sign-in can keep it waiting for ever,
-    // which there holds no other git up. Nobody sees a terminal to answer in,
-    // but the windows git's credential manager and ssh ask in still show.
-    await runInAgentHost('git', ['push', '--set-upstream', 'origin', `${localRef(branch)}:${localRef(branch)}`], {
-      cwd, env: { GIT_TERMINAL_PROMPT: '0' }, signal, keepLastChars: 2 * MAX_PUSH_ERROR_CHARS,
-    }).catch(throwWithoutSignIns);
+    await gitToOrigin(['push', '--set-upstream', 'origin', `${localRef(branch)}:${localRef(branch)}`], cwd, { signal, keepLastChars: 2 * MAX_PUSH_ERROR_CHARS });
   } catch (e) {
     if (signal?.aborted) throw signal.reason;
     throw new Error(pushErrorText(e), { cause: e });

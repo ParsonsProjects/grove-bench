@@ -211,6 +211,22 @@ describe('readyToPush', { timeout: 30_000 }, () => {
     expect(await getDefaultBranch(repo)).toBe('trunk');
   });
 
+  it('can be stopped while origin is being asked, as when it waits for a sign-in', async () => {
+    onGithub('trunk', 'here');
+    const asked = path.join(tmp, 'asked');
+    const script = path.join(tmp, 'waits.sh');
+    fs.writeFileSync(script, `#!/bin/sh\necho x > "${asked.replace(/\\/g, '/')}"\nexec sleep 20\n`, { mode: 0o755 });
+    git(repo, 'config', 'remote.origin.uploadpack', script.replace(/\\/g, '/'));
+    const stop = new AbortController();
+    const pushed = readyToPush(repo, stop.signal);
+    pushed.catch(() => {});
+    await vi.waitFor(() => expect(fs.existsSync(asked)).toBe(true), { timeout: 10_000 });
+    const since = Date.now();
+    stop.abort(new Error('stopped'));
+    await expect(pushed).rejects.toThrow('stopped');
+    expect(Date.now() - since).toBeLessThan(10_000);
+  });
+
   it('pushes the base beside a branch that has nothing to do with it', async () => {
     onGithub('gh-pages', 'elsewhere');
     await readyToPush(repo);

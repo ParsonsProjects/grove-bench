@@ -5,7 +5,7 @@
  * request needs it there to go into. A thread's own branch is pushed
  * afterwards, as any other is.
  */
-import { git, gitExit, knownDefaultBranch, localBranchExists, localRef, push, unpublished } from './git.js';
+import { git, gitExit, gitToOrigin, knownDefaultBranch, localBranchExists, localRef, push, unpublished } from './git.js';
 import { ghCreateRepo, ghEmptyRepo, ghGitProtocol, ghRepoOwners, RepoMaybeMade, RepoNameTaken } from './gh.js';
 import * as settings from './settings.js';
 import { chosenBaseBranch } from '../shared/project-settings.js';
@@ -99,19 +99,19 @@ async function originUrl(page: string): Promise<string> {
  * fetched, and the base is pushed only when it isn't there by any name.
  */
 export async function pushBase(repoPath: string, signal?: AbortSignal): Promise<void> {
-  const ask = { timeout: ASK_ORIGIN_MS };
+  const ask = { timeout: ASK_ORIGIN_MS, signal };
   const pushFirst = async (base: string) => {
     await push(repoPath, base, signal);
     await git(['remote', 'set-head', 'origin', base], repoPath).catch(() => {});
   };
-  if (!(await git(['ls-remote', '--heads', 'origin'], repoPath, ask)).trim()) return pushFirst(await baseToPush(repoPath));
+  if (!(await gitToOrigin(['ls-remote', '--heads', 'origin'], repoPath, ask)).trim()) return pushFirst(await baseToPush(repoPath));
 
   // Before the fetch, which can change what the default is. Not known: what
   // origin has is the default.
   const base = await baseToPush(repoPath).catch(() => null);
-  await git(['fetch', 'origin'], repoPath, ask);
+  await gitToOrigin(['fetch', 'origin'], repoPath, ask);
   // Which is its default. Without it, main or master is guessed.
-  await git(['remote', 'set-head', 'origin', '--auto'], repoPath, ask).catch(() => {});
+  await gitToOrigin(['remote', 'set-head', 'origin', '--auto'], repoPath, ask).catch(() => signal?.throwIfAborted());
   if (!base) return;
   const theirs = `refs/remotes/origin/${base}`;
   // The same history can be there under another name, such as master for main.
