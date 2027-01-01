@@ -157,6 +157,15 @@ describe('auto-save', () => {
     expect((mockGroveBench.saveSettings.mock.calls[0][0] as GroveBenchSettings).defaultSystemPromptAppend).toBe('Be brief');
   });
 
+  it('waits for a pause in typing the folder for worktrees', async () => {
+    settingsStore.draft.worktreeFolder = 'D:\\wo';
+    settingsStore.scheduleSave();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(mockGroveBench.saveSettings).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(mockGroveBench.saveSettings).toHaveBeenCalledTimes(1);
+  });
+
   it('saves waiting text at once when asked, such as when Settings closes', async () => {
     settingsStore.draft.branchNamingRule = 'feat/<ticket>';
     settingsStore.scheduleSave();
