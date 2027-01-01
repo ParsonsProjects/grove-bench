@@ -245,8 +245,15 @@ describe('readyToPush', () => {
     expect(await unpublished(repo)).toBe('no-remote');
   });
 
-  it('leaves a project whose only remote has another name to git', async () => {
-    git(repo, 'remote', 'add', 'upstream', 'https://example.com/a.git');
+  it('says how to rename the remote of a project that has none called origin', async () => {
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', github]);
+    git(repo, 'remote', 'add', 'upstream', `${PAGE}.git`);
+    await expect(readyToPush(repo)).rejects.toThrow(/has only upstream\..*\ngit remote rename upstream origin$/);
+    git(repo, 'remote', 'add', 'work', 'https://example.com/a.git');
+    await expect(readyToPush(repo)).rejects.toThrow('has only upstream and work. To push to upstream,');
+    // The command does what it says.
+    git(repo, 'push', '-q', 'upstream', 'main');
+    git(repo, 'remote', 'rename', 'upstream', 'origin');
     await expect(readyToPush(repo)).resolves.toBeUndefined();
   });
 });

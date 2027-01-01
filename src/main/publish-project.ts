@@ -124,10 +124,24 @@ export async function pushBase(repoPath: string): Promise<void> {
 const related = async (repoPath: string, branch: string, commit: string) =>
   (await gitExit(['merge-base', localRef(branch), commit], repoPath)).exitCode === 0;
 
+/** Why nothing can be pushed from a project whose remotes have other names
+ *  than origin, the only one Grove Bench pushes to. Null when it has one. */
+async function noOrigin(repoPath: string): Promise<string | null> {
+  const remotes = (await git(['remote'], repoPath)).split('\n').map((r) => r.trim()).filter(Boolean);
+  if (remotes.includes('origin')) return null;
+  const say = (has: string, todo: string, command: string) =>
+    `Grove Bench pushes to the remote called origin, and this project has ${has}. ${todo}, run this in the project's folder, then push again:\n${command}`;
+  return remotes.length === 0
+    ? say('no remote', 'To add one', 'git remote add origin <address>')
+    : say(remotes.length === 1 ? `only ${remotes[0]}` : `only ${remotes.slice(0, -1).join(', ')} and ${remotes.at(-1)}`, `To push to ${remotes[0]}`, `git remote rename ${remotes[0]} origin`);
+}
+
 /** Before a thread's branch is pushed: an origin with nothing on it gets the
  *  base branch first. Throws when there is nowhere to push. */
 export async function readyToPush(repoPath: string): Promise<void> {
   const state = await unpublished(repoPath);
   if (state === 'no-remote') throw new Error(NOT_PUBLISHED);
-  if (state === 'empty') await pushBase(repoPath);
+  if (state === 'empty') return pushBase(repoPath);
+  const problem = await noOrigin(repoPath);
+  if (problem) throw new Error(problem);
 }
