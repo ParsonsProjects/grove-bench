@@ -19,6 +19,7 @@ import { createPatch } from 'diff';
 const { createPatch: realCreatePatch } = await vi.importActual<typeof import('diff')>('diff');
 import PermissionBlock from './PermissionBlock.svelte';
 import { settingsStore } from '../stores/settings.svelte.js';
+import { forgetAllTyped } from '../lib/typed-text.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import { store as sessionStore } from '../stores/sessions.svelte.js';
@@ -31,7 +32,28 @@ const props = { sessionId: 's1', requestId: 'r1', toolName: 'Bash', toolInput: {
 
 afterEach(() => {
   cleanup();
+  forgetAllTyped('s1');
   settingsStore.current = { ...settingsStore.current, groveCharacters: true };
+});
+
+describe('PermissionBlock half-typed reply', () => {
+  const plan = { ...props, sessionId: 'half', toolName: 'ExitPlanMode', toolInput: {}, isPlanExecution: true, planText: '# Plan', resolved: false };
+  const reply = () => screen.getByRole('textbox', { name: 'Reply to continue planning' });
+  const saved = () => localStorage.getItem('grove-bench:typed:half');
+  afterEach(() => messageStore.destroySession('half'));
+
+  it('is there after a reload, until the plan is answered', async () => {
+    render(PermissionBlock, plan);
+    await fireEvent.input(reply(), { target: { value: 'Smaller steps' } });
+    cleanup();
+    render(PermissionBlock, { ...plan, requestId: 'r2' });
+    expect(reply()).toHaveValue('');
+    cleanup();
+    render(PermissionBlock, plan);
+    expect(reply()).toHaveValue('Smaller steps');
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    expect(saved()).toBeNull();
+  });
 });
 
 describe('PermissionBlock commands', () => {

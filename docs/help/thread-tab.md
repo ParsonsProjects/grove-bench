@@ -81,6 +81,8 @@ When the agent wants to perform an action that requires approval, a permission b
 
 You can attach files to your answer when the agent asks a question: paste a screenshot into the answer box, drop files on the question, or click the paperclip. They can be the whole answer, with nothing typed or picked. The agent gets the path of each file and opens it with its own tools, images and text files included. The sizes are the same as for [files on a message](prompt-editor.md#file-attachments). They show under the question once you answer, and in the [Files tab](#the-files-tab).
 
+An answer you haven't finished, or a reply to a plan, is still there if the window reloads while the agent waits. Attached files aren't kept, nor what you type when the question asks for something like a password or a key.
+
 A request or question nobody answers within 30 minutes is closed, so the agent isn't left waiting forever. The block then says there was no answer, and the agent is told it timed out, so it can try another way or stop. A permission request still waiting when the agent ends its turn, or stops, is closed as denied. Answer with the keyboard and it goes on to the next request, or to the message box when none is left. It lands on **Deny** (**Keep planning**, **Decline**, **Stop the turn**), never on what allows something, and a key you still hold from the last answer does nothing. The thread is marked **Needs you** while a request waits, and a desktop notification can tell you (see **Settings**).
 
 ### Project Settings
@@ -169,7 +171,7 @@ When the agent asks several things in one long reply, answer each where it is. S
 
 Your comments are listed above the message box, under "sent with your next message". They go with the next message you send (from any tab), even if you type nothing: what you typed comes first, then each passage you commented on as a quote with your comment under it, in the order the passages come in the thread. A comment box still open when you send goes too, as typed. Click a comment in the list to go to its passage, loading older history if it has to; if the text is no longer in the thread, a notice says so and shows the text that will be quoted. **To prompt** puts them in the message box as text instead, to edit before sending, and **×** deletes one. A slash command or a `!` shell command leaves them for the next message, and so does saving a queued message you're editing.
 
-Comments are kept per thread, so they're still there after you switch threads or restart Grove Bench. A comment whose message is no longer in the thread's history is still sent, quoting the text you selected; it just has nothing to highlight.
+Comments are kept per thread, so they're still there after you switch threads or restart Grove Bench (the message box says so if there's no room to save them). A comment whose message is no longer in the thread's history is still sent, quoting the text you selected; it just has nothing to highlight.
 
 **To prompt** and **Copy to prompt** also write the selection's links in as Markdown, so the agent gets the addresses and not just the words. **Copy** puts them in as links for apps that paste formatted text, such as documents and chat apps.
 

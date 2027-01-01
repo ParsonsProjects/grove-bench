@@ -119,6 +119,8 @@ GitHub doesn't let you approve or request changes on your own PR, so for a PR yo
 
 **Commit** takes exactly the files listed under **Staged**, as they were when the list was read. If something else has been staged since, by the agent, another thread in the same folder or another program, nothing is committed: the list is read again, and a line says what changed. In a thread's own worktree, files staged by anything else while a commit hook runs wait for the next commit. In the project's own folder they go into this one, as with `git commit`.
 
+A commit message you haven't used is kept over a restart.
+
 What a commit hook stages itself, such as a formatter's fixes, goes into the commit. If the hook stops the commit, its fixes stay staged for your next try. If another program has the worktree's git files locked just then, a line under the commit box says which files are still staged as they were before the hook: stage them again before the next commit.
 
 ## Reverting Changes

@@ -27,6 +27,7 @@
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { keepFocus, moveFocus } from '../lib/return-focus.js';
+  import { COMMIT_MESSAGE, loadTyped, saveTyped } from '../lib/typed-text.js';
 
   /**
    * The Changes tab: git status (what the branch's commits changed since its
@@ -248,7 +249,14 @@
   }
 
   // ── Commit ──
-  let commitMessage = $state('');
+  let commitMessage = $state(untrack(() => {
+    const saved = loadTyped(sessionId, COMMIT_MESSAGE);
+    return typeof saved === 'string' ? saved : '';
+  }));
+  $effect(() => {
+    // git's own for a merge is filled in again.
+    saveTyped(sessionId, COMMIT_MESSAGE, commitMessage === filledMessage ? '' : commitMessage, 'commit message');
+  });
   let committing = $state(false);
   let pushing = $state(false);
   /** The project is only on this computer, so there is nowhere to push. */

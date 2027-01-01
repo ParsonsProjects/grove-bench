@@ -19,6 +19,7 @@ import { prerequisitesStore } from './prerequisites.svelte.js';
 import { attachmentPayload, base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
 import { unsentStore, type Unsent } from './unsent.svelte.js';
 import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue, type QueueSaved } from '../lib/queue-storage.js';
+import { forgetAllTyped, forgetAnswers, forgetTyped } from '../lib/typed-text.js';
 import { buildRefTags, composeMessage, extractAtRefs, withRefTags } from '../lib/prompt-file-refs.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
@@ -3961,6 +3962,7 @@ class MessageStore {
   }
 
   private onPermissionResolved(sessionId: string, event: Extract<AgentEvent, { type: 'permission_resolved' }>) {
+    forgetTyped(sessionId, event.requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     let changed = false;
     let asked = false;
@@ -4357,6 +4359,7 @@ class MessageStore {
    *  We use 'deny' because the permission system feeds the message text back to the agent as
    *  tool error output, which is how it receives the user's answer. */
   resolveQuestion(sessionId: string, requestId: string, response: string, selectedLabels?: string[], attached: AttachedFile[] = []) {
+    forgetTyped(sessionId, requestId);
     const { images, files } = attachmentPayload(attached);
     const msgs = this.messagesBySession[sessionId] ?? [];
     // The open one: older history can hold an answered question with the
@@ -4411,6 +4414,7 @@ class MessageStore {
     decision: 'allow' | 'deny' | 'allowAlways',
     opts?: { message?: string; updatedPermissions?: unknown[] },
   ): Promise<boolean> {
+    forgetTyped(sessionId, requestId);
     const resolvedDecision: 'allow' | 'deny' = decision === 'deny' ? 'deny' : 'allow';
 
     // Optimistically update the store so the UI responds instantly.
@@ -4671,6 +4675,7 @@ class MessageStore {
     for (const record of this.perSessionRecords()) delete record[sessionId];
     for (const map of this.perSessionMaps()) map.delete(sessionId);
     unsentStore.forget(sessionId);
+    forgetAllTyped(sessionId);
 
     // Extracted stores own their own per-session teardown.
     backgroundTaskStore.destroy(sessionId);
@@ -4854,6 +4859,7 @@ class MessageStore {
    *  ended without an answer in the log: the agent stopped, the thread was
    *  closed, or the app quit or was killed, while they waited. */
   resolveReplayedPermissions(sessionId: string, stillPending: ReadonlySet<string>) {
+    forgetAnswers(sessionId, stillPending);
     const msgs = this.messagesBySession[sessionId] ?? [];
     const updated = settlePrompts(msgs, (id) => stillPending.has(id));
     if (updated !== msgs) {

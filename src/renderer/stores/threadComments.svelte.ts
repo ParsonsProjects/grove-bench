@@ -1,4 +1,7 @@
 import type { TextQuote } from '../../shared/types.js';
+import { saveText } from '../lib/saved-messages.js';
+import { COMMENTS_NOT_SAVED } from './review.svelte.js';
+import { unsentStore } from './unsent.svelte.js';
 
 /**
  * Comments on passages of a thread, waiting to go to the agent with the
@@ -56,7 +59,7 @@ function load(sessionId: string): ThreadComment[] {
 function persist(sessionId: string, comments: ThreadComment[]): void {
   try {
     if (comments.length === 0) localStorage.removeItem(STORAGE_PREFIX + sessionId);
-    else localStorage.setItem(STORAGE_PREFIX + sessionId, JSON.stringify(comments));
+    else if (!saveText(STORAGE_PREFIX + sessionId, JSON.stringify(comments))) unsentStore.say(sessionId, COMMENTS_NOT_SAVED, true);
   } catch { /* best-effort */ }
 }
 

@@ -81,6 +81,7 @@ afterEach(() => {
   for (const id of new Set([SID, OTHER, ...Object.keys(gitStatusStore.statusBySession)])) gitStatusStore.clear(id);
   reviewStore.clear(SID);
   reviewStore.clear(OTHER);
+  forgetAllTyped(SID);
   localStorage.clear();
   store.sessions = [];
   mockGroveBench.getGitStatus.mockReset();
@@ -176,6 +177,7 @@ describe('ChangesReviewPanel — live diff while the agent is running', () => {
 import { fireEvent } from '@testing-library/svelte';
 import { reviewStore } from '../stores/review.svelte.js';
 import { panelStore } from '../stores/panels.svelte.js';
+import { forgetAllTyped } from '../lib/typed-text.js';
 
 /** A number as the notice shows it, spaced as Testing Library reads text. */
 const count = (n: number) => n.toLocaleString().replace(/\s/g, ' ');
@@ -774,6 +776,19 @@ describe('ChangesReviewPanel — commit and push errors', () => {
     else expect(queryByRole('button', { name: /^Commit/ })).toBeNull();
     await new Promise((r) => setTimeout(r, 50));
     expect(await findByText('What is staged has changed.')).toBeInTheDocument();
+  });
+
+  it('has the commit message after a reload, until it is committed', async () => {
+    const saved = () => localStorage.getItem(`grove-bench:typed:${SID}`);
+    const first = renderStaged();
+    await fireEvent.input(first.getByPlaceholderText('Commit message…'), { target: { value: 'Fix it' } });
+    cleanup();
+
+    const { getByPlaceholderText, getByRole } = renderStaged();
+    expect(getByPlaceholderText('Commit message…')).toHaveValue('Fix it');
+    await fireEvent.click(getByRole('button', { name: 'Commit 1 file' }));
+    await waitFor(() => expect(mockGroveBench.commit).toHaveBeenCalledWith(SID, 'Fix it', ':staged a.ts'));
+    await waitFor(() => expect(saved()).toBeNull());
   });
 
   it('counts the commit as one to push straight away, for the Branch tab and its merge', async () => {
@@ -1479,6 +1494,8 @@ describe('ChangesReviewPanel: a merge or rebase stopped part way', () => {
 
     const message = getByPlaceholderText('Commit message…') as HTMLTextAreaElement;
     expect(message.value).toBe("Merge branch 'main' into feat");
+    // Filled in again after a reload, if the merge is still there: not saved.
+    expect(localStorage.getItem(`grove-bench:typed:${SID}`)).toBeNull();
     const commit = getByRole('button', { name: 'Commit 1 file' });
     expect(commit).toBeDisabled();
     expect(commit).toHaveAttribute('title', 'Mark each conflict resolved first');

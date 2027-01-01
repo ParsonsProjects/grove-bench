@@ -46,6 +46,38 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('what is typed elsewhere in a thread, with no room to save it', () => {
+  it('is said once in its message box: a comment, a linked project\'s too, an answer and a commit message', async () => {
+    const { unsentStore } = await import('./unsent.svelte.js');
+    const { reviewStore, linkedReviewKey } = await import('./review.svelte.js');
+    const { threadCommentStore } = await import('./threadComments.svelte.js');
+    const { COMMIT_MESSAGE, saveTyped } = await import('../lib/typed-text.js');
+    const line = { filePath: 'a.ts', side: 'new' as const, startLine: 1, endLine: 1, snippet: 'x', body: 'Why?' };
+    const restore = room(10);
+    try {
+      reviewStore.addComment('own', line);
+      reviewStore.openDraft(linkedReviewKey('linked', '/code/billing'), line);
+      threadCommentStore.add('thread', { msgId: 'm1', messageUuid: 'u1', quote: { exact: 'x', prefix: '', suffix: '' }, at: 0, passage: 'x', body: 'Yes' });
+      saveTyped('answer', 'r1', 'Postgres', 'answer');
+      saveTyped('commit', COMMIT_MESSAGE, 'Fix it', 'commit message');
+      const comments = { text: "There isn't room to save your comments, so they will be lost if Grove Bench closes.", isError: true };
+      expect(unsentStore.notices).toEqual({
+        own: comments, linked: comments, thread: comments,
+        answer: { text: "There isn't room to save your answer, so it will be lost if Grove Bench closes.", isError: true },
+        commit: { text: "There isn't room to save your commit message, so it will be lost if Grove Bench closes.", isError: true },
+      });
+      unsentStore.takeNotice('own');
+      reviewStore.addComment('own', line);
+      // Nothing of the user's own words in a viewed mark.
+      reviewStore.setViewed('marks', 'a.ts', 'h1', true);
+      expect(unsentStore.notices.own).toBeUndefined();
+      expect(unsentStore.notices.marks).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+});
+
 /** localStorage with room for only `max` characters of values. */
 function room(max: number) {
   const setItem = vi.mocked(localStorage.setItem);
