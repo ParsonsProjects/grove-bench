@@ -162,7 +162,7 @@
   <div class="py-1 border-t border-border mt-1">
     <div class="text-xs text-muted-foreground">
       {msg.isError ? 'completed with errors' : 'done'}
-      {#if msg.totalCostUsd !== undefined && viewMode !== 'focus' && coveredByPlan(sessionId) !== true}
+      {#if msg.totalCostUsd !== undefined && viewMode !== 'focus' && coveredByPlan(sessionId) === false}
         <span class="ml-2">${msg.totalCostUsd.toFixed(4)}</span>
       {/if}
       {#if msg.durationMs !== undefined && viewMode !== 'focus'}

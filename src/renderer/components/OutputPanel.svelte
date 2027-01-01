@@ -384,8 +384,9 @@
       if ((status === 'working' || status === 'attention') && foldedByReader[key]) foldedByReader[key] = false;
     }
   });
-  /** On a plan, a turn's cost isn't billed, so turns leave it out. */
-  let showCost = $derived(coveredByPlan(sessionId) !== true);
+  /** On a plan, a turn's cost isn't billed, so turns leave it out, and while
+   *  it isn't known whether it's one. */
+  let showCost = $derived(coveredByPlan(sessionId) === false);
   // Whether it's a plan isn't known until plan usage is asked for, which a
   // live turn's end does, but not a thread opened from history: ask, as the
   // status bar does (the store throttles and shares it across threads).

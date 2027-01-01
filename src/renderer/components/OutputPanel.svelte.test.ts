@@ -111,8 +111,13 @@ describe("OutputPanel: a turn's end", () => {
 
   beforeEach(() => {
     store.activeSessionId = SID;
+    // An API key, whose turns show what they cost.
+    usageStore.byProvider = { [usageStore.providerFor(SID)]: { available: false, windows: [], fetchedAt: Date.now() } };
   });
-  afterEach(() => messageStore.setViewMode(SID, 'detailed'));
+  afterEach(() => {
+    messageStore.setViewMode(SID, 'detailed');
+    usageStore.reset();
+  });
 
   it('shows "done" with its cost and time in Detailed', () => {
     messageStore.setViewMode(SID, 'detailed');
@@ -125,13 +130,19 @@ describe("OutputPanel: a turn's end", () => {
   it('leaves the cost out in Detailed on a plan, and asks whether it is one', async () => {
     const refresh = vi.spyOn(usageStore, 'refresh').mockResolvedValue();
     const providerId = usageStore.providerFor(SID);
+    usageStore.reset();
     messageStore.setViewMode(SID, 'detailed');
     messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }, { ...done, totalCostUsd: 1.5 }] };
     try {
       const { getByText } = render(OutputPanel, { sessionId: SID });
       await tick();
-      expect(getByText(/done/)).toHaveTextContent('$1.5000');
+      // Not shown before it's known, or it would come and go on a plan.
+      expect(getByText(/done/)).not.toHaveTextContent('$');
       expect(refresh).toHaveBeenCalledWith(SID);
+
+      usageStore.byProvider[providerId] = { available: false, windows: [], fetchedAt: Date.now() };
+      await tick();
+      expect(getByText(/done/)).toHaveTextContent('$1.5000');
 
       usageStore.byProvider[providerId] = { available: true, plan: 'max', windows: [], fetchedAt: Date.now() };
       await tick();
