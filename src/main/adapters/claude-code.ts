@@ -1409,11 +1409,13 @@ export interface ClaudeUsageResponse {
  * Map the SDK's `/usage` response to the neutral ProviderUsage shape. SDK
  * utilization is a 0–100 percentage and resets are ISO strings; the neutral
  * shape uses 0–1 fractions and epoch seconds (matching rate_limit events).
- * Windows without a utilization value are dropped.
+ * Windows without a utilization value are dropped. Null when there is a plan
+ * but its figures couldn't be read just now: that says nothing new.
  */
-export function mapClaudeUsage(res: ClaudeUsageResponse | null | undefined, now = Date.now()): ProviderUsage {
+export function mapClaudeUsage(res: ClaudeUsageResponse | null | undefined, now = Date.now()): ProviderUsage | null {
   const plan = res?.subscription_type ?? null;
   const rl = res?.rate_limits;
+  if (res?.rate_limits_available && !rl) return null;
   if (!res?.rate_limits_available || !rl) return { available: false, plan, windows: [], fetchedAt: now };
 
   const windows: UsageWindow[] = [];
