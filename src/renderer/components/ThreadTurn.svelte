@@ -132,12 +132,11 @@
   });
 
   /** While the turn runs (slotOn): the newest text it wrote, in one slot at
-   *  the bottom (a note now, maybe its answer later). Not text that stays
-   *  where it is (isStep). */
+   *  the bottom (a note now, maybe its answer later). Not text from before
+   *  the turn last ended, which stays as it was. */
   let latestText = $derived.by(() => {
     if (!slotOn) return undefined;
-    const last = turn.msgs.findLast((m) => m.kind === 'text');
-    return last && isStep(last) ? last : undefined;
+    return turn.msgs.findLast((m) => m.kind === 'text' && !settled.has(m));
   });
   /** latestText, drawn where it came instead: while the turn waits on you, a
    *  long one at the bottom would push the buttons off the screen. */

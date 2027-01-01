@@ -342,6 +342,13 @@
    *  more then, and a running turn that read as done would draw its text
    *  where it had none, which throws. */
   let drawnGroups = $derived(groups.map((g) => (g.kind === 'turn' ? { ...g, at: turnState.get(g.turn.id)! } : g)));
+  // The agent carries on with a turn the reader folded: it stays open after,
+  // or its new answer would be out of sight.
+  $effect(() => {
+    for (const { key, status } of turnState.values()) {
+      if ((status === 'working' || status === 'attention') && foldedByReader[key]) foldedByReader[key] = false;
+    }
+  });
   /** On a plan, a turn's cost isn't billed, so turns leave it out. */
   let showCost = $derived(coveredByPlan(sessionId) !== true);
   // Whether it's a plan isn't known until plan usage is asked for, which a
@@ -633,6 +640,22 @@
     const up = e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home'
       || (e.key === ' ' && e.shiftKey && e.target === scrollContainer);
     if (up) readerScrollsUp(scrollContainer);
+    else if (e.key === 'ArrowDown' || e.key === 'PageDown' || (e.key === ' ' && e.target === scrollContainer)) readerScrollsDown(scrollContainer);
+  }
+
+  /** What the thread held when the view was last at its end. */
+  let atEnd: { drawn: ChatMessage[] | null; streamed: string } = { drawn: null, streamed: '' };
+
+  function noteAtEnd() {
+    atEnd = { drawn: messages, streamed: streamingText };
+  }
+
+  /** The reader goes down with the end still far off, though no output has
+   *  come since the view was there: through something they opened at the end,
+   *  which made the thread longer with no scroll to tell of it. */
+  function readerScrollsDown(el: HTMLElement) {
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (below >= FOLLOW_PX && messages === atEnd.drawn && streamingText === atEnd.streamed) shouldAutoScroll = false;
   }
 
   function readerScrollsUp(el: HTMLElement) {
@@ -653,7 +676,12 @@
     const el = scrollContainer;
     // Ctrl zooms, Shift scrolls sideways.
     if (!el || e.ctrlKey || e.shiftKey || e.deltaY === 0) return;
-    if (e.deltaY > 0) movedUpTo = null;
+    if (e.deltaY > 0) {
+      movedUpTo = null;
+      // At the very end, where no scroll comes to say so.
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 2) shouldAutoScroll = true;
+      else readerScrollsDown(el);
+    }
     else if (shouldAutoScroll && !scrollsUpInside(e.target, el)) readerScrollsUp(el);
   }
 
@@ -1414,6 +1442,7 @@
     }
     el.scrollTop = el.scrollHeight;
     last = { top: el.scrollTop, height: el.scrollHeight, drawn: messages };
+    noteAtEnd();
   }
 
   function handleScroll() {
@@ -1431,12 +1460,16 @@
     }
     // A jump's own scroll passes near the end without going there.
     if (jumpScrolling) return;
-    // Only the reader's scroll up stops it, or getting to the end starts it.
-    // Not how far off the end is: when much comes at once, the scroll to
-    // where the end was finds the new end far below.
+    // Only the reader's scroll stops it, up, or down through something they
+    // opened (readerScrollsDown), and getting to the end starts it. Not how
+    // far off the end is: when much comes at once, the scroll to where the
+    // end was finds the new end far below.
     if (movedUpTo !== null) shouldAutoScroll = false;
-    else if (below < 2 || (moved > 0 && below < FOLLOW_PX)) shouldAutoScroll = true;
-    else if (moved <= -1 && (sameThread || dragging)) shouldAutoScroll = false;
+    else if (below < 2 || (moved > 0 && below < FOLLOW_PX)) {
+      shouldAutoScroll = true;
+      noteAtEnd();
+    } else if (moved <= -1 && (sameThread || dragging)) shouldAutoScroll = false;
+    else if (moved >= 1 && (sameThread || dragging)) readerScrollsDown(scrollContainer);
     if (!shouldAutoScroll && scrollTop < clientHeight) void loadOlderOnScroll();
   }
 

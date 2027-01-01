@@ -804,6 +804,48 @@ describe('OutputPanel: follows the conversation after being hidden', () => {
     expect(following()).toBe(true);
   });
 
+  it('follows again on a wheel down at the very end, which scrolls nothing', async () => {
+    const { el, following } = atEnd();
+    await fireEvent.wheel(el, { deltaY: -0.4 });
+    expect(following()).toBe(false);
+    await fireEvent.wheel(el, { deltaY: 4 });
+    expect(following()).toBe(true);
+  });
+
+  it.each([
+    ['the wheel', (el: HTMLElement) => fireEvent.wheel(el, { deltaY: 100 })],
+    ['a key', (el: HTMLElement) => fireEvent.keyDown(el, { key: 'PageDown' })],
+    ['Space', (el: HTMLElement) => fireEvent.keyDown(el, { key: ' ' })],
+    ['touch', () => undefined],
+  ])('stops following when the reader goes down through something opened at the end, with %s', async (_, press) => {
+    const { el, scrollTo, following } = atEnd();
+    // Opening it made the thread longer, with no scroll.
+    measure(el, { scrollTop: 1500, scrollHeight: 4000, clientHeight: 500 });
+    await press(el);
+    await scrollTo(1600);
+    await scrollTo(1700);
+    expect(following()).toBe(false);
+    messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'more', uuid: 'a9' } as never);
+    await tick();
+    await tick();
+    expect(el.scrollTop).toBe(1700);
+    // Down at the end, it follows again.
+    await scrollTo(3500);
+    expect(following()).toBe(true);
+  });
+
+  it.each([
+    ['a message', () => messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'more', uuid: 'a9' } as never)],
+    ['streamed text', () => { messageStore.streamingText = { [SID]: 'more' }; }],
+  ])('goes on following on a wheel down as %s comes', async (_, comes) => {
+    const { el, scrollTo, following } = atEnd();
+    comes();
+    measure(el, { scrollTop: 1500, scrollHeight: 3000, clientHeight: 500 });
+    await fireEvent.wheel(el, { deltaY: 100 });
+    await scrollTo(1500, 3000);
+    expect(following()).toBe(true);
+  });
+
   it('goes on following on a wheel up in a block that scrolls itself', async () => {
     const { el, following } = atEnd();
     const block = document.createElement('pre');
@@ -2497,6 +2539,44 @@ describe('OutputPanel: turns in Summary', () => {
     expect(row('a1')).toBe(answer);
     for (const id of ['a2', 'a3']) expect(row(id)).not.toBeNull();
     for (const id of ['n1', 'n2']) expect(row(id)).toBeNull();
+  });
+
+  it("doesn't bring back an old note when the agent carries on after a turn with no answer", async () => {
+    const ended = [prompt('u1'), reply('n1'), bash('b1', 'ls'), done('r1')];
+    messageStore.messagesBySession = { [SID]: ended };
+    const { container } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    const row = (id: string) => container.querySelector(`[data-msg-id="${id}"]`);
+    expect(row('n1')).toBeNull();
+
+    messageStore.setIsRunning(SID, true);
+    await tick();
+    expect(row('n1')).toBeNull();
+    messageStore.messagesBySession = { [SID]: [...ended, reply('n2')] };
+    await tick();
+    expect(row('n1')).toBeNull();
+    expect(row('n2')).not.toBeNull();
+  });
+
+  it('leaves a folded turn open once the agent has carried on with it', async () => {
+    const ended = [prompt('u1'), reply('a1'), done('r1')];
+    messageStore.messagesBySession = { [SID]: ended };
+    const { container, getByRole } = render(OutputPanel, { sessionId: SID });
+    await tick();
+    await fireEvent.click(getByRole('button', { name: 'Fold this turn' }));
+    const row = (id: string) => container.querySelector(`[data-msg-id="${id}"]`);
+    expect(row('a1')).toBeNull();
+
+    messageStore.setIsRunning(SID, true);
+    messageStore.messagesBySession = { [SID]: [...ended, reply('a2')] };
+    await tick();
+    messageStore.messagesBySession = { [SID]: [...ended, reply('a2'), done('r2')] };
+    messageStore.setIsRunning(SID, false);
+    await tick();
+    expect(row('a2')).not.toBeNull();
+    // It can be folded again.
+    await fireEvent.click(getByRole('button', { name: 'Fold this turn' }));
+    expect(row('a2')).toBeNull();
   });
 
   it('keeps the open steps of a turn that ended when the agent carries on with it', async () => {
