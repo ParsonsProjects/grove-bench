@@ -147,6 +147,22 @@ describe('buildAddressReviewsPrompt()', () => {
     expect(prompt).toContain('10 more comments are for another turn');
   });
 
+  it('says which comments are cut short, and how to read all of each without what it hides', () => {
+    const at = (id: string, host = 'github.com') => comment({ id, body: 'x'.repeat(5000), url: `https://${host}/o/r/pull/7#x` });
+    const prompt = buildAddressReviewsPrompt(7, 'b', [at('comment-9'), at('review-5'), at('discussion-21', 'ghe.corp.io'), comment({ id: 'comment-10', body: 'Short' })]);
+    expect(prompt.match(/… \[cut short, \d\]/g)).toEqual(['… [cut short, 1]', '… [cut short, 2]', '… [cut short, 3]']);
+    const text = '-H "Accept: application/vnd.github.text+json"';
+    expect(prompt).toContain(`Read all of each before you act on it:\n  - 1: \`gh api ${text} repos/o/r/pulls/comments/9 --jq .body_text\`\n  - 2: \`gh api ${text} repos/o/r/pulls/7/reviews/5 --jq .body_text\`\n  - 3: \`gh api --hostname ghe.corp.io ${text} repos/o/r/issues/comments/21 --jq .body_text\`\n`);
+    expect(buildAddressReviewsPrompt(7, 'b', [comment()])).not.toContain('cut short');
+  });
+
+  it('says which comments are on code that has changed since', () => {
+    const prompt = buildAddressReviewsPrompt(7, 'b', [comment({ path: 'a.ts', line: 3, outdated: true }), comment({ id: 'c2', path: 'b.ts', line: 4 })]);
+    expect(prompt).toContain('- a.ts:3 (outdated) — alice: Fix this\n- b.ts:4 — alice: Fix this');
+    expect(prompt).toContain('its line may have moved');
+    expect(buildAddressReviewsPrompt(7, 'b', [comment({ path: 'b.ts' })])).not.toContain('outdated');
+  });
+
   it('holds the comments of the lowest rank, in the order they came', () => {
     const many = Array.from({ length: 40 }, (_, i) => comment({ id: `c${i}` }));
     const held = commentsThatFit(many, (c) => (c.id === 'c39' ? 0 : 1)).map((c) => c.id);
