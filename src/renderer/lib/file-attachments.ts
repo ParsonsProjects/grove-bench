@@ -191,9 +191,8 @@ export function processFiles(
   existing: AttachedFile[],
   options: ProcessFilesOptions = {},
 ): Promise<ProcessedFiles> {
-  const result: AttachedFile[] = [];
   const skipped: string[] = [];
-  const promises: Promise<void>[] = [];
+  const reads: Promise<AttachedFile | null>[] = [];
   const takenNames = new Set(existing.map((f) => f.name));
   let total = existing.reduce((sum, f) => sum + attachedSize(f), 0);
 
@@ -221,22 +220,23 @@ export function processFiles(
 
     // A text file goes by path as text: the OS may call a .ts file a video.
     const mediaType = isText ? (file.type.startsWith('text/') ? file.type : 'text/plain') : mediaTypeOf(file);
-    promises.push(readFile(file, kind === 'text' ? 'text' : 'dataUrl').then((read) => {
+    reads.push(readFile(file, kind === 'text' ? 'text' : 'dataUrl').then((read) => {
       if (read === null) {
         skipped.push(`${file.name} (could not be read)`);
-      } else if (!options.renameDuplicates && attachedFrom(file.name, existing).some((f) => (f.type === 'text' ? f.content : f.dataUrl) === read)) {
-        // The same file again: one is enough.
-      } else if (kind === 'text') {
-        result.push({ name, content: read, type: 'text' });
-      } else if (kind === 'image') {
-        result.push({ name, dataUrl: read, type: 'image' });
-      } else {
-        result.push({ name, dataUrl: read, mediaType, size: file.size, type: 'file' });
+        return null;
       }
+      if (!options.renameDuplicates && attachedFrom(file.name, existing).some((f) => (f.type === 'text' ? f.content : f.dataUrl) === read)) {
+        // The same file again: one is enough.
+        return null;
+      }
+      if (kind === 'text') return { name, content: read, type: 'text' };
+      if (kind === 'image') return { name, dataUrl: read, type: 'image' };
+      return { name, dataUrl: read, mediaType, size: file.size, type: 'file' };
     }));
   }
 
-  return Promise.all(promises).then(() => ({ files: result, skipped }));
+  // In the order given, not the one they were read in: "the first is before".
+  return Promise.all(reads).then((files) => ({ files: files.filter((f) => f !== null), skipped }));
 }
 
 /** What a message's attachments send: text files as content blocks to go
