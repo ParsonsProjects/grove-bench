@@ -194,6 +194,22 @@ describe('installTooltips', () => {
     expect($('a').getAttribute('title')).toBe('Stage this file');
   });
 
+  it("stays hidden for focus that only comes back with the window, until a key moves it", () => {
+    over($('a'));
+    vi.advanceTimersByTime(SHOW_DELAY_MS);
+    window.dispatchEvent(new Event('blur'));
+    $('b').focus();
+    out($('a'), document.body);
+    vi.advanceTimersByTime(SHOW_DELAY_MS);
+    expect(shown()).toBe(false);
+
+    $('b').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    $('a').focus();
+    vi.advanceTimersByTime(SHOW_DELAY_MS);
+    expect(tip().textContent).toBe('Stage this file');
+    expect(shown()).toBe(true);
+  });
+
   it('ignores focus that is not focus-visible, and text fields', () => {
     focusVisible = false;
     $('a').focus();
