@@ -982,6 +982,9 @@ class DraftStore {
     const text = d.text.trim();
     // Text files go in the message text; images and other files alongside it.
     const { tags, images, files } = attachmentPayload(d.attachments);
+    // The thread's id, and the whole of it its first message's.
+    const uuid = crypto.randomUUID();
+    const id = uuid.slice(0, 8);
     const sent = hasMessage(d)
       ? {
           outgoing: buildOutgoingMessage(tags, text),
@@ -989,10 +992,10 @@ class DraftStore {
           typed: { text, attachments: d.attachments },
           ...(images.length > 0 ? { images } : {}),
           ...(files.length > 0 ? { files } : {}),
+          sentAs: uuid,
         }
       : null;
     const direct = d.start.kind === 'folder';
-    const id = crypto.randomUUID().slice(0, 8);
     // Name the row from the message straight away; the automatic name
     // replaces it after the first reply.
     const placeholderName = text ? deriveSessionName(text) : null;
@@ -1086,7 +1089,7 @@ class DraftStore {
       // for a thread closed or deleted meanwhile: main closes that one once
       // it's up. The message waits in its queue, should it be opened again.
       if (sent && this.stillOpen(id)) {
-        window.groveBench.sendMessage(id, sent.outgoing, sent.images, sent.files);
+        window.groveBench.sendMessage(id, sent.outgoing, sent.images, sent.files, { uuid });
         // Stopped before main had it to stop: main puts it in the history,
         // and doesn't give it to the agent.
         if (messageStore.userStopCount(id) !== stopsBefore) void window.groveBench.stopSession(id);

@@ -86,7 +86,7 @@ describe('DraftPane', () => {
     await waitFor(() => expect(createSessionMock()).toHaveBeenCalled());
     // The thread's id is picked by the draft store and sent with the create.
     const { id } = createSessionMock().mock.calls[0][0];
-    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(id, 'Fix API-12 login crash', undefined, undefined));
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(id, 'Fix API-12 login crash', undefined, undefined, { uuid: expect.any(String) }));
   });
 
   it('starts in the background on Alt+Enter, leaving an empty draft in its place', async () => {
@@ -698,7 +698,7 @@ describe('DraftPane larger editor', () => {
 
     await waitFor(() => expect(createSessionMock()).toHaveBeenCalled());
     const { id } = createSessionMock().mock.calls[0][0];
-    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(id, 'Fix API-12 login crash', undefined, undefined));
+    await waitFor(() => expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(id, 'Fix API-12 login crash', undefined, undefined, { uuid: expect.any(String) }));
     expect(draftStore.draft).toBeNull();
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });

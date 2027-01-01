@@ -230,6 +230,32 @@ describe('restoreWorktrees', () => {
     expect(mockGroveBench.resumeSession).toHaveBeenCalledWith('wt1', '/repo/a');
   });
 
+  it('shows a thread still being set up as that, whether or not its worktree is there, until main has its agent', async () => {
+    store.repos = ['/repo/a'];
+    const setup = (id: string, status: 'starting' | 'installing') => makeSessionInfo({ id, branch: id, repoPath: '/repo/a', status, settingUp: true });
+    mockGroveBench.listSessions.mockResolvedValueOnce([setup('made', 'installing'), setup('unmade', 'starting'), setup('failing', 'starting')]);
+    mockGroveBench.listWorktrees.mockResolvedValueOnce([makeWorktree({ id: 'made', branch: 'made' })]);
+    const ready: Record<string, (ok: boolean) => void> = {};
+    mockGroveBench.resumeSession.mockImplementation(((id: string) => new Promise((resolve, reject) => {
+      ready[id] = (ok) => (ok ? resolve({ id }) : reject(new Error('No agent')));
+    })) as never);
+    try {
+      await restoreWorktrees(new Set(['made', 'unmade', 'failing']));
+      const statuses = () => Object.fromEntries(store.sessions.map((s) => [s.id, s.status]));
+      expect(statuses()).toEqual({ made: 'installing', unmade: 'starting', failing: 'starting' });
+      ready.made(true);
+      // Closed meanwhile.
+      store.updateStatus('unmade', 'stopped');
+      ready.unmade(true);
+      ready.failing(false);
+      await vi.waitFor(() => expect(store.error).toBe('No agent'));
+      expect(statuses()).toEqual({ made: 'running', unmade: 'stopped', failing: 'error' });
+    } finally {
+      mockGroveBench.resumeSession.mockReset();
+      mockGroveBench.resumeSession.mockResolvedValue({ id: '' });
+    }
+  });
+
   it('continues restoring other repos when one throws', async () => {
     store.repos = ['/repo/a', '/repo/b'];
 

@@ -487,7 +487,7 @@ describe('starting in the background', () => {
 
   it('keeps the screen on an empty draft with the same settings', async () => {
     expect(await draftStore.start({ background: true })).toBe(true);
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix the login', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix the login', undefined, undefined, { uuid: expect.any(String) });
     expect(store.activeSessionId).toBeNull();
     expect(draftStore.visible).toBe(true);
     expect(draftStore.draft).toMatchObject({ repoPath: '/repo/one', model: 'haiku', controls: { permissionMode: 'plan' }, text: '' });
@@ -586,7 +586,7 @@ describe('draftStore.start', () => {
 
     expect(await draftStore.start()).toBe(true);
     expect(createSessionMock()).toHaveBeenCalledWith(expect.objectContaining({ repoPath: '/repo/one', branchName: '', baseBranch: 'main' }));
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined, { uuid: expect.any(String) });
     expect(addUserMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
     // Kept for the next run until main has it in the thread's history.
     expect(loadQueues().new1).toMatchObject([{ outgoing: 'Fix API-12 login crash', typed: { text: 'Fix API-12 login crash' } }]);
@@ -645,6 +645,7 @@ describe('draftStore.start', () => {
       outgoing,
       [{ name: 'shot.png', data: 'AAAA', mediaType: 'image/png' }],
       [{ name: 'spec.pdf', data: 'BBBB', mediaType: 'application/pdf' }],
+      { uuid: expect.any(String) },
     );
     expect(addUserMessage).toHaveBeenCalledWith(
       'new1',
@@ -744,7 +745,7 @@ describe('draftStore.start', () => {
     finish({ id: 'new1', branch: 'grove/new1', agentType: 'codex' });
     expect(await started).toBe(true);
     expect(store.sessions.find((s) => s.id === 'new1')?.agentType).toBe('codex');
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined, { uuid: expect.any(String) });
     addUserMessage.mockRestore();
     arrivalScene.end('new1');
   });
@@ -1128,7 +1129,7 @@ describe('draftStore.start', () => {
     draftStore.addAttachments([{ name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' }]);
     expect(draftStore.attachmentProblem).toBeNull();
     expect(await draftStore.start()).toBe(true);
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', '', [{ name: 'shot.png', data: 'AAAA', mediaType: 'image/png' }], undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', '', [{ name: 'shot.png', data: 'AAAA', mediaType: 'image/png' }], undefined, { uuid: expect.any(String) });
     arrivalScene.end('new1');
   });
 
@@ -1444,7 +1445,7 @@ describe('draftStore.startThread', () => {
     expect(createSessionMock()).toHaveBeenCalledWith(expect.objectContaining({
       repoPath: '/repo/one', adapterType: 'codex', model: 'o4', branchName: '', baseBranch: 'main',
     }));
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Write a skill', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Write a skill', undefined, undefined, { uuid: expect.any(String) });
     expect(store.activeSessionId).toBe('new1');
     expect(draftStore.draft).toMatchObject({ repoPath: '/repo/two', text: 'half typed' });
     arrivalScene.end('new1');

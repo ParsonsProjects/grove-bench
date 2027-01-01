@@ -108,6 +108,9 @@ export const appEvents = new EventEmitter();
  *  These are sent live via IPC but not persisted — the AGENT_HISTORY handler
  *  prepends them so the renderer's history replay can show them. */
 const prelaunchEvents = new Map<string, import('../shared/types.js').AgentEvent[]>();
+/** The new threads behind them, for a window that lists the threads meanwhile
+ *  (a reload). */
+const settingUp = new Map<string, SessionInfo>();
 
 /** Build the prelaunch-prefixed event array — the index space that all eventIndex
  *  values (search hits, bookmark anchors) refer to. Keep search and uuid lookups
@@ -659,6 +662,13 @@ export function registerHandlers() {
     // Events are buffered so history replay can show them even if the
     // renderer subscribes after they were sent.
     prelaunchEvents.set(id, []);
+    const agentType = opts.adapterType ?? adapterRegistry.getDefault().id;
+    settingUp.set(id, { id, branch, worktreePath: '', repoPath: opts.repoPath, status: 'starting', agentType, createdAt: Date.now(), settingUp: true });
+    const installing = () => {
+      const info = settingUp.get(id);
+      if (info) info.status = 'installing';
+      if (!win.isDestroyed()) win.webContents.send(IPC.SESSION_STATUS, id, 'installing');
+    };
     const emitPrelaunch = (evt: import('../shared/types.js').AgentEvent) => {
       const events = prelaunchEvents.get(id);
       events?.push(evt);
@@ -683,7 +693,7 @@ export function registerHandlers() {
     };
     const warnings: string[] = [];
     /** What a crash would cut off, for the thread to say when it's opened. */
-    const settingUp = ['', ...links.map((l) => path.basename(l.repoPath))];
+    const toSetUp = ['', ...links.map((l) => path.basename(l.repoPath))];
     const setupPromise = (async () => {
       try {
         emitPrelaunch({ type: 'status', message: 'Creating worktree…' });
@@ -695,7 +705,7 @@ export function registerHandlers() {
           useExisting,
           id,
           adapterType: opts.adapterType,
-          settingUp,
+          settingUp: toSetUp,
         });
         perfSteps.step(id, 'worktree');
         signal.throwIfAborted();
@@ -744,9 +754,7 @@ export function registerHandlers() {
           const where = project ? ` in ${project}` : '';
           try {
             await fs.access(path.join(dir, 'package.json'));
-            if (!project && !win.isDestroyed()) {
-              win.webContents.send(IPC.SESSION_STATUS, worktree.id, 'installing');
-            }
+            if (!project) installing();
 
             manager = await detectPackageManager(dir);
             emitPrelaunch({ type: 'status', message: project ? `Installing ${project}'s dependencies…` : 'Installing dependencies…' });
@@ -778,7 +786,7 @@ export function registerHandlers() {
         const runSetup = async (dir: string, repoPath: string, project?: string) => {
           const command = setupCommand(repoPath);
           if (!command) return;
-          if (!project && !win.isDestroyed()) win.webContents.send(IPC.SESSION_STATUS, worktree.id, 'installing');
+          if (!project) installing();
           emitPrelaunch({ type: 'status', message: `Running ${project ? `${project}'s` : 'the'} setup command…` });
           try {
             const { leftRunning } = await runSetupCommand(command, dir, signal, setupClose.signal);
@@ -842,6 +850,7 @@ export function registerHandlers() {
           adoptSetupEvents: () => {
             const events = prelaunchEvents.get(id) ?? [];
             prelaunchEvents.delete(id);
+            settingUp.delete(id);
             return events;
           },
         });
@@ -870,7 +879,8 @@ export function registerHandlers() {
         // Clean up prelaunch buffer — events are now in the session's
         // own eventHistory or no longer needed.
         prelaunchEvents.delete(id);
-        await worktreeManager.saveSettingUp(id, settingUp, false).catch((e: unknown) => logger.warn(`Couldn't note that ${id} is set up:`, e));
+        settingUp.delete(id);
+        await worktreeManager.saveSettingUp(id, toSetUp, false).catch((e: unknown) => logger.warn(`Couldn't note that ${id} is set up:`, e));
       }
     })();
 
@@ -883,7 +893,7 @@ export function registerHandlers() {
     // does. The session doesn't exist yet, and without this the renderer files
     // the conversation under the default agent (its models, controls, usage)
     // until the app restarts.
-    return { id, branch, agentType: opts.adapterType ?? adapterRegistry.getDefault().id };
+    return { id, branch, agentType };
   }
 
   /** Threads being deleted: none may start again meanwhile, its agent in a
@@ -898,6 +908,17 @@ export function registerHandlers() {
     const startedAt = performance.now();
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) throw new Error('No window found');
+
+    // Still being set up, or opened by a window that was reloaded since: the
+    // agent that starts is the thread's, and a second one would work in the
+    // same folder, so wait for it.
+    let waited = false;
+    for (let start = sessionManager.startUnderway(id); start; start = sessionManager.startUnderway(id)) {
+      await start;
+      waited = true;
+    }
+    refuseIfDeleting(id);
+    if (waited && sessionManager.waitingClose(id)) throw new Error('This thread was closed while it was starting.');
 
     // Closed while it was still starting, and opened again: what is there is
     // about to be closed, so this starts a new agent once it has gone.
@@ -1086,7 +1107,7 @@ export function registerHandlers() {
   });
 
   ipcMain.handle(IPC.SESSION_LIST, async (): Promise<SessionInfo[]> => {
-    return sessionManager.listSessions();
+    return [...sessionManager.listSessions(), ...settingUp.values()];
   });
 
   // Its setup is asked about first: the thread is in the manifest before that

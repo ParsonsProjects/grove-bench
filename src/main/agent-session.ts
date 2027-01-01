@@ -672,6 +672,10 @@ class AgentSessionManager {
     // A folder project isn't a git repository: no checkpoints, no commits.
     const gitBacked = !opts.noGit;
 
+    // Put in its place, a live agent would go on in the same folder with
+    // nothing left to stop it.
+    if (this.sessions.has(id)) throw new Error('This thread has an agent already.');
+
     // The log a stopped thread's pane already read, if still cached. The
     // store keeps no copy from now on: the session's own history is read.
     const eventHistory = this.events.startLive(id);
@@ -1800,6 +1804,14 @@ class AgentSessionManager {
   /** Whether a setup for `id` is still in flight (see trackPendingSetup). */
   hasPendingSetup(id: string): boolean {
     return this.pendingSetups.has(id);
+  }
+
+  /** Settles when the start of `id` under way ends, for one that leaves the
+   *  thread open: not a setup whose thread was closed meanwhile, which
+   *  waitingClose is for, unless it was opened again since. */
+  startUnderway(id: string): Promise<void> | undefined {
+    const start = this.pendingSetups.get(id);
+    return this.closesWaiting.has(id) && start === this.setupSteps.get(id) ? undefined : start;
   }
 
   /** Settles when the setup for `id` in flight now ends, made or not (it

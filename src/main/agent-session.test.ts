@@ -4325,6 +4325,40 @@ describe('AgentSessionManager close/destroy during setup', () => {
     await sessionManager.destroySession(id);
   });
 
+  it('gives a thread no second agent while it has one, or while one starts', async () => {
+    const id = 'test-one-agent';
+    const { release, setup } = pendingSetup(id);
+    const underway = sessionManager.startUnderway(id);
+    expect(underway).toBeDefined();
+    release();
+    await setup;
+    await underway;
+    expect(sessionManager.startUnderway(id)).toBeUndefined();
+    const first = sessionManager.getSession(id);
+    await expect(sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    })).rejects.toThrow('has an agent already');
+    expect(sessionManager.getSession(id)).toBe(first);
+    await sessionManager.destroySession(id);
+  });
+
+  it('waits for the reopening of a thread closed during its setup, not for that setup', async () => {
+    const id = 'test-start-underway';
+    const { release, setup } = pendingSetup(id);
+    const closing = sessionManager.closeSession(id);
+    expect(sessionManager.startUnderway(id)).toBeUndefined();
+    const reopened = reopen(id);
+    const underway = sessionManager.startUnderway(id);
+    expect(underway).toBeDefined();
+    release();
+    await setup;
+    await closing;
+    await underway;
+    expect(sessionManager.getSession(id)).toBeDefined();
+    await reopened;
+    await sessionManager.destroySession(id);
+  });
+
   it('closing it again closes the one opened again, but not one opened after that', async () => {
     const id = 'test-close-reopen-twice';
     const { release } = pendingSetup(id);

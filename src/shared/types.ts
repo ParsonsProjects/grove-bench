@@ -216,6 +216,9 @@ export interface SessionInfo {
   createdAt: number;
   /** User-assigned display name — shown instead of branch when set. */
   displayName?: string | null;
+  /** A new thread whose worktree is being made or set up: its agent starts
+   *  after that, and the worktree may not be listed yet. */
+  settingUp?: true;
 }
 
 /** Who wrote a conversation's goal: generated ('auto') or typed ('user').

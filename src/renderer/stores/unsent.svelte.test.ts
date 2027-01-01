@@ -483,6 +483,24 @@ describe('a thread Grove Bench closed on while it was being set up', () => {
     expect(mockGroveBench.hasThread).not.toHaveBeenCalled();
   });
 
+  it('goes again under the uuid it first went with, which main has on its way', async () => {
+    let app = await startApp();
+    mockGroveBench.createSession.mockResolvedValueOnce({ branch: 'feat/x', agentType: 'claude-code' } as never);
+    app.draftStore.open('/repo/two');
+    await settle();
+    app.draftStore.setText('build it');
+    await app.draftStore.start();
+    const { id } = app.store.sessions[0];
+    const { uuid } = mockGroveBench.sendMessage.mock.calls.at(-1)![4]!;
+    expect(uuid).toMatch(new RegExp(`^${id}-`));
+    close();
+
+    app = await startApp();
+    mockGroveBench.sendMessage.mockClear();
+    app.messageStore.resumeQueue(id);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith(id, 'build it', undefined, undefined, { uuid });
+  });
+
   it('comes back from an older version too, which saved only the message, and says which files are gone', async () => {
     localStorage.setItem('grove-bench:first-message:0ld', JSON.stringify({
       v: 1, items: [{ id: 'first-0ld', displayText: 'old one', outgoing: 'old one', first: true, lost: ['big.png'] }],

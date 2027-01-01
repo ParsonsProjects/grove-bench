@@ -16,7 +16,7 @@ const m = vi.hoisted(() => {
     Object.fromEntries(names.map((n) => [n, vi.fn()])) as Record<T, Mock<(...args: any[]) => any>>;
   return {
     sessionManager: fns(
-      'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
+      'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'startUnderway', 'setupSettled', 'interruptQuery',
       'closeSession', 'isClosing', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'beginConversationDelete', 'keepConversation', 'deleteConversation', 'listSessions', 'renameSession',
       'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
@@ -153,7 +153,7 @@ import { shouldAnnounce, showOsNotification } from './notifications.js';
 import { IPC, PUSH_STOPPED } from '../shared/types.js';
 import { checkoutId } from '../shared/checkout-id.js';
 import { NOT_ON_GITHUB } from '../shared/github-links.js';
-import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionPreview } from '../shared/types.js';
+import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionInfo, SessionPreview } from '../shared/types.js';
 import { localDay } from '../shared/limits.js';
 import * as git from './git.js';
 import * as gh from './gh.js';
@@ -665,6 +665,31 @@ describe('SESSION_CREATE', () => {
     expect(result.agentType).toBe('gemini-cli');
     await lastSetup().promise;
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ adapterType: 'gemini-cli' }));
+  });
+
+  it('lists a thread while it is set up, for a window that was reloaded', async () => {
+    m.settings.getSettings.mockReturnValue({ autoInstallDeps: true, branchNamingRule: '' });
+    m.sessionManager.listSessions.mockReturnValue([]);
+    let made!: () => void;
+    m.worktreeManager.create.mockImplementationOnce((c: { id: string; branchName: string }) => new Promise((r) => {
+      made = () => r({ id: c.id, path: wt, branch: c.branchName, repoPath: '/repo', createdAt: 0 });
+    }));
+    let installed!: () => void;
+    vi.mocked(installDependencies).mockReturnValueOnce(new Promise<void>((r) => { installed = r; }));
+    fs.writeFileSync(path.join(wt, 'package.json'), '{}');
+    try {
+      const { id } = await create({ branchName: 'feat-x' });
+      const listed = () => invoke(IPC.SESSION_LIST) as Promise<SessionInfo[]>;
+      expect(await listed()).toMatchObject([{ id, branch: 'feat-x', repoPath: '/repo', status: 'starting', agentType: 'claude-code', settingUp: true }]);
+      made();
+      await vi.waitFor(() => expect(installDependencies).toHaveBeenCalled());
+      expect(await listed()).toMatchObject([{ id, status: 'installing' }]);
+      installed();
+      await lastSetup().promise;
+      expect(await listed()).toEqual([]);
+    } finally {
+      fs.rmSync(path.join(wt, 'package.json'));
+    }
   });
 
   describe('opening a branch that is checked out already', () => {
@@ -1236,6 +1261,27 @@ describe('conversation lifecycle', () => {
 
     expect(await invoke(IPC.SESSION_RESUME, 's1', '/repo')).toEqual({ id: 's1', branch: 'feat' });
     expect(m.sessionManager.reattachWindow).toHaveBeenCalledWith('s1', win);
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+  });
+
+  it('SESSION_RESUME of a thread that is still starting waits, and takes the agent that makes', async () => {
+    let started!: () => void;
+    m.sessionManager.startUnderway.mockReturnValueOnce(new Promise<void>((r) => { started = r; }));
+    const result = invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    await flush();
+    expect(m.sessionManager.trackPendingSetup).not.toHaveBeenCalled();
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'starting' });
+    started();
+    expect(await result).toEqual({ id: 's1', branch: 'feat' });
+    expect(m.sessionManager.reattachWindow).toHaveBeenCalledWith('s1', win);
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    // Closed meanwhile: it stays closed.
+    m.sessionManager.startUnderway.mockReturnValueOnce(Promise.resolve());
+    m.sessionManager.waitingClose.mockReturnValueOnce(Promise.resolve());
+    await expect(invoke(IPC.SESSION_RESUME, 's1', '/repo')).rejects.toThrow('closed while it was starting');
     expect(m.sessionManager.createSession).not.toHaveBeenCalled();
   });
 
