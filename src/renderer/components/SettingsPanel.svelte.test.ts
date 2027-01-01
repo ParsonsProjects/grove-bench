@@ -696,6 +696,24 @@ describe('SettingsPanel Claude accounts', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove the Work account' })).not.toBeInTheDocument());
   });
 
+  it("deletes an account's saved key with it, and keeps both when it can't be removed", async () => {
+    agentsStore.list = [claudeWithAccounts, work];
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), claudeAccounts: [{ id: 'work', name: 'Work', configDir: '' }] });
+    store.prerequisites = { agents: { [work.id]: { available: true, authenticated: true, apiKey: { saved: true } } } } as never;
+    await openAgentSection();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Remove the Work account' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Remove the Work account?' });
+    expect(dialog).toHaveTextContent('Its saved API key is deleted.');
+    mockGroveBench.saveSettings.mockRejectedValueOnce(new Error('disk full'));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove account' }));
+    await within(dialog).findByText(/disk full/);
+    expect(settingsStore.draft.claudeAccounts).toHaveLength(1);
+    expect(mockGroveBench.clearApiKey).not.toHaveBeenCalled();
+
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove account' }));
+    await waitFor(() => expect(mockGroveBench.clearApiKey).toHaveBeenCalledWith(work.id));
+  });
+
   it('offers Add account only on the agent that can add accounts', async () => {
     agentsStore.list = [claude];
     await openAgentSection();

@@ -46,7 +46,7 @@ const m = vi.hoisted(() => {
       'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'loadPinnedSessionIds', 'savePinnedSessionIds', 'loadSnoozedSessions', 'saveSnoozedSessions', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache', 'forgetAgentSignIn',
     ),
     prerequisites: fns('apiKeyState', 'checkCorePrerequisites', 'checkGh'),
-    credentials: fns('canStoreApiKey', 'clearApiKey', 'parseApiKey', 'saveApiKey', 'sealSecret'),
+    credentials: fns('canStoreApiKey', 'clearApiKey', 'hasApiKey', 'parseApiKey', 'saveApiKey', 'sealSecret'),
     bookmarks: fns('getBookmarks', 'addBookmark', 'removeBookmark', 'updateBookmark', 'removeBookmarksForSession'),
     memoryCompact: fns('compactMemory', 'cancelCompaction', 'onCompactionEvent', 'listBackups', 'restoreBackup', 'undoCompaction', 'getCompactionInfo', 'previewBackup', 'readBackupFile'),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -3429,6 +3429,14 @@ describe('Claude accounts', () => {
     expect(m.registerClaudeAccount).toHaveBeenCalledWith(expect.objectContaining({ id: 'claude-account-client', name: 'Client' }));
     // Its models are read now, not when a thread first runs on it.
     expect(m.registerClaudeAccount.mock.results.at(-1)!.value.refreshModels).toHaveBeenCalledOnce();
+  });
+
+  it('drops a key an account of that name left behind', async () => {
+    await invoke(IPC.CLAUDE_ACCOUNT_ADD, { name: 'Client', configDir: '' });
+    expect(m.credentials.clearApiKey).not.toHaveBeenCalled();
+    m.credentials.hasApiKey.mockReturnValueOnce(true);
+    await invoke(IPC.CLAUDE_ACCOUNT_ADD, { name: 'Client', configDir: '' });
+    expect(m.credentials.clearApiKey).toHaveBeenCalledExactlyOnceWith('claude-account-client');
   });
 
   it('turns an account away without registering it', async () => {
