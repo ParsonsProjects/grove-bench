@@ -5,6 +5,7 @@ import { IDLE_TURN, mockGroveBench } from '../__mocks__/setup.js';
 import { messageStore, settlePrompts, TAKE_BACK_MS, type ChatUserMessage } from './messages.svelte.js';
 import { userMessageLabel } from '../lib/message-label.js';
 import { loadQueues, saveFirstMessage } from '../lib/queue-storage.js';
+import { formatResetTime } from '../lib/reset-time.js';
 import { MAX_TOTAL_SIZE } from '../lib/file-attachments.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { checkpointStore } from './checkpoints.svelte.js';
@@ -923,6 +924,18 @@ describe('ingestEvent — rate_limit (delegates to rateLimitStore)', () => {
     expect(msgs[0].kind).toBe('system');
     expect((msgs[0] as any).text).toContain('Rate limited');
     expect((msgs[0] as any).text).toContain('token');
+  });
+
+  it('names the limit and when it resets as the Activity popup does, with the date once the thread is opened again', () => {
+    const resetsAt = Math.floor(Date.now() / 1000) + 3 * 24 * 3600;
+    const event = { type: 'rate_limit', status: 'rejected', rateLimitType: 'seven_day', resetsAt } as AgentEvent;
+    messageStore.ingestEvent(SID, event);
+    expect((messageStore.getMessages(SID)[0] as any).text).toBe(`Rate limited (Weekly), resets ${formatResetTime(resetsAt)}`);
+
+    const past = Math.floor(Date.now() / 1000) - 3600;
+    messageStore.replayEvents('replayed', [{ ...event, resetsAt: past } as AgentEvent]);
+    const day = new Date(past * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    expect((messageStore.getMessages('replayed')[0] as any).text).toContain(`Rate limited (Weekly), resets ${day} `);
   });
 
   it('updates plan usage from a live event but not from a replayed one', () => {

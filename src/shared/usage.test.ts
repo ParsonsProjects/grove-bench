@@ -9,7 +9,9 @@ describe('usageWindowLabel', () => {
   it('names the windows a full fetch names, and spells out the rest', () => {
     expect(usageWindowLabel('five_hour')).toBe('5-hour');
     expect(usageWindowLabel('seven_day_opus')).toBe('Weekly · Opus');
-    expect(usageWindowLabel('seven_day_overage_included')).toBe('seven day overage included');
+    expect(usageWindowLabel('seven_day_overage_included')).toBe('Weekly · some models');
+    expect(usageWindowLabel('overage')).toBe('Extra usage');
+    expect(usageWindowLabel('a_new_one')).toBe('a new one');
   });
 });
 
@@ -27,6 +29,20 @@ describe('applyRateLimit', () => {
     expect(next.fetchedAt).toBe(500);
     expect(next.updatedAt).toBe(7000);
     expect(usageUpdatedAt(next)).toBe(7000);
+  });
+
+  it('updates the window a fetch names after its model, or extra usage, not one beside it', () => {
+    const fable = { id: 'model:Fable', label: 'Weekly · Fable', utilization: 0.5 };
+    const extra = { id: 'extra_usage', label: 'Extra usage', utilization: 0.1 };
+    const fetched = { ...base, windows: [...base.windows, fable, extra] };
+    const weekly = applyRateLimit(fetched, event({ rateLimitType: 'seven_day_overage_included', utilization: 0.8 }))!;
+    expect(weekly.windows).toEqual([...base.windows, { ...fable, utilization: 0.8 }, extra]);
+    const overage = applyRateLimit(fetched, event({ rateLimitType: 'overage', utilization: 0.2 }))!;
+    expect(overage.windows).toEqual([...base.windows, fable, { ...extra, utilization: 0.2 }]);
+    // Two models: no telling which.
+    const two = { ...base, windows: [fable, { ...fable, id: 'model:Other', label: 'Weekly · Other' }] };
+    expect(applyRateLimit(two, event({ rateLimitType: 'seven_day_overage_included', utilization: 0.8 }))!.windows.map((w) => [w.label, w.utilization]))
+      .toEqual([['Weekly · Fable', 0.5], ['Weekly · Other', 0.5], ['Weekly · some models', 0.8]]);
   });
 
   it('clamps the figure to 0..1', () => {

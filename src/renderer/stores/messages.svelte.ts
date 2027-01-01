@@ -27,6 +27,8 @@ import { CONTINUE_PROMPT } from '../../shared/cut-off.js';
 import { isSlashCommand } from '../../shared/slash-command.js';
 import { agentCallInput, isAgentCall, isMessageVisible, subagentOf, threadMessages, type MessageViewMode } from '../lib/message-view.js';
 import { limitName, type LimitKind } from '../../shared/limits.js';
+import { formatResetTime } from '../lib/reset-time.js';
+import { usageWindowLabel } from '../../shared/usage.js';
 
 // ─── Chat message types ───
 
@@ -3331,7 +3333,8 @@ class MessageStore {
           this.pushMessage(sessionId, {
             kind: 'system',
             id: nextId(),
-            text: `Rate limited${event.rateLimitType ? ` (${event.rateLimitType})` : ''}${event.resetsAt ? ` — resets ${new Date(event.resetsAt * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : ''}`,
+            // In a thread opened again the reset may be long past: give its date.
+            text: `Rate limited${event.rateLimitType ? ` (${usageWindowLabel(event.rateLimitType)})` : ''}${event.resetsAt ? `, resets ${formatResetTime(event.resetsAt, this._replayBuffer === null ? Date.now() : 0)}` : ''}`,
           });
           // Hold queued follow-ups: each would go out when this turn's result
           // arrives and hit the same limit (flushQueue also checks, for ones
