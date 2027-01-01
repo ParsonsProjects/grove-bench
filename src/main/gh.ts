@@ -863,7 +863,7 @@ const PAGE_AND_IDS = 'totalCount pageInfo { hasNextPage endCursor } nodes { full
 const COMMENT_STATES_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $threads: String, $reviews: String, $comments: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100, after: $threads) { pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 100) { nodes { fullDatabaseId isMinimized } } } }
+      reviewThreads(first: 100, after: $threads) { pageInfo { hasNextPage endCursor } nodes { id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve comments(first: 100) { nodes { fullDatabaseId isMinimized } } } }
       reviews(first: 100, after: $reviews) { ${PAGE_AND_IDS} }
       comments(first: 100, after: $comments) { ${PAGE_AND_IDS} }
     }
@@ -877,19 +877,21 @@ const nodesOf = (list: unknown): unknown[] => {
 
 interface CommentStates {
   resolved: Set<string>;
+  threads: Map<string, NonNullable<PrReviewComment['thread']>>;
   hidden: Set<string>;
   read: boolean;
   /** How many reviews and comments on the PR as a whole there are. */
   totals: { reviews?: number; comments?: number };
 }
 
-/** What REST doesn't say of a PR's comments: the first one of each review
- *  thread marked resolved, and those hidden on GitHub (as spam, off-topic,
+/** What REST doesn't say of a PR's comments: those of review threads marked
+ *  resolved, the thread each is in with what this account may do to it, and
+ *  those hidden on GitHub (as spam, off-topic,
  *  outdated, resolved and so on), by the ids PrReviewComment has. `read` is
  *  false when GitHub didn't answer for all of them: what it left out shows as
  *  open, as losing a comment would be worse. */
 async function commentStates(repoPath: string, prNumber: number): Promise<CommentStates> {
-  const states: CommentStates = { resolved: new Set<string>(), hidden: new Set<string>(), read: false, totals: {} };
+  const states: CommentStates = { resolved: new Set<string>(), threads: new Map(), hidden: new Set<string>(), read: false, totals: {} };
   const noteHidden = (kind: string, nodes: unknown[]) => {
     for (const n of nodes) if (at(n, 'isMinimized') === true) states.hidden.add(`${kind}-${String(at(n, 'fullDatabaseId'))}`);
   };
@@ -904,7 +906,18 @@ async function commentStates(repoPath: string, prNumber: number): Promise<Commen
       if (!isRecord(pr)) break;
       for (const thread of nodesOf(pr.reviewThreads)) {
         const comments = nodesOf(at(thread, 'comments'));
-        if (at(thread, 'isResolved') === true && comments.length > 0) states.resolved.add(`comment-${String(at(comments[0], 'fullDatabaseId'))}`);
+        const resolved = at(thread, 'isResolved') === true;
+        const id = at(thread, 'id');
+        for (const c of comments) {
+          const comment = `comment-${String(at(c, 'fullDatabaseId'))}`;
+          if (resolved) states.resolved.add(comment);
+          if (typeof id !== 'string') continue;
+          states.threads.set(comment, {
+            id,
+            ...(at(thread, 'viewerCanReply') === true ? { canReply: true as const } : {}),
+            ...(at(thread, resolved ? 'viewerCanUnresolve' : 'viewerCanResolve') === true ? { canResolve: true as const } : {}),
+          });
+        }
         noteHidden('comment', comments);
       }
       for (const kind of ['reviews', 'comments'] as const) {
@@ -1032,6 +1045,11 @@ export async function prReviewComments(repoPath: string, prNumber: number, self?
     for (const c of inline as GhApiComment[]) {
       if (!c.body?.trim()) continue;
       const hunk = c.in_reply_to_id ? undefined : hunkOf(c);
+      // By its own id first: the comment that started a thread can have been
+      // deleted. That one may be all there is of a very long thread.
+      const own = `comment-${c.id}`;
+      const top = `comment-${c.in_reply_to_id ?? c.id}`;
+      const { canReply, ...thread } = states.threads.get(own) ?? states.threads.get(top) ?? {};
       result.push({
         id: `comment-${c.id}`,
         ...common(c),
@@ -1039,9 +1057,11 @@ export async function prReviewComments(repoPath: string, prNumber: number, self?
         line: c.line ?? c.original_line ?? undefined,
         ...(hunk ? { hunk } : {}),
         ...(c.in_reply_to_id ? { replyTo: `comment-${c.in_reply_to_id}` } : {}),
-        ...(states.resolved.has(`comment-${c.in_reply_to_id ?? c.id}`) ? { resolved: true as const } : {}),
+        ...(states.resolved.has(own) || states.resolved.has(top) ? { resolved: true as const } : {}),
         // GitHub drops the line once the code under it has changed.
         ...(c.line === null && c.original_line ? { outdated: true as const } : {}),
+        // GitHub takes a reply to the comment that started the thread only.
+        ...('id' in thread ? { thread: { ...thread, ...(canReply && states.threads.has(top) ? { canReply } : {}) } } : {}),
         body: c.body,
       });
     }

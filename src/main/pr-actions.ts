@@ -3,6 +3,7 @@
  * or bypassing the base branch's rules where the account may), auto-merge
  * on and off, ready for review and back to draft, close and reopen, update
  * the branch from its base, and delete the branch on GitHub after a merge.
+ * And on its review threads: reply, resolve and reopen.
  *
  * Each names the PR's repository and host, read from its URL (prTarget):
  * `gh pr` commands take --repo, and `gh api` --hostname with the owner and
@@ -23,7 +24,7 @@
  */
 import { gh, ghReason, isRateLimitError, GH_API_LIMIT_MESSAGE } from './gh.js';
 import { ghRepoArg, parsePrUrl, type GithubRepoRef } from '../shared/github-links.js';
-import { MERGE_METHODS, type MergeMethod, type PrActionOptions, type PrActionResult, type PrMergeRequest } from '../shared/types.js';
+import { MAX_COMMENT_CHARS, MERGE_METHODS, type MergeMethod, type PrActionOptions, type PrActionResult, type PrMergeRequest, type PrReviewComment } from '../shared/types.js';
 
 /** Changes on GitHub can be slow to answer; a merge waits on its checks. */
 export const PR_ACTION_TIMEOUT_MS = 60_000;
@@ -207,6 +208,64 @@ export async function prUpdateBranch(repoPath: string, target: PrTarget, rebase:
   await run(['pr', 'update-branch', ...prArgs(target), ...(rebase ? ['--rebase'] : [])], repoPath);
 }
 
+/** The reply a renderer call asks for, checked. */
+export function parseReply(commentId: unknown, body: unknown): { commentId: string; body: string } {
+  const id = typeof commentId === 'string' ? /^comment-(\d+)$/.exec(commentId)?.[1] : undefined;
+  if (!id) throw new Error('Not a comment that can be replied to here');
+  const text = typeof body === 'string' ? body.trim() : '';
+  if (!text) throw new Error('Write a reply first');
+  if (text.length > MAX_COMMENT_CHARS) throw new Error(`GitHub takes at most ${MAX_COMMENT_CHARS.toLocaleString('en')} characters`);
+  return { commentId: id, body: text };
+}
+
+/** GitHub's id of a review thread, as the renderer got it with the comments. */
+export function isReviewThreadId(value: unknown): value is string {
+  return typeof value === 'string' && /^[\w=+/-]{1,200}$/.test(value);
+}
+
+/** Reply to the thread on a line of code that comment `commentId` started.
+ *  Over REST, as GraphQL would add it unseen to a review the user has begun
+ *  on GitHub and not sent: here that is an error. Returns the reply, or null
+ *  when it was posted but what GitHub said of it can't be read. */
+export async function prReply(repoPath: string, target: PrTarget, { commentId, body }: { commentId: string; body: string }): Promise<PrReviewComment | null> {
+  let out: string;
+  try {
+    out = await run([
+      'api', '--hostname', target.repo.host, '-X', 'POST',
+      `repos/${target.repo.owner}/${target.repo.name}/pulls/${target.number}/comments/${commentId}/replies`, '--input', '-',
+    ], repoPath, JSON.stringify({ body }));
+  } catch (e) {
+    // Posting again would add a second one.
+    if ((e as { cause?: { timedOut?: unknown } }).cause?.timedOut === true) {
+      throw new Error("GitHub didn't answer in time. The reply may still have been posted, so check the PR before you post it again.", { cause: e });
+    }
+    throw e;
+  }
+  try {
+    const c = JSON.parse(out) as { id?: number; body?: string; path?: string; line?: number | null; original_line?: number | null; user?: { login?: string } | null; author_association?: string; created_at?: string; html_url?: string };
+    if (!c.id) return null;
+    const line = c.line ?? c.original_line;
+    return {
+      id: `comment-${c.id}`, author: c.user?.login ?? 'unknown', authorAssociation: c.author_association ?? 'NONE', mine: true,
+      body: c.body ?? body, replyTo: `comment-${commentId}`,
+      ...(c.path ? { path: c.path } : {}), ...(line ? { line } : {}),
+      ...(c.created_at ? { createdAt: c.created_at } : {}), ...(c.html_url ? { url: c.html_url } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Mark a review thread resolved on GitHub, or open it again. */
+export async function prSetResolved(repoPath: string, target: PrTarget, threadId: string, resolved: boolean): Promise<void> {
+  const change = resolved ? 'resolveReviewThread' : 'unresolveReviewThread';
+  await run([
+    'api', 'graphql', '--hostname', target.repo.host,
+    '-f', `query=mutation($thread: ID!) { ${change}(input: { threadId: $thread }) { thread { isResolved } } }`,
+    '-f', `thread=${threadId}`,
+  ], repoPath);
+}
+
 function prArgs(target: PrTarget): string[] {
   return [String(target.number), '--repo', ghRepoArg(target.repo)];
 }
@@ -224,9 +283,9 @@ async function graphql(repoPath: string, target: PrTarget, query: string, vars: 
 }
 
 /** Run gh for an action the user asked for, failing with GitHub's reason. */
-async function run(args: string[], repoPath: string): Promise<string> {
+async function run(args: string[], repoPath: string, input?: string): Promise<string> {
   try {
-    return await gh(args, repoPath, undefined, { timeout: PR_ACTION_TIMEOUT_MS });
+    return await gh(args, repoPath, input, { timeout: PR_ACTION_TIMEOUT_MS });
   } catch (e) {
     if (isRateLimitError(e)) throw new Error(GH_API_LIMIT_MESSAGE, { cause: e });
     throw new Error(ghReason(e), { cause: e });

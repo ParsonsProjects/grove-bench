@@ -68,7 +68,7 @@ function nextStep(what: string) {
 
 /** Everything git or GitHub that changes something. */
 const MUTATING = ['push', 'commit', 'gitRebase', 'gitSquash', 'gitCherryPick', 'switchBranch', 'mergePr', 'deletePrBranch', 'createPr', 'setPrAutoMerge',
-  'setPrDraft', 'setPrOpen', 'updatePrBranch', 'submitPrReview', 'stageFile', 'unstageFile', 'revertFile'] as const;
+  'setPrDraft', 'setPrOpen', 'updatePrBranch', 'submitPrReview', 'replyToPrComment', 'setPrThreadResolved', 'stageFile', 'unstageFile', 'revertFile'] as const;
 
 beforeEach(() => {
   vi.clearAllMocks();

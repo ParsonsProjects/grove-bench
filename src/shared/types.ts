@@ -1339,7 +1339,13 @@ export interface PrReviewComment {
   resolved?: true;
   /** The line it was on has changed since. */
   outdated?: true;
+  /** For one on a line of code: GitHub's id of its thread, and what the gh
+   *  account may do to that. */
+  thread?: { id: string; canReply?: true; /** Or reopen it, when resolved. */ canResolve?: true };
 }
+
+/** GitHub's own limit on a comment's length. */
+export const MAX_COMMENT_CHARS = 65_536;
 
 /** A PR's comments, as far as they are read. */
 export interface PrReviewComments {
@@ -2632,6 +2638,11 @@ export interface GroveBenchAPI {
    *  working in the checkout. */
   updatePrBranch(sessionId: string, pr: PrRef, rebase: boolean, head: string, busySessionIds: string[]): Promise<PrUpdateResult>;
   getPrReviewComments(sessionId: string, prNumber: number): Promise<PrReviewComments>;
+  /** Reply to the thread that comment `commentId` started on a line of code.
+   *  Null when it was posted but couldn't be read back. */
+  replyToPrComment(sessionId: string, pr: PrRef, commentId: string, body: string): Promise<PrReviewComment | null>;
+  /** Mark a review thread resolved on GitHub, or open it again. */
+  setPrThreadResolved(sessionId: string, pr: PrRef, threadId: string, resolved: boolean): Promise<void>;
   /** Post a review (approve, request changes or comment) on one of the
    *  session's PRs, with line comments placed inline where GitHub can take them. */
   submitPrReview(sessionId: string, review: PrReviewSubmit): Promise<PrReviewSubmitResult>;
@@ -3741,6 +3752,8 @@ export const IPC = {
   PR_SET_OPEN: 'pr:setOpen',
   PR_UPDATE_BRANCH: 'pr:updateBranch',
   PR_REVIEW_COMMENTS: 'pr:reviewComments',
+  PR_REPLY: 'pr:reply',
+  PR_SET_RESOLVED: 'pr:setResolved',
   PR_SUBMIT_REVIEW: 'pr:submitReview',
   PR_JOB_LOG: 'pr:jobLog',
   PR_RERUN_FAILED: 'pr:rerunFailed',

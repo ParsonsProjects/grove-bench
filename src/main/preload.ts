@@ -397,6 +397,10 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.PR_UPDATE_BRANCH, sessionId, pr, rebase, head, busySessionIds),
   getPrReviewComments: (sessionId: string, prNumber: number) =>
     ipcRenderer.invoke(IPC.PR_REVIEW_COMMENTS, sessionId, prNumber),
+  replyToPrComment: (sessionId: string, pr: import('../shared/types.js').PrRef, commentId: string, body: string) =>
+    ipcRenderer.invoke(IPC.PR_REPLY, sessionId, pr, commentId, body),
+  setPrThreadResolved: (sessionId: string, pr: import('../shared/types.js').PrRef, threadId: string, resolved: boolean) =>
+    ipcRenderer.invoke(IPC.PR_SET_RESOLVED, sessionId, pr, threadId, resolved),
   submitPrReview: (sessionId: string, review: import('../shared/types.js').PrReviewSubmit) =>
     ipcRenderer.invoke(IPC.PR_SUBMIT_REVIEW, sessionId, review),
   getPrJobLog: (sessionId: string, repo: string, jobId: string) =>

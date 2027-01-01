@@ -14,7 +14,7 @@ import { linkChangeNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
 import { SETUP_QUIT } from './session-types.js';
 import { todaySpend } from './session-limits.js';
-import { deletePrBranch, isCommitSha, isMergeMethod, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prTarget, prUpdateBranch, type PrTarget } from './pr-actions.js';
+import { deletePrBranch, isCommitSha, isMergeMethod, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prReply, prSetResolved, prTarget, prUpdateBranch, isReviewThreadId, parseReply, type PrTarget } from './pr-actions.js';
 import { searchEvents, togetherFirst, findEventIndexByUuid, extractSessionPreview, firstUserPrompt, type EventSearchOptions } from './event-search.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { isFollowUpPriority } from '../shared/follow-ups.js';
@@ -50,7 +50,7 @@ import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } fro
 import { threadReference } from './thread-reference.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, GitOpResult, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, KeptBranch, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
+import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, GitOpResult, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, KeptBranch, LinkedProjectStatus, PrCreateOpts, PrReviewComment, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { shouldAnnounce, showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
@@ -2850,6 +2850,18 @@ export function registerHandlers() {
   ipcMain.handle(IPC.PR_SET_OPEN, async (_event, sessionId: string, pr: unknown, open: unknown) => {
     const { repoPath } = prRepo(sessionId);
     await prSetOpen(repoPath, needTarget(pr), open === true);
+  });
+
+  // Replies and resolved threads, from the PR's comments.
+  ipcMain.handle(IPC.PR_REPLY, async (_event, sessionId: string, pr: unknown, commentId: unknown, body: unknown): Promise<PrReviewComment | null> => {
+    const { repoPath } = prRepo(sessionId);
+    return prReply(repoPath, needTarget(pr), parseReply(commentId, body));
+  });
+
+  ipcMain.handle(IPC.PR_SET_RESOLVED, async (_event, sessionId: string, pr: unknown, threadId: unknown, resolved: unknown) => {
+    const { repoPath } = prRepo(sessionId);
+    if (!isReviewThreadId(threadId)) throw new Error("Not a thread GitHub's comments showed");
+    await prSetResolved(repoPath, needTarget(pr), threadId, resolved === true);
   });
 
   /** Update the PR's branch on GitHub, then bring the thread's copy up to

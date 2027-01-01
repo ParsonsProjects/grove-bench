@@ -73,7 +73,7 @@ src/
     freeze-log.ts      # Main-process stalls, slow window frames (100 ms+), process launches, timed work, GC pauses, agent output, process CPU
     perf-*.ts          # performance.log, step timings (new/resume/wake), health line, traces
     git-status-parser.ts
-    pr-actions.ts      # PR actions from the Branch tab: merge (or bypass), auto-merge, ready/draft, close/reopen, update branch, delete branch
+    pr-actions.ts      # PR actions from the Branch tab: merge (or bypass), auto-merge, ready/draft, close/reopen, update branch, delete branch, reply to and resolve review threads
     preview.ts         # Preview tab: your page (WebContentsView) + the agent's (offscreen)
     preview-*.ts       # Preview URL rules, console log, network log, in-page scripts, keys, DevTools calls (eval, emulation)
     attachments.ts     # Attached files and images tools return, served over grove-attachment://

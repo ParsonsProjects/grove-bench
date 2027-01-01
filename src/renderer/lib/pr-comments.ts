@@ -12,6 +12,8 @@ export interface PrCommentThread {
   line?: number;
   resolved: boolean;
   outdated: boolean;
+  /** What can be done to it on GitHub, for one on a line of code. */
+  github?: PrReviewComment['thread'];
 }
 
 /** Without the comments that show nothing: a bot's notes to itself. */
@@ -37,7 +39,7 @@ export function commentThreads(comments: readonly PrReviewComment[]): PrCommentT
       thread.comments.push(c);
       continue;
     }
-    byId.set(id, { id, comments: [c], path: c.path, line: c.line, resolved: c.resolved === true, outdated: c.outdated === true });
+    byId.set(id, { id, comments: [c], path: c.path, line: c.line, resolved: c.resolved === true, outdated: c.outdated === true, github: c.thread });
   }
   const last = (t: PrCommentThread) => t.comments.reduce((at, c) => (c.createdAt && c.createdAt > at ? c.createdAt : at), '');
   return [...byId.values()].sort((a, b) => last(b).localeCompare(last(a)));
