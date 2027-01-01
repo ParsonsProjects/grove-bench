@@ -5,7 +5,8 @@ import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
 
 let userData: string;
-vi.mock('electron', () => ({ app: { getPath: () => userData } }));
+let version: string;
+vi.mock('electron', () => ({ app: { getPath: () => userData, getVersion: () => version } }));
 vi.mock('./logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -894,6 +895,91 @@ describe('SessionEventStore history cache', () => {
     expect(parses()).toBe(1);
     expect(items).toBe(page);
     expect(usage).toBe(page);
+  });
+});
+
+describe('SessionEventStore.preview()', () => {
+  const lines = (...events: object[]) => events.map((e) => `${JSON.stringify(e)}\n`).join('');
+  const prompt = { type: 'user_message', text: 'Run the tests' };
+  /** The logs a store made now, as after a restart, reads for `ids`. */
+  async function readsAfterRestart(...ids: string[]) {
+    const store = new TestStore();
+    const read = vi.spyOn(fs.promises, 'readFile');
+    const previews = [];
+    for (const id of ids) previews.push(await store.preview(id));
+    const reads = read.mock.calls.map(([p]) => path.basename(p as string)).filter((f) => f.endsWith('.jsonl'));
+    read.mockRestore();
+    return { store, previews, reads };
+  }
+  const savedFile = () => path.join(getEventsDir(), 'previews.json');
+  const whenSaved = (holds: RegExp) => vi.waitFor(() => expect(fs.readFileSync(savedFile(), 'utf-8')).toMatch(holds), 5_000);
+
+  beforeEach(() => {
+    version = '1.0.0';
+    fs.mkdirSync(getEventsDir(), { recursive: true });
+  });
+
+  it('is saved with its cut-off, and read from the log again only once that changed or the app did', async () => {
+    fs.writeFileSync(eventLogPath('p'), lines(prompt, { type: 'assistant_text', text: 'Running them' }));
+    fs.writeFileSync(eventLogPath('q'), lines(prompt, { type: 'result', isError: true }));
+    const first = await readsAfterRestart('p', 'q', 'none');
+    expect(first.reads).toEqual(['p.jsonl', 'q.jsonl']);
+    expect(first.previews).toEqual([
+      { firstPrompt: 'Run the tests', lastText: 'Running them', cutOff: { reason: 'unknown' } },
+      { firstPrompt: 'Run the tests', lastText: 'Run the tests', failed: true },
+      { firstPrompt: '', lastText: '' },
+    ]);
+    await whenSaved(/"q"/);
+
+    const again = await readsAfterRestart('p', 'q', 'none');
+    expect(again.reads).toEqual([]);
+    expect(again.previews).toEqual(first.previews);
+
+    // As any version does when the thread runs on.
+    fs.appendFileSync(eventLogPath('p'), lines({ type: 'assistant_text', text: 'All pass' }, { type: 'result' }));
+    const changed = await readsAfterRestart('p', 'q');
+    expect(changed.reads).toEqual(['p.jsonl']);
+    expect(changed.previews[0]).toEqual({ firstPrompt: 'Run the tests', lastText: 'All pass' });
+
+    version = '1.1.0';
+    expect((await readsAfterRestart('q')).reads).toEqual(['q.jsonl']);
+  });
+
+  it('goes with its thread, also one an older version deleted', async () => {
+    for (const id of ['gone', 'older', 'stays']) fs.writeFileSync(eventLogPath(id), lines({ ...prompt, text: `secret ${id}` }));
+    const { store } = await readsAfterRestart('gone', 'older', 'stays');
+    await whenSaved(/secret stays/);
+    await store.deleteLog('gone');
+    expect(fs.readFileSync(savedFile(), 'utf-8')).not.toContain('secret gone');
+
+    fs.rmSync(eventLogPath('older'));
+    fs.appendFileSync(eventLogPath('stays'), lines({ type: 'assistant_text', text: 'newer' }));
+    await readsAfterRestart('stays');
+    await whenSaved(/newer/);
+    expect(fs.readFileSync(savedFile(), 'utf-8')).not.toContain('secret older');
+  });
+
+  it('lets other work in while it reads a long log, and skips corrupt lines', async () => {
+    fs.writeFileSync(eventLogPath('long'), `${lines(prompt)}{"type":"assist\n${lines(...Array.from({ length: 100 }, (_, i) => text(`é${i}`)))}`.trimEnd());
+    let t = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => t += 5);
+    const yields = vi.spyOn(globalThis, 'setImmediate');
+    const { previews } = await readsAfterRestart('long');
+    expect(previews[0]).toMatchObject({ firstPrompt: 'Run the tests', lastText: 'é99' });
+    expect(yields.mock.calls.length).toBeGreaterThan(20);
+  });
+
+  it("fails for a log that can't be read, and has what one lacks so far", async () => {
+    fs.mkdirSync(eventLogPath('held-preview'));
+    await expect(new TestStore().preview('held-preview')).rejects.toThrow(HistoryUnreadableError);
+
+    const store = new TestStore();
+    const s = liveSession('lacks');
+    const spy = failAppends(1);
+    store.append(s, { type: 'user_message', text: 'Kept in memory' });
+    await store.flush(s);
+    spy.mockRestore();
+    expect(await store.preview('lacks')).toMatchObject({ firstPrompt: 'Kept in memory' });
   });
 });
 

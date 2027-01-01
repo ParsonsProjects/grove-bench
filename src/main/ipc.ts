@@ -13,11 +13,11 @@ import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from
 import { linkChangeNote, setupNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
 import { whenReadable } from './session-event-store.js';
+import { threadPreview } from './session-previews.js';
 import { SETUP_QUIT } from './session-types.js';
 import { todaySpend } from './session-limits.js';
 import { deletePrBranch, isCommitSha, isMergeMethod, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prReply, prSetResolved, prTarget, prUpdateBranch, isReviewThreadId, parseReply, type PrTarget } from './pr-actions.js';
-import { searchEvents, togetherFirst, findEventIndexByUuid, extractSessionPreview, firstUserPrompt, type EventSearchOptions } from './event-search.js';
-import { openCutOff } from '../shared/cut-off.js';
+import { searchEvents, togetherFirst, findEventIndexByUuid, firstUserPrompt, type EventSearchOptions } from './event-search.js';
 import { isFollowUpPriority } from '../shared/follow-ups.js';
 import { decideAutoName } from './session-auto-name.js';
 import { eventsAgentMaySee } from './agent-handoff.js';
@@ -2024,23 +2024,17 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.SESSION_PREVIEWS, async (_event, sessionIds: string[]) => {
     const previews: Record<string, import('../shared/types.js').SessionPreview> = {};
-    // A stopped conversation's preview parses its whole event log, and the
-    // sidebar asks for all of them at startup. Yield now and then, as the
-    // cross-conversation search does, so terminals and agent output keep flowing.
-    let sliceStart = performance.now();
+    // The sidebar asks for every thread's at startup. A stopped one's is
+    // saved, or read from its log in slices, so terminals and agent output
+    // keep flowing. A running one's is in memory.
+    const inMemory = (id: string) => sessionManager.isLive(id) || prelaunchEvents.has(id);
     for (const id of sessionIds ?? []) {
       try {
-        const events = prelaunchPrefixedEvents(id);
-        const preview = extractSessionPreview(events);
-        // With no agent running, a turn left unfinished was cut off too.
-        const cutOff = openCutOff(events, !sessionManager.isLive(id));
-        previews[id] = cutOff ? { ...preview, cutOff: { reason: cutOff.reason, ...(cutOff.at !== undefined ? { at: cutOff.at } : {}) } } : preview;
+        const stored = inMemory(id) ? null : await sessionManager.storedPreview(id);
+        // It may have started meanwhile.
+        previews[id] = stored && !inMemory(id) ? stored : threadPreview(prelaunchPrefixedEvents(id), !sessionManager.isLive(id));
       } catch (e) {
         logger.warn(`[session-previews] preview failed for ${id}:`, e);
-      }
-      if (performance.now() - sliceStart > 16) {
-        await new Promise((resolve) => setImmediate(resolve));
-        sliceStart = performance.now();
       }
     }
     return previews;

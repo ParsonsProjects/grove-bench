@@ -7,12 +7,14 @@ import { app } from 'electron';
 import * as fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
-import type { AgentEvent } from '../shared/types.js';
+import type { AgentEvent, SessionPreview } from '../shared/types.js';
+import { withLockRetry } from './fs-utils.js';
 import { formatBytes, freezeLog } from './freeze-log.js';
 import { writeFileAtomic, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
 import { perfLine } from './perf-log.js';
 import { SearchIndexCache, type EventSearchIndex, type EventSearchHit, type EventSearchOptions } from './event-search.js';
+import { SavedPreviews, threadPreview } from './session-previews.js';
 import type { ManagedSession } from './session-types.js';
 
 // Shared with the renderer, which reconciles live events with replayed ones.
@@ -30,8 +32,8 @@ export const SLOW_EVENT_LOG_WRITE_MS = 1_000;
 /**
  * Bytes of event log (size on disk) whose parsed histories are kept for
  * threads that are not running, least recently used dropped first. A thread
- * is read several times in a row: its sidebar preview, its pane's first page,
- * its items and usage, then its resume. Each read that misses parses the
+ * is read several times in a row: its pane's first page, its items and
+ * usage, then its resume. Each read that misses parses the
  * whole log on the main process, about 10 ms per MB with the window frozen.
  *
  * Parsed events take about 1 to 1.3 times their log's size in the heap (up to
@@ -45,6 +47,10 @@ export const SLOW_EVENT_LOG_WRITE_MS = 1_000;
  * SEARCH_INDEX_BUDGET.
  */
 const HISTORY_CACHE_BUDGET = 48 * 1024 * 1024;
+
+/** Longest stretch of reading a log in slices, which lets other work in
+ *  between (see readInSlices). */
+const SLICE_MS = 16;
 
 /** Chars of searchable event text kept across all conversations (about one
  *  byte each for ASCII text), so the session finder's search doesn't re-parse
@@ -99,6 +105,16 @@ export const isThreadId = (id: unknown): id is string => typeof id === 'string' 
 
 /** Events as they stand in a log: a line of JSON each. */
 const logLines = (events: readonly AgentEvent[]) => events.map((e) => `${JSON.stringify(e)}\n`).join('');
+
+/** Add the event in a log's line to `events`. */
+function parseLine(line: string, id: string, events: AgentEvent[]): void {
+  if (!line) return;
+  try {
+    events.push(JSON.parse(line) as AgentEvent);
+  } catch {
+    logger.warn(`[loadEventHistory] skipping corrupt line in ${id}.jsonl`);
+  }
+}
 
 /** Whether a log ends half way through a line. */
 async function endsMidLine(handle: FileHandle, size: number): Promise<boolean> {
@@ -195,6 +211,7 @@ export class SessionEventStore {
   /** Logs deleteLog has deleted, or is deleting: nothing writes them back. */
   private deletedLogs = new Set<string>();
   private searchIndexes = new SearchIndexCache(SEARCH_INDEX_BUDGET);
+  private previews = new SavedPreviews(getEventsDir);
   /** Cross-conversation search sweeps in progress (see beginSearch). */
   private searchSweeps = 0;
 
@@ -537,6 +554,7 @@ export class SessionEventStore {
     await this.closeHandle(file);
     try {
       await fs.promises.rm(file, { force: true });
+      await this.previews.forget(id);
       return true;
     } catch (e) {
       logger.warn(`Could not delete the event log of ${id}:`, e);
@@ -640,6 +658,49 @@ export class SessionEventStore {
     return stat ? [...this.readLog(id, logPath, stat.size, rest.from), ...lines] : lines;
   }
 
+  /** A stopped thread's preview (session-previews.ts): the saved one while
+   *  its log is as it was, else from the log, read without holding up the
+   *  main process. */
+  async preview(id: string): Promise<SessionPreview> {
+    const file = eventLogPath(id);
+    if (this.unwritten.has(file)) return threadPreview(this.read(id, true), true);
+    try {
+      return await withLockRetry(async () => {
+        const stat = await fs.promises.stat(file);
+        const log = `${stat.mtimeMs}:${stat.size}`;
+        const saved = await this.previews.get(id, log);
+        if (saved) return saved;
+        const cached = this.cachedHistory(id);
+        const events = cached?.mtimeMs === stat.mtimeMs && cached.size === stat.size ? cached.events : await this.readInSlices(id, file);
+        const preview = threadPreview(events, true);
+        // Kept only as what the log had when it was looked at.
+        const now = await fs.promises.stat(file);
+        if (now.mtimeMs === stat.mtimeMs && now.size === stat.size && !this.deletedLogs.has(file)) await this.previews.set(id, log, preview);
+        return preview;
+      });
+    } catch (e) {
+      if (isMissing(e)) return threadPreview([], true);
+      throw new HistoryUnreadableError(e);
+    }
+  }
+
+  /** parseLog, letting other work in every SLICE_MS. Not cached: a launch
+   *  reads every thread's, and opens few. */
+  private async readInSlices(id: string, file: string): Promise<AgentEvent[]> {
+    const data = await fs.promises.readFile(file);
+    const events: AgentEvent[] = [];
+    let sliceStart = performance.now();
+    for (let at = 0; at < data.length;) {
+      const end = data.indexOf(0x0a, at);
+      parseLine(data.toString('utf-8', at, end === -1 ? data.length : end), id, events);
+      at = end === -1 ? data.length : end + 1;
+      if (performance.now() - sliceStart <= SLICE_MS) continue;
+      await new Promise((resolve) => setImmediate(resolve));
+      sliceStart = performance.now();
+    }
+    return events;
+  }
+
   /** What is kept for a thread, in the cache or the big log's slot. */
   private cachedHistory(id: string): CachedHistory | undefined {
     return this.historyCache.get(id) ?? (this.bigHistory?.id === id ? this.bigHistory.entry : undefined);
@@ -695,14 +756,7 @@ export class SessionEventStore {
       throw new HistoryUnreadableError(e);
     }
     const events: AgentEvent[] = [];
-    for (const line of data.split('\n')) {
-      if (!line) continue;
-      try {
-        events.push(JSON.parse(line) as AgentEvent);
-      } catch {
-        logger.warn(`[loadEventHistory] skipping corrupt line in ${id}.jsonl`);
-      }
-    }
+    for (const line of data.split('\n')) parseLine(line, id, events);
     return events;
   }
 

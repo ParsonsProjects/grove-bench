@@ -18,7 +18,7 @@ const m = vi.hoisted(() => {
     sessionManager: fns(
       'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'startUnderway', 'setupSettled', 'interruptQuery',
       'closeSession', 'isClosing', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'beginConversationDelete', 'keepConversation', 'deleteConversation', 'listSessions', 'renameSession',
-      'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
+      'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'storedPreview', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
       'getSessionAdapter', 'getWorktreePath', 'analyzeSkillSuggestionsForRepo', 'respondToPermission',
@@ -171,6 +171,7 @@ import { applyAttentionBadge } from './attention-badge.js';
 import { namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { generateCommitMessage } from './commit-message.js';
 import { HistoryUnreadableError } from './session-event-store.js';
+import { threadPreview } from './session-previews.js';
 import { registerHandlers, IDLE_LOG_MAX_CHARS } from './ipc.js';
 import { backgroundFor, isBackground } from './background-work.js';
 
@@ -2214,19 +2215,25 @@ describe('history', () => {
   it("previews say when a thread's last turn was cut off, counting one left unfinished only with no agent running", async () => {
     const quit = [{ type: 'user_message', text: 'Run the tests' }, { type: 'turn_cut_off', reason: 'update', at: 5 }, { type: 'process_exit' }];
     const crashed = [{ type: 'user_message', text: 'Run the tests' }, { type: 'assistant_text', text: 'Running them' }];
-    m.sessionManager.getEventHistory.mockImplementation((id: string) => (id === 'quit' ? quit : crashed));
+    m.sessionManager.getEventHistory.mockReturnValue(crashed);
+    m.sessionManager.storedPreview.mockImplementation(async (id: string) => threadPreview((id === 'quit' ? quit : crashed) as AgentEvent[], true));
     m.sessionManager.isLive.mockImplementation((id: string) => id === 'live');
     const previews = await (invoke(IPC.SESSION_PREVIEWS, ['quit', 'crashed', 'live']) as Promise<Record<string, SessionPreview>>);
     expect(previews.quit.cutOff).toEqual({ reason: 'update', at: 5 });
     expect(previews.crashed.cutOff).toEqual({ reason: 'unknown' });
     // Its turn is still running.
     expect(previews.live.cutOff).toBeUndefined();
+
+    // One that starts while its log is read has its turn running too.
+    m.sessionManager.isLive.mockReturnValueOnce(false).mockReturnValue(true);
+    const { started } = await (invoke(IPC.SESSION_PREVIEWS, ['started']) as Promise<Record<string, SessionPreview>>);
+    expect(started).toEqual({ firstPrompt: 'Run the tests', lastText: 'Running them' });
   });
 
   it('previews skip a conversation whose history cannot be read', async () => {
-    m.sessionManager.getEventHistory.mockImplementation((id: string) => {
-      if (id === 'bad') throw new Error('corrupt log');
-      return [{ type: 'user_message', text: 'Hello there' }];
+    m.sessionManager.storedPreview.mockImplementation(async (id: string) => {
+      if (id === 'bad') throw new Error('locked log');
+      return { firstPrompt: 'Hello there', lastText: 'Hello there' };
     });
     const previews = await (invoke(IPC.SESSION_PREVIEWS, ['ok', 'bad']) as Promise<Record<string, SessionPreview>>);
     expect(Object.keys(previews)).toEqual(['ok']);

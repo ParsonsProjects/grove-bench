@@ -38,7 +38,7 @@ src/
     session-project-links.ts # Asks the user, once for each project in a thread, when its agent wants to change another git repository, added to Grove or not (project_link, or an edit there), and links it on a yes
     git-repo-of.ts     # Which git repository a file outside a thread's folders is in, for that question
     agent-session.ts   # Session lifecycle management
-    session-*.ts       # Session types, event log + history, permission prompts, limits, skills, agent config, streamed text merged before IPC, context meter figures saved with the thread
+    session-*.ts       # Session types, event log + history, closed threads' sidebar previews saved beside the logs, permission prompts, limits, skills, agent config, streamed text merged before IPC, context meter figures saved with the thread
     usage-ledger.ts    # Every turn's cost, tokens, time and models across threads (usage-ledger.jsonl), for the Usage dialog
     deleted-conversations.ts # Deletes a deleted thread's event log, once the usage ledger has all its turns
     token-usage-log.ts # [token-usage] lines in the app log: each background request's tokens, and what a new conversation's context holds after its first turn
