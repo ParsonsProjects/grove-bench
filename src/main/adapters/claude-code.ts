@@ -3200,7 +3200,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // of throwing from the status bar.
         const fn = (q as unknown as Record<string, unknown>)['usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'];
         if (typeof fn !== 'function') return null;
-        const res = await (fn as () => Promise<ClaudeUsageResponse>).call(q);
+        // Without skipBehaviors it reads every transcript of the last seven
+        // days, for figures Grove doesn't show.
+        const res = await (fn as (opts: { skipBehaviors: boolean }) => Promise<ClaudeUsageResponse>).call(q, { skipBehaviors: true });
         return mapClaudeUsage(res);
       },
 
