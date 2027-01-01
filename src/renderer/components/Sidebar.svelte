@@ -711,10 +711,13 @@
     // whole: the cached one (if any) predates what was just said. Then its
     // messages can go. Not if it was opened again or deleted meanwhile.
     const stillClosed = () => store.closeCount(id) === closes && store.sessions.some((s) => s.id === id && !store.isOpenTab(s));
-    sessionPreviewStore.invalidate(id);
-    if (!stillClosed()) return;
-    await sessionPreviewStore.ensure([id]);
-    if (stillClosed() && sessionPreviewStore.get(id)) messageStore.freeMessages(id);
+    if (!stillClosed()) {
+      sessionPreviewStore.invalidate(id);
+      return;
+    }
+    // Main may have none to give (it couldn't read the history): the row
+    // goes on with what is here.
+    if (await sessionPreviewStore.refresh(id) && stillClosed()) messageStore.freeMessages(id);
   }
 
   /** What closing does: the quick ✕'s tooltip, and its description for

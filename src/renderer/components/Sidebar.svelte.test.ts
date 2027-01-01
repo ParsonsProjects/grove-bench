@@ -77,6 +77,8 @@ afterEach(() => {
   cleanup();
   settingsStore.panelOpen = false;
   vi.restoreAllMocks();
+  // One main left out isn't asked for again at once.
+  for (const [ids] of mockGroveBench.getSessionPreviews.mock.calls as unknown as [string[]][]) ids.forEach((id) => sessionPreviewStore.invalidate(id));
   mockGroveBench.getSessionPreviews.mockReset();
   sidebarViewsStore.resetForTests();
   useView(DEFAULT_VIEW_ID);
@@ -402,6 +404,24 @@ describe('Sidebar session rows', () => {
     await waitFor(() => expect(messageStore.getMessages('s1')).toEqual([]));
     expect(sessionPreviewStore.get('s1')?.lastText).toBe('Fixed the tests, all of them');
     expect(messageStore.getDraft('s1')).toBe('and then');
+  });
+
+  it("keeps a closed thread's text when main has no preview of it", async () => {
+    mockGroveBench.getSessionPreviews.mockResolvedValue({});
+    messageStore.messagesBySession = { s1: [{ kind: 'text', id: 't1', text: 'Fixed the tests', uuid: 'b' }] };
+    render(Sidebar);
+    await fireEvent.click(screen.getByTitle(/^Close thread/));
+    await waitFor(() => expect(mockGroveBench.getSessionPreviews).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(messageStore.getMessages('s1')).toHaveLength(1);
+
+    // Nor the preview it had, when its messages weren't loaded.
+    messageStore.messagesBySession = {};
+    sessionPreviewStore.previews = { s1: { firstPrompt: 'Fix it', lastText: 'Fixed some' } };
+    store.updateStatus('s1', 'running');
+    await fireEvent.click(await screen.findByTitle(/^Close thread/));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sessionPreviewStore.get('s1')?.lastText).toBe('Fixed some');
   });
 
   it('keeps the messages of a thread opened again while it closes, or with one main has not had', async () => {
