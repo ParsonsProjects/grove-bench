@@ -22,7 +22,7 @@ import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { savedPermissionMode } from '../../shared/project-settings.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
-import { loadFirstSetup, saveFirstMessage } from '../lib/queue-storage.js';
+import { forgetFirstSetup, loadFirstSetup, saveFirstMessage } from '../lib/queue-storage.js';
 import { findControl } from '../lib/control-shortcuts.js';
 import { attachmentPayload, isAttachedFile, type AttachedFile } from '../lib/file-attachments.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
@@ -287,8 +287,18 @@ class DraftStore {
     this.unstarted = [];
     let kept = 0;
     for (const id of ids) {
-      if (await window.groveBench.hasThread(id).catch(() => true) !== false) continue;
       const setup = loadFirstSetup(id);
+      if (await window.groveBench.hasThread(id).catch(() => true) !== false) {
+        // Made, but the window went before it heard.
+        const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
+        if (sessionStore.sessions.some((s) => s.id === id) && groupStore.ready) {
+          void this.threadMade(id, {
+            ...(groupStore.groupOf(id) ? {} : { groupId: text(setup.groupId), newGroupName: text(setup.newGroupName) }),
+            followUpId: text(setup.followUpId),
+          });
+        }
+        continue;
+      }
       const first = messageStore.takeFirstMessage(id);
       const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
       dropRow(id);
@@ -309,6 +319,16 @@ class DraftStore {
         ? "Grove Bench closed before a new thread was set up. Its message is kept in your next new thread."
         : `Grove Bench closed before ${kept} new threads were set up. Their messages are kept in your next new thread.`);
     }
+  }
+
+  /** A new thread is made: put it in the group it was started for, and note it
+   *  on the follow-up it is about. */
+  private threadMade(id: string, { groupId, newGroupName, followUpId }: Pick<Draft, 'groupId' | 'newGroupName' | 'followUpId'>): Promise<void> | undefined {
+    // A group ungrouped while this ran is gone, and add() does nothing.
+    if (groupId) groupStore.add(groupId, id);
+    else if (newGroupName) groupStore.create(newGroupName, [id]);
+    forgetFirstSetup(id);
+    return followUpId ? followUpsStore.started(followUpId, id) : undefined;
   }
 
   /** Follow-ups whose thread is starting: noted as started only once it has. */
@@ -1080,10 +1100,7 @@ class DraftStore {
         // through installing to running.
         ...(direct ? { status: 'running' as const } : {}),
       });
-      // A group ungrouped while this ran is gone, and add() does nothing.
-      if (d.groupId) groupStore.add(d.groupId, id);
-      else if (d.newGroupName) groupStore.create(d.newGroupName, [id]);
-      if (followUpId) void followUpsStore.started(followUpId, id).then(followUpNoted);
+      void this.threadMade(id, d)?.then(followUpNoted);
       if (!this.isDeleted(id)) promptStash.settle(id);
       // Main holds a prompt sent during setup until the agent is ready. Not
       // for a thread closed or deleted meanwhile: main closes that one once

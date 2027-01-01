@@ -483,6 +483,44 @@ describe('a thread Grove Bench closed on while it was being set up', () => {
     expect(mockGroveBench.hasThread).not.toHaveBeenCalled();
   });
 
+  it('puts the thread in its group, and notes it on its follow-up, when main made it after all', async () => {
+    let app = await startApp();
+    mockGroveBench.createSession.mockReturnValueOnce(new Promise(() => {}));
+    app.draftStore.open('/repo/two');
+    await settle();
+    app.draftStore.setText('build it');
+    Object.assign(app.draftStore.draft!, { newGroupName: 'Login', followUpId: 'f1' });
+    void app.draftStore.start();
+    const [thread] = app.store.sessions;
+    close();
+
+    const restart = async () => {
+      app = await startApp();
+      const { groupStore } = await import('./groups.svelte.js');
+      app.store.sessions = [{ ...thread, status: 'stopped' }];
+      mockGroveBench.hasThread.mockResolvedValueOnce(true);
+      return groupStore;
+    };
+    // The groups couldn't be read: nothing is lost by that.
+    await restart();
+    await app.draftStore.recoverUnstarted();
+    expect(mockGroveBench.followUpStarted).not.toHaveBeenCalled();
+
+    const groupStore = await restart();
+    await groupStore.load();
+    await app.draftStore.recoverUnstarted();
+    expect(groupStore.groups).toMatchObject([{ name: 'Login', sessionIds: [thread.id] }]);
+    expect(mockGroveBench.followUpStarted).toHaveBeenCalledExactlyOnceWith('f1', thread.id);
+    expect(app.messageStore.getQueue(thread.id).map((m) => m.outgoing)).toEqual(['build it']);
+
+    // Taken out of the group since: it stays out.
+    const again = await restart();
+    await again.load();
+    await app.draftStore.recoverUnstarted();
+    expect(again.groups).toEqual([]);
+    expect(app.messageStore.getQueue(thread.id).map((m) => m.outgoing)).toEqual(['build it']);
+  });
+
   it('goes again under the uuid it first went with, which main has on its way', async () => {
     let app = await startApp();
     mockGroveBench.createSession.mockResolvedValueOnce({ branch: 'feat/x', agentType: 'claude-code' } as never);
