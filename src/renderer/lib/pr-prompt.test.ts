@@ -169,6 +169,18 @@ describe('buildAddressReviewsPrompt()', () => {
     expect(held).toEqual([...many.slice(0, 29).map((c) => c.id), 'c39']);
   });
 
+  it('holds whole threads, the ones last written in first, and the start and newest of one too long', () => {
+    const at = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString();
+    const old = Array.from({ length: 40 }, (_, i) => comment({ id: `c${i}`, createdAt: at(i) }));
+    const reply = comment({ id: 'reply', replyTo: 'c0', createdAt: at(100) });
+    const held = commentsThatFit([...old, reply]).map((c) => c.id);
+    expect(held).toEqual(['c0', ...old.slice(12).map((c) => c.id), 'reply']);
+
+    const long = [comment({ id: 'c0', createdAt: at(0) }), ...Array.from({ length: 40 }, (_, i) => comment({ id: `r${i + 1}`, replyTo: 'c0', createdAt: at(i + 1) }))];
+    expect(commentsThatFit(long).map((c) => c.id)).toEqual(['c0', ...Array.from({ length: 29 }, (_, i) => `r${i + 12}`)]);
+    expect(commentsThatFit(long, (c) => (c.id === 'r1' ? 0 : 2)).map((c) => c.id).slice(0, 3)).toEqual(['c0', 'r1', 'r13']);
+  });
+
   it('marks non-collaborator comments as external with a caution line', () => {
     const prompt = buildAddressReviewsPrompt(59, 'feat/thing', [
       comment({ author: 'alice', authorAssociation: 'MEMBER', body: 'Rename this' }),

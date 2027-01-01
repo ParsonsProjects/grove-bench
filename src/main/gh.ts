@@ -840,6 +840,8 @@ interface GhApiComment {
   created_at?: string;
   /** A review's, in place of created_at. */
   submitted_at?: string;
+  /** The review a comment on a line came with. */
+  pull_request_review_id?: number | null;
 }
 
 /** The code a comment is on, from the diff GitHub sends with it, which ends
@@ -1000,10 +1002,17 @@ export async function prReviewComments(repoPath: string, prNumber: number, self?
   ]);
   const host = prHosts.get(repoPath);
   const selfLogin = await loginOn(self, host);
+  /** When each review was sent. Its comments on lines were written before
+   *  that, maybe hours, and nobody else could see them until then. */
+  const sentAt = new Map((reviews as GhApiComment[]).map((r) => [r.id, r.submitted_at]));
+  const timeOf = (c: GhApiComment) => {
+    const sent = c.pull_request_review_id ? sentAt.get(c.pull_request_review_id) : undefined;
+    return sent && c.created_at && sent > c.created_at ? sent : c.created_at ?? c.submitted_at;
+  };
   const common = (c: GhApiComment) => ({
     author: c.user?.login ?? 'unknown',
     authorAssociation: c.author_association ?? 'NONE',
-    ...((c.created_at ?? c.submitted_at) ? { createdAt: c.created_at ?? c.submitted_at } : {}),
+    ...(timeOf(c) ? { createdAt: timeOf(c) } : {}),
     ...(c.html_url ? { url: c.html_url } : {}),
     ...(isOwn(c.user?.login, selfLogin, host) ? { mine: true as const } : {}),
   });

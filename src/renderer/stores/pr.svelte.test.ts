@@ -442,6 +442,15 @@ describe('uncommittedIn', () => {
   });
 });
 
+const AUTO_KEY = `grove-bench:pr-auto:${SID}`;
+/** The store as a new run of the app finds it: with what was saved, and
+ *  nothing else. */
+async function restart() {
+  const saved = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!).map((key) => [key, localStorage.getItem(key)!]);
+  prStore.clear(SID);
+  for (const [key, value] of saved) localStorage.setItem(key, value);
+}
+
 describe('multiple PRs per session', () => {
   const open = () => pr({ number: 50, state: 'OPEN', headRefName: 'feat/x', baseRefName: 'main', commentSignature: ['c50'] });
   const merged = () => pr({ number: 41, state: 'MERGED', headRefName: 'feat/x', baseRefName: 'main', commentSignature: ['c41'] });
@@ -486,6 +495,25 @@ describe('multiple PRs per session', () => {
     } finally {
       sessionStore.prerequisites = null;
     }
+  });
+
+  it('goes on following the picked PR after a restart, until told to go back', async () => {
+    setStatus('running');
+    await refreshWith(open(), stacked());
+    prStore.setPrimary(SID, 52);
+    await restart();
+    await refreshWith(open(), stacked());
+    expect(prStore.getPr(SID)?.number).toBe(52);
+    expect(prStore.isFollowing(SID)).toBe(true);
+    expect(prStore.getAuto(SID)).toEqual({ fixCi: false, addressReviews: false });
+
+    prStore.followBranch(SID);
+    expect(prStore.getPr(SID)?.number).toBe(50);
+    expect(localStorage.getItem(AUTO_KEY)).toBeNull();
+
+    prStore.setPrimary(SID, 52);
+    prStore.clear(SID);
+    expect(localStorage.getItem(AUTO_KEY)).toBeNull();
   });
 
   it('only watches the primary PR: feedback on another PR raises no alert', async () => {
@@ -1225,6 +1253,124 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     expect(turns()[0][1]).toContain('please rename this');
   });
 
+  /** So many minutes before now, as GitHub writes it. */
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString().replace(/\.\d+Z$/, 'Z');
+  const note = (id: string, body: string, over: Partial<PrReviewComment> = {}): PrReviewComment => ({ id, author: 'amy', authorAssociation: 'MEMBER', body, createdAt: ago(0), ...over });
+  /** Polls until nothing more would be sent. */
+  async function pollOn(signature: string[], over: Partial<PrInfo> = {}) {
+    for (let i = 0; i < 4; i++) {
+      await refreshWith(pr({ ...over, commentSignature: signature }));
+      await settle();
+      free();
+    }
+  }
+
+  it('leaves what was there before the box was ticked for you to send', async () => {
+    const old = Array.from({ length: 40 }, (_, i) => note(`comment-${i}`, `old ${i}.`, { createdAt: ago(60) }));
+    await refreshWith(pr({ commentSignature: ['c:old'] }));
+    prStore.setAuto(SID, { addressReviews: true });
+    comments(...old);
+    await pollOn(['c:old']);
+    expect(turns()).toHaveLength(0);
+
+    // In the same second as the tick still counts as after it.
+    comments(...old, note('comment-50', 'Rename this.'));
+    await pollOn(['c:old', 'c:new']);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('Rename this.');
+    expect(turns()[0][1]).not.toMatch(/old \d|for another turn/);
+    expect(prStore.getSentComments(SID)).toEqual(['comment-50']);
+
+    expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
+    expect(turns()[1][1]).toContain('old 0.');
+  });
+
+  it('sends the thread a new reply is in, and no other', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr({ commentSignature: ['c:1', 'c:2'] }));
+    comments(
+      note('comment-1', 'Why a loop?', { createdAt: ago(60), path: 'a.ts', line: 1 }),
+      note('comment-2', 'Typo', { createdAt: ago(60), path: 'b.ts', line: 1 }),
+      note('comment-3', 'Use a map', { path: 'a.ts', line: 1, replyTo: 'comment-1' }),
+    );
+    await pollOn(['c:1', 'c:2', 'c:3']);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('Why a loop?');
+    expect(turns()[0][1]).toContain('Use a map');
+    expect(turns()[0][1]).not.toContain('Typo');
+  });
+
+  it('sends what came in while the app was closed, and not what was there before the box was ticked', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    const old = note('comment-1', 'Before', { createdAt: ago(60) });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await restart();
+    comments(old, note('comment-2', 'While closed', { createdAt: ago(30) }));
+    await pollOn(['c:1', 'c:2']);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('While closed');
+    expect(turns()[0][1]).not.toContain('Before');
+
+    // Once: another restart has nothing new.
+    await restart();
+    await pollOn(['c:1', 'c:2']);
+    expect(turns()).toHaveLength(1);
+  });
+
+  it("doesn't send a backlog for a box ticked in a version that kept no time", async () => {
+    localStorage.setItem(AUTO_KEY, JSON.stringify({ fixCi: false, addressReviews: true }));
+    await restart();
+    comments(note('comment-1', 'Before', { createdAt: ago(60) }));
+    await pollOn(['c:1']);
+    expect(turns()).toHaveLength(0);
+
+    // From here on it has one.
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await restart();
+    comments(note('comment-1', 'Before', { createdAt: ago(200) }), note('comment-2', 'After the update', { createdAt: ago(30) }));
+    await pollOn(['c:1', 'c:2']);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).not.toContain('Before');
+  });
+
+  it('starts from now for a PR you follow, and sends what came for one closed and opened again', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    comments(note('comment-1', 'On the other PR', { createdAt: ago(30) }));
+    const other = { number: 9, headRefName: 'feat/y', commentSignature: ['c:1'] };
+    await refreshWith(pr({ headRefName: 'feat/x' }), pr(other));
+    prStore.setPrimary(SID, 9);
+    await pollOn(['c:1'], other);
+    expect(turns()).toHaveLength(0);
+
+    await refreshWith(pr({ ...other, state: 'CLOSED' }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    comments(note('comment-1', 'On the other PR', { createdAt: ago(31) }), note('comment-2', 'Reopened this', { createdAt: ago(0) }));
+    await pollOn(['c:1', 'c:2'], other);
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('Reopened this');
+    expect(turns()[0][1]).not.toContain('On the other PR');
+  });
+
+  it("doesn't bring back after a restart what Stop dropped", async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr());
+    busy();
+    comments(note('comment-1', 'Rename this'));
+    await refreshWith(pr({ commentSignature: ['c:1'] }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    const stops = vi.spyOn(messageStore, 'userStopCount').mockReturnValue(messageStore.userStopCount(SID) + 1);
+    try {
+      free();
+      await pollOn(['c:1']);
+      await restart();
+      await pollOn(['c:1']);
+      expect(turns()).toHaveLength(0);
+    } finally {
+      stops.mockRestore();
+    }
+  });
+
   /** Each edit is a new version of the same comment. */
   const c1 = (body: string) => ({ id: 'comment-1', author: 'ci', authorAssociation: 'MEMBER', body });
   const comments = (...list: PrReviewComment[]) => mockGroveBench.getPrReviewComments.mockResolvedValue({ list, more: false });
@@ -1233,7 +1379,7 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     prStore.setAuto(SID, { addressReviews: true });
     await refreshWith(pr({ commentSignature: ['c:1#0'] })); // seeds
     for (const n of [1, 2, 3]) {
-      comments(c1(`Coverage 8${n}%`));
+      comments({ ...c1(`Coverage 8${n}%`), createdAt: ago(1) });
       await refreshWith(pr({ commentSignature: [`c:1#${n}`] }));
       await settle();
       expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'new_comments', count: 1 }]);

@@ -2,6 +2,7 @@ import type { FailingRun, GitSyncStatus, OpenPrSummary, PrInfo, PrReviewComment 
 import { ghRepoArg, parsePrUrl } from '../../shared/github-links.js';
 import { drawnLine, withoutHidden } from '../../shared/drawn-text.js';
 import { commentText } from './comment-text.js';
+import { commentThreads, type PrCommentThread } from './pr-comments.js';
 import { isTrustedAssociation } from '../../shared/author-association.js';
 
 /** The turn sent to the session's agent when the user clicks Create PR.
@@ -130,12 +131,24 @@ const MAX_COMMENT_CHARS = 500;
 const FEW_COMMENTS = 5;
 const MAX_CHARS_OF_FEW = 4000;
 
-/** The comments one turn holds, in their order. With more than fit, those of
- *  a lower `rank` go first. */
+/** The comments one turn holds, in their order. With more than fit, threads
+ *  go whole, as a reply says little without what it answers: those with a
+ *  comment of the lowest `rank` first, and of these the ones last written
+ *  in. Of a thread too long for a turn, its first comment goes with those of
+ *  the lowest rank, and the newest. */
 export function commentsThatFit(comments: readonly PrReviewComment[], rank: (c: PrReviewComment) => number = () => 0): PrReviewComment[] {
   const said = comments.filter((c) => commentText(c.body) !== '');
   if (said.length <= MAX_COMMENTS_IN_PROMPT) return said;
-  const held = new Set([...said].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_COMMENTS_IN_PROMPT));
+  const lowest = (t: PrCommentThread) => Math.min(...t.comments.map(rank));
+  const held = new Set<PrReviewComment>();
+  for (const { comments: thread } of commentThreads(said).sort((a, b) => lowest(a) - lowest(b))) {
+    if (held.size + thread.length <= MAX_COMMENTS_IN_PROMPT) for (const c of thread) held.add(c);
+    else if (held.size === 0) {
+      const [first, ...replies] = thread;
+      const newest = replies.reverse().sort((a, b) => rank(a) - rank(b));
+      for (const c of [first, ...newest.slice(0, MAX_COMMENTS_IN_PROMPT - 1)]) held.add(c);
+    }
+  }
   return said.filter((c) => held.has(c));
 }
 

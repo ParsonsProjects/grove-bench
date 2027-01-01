@@ -1323,7 +1323,8 @@ export interface PrReviewComment {
    *  +, - or space. Not on replies. */
   hunk?: string;
   body: string;
-  /** When it was written (ISO), and its page on GitHub. */
+  /** When it was there to read (ISO), which for one on a line of code is when
+   *  its review was sent, and its page on GitHub. */
   createdAt?: string;
   url?: string;
   /** For a reply on a line of code: the id of the comment that started it. */

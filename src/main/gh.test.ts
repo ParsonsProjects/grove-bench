@@ -915,6 +915,15 @@ describe('prReviewComments()', () => {
     expect(query[1]).toEqual(expect.arrayContaining(['owner={owner}', 'repo={repo}', 'number=42']));
   });
 
+  it('dates a comment on a line by when its review was sent, and a reply by itself', async () => {
+    const c = (id: number, review: number | null, created_at: string) => ({ id, body: `c${id}`, path: 'a.ts', created_at, pull_request_review_id: review });
+    mockRun.mockImplementation(async (_cmd, args) => printed(
+      args[1].includes('pulls/42/comments') ? JSON.stringify([c(1, 7, '2026-01-01T09:00:00Z'), c(2, null, '2026-01-01T11:00:00Z'), c(3, 8, '2026-01-01T12:00:00Z')])
+        : args[1].includes('/reviews') ? JSON.stringify([{ id: 7, body: '', state: 'COMMENTED', submitted_at: '2026-01-01T10:00:00Z' }]) : '[]',
+    ));
+    expect((await prReviewComments('/repo', 42)).list.map((r) => r.createdAt)).toEqual(['2026-01-01T10:00:00Z', '2026-01-01T11:00:00Z', '2026-01-01T12:00:00Z']);
+  });
+
   it('reads past the first 100 threads for the resolved ones, and keeps those it has if a page fails', async () => {
     const page = (id: number, endCursor: string | null) => JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: {
       pageInfo: { hasNextPage: endCursor !== null, endCursor }, nodes: [{ isResolved: true, comments: { nodes: [{ fullDatabaseId: String(id) }] } }],

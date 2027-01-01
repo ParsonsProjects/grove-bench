@@ -100,25 +100,43 @@ interface PendingAuto {
 }
 
 /** The Auto toggles are kept per conversation in localStorage, so a restart
- *  keeps them (the key is dropped when both are off, or the conversation is
- *  deleted). */
+ *  keeps them, with the PR followed (the key is dropped when both are off and
+ *  none is, or the conversation is deleted). */
 const AUTO_STORAGE_PREFIX = 'grove-bench:pr-auto:';
 
-function loadAuto(sessionId: string): PrAutoConfig {
+interface SavedAuto {
+  auto: PrAutoConfig;
+  /** While addressReviews is on: automatic turns are for comments written
+   *  from here on. When it was ticked, or later (commentsFromNow). */
+  commentsSince?: number;
+  /** The PR followed in place of the branch's own. */
+  follow?: number;
+}
+
+function loadAuto(sessionId: string): SavedAuto {
   try {
     const raw = localStorage.getItem(AUTO_STORAGE_PREFIX + sessionId);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<PrAutoConfig>;
-      return { fixCi: parsed.fixCi === true, addressReviews: parsed.addressReviews === true };
+      const parsed = JSON.parse(raw) as Partial<PrAutoConfig & Omit<SavedAuto, 'auto'>>;
+      const saved: SavedAuto = { auto: { fixCi: parsed.fixCi === true, addressReviews: parsed.addressReviews === true } };
+      if (typeof parsed.follow === 'number') saved.follow = parsed.follow;
+      if (saved.auto.addressReviews) {
+        // An older version didn't say when it was ticked. Counted from now,
+        // so what has piled up by then isn't all sent.
+        const known = typeof parsed.commentsSince === 'number';
+        saved.commentsSince = known ? parsed.commentsSince : Date.now();
+        if (!known) persistAuto(sessionId, saved);
+      }
+      return saved;
     }
   } catch { /* storage unavailable or corrupt: start with both off */ }
-  return AUTO_OFF;
+  return { auto: AUTO_OFF };
 }
 
-function persistAuto(sessionId: string, auto: PrAutoConfig): void {
+function persistAuto(sessionId: string, { auto, ...rest }: SavedAuto): void {
   try {
-    if (!auto.fixCi && !auto.addressReviews) localStorage.removeItem(AUTO_STORAGE_PREFIX + sessionId);
-    else localStorage.setItem(AUTO_STORAGE_PREFIX + sessionId, JSON.stringify(auto));
+    if (!auto.fixCi && !auto.addressReviews && rest.follow === undefined) localStorage.removeItem(AUTO_STORAGE_PREFIX + sessionId);
+    else localStorage.setItem(AUTO_STORAGE_PREFIX + sessionId, JSON.stringify({ ...auto, ...rest }));
   } catch { /* best-effort */ }
 }
 
@@ -301,8 +319,9 @@ function writeMergeMethod(repoPath: string, method: MergeMethod): void {
 
 class PrStore {
   prsBySession = $state<Record<string, PrInfo[]>>({});
-  /** User-chosen primary PR number per session; falls back to the list head
-   *  when unset or no longer in the list. */
+  /** User-chosen primary PR number per session, once chosen in this run
+   *  (chosenPr); falls back to the list head when unset or no longer in the
+   *  list. */
   primaryBySession = $state<Record<string, number>>({});
   syncBySession = $state<Record<string, GitSyncStatus>>({});
   alertsBySession = $state<Record<string, PrAlert[]>>({});
@@ -330,9 +349,10 @@ class PrStore {
   private loadedMarks = new Map<string, CommentMarks>();
   private rerunTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  /** Auto toggles read from storage but not changed since. Kept outside the
-   *  reactive record so a read from inside a $derived never mutates state. */
-  private loadedAuto = new Map<string, PrAutoConfig>();
+  /** What is saved in storage of the auto toggles and the PR followed. Kept
+   *  outside the reactive records so a read from inside a $derived never
+   *  mutates state. */
+  private loadedAuto = new Map<string, SavedAuto>();
   /** Sync fetches started so far, across sessions (see PushError.afterFetch). */
   private syncFetches = 0;
   /** Per checkout, the last fetch whose PRs, whose branch position and whose
@@ -429,13 +449,24 @@ class PrStore {
    *  isn't this one's, so it is only followed when picked. */
   getPr(sessionId: string): PrInfo | null {
     const prs = this.getPrs(sessionId);
-    const chosen = this.primaryBySession[sessionId];
+    const chosen = this.chosenPr(sessionId);
     if (chosen !== undefined) {
       const match = prs.find((pr) => pr.number === chosen);
       if (match) return match;
     }
     const branch = this.branchOf(sessionId);
     return prs.find((pr) => isBranchPr(pr, branch)) ?? null;
+  }
+
+  /** The PR picked to follow, now or before a restart, in the list or not. */
+  private chosenPr(sessionId: string): number | undefined {
+    return this.primaryBySession[sessionId] ?? this.savedAuto(sessionId).follow;
+  }
+
+  /** The PR shown was picked, rather than being the branch's own. */
+  isFollowing(sessionId: string): boolean {
+    const chosen = this.chosenPr(sessionId);
+    return chosen !== undefined && this.getPr(sessionId)?.number === chosen;
   }
 
   /** The open PR whose head is the branch checked out now: the one the
@@ -453,7 +484,10 @@ class PrStore {
   /** Make one of the session's PRs the primary. Ignored for unknown numbers. */
   setPrimary(sessionId: string, prNumber: number): void {
     if (!this.getPrs(sessionId).some((pr) => pr.number === prNumber)) return;
+    // What its reviewers said before you turned to it isn't news.
+    if (this.getPr(sessionId)?.number !== prNumber) this.commentsFromNow(sessionId);
     this.primaryBySession = { ...this.primaryBySession, [sessionId]: prNumber };
+    this.saveAuto(sessionId, { follow: prNumber });
     // The newly primary PR seeds its own baseline on the next fetch; run
     // detection now so a PR already fetched doesn't wait a poll interval.
     this.handleDetection(sessionId);
@@ -463,6 +497,7 @@ class PrStore {
   followBranch(sessionId: string): void {
     const { [sessionId]: _chosen, ...rest } = this.primaryBySession;
     this.primaryBySession = rest;
+    this.saveAuto(sessionId, { follow: undefined });
     this.handleDetection(sessionId);
   }
 
@@ -488,7 +523,7 @@ class PrStore {
   private branchPr(id: string, prs: PrInfo[]): SyncPr | undefined {
     const branch = this.branchOf(id);
     const own = prs.filter((pr) => pr.headSha && branch && pr.headRefName === branch);
-    const pr = own.find((p) => p.number === this.primaryBySession[id]) ?? own[0];
+    const pr = own.find((p) => p.number === this.chosenPr(id)) ?? own[0];
     return pr && {
       headSha: pr.headSha!,
       headRefName: branch,
@@ -547,6 +582,10 @@ class PrStore {
   getAuto(sessionId: string): PrAutoConfig {
     const live = this.autoBySession[sessionId];
     if (live) return live;
+    return this.savedAuto(sessionId).auto;
+  }
+
+  private savedAuto(sessionId: string): SavedAuto {
     let saved = this.loadedAuto.get(sessionId);
     if (!saved) {
       saved = loadAuto(sessionId);
@@ -555,12 +594,24 @@ class PrStore {
     return saved;
   }
 
+  private saveAuto(sessionId: string, patch: Partial<SavedAuto>): void {
+    const next = { ...this.savedAuto(sessionId), ...patch };
+    this.loadedAuto.set(sessionId, next);
+    persistAuto(sessionId, next);
+  }
+
+  /** Comments there are now are no longer for an automatic turn: only those
+   *  still to come. */
+  private commentsFromNow(sessionId: string): void {
+    if (this.getAuto(sessionId).addressReviews) this.saveAuto(sessionId, { commentsSince: Date.now() });
+  }
+
   setAuto(sessionId: string, patch: Partial<PrAutoConfig>): void {
     const before = this.getAuto(sessionId);
     const next = { ...before, ...patch };
-    this.loadedAuto.set(sessionId, next);
     this.autoBySession = { ...this.autoBySession, [sessionId]: next };
-    persistAuto(sessionId, next);
+    this.saveAuto(sessionId, { auto: next, ...(next.addressReviews ? {} : { commentsSince: undefined }) });
+    if (!before.addressReviews) this.commentsFromNow(sessionId);
     if (!next.fixCi) this.dropPending(sessionId, 'fix');
     if (!next.addressReviews) this.dropPending(sessionId, 'comments');
     if (next.fixCi && !before.fixCi) {
@@ -1128,6 +1179,7 @@ class PrStore {
     this.taken.set(sessionId, { ...this.takenOf(sessionId), prs: this.syncFetches });
     const { [sessionId]: _chosen, ...restPrimary } = this.primaryBySession;
     this.primaryBySession = restPrimary;
+    this.saveAuto(sessionId, { follow: undefined });
     this.prBaseChanged(sessionId);
     void this.refresh(sessionId, true);
     return pr;
@@ -1390,14 +1442,27 @@ class PrStore {
     return (c) => (c.mine || handled.has(c.id) ? 2 : c.id in versions ? 1 : 0);
   }
 
+  /** commentRank for an automatic turn, which is for what came since the box
+   *  was ticked. What was there before stays for you to send, and goes with a
+   *  new reply to it only so the agent can follow that, as does what you
+   *  dismissed. */
+  private autoRank(id: string, comments: readonly PrReviewComment[]): (c: PrReviewComment) => number {
+    const rank = this.commentRank(id, comments);
+    const dismissed = new Set(this.getDismissedComments(id));
+    const since = this.savedAuto(id).commentsSince ?? 0;
+    // GitHub's times are in whole seconds, rounded down.
+    const before = (c: PrReviewComment) => !!c.createdAt && Date.parse(c.createdAt) + 1000 <= since;
+    return (c) => (dismissed.has(c.id) || (rank(c) === 0 && before(c)) ? 2 : rank(c));
+  }
+
   /** Ask the agent to address these comments, as many as one turn holds: the
    *  others stay to send. `someHidden`: some may be
    *  hidden on GitHub, as when the tab's own couldn't be checked. */
   sendComments(
     sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId), someHidden = this.getComments(sessionId)?.hidden === null,
+    rank = this.commentRank(sessionId, comments),
   ): 'sent' | 'queued' | false {
     if (!pr || comments.length === 0) return false;
-    const rank = this.commentRank(sessionId, comments);
     const held = commentsThatFit(comments, rank);
     const later = comments.filter((c) => rank(c) < 2 && !held.includes(c)).length;
     const went = this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), held, { someHidden, later }), held.map((c) => `comment:${c.id}` as const));
@@ -1411,7 +1476,9 @@ class PrStore {
    *  those sent or queued already, while there are others.
    *  auto (auto mode) drops comments from non-collaborators, and sends only
    *  while the agent is idle: it waits on its own terms (PendingAuto). It
-   *  sends nothing when there is only what the agent had before, edited or not.
+   *  sends the threads with a comment that is new since the box was ticked
+   *  (autoRank), and with them those edited since the agent had them, but
+   *  nothing when there is only the latter.
    *  Returns why nothing was sent so callers can surface it instead of failing silently. */
   async addressReviewsWithAgent(sessionId: string, opts: { auto?: boolean } = {}): Promise<'sent' | 'queued' | 'empty' | 'busy'> {
     const pr = this.getPr(sessionId);
@@ -1430,16 +1497,17 @@ class PrStore {
       else this.reviewFetches.delete(sessionId);
     }
     const dismissed = new Set(this.getDismissedComments(sessionId));
+    const trusted = all.filter((c) => !c.resolved && isTrustedAssociation(c.authorAssociation));
+    const rank = opts.auto ? this.autoRank(sessionId, trusted) : this.commentRank(sessionId, all);
     const comments = opts.auto
-      ? all.filter((c) => !c.resolved && !dismissed.has(c.id) && isTrustedAssociation(c.authorAssociation))
+      ? commentThreads(trusted).filter((t) => t.comments.some((c) => rank(c) < 2)).flatMap((t) => t.comments)
       : threadsToSend(all, this.handledComments(sessionId, all), dismissed).flatMap((t) => t.comments);
     if (comments.length === 0) return 'empty';
-    const rank = this.commentRank(sessionId, comments);
     const isNews = (c: PrReviewComment) => rank(c) === 0;
     if (opts.auto && !comments.some(isNews)) return 'empty';
     const held = new Set(commentsThatFit(comments, rank));
     // May have changed during the fetch.
-    const went = canGo() && this.sendComments(sessionId, comments, pr, someHidden);
+    const went = canGo() && this.sendComments(sessionId, comments, pr, someHidden, rank);
     if (!went) return 'busy';
     this.clearAlerts(sessionId, 'new_comments');
     // Each turn leaves fewer that are news, so this ends.
@@ -1496,8 +1564,14 @@ class PrStore {
       state = newPrWatchState();
       states.set(pr.number, state);
     }
+    const firstLook = !state.seeded;
     for (const event of detectPrEvents(state, pr)) {
       this.handleEvent(sessionId, pr, event);
+    }
+    // The first look takes what is there as seen, but some of it can be from
+    // after the box was ticked: the app was closed, or the PR only found now.
+    if (firstLook && state.seeded && state.seenComments.size > 0 && this.getAuto(sessionId).addressReviews) {
+      this.queueAuto(sessionId, pr.number, { comments: true });
     }
     this.runPendingAuto(sessionId, pr);
   }
@@ -1612,7 +1686,10 @@ class PrStore {
     const pending = this.pendingAuto.get(sessionId);
     if (!pending) return;
     // The user pressed Stop since: they took over, and ask again if they want it.
-    if (pending.stops !== messageStore.userStopCount(threadOf(sessionId)) || pr.number !== pending.prNumber || pr.state !== 'OPEN') {
+    const stopped = pending.stops !== messageStore.userStopCount(threadOf(sessionId));
+    if (stopped || pr.number !== pending.prNumber || pr.state !== 'OPEN') {
+      // Nor does a restart bring back the comments it was for.
+      if (stopped && pending.comments) this.commentsFromNow(sessionId);
       this.dropPending(sessionId);
       return;
     }
@@ -1745,7 +1822,7 @@ class PrStore {
     const { [sessionId]: _c, ...restAuto } = this.autoBySession;
     this.autoBySession = restAuto;
     this.loadedAuto.delete(sessionId);
-    persistAuto(sessionId, AUTO_OFF); // drops the saved toggles
+    persistAuto(sessionId, { auto: AUTO_OFF }); // drops what is saved
     const { [sessionId]: _f, ...restFailed } = this.fetchFailedBySession;
     this.fetchFailedBySession = restFailed;
     const { [sessionId]: _og, ...restOffGithub } = this.offGithubBySession;
