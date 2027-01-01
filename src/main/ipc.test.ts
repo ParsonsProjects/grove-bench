@@ -2174,7 +2174,7 @@ describe('file handlers', () => {
       fs.writeFileSync(page, '<p>');
       vi.mocked(shell.showItemInFolder).mockClear();
       expect(await invoke(IPC.WORKTREE_FILE_OPEN, 's1', page)).toEqual({ kind: 'shown' });
-      expect(shell.showItemInFolder).toHaveBeenCalledWith(page);
+      expect(shell.showItemInFolder).toHaveBeenCalledWith(fs.realpathSync.native(page));
     });
   });
 
