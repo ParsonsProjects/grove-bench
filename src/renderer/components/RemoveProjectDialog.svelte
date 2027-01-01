@@ -91,7 +91,7 @@
       {/if}
       {#if s.submoduleCommits}
         <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-submodule">
-          {s.submoduleCommits} {s.submoduleCommits === 1 ? "commit in its submodules isn't" : "commits in its submodules aren't"} pushed, so removing the worktree can lose {s.submoduleCommits === 1 ? 'it' : 'them'}.
+          {s.submoduleCommits} {s.submoduleCommits === 1 ? 'commit or stash' : 'commits or stashes'} in its submodules, or in other repositories inside it, {s.submoduleCommits === 1 ? "isn't" : "aren't"} pushed, so removing the worktree can lose {s.submoduleCommits === 1 ? 'it' : 'them'}.
         </p>
       {/if}
     {/if}

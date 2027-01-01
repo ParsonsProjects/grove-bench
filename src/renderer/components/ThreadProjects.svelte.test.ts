@@ -200,7 +200,7 @@ describe('Removing a project from a thread', () => {
     groveBench().getLinkedStatus.mockImplementation(async (_id, opts) => [status(opts?.loose ? { submoduleCommits: 1 } : {})]);
     await openProjects();
     await askRemove();
-    expect(await screen.findByTestId('remove-submodule')).toHaveTextContent("1 commit in its submodules isn't pushed, so removing the worktree can lose it.");
+    expect(await screen.findByTestId('remove-submodule')).toHaveTextContent("1 commit or stash in its submodules, or in other repositories inside it, isn't pushed, so removing the worktree can lose it.");
   });
 
   it("says so when it can't check again", async () => {

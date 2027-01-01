@@ -2723,6 +2723,7 @@
         <Dialog.Title>Remove Threads?</Dialog.Title>
         <Dialog.Description>
           Permanently remove {cleanupSelectedIds.length} {cleanupSelectedIds.length === 1 ? 'thread' : 'threads'} and {cleanupSelectedIds.length === 1 ? 'its worktree' : 'their worktrees'}{cleanupDeleteBranches ? ', and delete their branches' : ' (branches are kept)'}?
+          {cleanupSelectedIds.length === 1 ? 'Its conversation goes' : 'Their conversations go'} too, and can't be brought back.
           {#if cleanupSelectedDirtyCount > 0}
             <span class="text-amber-500 font-medium">
               {cleanupSelectedDirtyCount} of them {cleanupSelectedDirtyCount === 1 ? 'has' : 'have'} uncommitted changes that will be lost.
@@ -2813,6 +2814,7 @@
             This removes {@render name()} and its copy of the project (the worktree for
             <span class="text-foreground font-medium">{branch}</span>).
           {/if}
+          Its conversation goes too, and can't be brought back.
         </Dialog.Description>
       </Dialog.Header>
       {#if !session?.direct}
@@ -2973,7 +2975,7 @@
       {/if}
       {#if removeRepoLoose}
         <p class="text-xs text-amber-500 mt-3" role="alert" data-testid="remove-repo-loose">
-          {removeRepoLoose} {removeRepoLoose === 1 ? 'thread has' : 'threads have'} commits on no branch, or not pushed from a submodule, which can be lost even if you keep their branches.
+          {removeRepoLoose} {removeRepoLoose === 1 ? 'thread has' : 'threads have'} work on no branch, or not pushed from a repository inside {removeRepoLoose === 1 ? 'it' : 'them'}, which can be lost even if you keep their branches.
         </p>
       {/if}
       {#if removeRepoCheckFailed.uncommitted}

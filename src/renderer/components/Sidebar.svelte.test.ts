@@ -2570,6 +2570,7 @@ describe('Sidebar delete conversation', () => {
     useView('projects');
     render(Sidebar);
     await fireEvent.click(await screen.findByTitle('Delete thread'));
+    expect(await screen.findByRole('dialog')).toHaveTextContent("Its conversation goes too, and can't be brought back.");
     expect(await screen.findByTestId('destroy-submodule')).toHaveTextContent("2 commits or stashes in its submodules, or in other repositories inside it, aren't pushed, so deleting the thread can lose them even if you keep fix-parser.");
     expect(await screen.findByTestId('destroy-linked-submodule')).toHaveTextContent("1 commit or stash in the submodules of its worktree of repo-b, or in other repositories inside it, isn't pushed, so deleting the thread can lose it.");
   });
@@ -2979,7 +2980,7 @@ describe('Sidebar remove project', () => {
   it('warns about commits on no branch, with the branches kept', async () => {
     mockGroveBench.getGitStatus.mockImplementation((async (id: string) => ({ entries: [], loose: id === 'w2' ? 1 : 0 })));
     await openRemoveDialog();
-    expect(await screen.findByTestId('remove-repo-loose')).toHaveTextContent('1 thread has commits on no branch, or not pushed from a submodule, which can be lost even if you keep their branches.');
+    expect(await screen.findByTestId('remove-repo-loose')).toHaveTextContent('1 thread has work on no branch, or not pushed from a repository inside it, which can be lost even if you keep their branches.');
     expect(screen.queryByText(/uncommitted changes that will be lost/)).toBeNull();
   });
 
