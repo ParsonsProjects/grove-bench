@@ -1697,15 +1697,19 @@ export class WorktreeManager {
         continue;
       }
       // A folder remove() moved aside is deleted from where it went.
-      const folder = entry.removingPath ?? wtPath;
+      const moved = entry.removingPath;
       let waiting = false;
+      let changed = false;
       const kept: KeptBranch[] = [];
       try {
+        // Before taking the lock: nothing else uses that folder, and a big one
+        // would hold up branch switches and new threads in the project.
+        if (moved && !entry.direct && (await pathExists(moved))) await removeTree(moved);
         await this.withRepoLock(entry.repoPath, async () => {
-          if (!entry.direct && (await pathExists(folder))) {
-            await removeTree(folder);
-          }
-          if (entry.direct) return;
+          // Finished or removed again meanwhile: the entry isn't about this folder now.
+          changed = moved !== undefined && (await this.loadManifest())[id]?.removingPath !== moved;
+          if (changed || entry.direct) return;
+          if (!moved && (await pathExists(wtPath))) await removeTree(wtPath);
           await this.unlockWorktree(entry.repoPath, wtPath);
           let recorded: boolean;
           try {
@@ -1724,6 +1728,7 @@ export class WorktreeManager {
             kept.push(...await this.deleteConversationBranches(entry.repoPath, wtPath, entry.branch, recorded ? entry.createdBranches : [], recorded ? entry.mergedHeads : []));
           }
         });
+        if (changed) continue;
         // Each link carries whether to delete its branch.
         const linksLeft = await this.removeLinks(id, false, kept);
         if (waiting || linksLeft > 0) {
@@ -1737,7 +1742,7 @@ export class WorktreeManager {
           continue;
         }
         await this.withManifest((m) => { delete m[id]; });
-        if (entry.removingPath) await removeIfEmpty(path.dirname(entry.removingPath));
+        if (moved) await removeIfEmpty(path.dirname(moved));
         if (!entry.direct) await this.removeEmptyHashDir(path.dirname(wtPath));
         cleaned++;
         logger.info(`Sweep: completed deferred removal of worktree ${id}`);
