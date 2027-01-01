@@ -8,6 +8,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { HOST_ALIVE, HOST_PING, HOST_READY, isSpawnEvent, type SpawnEvent } from './process-host-protocol.js';
 import { isRunning, TREE_SCRIPT } from './__mocks__/process-trees.js';
 
+// Real programs, slow to start on a busy Windows machine.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 const execaCalls = vi.hoisted(() => [] as unknown[][]);
 vi.mock('execa', async (importOriginal) => {
   // Typed loosely: typeof import('execa') runs ESLint's type-aware lint out

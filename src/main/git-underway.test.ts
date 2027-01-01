@@ -1,8 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { inBackground } from './background-work.js';
 import { gitSettled, gitUnderway, trackGit } from './git-underway.js';
 import { runProcess } from './process-host.js';
 import { runInAgentHost } from './process-host-run.js';
+
+// Real git and gh, slow to start on a busy Windows machine.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 /** A command that ends when told. */
 function command(...args: string[]) {

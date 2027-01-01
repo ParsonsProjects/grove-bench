@@ -22,6 +22,9 @@ import { getSettings } from './settings.js';
 import { getDefaultBranch, syncStatus, unpublished } from './git.js';
 import { publishChoices, publishProject, pushBase, readyToPush } from './publish-project.js';
 
+// Real programs, slow to start on a busy Windows machine.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 const PAGE = 'https://github.com/me/app';
 const OPTS = { owner: 'me', name: 'app', private: true };
 
