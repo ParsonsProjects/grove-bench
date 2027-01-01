@@ -12,7 +12,7 @@ vi.mock('./logger.js', () => ({
 const perf = vi.hoisted(() => ({ perfLine: vi.fn() }));
 vi.mock('./perf-log.js', () => perf);
 
-import { SessionEventStore, SLOW_EVENT_LOG_WRITE_MS, eventLogPath, getEventsDir } from './session-event-store.js';
+import { SessionEventStore, HistoryUnreadableError, whenReadable, SLOW_EVENT_LOG_WRITE_MS, eventLogPath, getEventsDir } from './session-event-store.js';
 import { freezeLog } from './freeze-log.js';
 
 const text = (t: string): AgentEvent => ({ type: 'assistant_text', text: t } as AgentEvent);
@@ -70,6 +70,31 @@ function wrapAppends(wrap: (append: () => Promise<void>) => Promise<void>) {
     handle.appendFile = (...a: Parameters<typeof realAppend>) => wrap(() => realAppend(...a));
     return handle;
   });
+}
+
+/** Make the next `times` appends fail as on a full disk, once the first
+ *  `landed` bytes of theirs are written. */
+function failAppends(times: number, landed = 0) {
+  const realOpen = fs.promises.open;
+  return vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof realOpen>) => {
+    const handle = await realOpen(...args);
+    const realAppend = handle.appendFile.bind(handle);
+    handle.appendFile = async (data: string | Uint8Array) => {
+      if (times-- <= 0) return realAppend(data);
+      await realAppend(Buffer.from(data as string).subarray(0, landed));
+      throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+    };
+    return handle;
+  });
+}
+
+/** With fake timers: run the store's retries until `done`. */
+async function retryUntil(done: () => boolean) {
+  for (let i = 0; i < 200 && !done(); i++) {
+    vi.advanceTimersByTime(5_000);
+    await new Promise<void>((r) => { process.nextTick(r); });
+    await fs.promises.stat(userData);
+  }
 }
 
 /** Hold the first append to a log opened from now on until release().
@@ -248,18 +273,155 @@ describe('SessionEventStore', () => {
     expect(logLines('wait')).toEqual([text('slow')]);
   });
 
-  it('a failed write is skipped and the next one still runs', async () => {
+  it('a failed write is kept for the next one', async () => {
     const store = new TestStore();
     const s = liveSession('fail');
 
     // No events folder yet: the append fails, quietly.
-    store.append(s, text('lost'));
+    store.append(s, text('first'));
     await expect(store.flush(s)).resolves.toBeUndefined();
 
     store.ensureDir();
-    store.append(s, text('kept'));
+    store.append(s, text('second'));
     await store.flush(s);
-    expect(logLines('fail')).toEqual([text('kept')]);
+    expect(logLines('fail')).toEqual([text('first'), text('second')]);
+  });
+
+  it('a write that got part of its lines in goes on from there, each line once', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('part');
+    store.append(s, text('before'));
+    await store.flush(s);
+    await store.closeLog(s);
+    const lines = ['é one', 'two', 'three'].map((t) => `${JSON.stringify(text(t))}\n`);
+    const whole = Buffer.from(lines.join(''));
+    const first = Buffer.byteLength(lines[0]);
+    // Stopped in the middle of a line, just before its line break, and after it.
+    for (const [id, cut] of [['mid', first + 9], ['break', first - 1], ['line', first], ['all', whole.length]] as const) {
+      const live = liveSession(id);
+      const spy = failAppends(1, cut);
+      for (const t of ['é one', 'two', 'three']) store.append(live, text(t));
+      await store.flush(live);
+      expect(fs.statSync(eventLogPath(id)).size).toBe(cut);
+      // Read before the next try, with what the log lacks.
+      expect(store.load(id)).toEqual([text('é one'), text('two'), text('three')]);
+      store.append(live, text('four'));
+      await store.flush(live);
+      spy.mockRestore();
+      expect(store.load(id)).toEqual([text('é one'), text('two'), text('three'), text('four')]);
+    }
+  });
+
+  it('flushSync() after a write that failed part way has each line once', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('part-sync');
+    const spy = failAppends(1, Buffer.byteLength(`${JSON.stringify(text('one'))}\n`) + 5);
+    store.append(s, text('one'));
+    store.append(s, text('two'));
+    await store.flush(s);
+    spy.mockRestore();
+
+    store.append(s, text('three'));
+    store.flushSync(s);
+    expect(store.load('part-sync')).toEqual([text('one'), text('two'), text('three')]);
+  });
+
+  it('tries again by itself, and tells of it once while it lasts and once it is over', async () => {
+    vi.useFakeTimers();
+    const store = new TestStore();
+    store.ensureDir();
+    const trouble = vi.fn();
+    store.onSaveTrouble = trouble;
+    const spy = failAppends(5);
+    const [a, b] = [liveSession('full-a'), liveSession('full-b')];
+    store.append(a, text('one'));
+    await store.flush(a);
+    expect(trouble).not.toHaveBeenCalled(); // may be a passing lock
+    await retryUntil(() => trouble.mock.calls.length > 0);
+    store.append(b, text('two'));
+    await store.flush(b);
+    await retryUntil(() => trouble.mock.calls.length > 1 && ['full-a', 'full-b'].every((id) => fs.statSync(eventLogPath(id)).size > 0));
+    expect(trouble.mock.calls).toEqual([[{ full: true }], [null]]);
+    vi.useRealTimers();
+    spy.mockRestore();
+    expect(logLines('full-a')).toEqual([text('one')]);
+    expect(logLines('full-b')).toEqual([text('two')]);
+  });
+
+  it('a rewrite that failed is not undone by what is written next, or by a restart', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('cut-fails');
+    for (const t of ['keep', 'cut']) store.append(s, text(t));
+    await store.flush(s);
+    const write = vi.spyOn(fs.promises, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('full'), { code: 'ENOSPC' }));
+    await store.replace(s, [text('keep')]);
+    write.mockRestore();
+    expect(store.load('cut-fails')).toEqual([text('keep')]);
+
+    store.append(s, text('after'));
+    await store.flush(s);
+    expect(s.eventHistory).toEqual([text('keep'), text('after')]);
+    expect(new TestStore().load('cut-fails')).toEqual([text('keep'), text('after')]);
+  });
+
+  it('a rewrite asked for while the one before is under way still comes', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('twice');
+    store.append(s, text('old'));
+    await store.flush(s);
+    const first = store.replace(s, [text('one')]);
+    await Promise.resolve();
+    const second = store.replace(s, [text('two')]);
+    await Promise.all([first, second]);
+    expect(logLines('twice')).toEqual([text('two')]);
+  });
+
+  it('a thread opened again has what its log lacks, and the log gets all of it in order', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('reopened');
+    store.append(s, text('one'));
+    await store.flush(s);
+    const spy = failAppends(20);
+    await store.closeLog(s);
+    store.append(s, text('two'));
+    await store.closeLog(s);
+    store.forget('reopened');
+
+    const again = liveSession('reopened');
+    again.eventHistory = store.startLive('reopened');
+    expect(again.eventHistory).toEqual([text('one'), text('two')]);
+    expect(store.search('reopened', undefined, 'two', 10)).toHaveLength(1);
+    spy.mockRestore();
+    store.append(again, text('three'));
+    await store.closeLog(again);
+    expect(logLines('reopened')).toEqual([text('one'), text('two'), text('three')]);
+  });
+
+  it('holds no more than a few MB of lines while the log stays locked', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('bounded');
+    store.append(s, text('first'));
+    await store.flush(s);
+    await store.closeLog(s);
+    const spy = failAppends(1000);
+    const again = liveSession('bounded');
+    again.eventHistory = store.startLive('bounded');
+    for (let i = 0; i < 10; i++) {
+      store.append(again, text(`${i}${'x'.repeat(1024 * 1024)}`));
+      await store.flush(again);
+    }
+    const { unwritten } = store as unknown as { unwritten: Map<string, { chars: number }> };
+    expect(unwritten.get(again.eventLogPath)?.chars).toBeLessThan(9 * 1024 * 1024);
+    spy.mockRestore();
+    await store.closeLog(again);
+    expect(new TestStore().load('bounded')).toEqual(again.eventHistory);
+    expect(again.eventHistory).toHaveLength(11);
   });
 
   it('keeps the log open between appends', async () => {
@@ -398,13 +560,13 @@ describe('SessionEventStore', () => {
     let appends = 0;
     const open = wrapAppends((append) => (++appends === 1 ? Promise.reject(new Error('EBUSY')) : append()));
 
-    store.append(s, text('lost'));
+    store.append(s, text('first'));
     await expect(store.flush(s)).resolves.toBeUndefined();
-    store.append(s, text('kept'));
+    store.append(s, text('second'));
     await store.flush(s);
 
     expect(open).toHaveBeenCalledTimes(2);
-    expect(logLines('reopen')).toEqual([text('kept')]);
+    expect(logLines('reopen')).toEqual([text('first'), text('second')]);
   });
 
   it('notes a slow write in the performance log', async () => {
@@ -485,6 +647,22 @@ describe('SessionEventStore', () => {
 
   it('load() gives an empty history for a conversation with no log', () => {
     expect(new TestStore().load('missing')).toEqual([]);
+  });
+
+  it("a log that can't be read is no empty history: reading, starting and searching it fail", async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    fs.writeFileSync(eventLogPath('locked'), `${JSON.stringify(text('old'))}\n`);
+    // Something there that can't be read as a file, as a locked one can't.
+    fs.mkdirSync(eventLogPath('held'));
+
+    for (const read of [() => store.load('held'), () => store.startLive('held'), () => store.search('held', undefined, 'x', 1)]) {
+      expect(read).toThrow(HistoryUnreadableError);
+    }
+    await expect(whenReadable(() => store.startLive('held'), [1])).rejects.toThrow(/history can't be read \(EISDIR\)/);
+    // A lock that goes by is waited for.
+    let tries = 0;
+    await expect(whenReadable(() => store.startLive(++tries < 3 ? 'held' : 'locked'), [1, 1, 1])).resolves.toEqual([text('old')]);
   });
 
   it('clearStored() empties a stopped conversation\'s log', () => {

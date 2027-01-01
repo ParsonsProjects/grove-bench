@@ -24,18 +24,29 @@ vi.mock('electron', () => ({
 }));
 
 // Mock node:fs
+const files = vi.hoisted(() => ({
+  promises: {
+    /** An event log being appended to. */
+    open: vi.fn(async () => ({ stat: async () => ({ size: 0 }), appendFile: async () => {}, close: async () => {} })),
+    writeFile: vi.fn(async () => {}),
+    rename: vi.fn(async () => {}),
+    rm: vi.fn(async () => {}),
+  },
+}));
 vi.mock('node:fs', () => ({
+  ...files,
   default: {
-    readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
-    statSync: vi.fn(() => { throw new Error('ENOENT'); }),
+    ...files,
+    readFileSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
+    statSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
     existsSync: vi.fn(() => false),
     writeFileSync: vi.fn(),
     appendFileSync: vi.fn(),
     mkdirSync: vi.fn(),
   },
   existsSync: vi.fn(() => false),
-  readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
-  statSync: vi.fn(() => { throw new Error('ENOENT'); }),
+  readFileSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
+  statSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
   writeFileSync: vi.fn(),
   appendFileSync: vi.fn(),
   mkdirSync: vi.fn(),
@@ -961,7 +972,7 @@ describe('AgentSessionManager event processing', () => {
     const report = { type: 'system_init', sessionId: 'p', model: 'm', tools: [], skills: ['review'], slashCommands: ['review'] };
     const log = `${JSON.stringify(report)}\n${JSON.stringify({ type: 'assistant_text', text: 'later', uuid: 'a1' })}\n`;
     const isLog = (p: unknown) => String(p).endsWith('test-info-log.jsonl');
-    const missing = () => { throw new Error('ENOENT'); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => isLog(p) ? { mtimeMs: 1, size: log.length } : missing()) as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => isLog(p) ? log : missing());
     const info = { tools: [], agents: [], skills: ['review'], slashCommands: ['review'], mcpServers: [] };
@@ -982,7 +993,7 @@ describe('AgentSessionManager event processing', () => {
   it('resumes from the log its pane already read, without parsing it again', async () => {
     const log = `${JSON.stringify({ type: 'assistant_text', text: 'before', uuid: 'b1' })}\n`;
     const isLog = (p: unknown) => String(p).endsWith('test-resume-log.jsonl');
-    const missing = () => { throw new Error('ENOENT'); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => isLog(p) ? { mtimeMs: 1, size: log.length } : missing()) as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => isLog(p) ? log : missing());
     const parses = () => vi.mocked(fs.readFileSync).mock.calls.filter(([p]) => isLog(p)).length;
@@ -1005,11 +1016,25 @@ describe('AgentSessionManager event processing', () => {
     }
   });
 
+  it("doesn't start a thread whose history can't be read", async () => {
+    const busy = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
+    vi.mocked(fs.statSync).mockImplementation(busy);
+    try {
+      await expect(sessionManager.createSession({
+        id: 'test-locked-log', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+      })).rejects.toThrow("This thread's history can't be read (EBUSY)");
+      expect(sessionManager.getSession('test-locked-log')).toBeUndefined();
+    } finally {
+      vi.mocked(fs.statSync).mockImplementation(missing);
+    }
+  });
+
   it('marks a turn the last run left unfinished as cut off, as its agent starts again', async () => {
     const line = (e: object) => `${JSON.stringify(e)}\n`;
     const log = line({ type: 'user_message', text: 'run the tests', uuid: 'p1', at: 1 }) + line({ type: 'assistant_text', text: 'Running them', uuid: 'a1' });
     const isLog = (p: unknown) => String(p).endsWith('test-resume-crash.jsonl');
-    const missing = () => { throw new Error('ENOENT'); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => isLog(p) ? { mtimeMs: 1, size: log.length } : missing()) as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => isLog(p) ? log : missing());
     try {
@@ -1660,7 +1685,7 @@ describe('AgentSessionManager: conventions changed while a thread is open', () =
   async function reopened(id: string) {
     const log = [{ type: 'user_message', text: 'first' }, { type: 'result', subtype: 'success', isError: false }]
       .map((e) => `${JSON.stringify(e)}\n`).join('');
-    const missing = () => { throw new Error('ENOENT'); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation((() => ({ mtimeMs: 1, size: log.length })) as unknown as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation(() => log);
     try {
@@ -2709,8 +2734,8 @@ describe('AgentSessionManager limits', () => {
     try {
       expect((await sessionManager.threadUsage('test-spend-saved')).spendUsd).toBeCloseTo(0.75);
     } finally {
-      vi.mocked(fs.statSync).mockImplementation(() => { throw new Error('ENOENT'); });
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
+      vi.mocked(fs.statSync).mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+      vi.mocked(fs.readFileSync).mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
     }
   });
 
@@ -6171,8 +6196,8 @@ describe('AgentSessionManager.searchEventHistory()', () => {
   const log = (...texts: string[]) => texts.map((text) => JSON.stringify({ type: 'user_message', text })).join('\n') + '\n';
 
   afterEach(() => {
-    vi.mocked(fs.statSync).mockImplementation(() => { throw new Error('ENOENT'); });
-    vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
+    vi.mocked(fs.statSync).mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+    vi.mocked(fs.readFileSync).mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
   });
 
   it('indexes a live session and picks up events emitted since the last search', async () => {
@@ -6226,9 +6251,9 @@ describe('AgentSessionManager.searchEventHistory()', () => {
       .mockImplementationOnce(() => { throw new Error('EBUSY'); })
       .mockImplementation(() => content);
 
-    expect(sessionManager.getEventHistory('test-read-busy')).toEqual([]);
+    expect(() => sessionManager.getEventHistory('test-read-busy')).toThrow("can't be read");
     sessionManager.beginSearch();
-    expect(sessionManager.searchEventHistory('test-search-busy', 'parser', 10)).toEqual([]);
+    expect(() => sessionManager.searchEventHistory('test-search-busy', 'parser', 10)).toThrow("can't be read");
 
     expect(sessionManager.getEventHistory('test-read-busy')).toHaveLength(1);
     sessionManager.beginSearch();
@@ -6872,7 +6897,7 @@ describe('AgentSessionManager.bringBackFiles()', () => {
 });
 
 describe('a restore Grove Bench quit during', () => {
-  const missing = () => { throw new Error('ENOENT'); };
+  const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
   /** Open a thread whose log holds `events`. */
   async function reopen(id: string, events: AgentEvent[]) {
     const log = events.map((e) => `${JSON.stringify(e)}\n`).join('');
@@ -8742,7 +8767,7 @@ describe('AgentSessionManager.switchAgent', () => {
   function logOf(id: string, events: AgentEvent[]): () => void {
     const log = events.map((e) => JSON.stringify(e)).join('\n');
     const isLog = (p: unknown) => String(p).endsWith(`${id}.jsonl`);
-    const none = () => { throw new Error('ENOENT'); };
+    const none = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => (isLog(p) ? { mtimeMs: 1, size: log.length } : none())) as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => (isLog(p) ? log : none()));
     return () => {

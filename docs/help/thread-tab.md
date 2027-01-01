@@ -145,6 +145,11 @@ Either way, the notice becomes a line in the thread saying when the turn was cut
 
 A new thread that was still being set up (its worktree made, its dependencies installed) when Grove Bench closed keeps its first message: it waits in the thread's queue, and **Resume** sends it. Until then the thread shows as waiting for you. The rest of the setup isn't done again, so if something is missing from the worktree, run it in the Terminal tab first. If it was to work in other projects too, a notice in the thread names those it doesn't have yet: add them with **Add a project…** in the menu under the project's name.
 
+### History That Can't Be Read or Saved
+Each thread's history is a file on your PC, which another program (an antivirus or a backup) can hold for a moment. If Grove Bench can't read it, the thread says so and its agent doesn't start, rather than show an empty thread. Nothing is lost: close the thread and open it again.
+
+If it can't be written for more than a few seconds, or the disk is full, a notice at the bottom right says so. Grove Bench keeps the newest messages in memory and saves them once it can, and the notice goes. Keep Grove Bench open until then, or those messages are lost.
+
 ### Turns in Summary
 
 In Summary view, each prompt you send and everything the agent does for it is a turn, shown in three parts:

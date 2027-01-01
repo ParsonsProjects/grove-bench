@@ -860,6 +860,7 @@ const api: Record<string, unknown> = {
   gitSquash: async () => ({ success: true }),
   // Read as the window opens, by the notice about threads in the trash.
   getTrashedThreads: async () => [],
+  getSaveTrouble: async () => null,
   trashedThreadsShown: async () => [],
   takeKeptBranches: async () => [],
   // Read by the delete dialogs and Create PR; the Proxy's undefined isn't a result.

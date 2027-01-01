@@ -170,6 +170,7 @@ import * as prActions from './pr-actions.js';
 import { applyAttentionBadge } from './attention-badge.js';
 import { namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { generateCommitMessage } from './commit-message.js';
+import { HistoryUnreadableError } from './session-event-store.js';
 import { registerHandlers, IDLE_LOG_MAX_CHARS } from './ipc.js';
 import { backgroundFor, isBackground } from './background-work.js';
 
@@ -2081,11 +2082,21 @@ describe('agent I/O', () => {
 describe('history', () => {
   const ev = (n: number): AgentEvent => ({ type: 'assistant_text', text: `h${n}` } as AgentEvent);
 
-  it('passes paging straight through when there is no setup status', () => {
+  it('passes paging straight through when there is no setup status', async () => {
     const page = { events: [ev(1)], totalCount: 9, startIndex: 8 };
     m.sessionManager.getEventHistoryPage.mockReturnValue(page);
-    expect(invoke(IPC.AGENT_HISTORY_PAGE, 's1', 1, 9)).toBe(page);
+    expect(await invoke(IPC.AGENT_HISTORY_PAGE, 's1', 1, 9)).toBe(page);
     expect(m.sessionManager.getEventHistoryPage).toHaveBeenCalledWith('s1', 1, 9);
+  });
+
+  it("waits a moment for a history that can't be read, and says so rather than give an empty page", async () => {
+    const page = { events: [ev(1)], totalCount: 1, startIndex: 0 };
+    const locked = () => { throw new HistoryUnreadableError(Object.assign(new Error('busy'), { code: 'EBUSY' })); };
+    m.sessionManager.getEventHistoryPage.mockImplementationOnce(locked).mockReturnValue(page);
+    expect(await invoke(IPC.AGENT_HISTORY_PAGE, 's1', 1)).toBe(page);
+
+    m.sessionManager.getEventHistoryPage.mockImplementation(locked);
+    await expect(invoke(IPC.AGENT_HISTORY_PAGE, 's1', 1)).rejects.toThrow("can't be read (EBUSY)");
   });
 
   it("gives the thread's tasks and files from its whole history", () => {
@@ -2131,14 +2142,14 @@ describe('history', () => {
     m.sessionManager.turnState.mockReturnValue(idle);
 
     expect(invoke(IPC.AGENT_HISTORY_COUNT, id)).toBe(5);
-    const newest = invoke(IPC.AGENT_HISTORY_PAGE, id, 2) as EventHistoryPage;
+    const newest = await invoke(IPC.AGENT_HISTORY_PAGE, id, 2) as EventHistoryPage;
     expect(newest).toMatchObject({ totalCount: 5, startIndex: 3, turn: idle });
     expect(m.sessionManager.turnState).toHaveBeenCalledWith(id);
     expect(texts(newest)).toEqual(['h1', 'h2']);
-    const older = invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 3) as EventHistoryPage;
+    const older = await invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 3) as EventHistoryPage;
     expect(older.startIndex).toBe(1);
     expect(texts(older)).toEqual(['Installing dependencies…', 'h0']);
-    expect(texts(invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 1) as EventHistoryPage)).toEqual(['Creating worktree…']);
+    expect(texts(await invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 1) as EventHistoryPage)).toEqual(['Creating worktree…']);
 
     // The setup status was sent with its place in it.
     expect(win.webContents.send.mock.calls.filter(([channel]) => channel === `${IPC.AGENT_EVENT}:${id}`).map(([, , index]) => index)).toEqual([0, 1]);

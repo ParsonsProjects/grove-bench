@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import type { AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageRecord, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage, LiveBackgroundTask } from '../shared/types.js';
+import type { SaveTrouble, AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageRecord, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage, LiveBackgroundTask } from '../shared/types.js';
 import { AGENT_TASK_TYPES, CONTROL_IDS, MCP_SIGN_IN_TIMEOUT_MS, isMcpServerDown, isPermissionMode, subagentParent } from '../shared/types.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { openCutOff } from '../shared/cut-off.js';
@@ -47,7 +47,7 @@ import { within } from './within.js';
 import { previewManager } from './preview.js';
 import { SETUP_QUIT } from './session-types.js';
 import type { Emit, ManagedSession, SessionCompletionResult } from './session-types.js';
-import { SessionEventStore, TRANSIENT_EVENT_TYPES, eventLogPath, getEventsDir } from './session-event-store.js';
+import { SessionEventStore, whenReadable, TRANSIENT_EVENT_TYPES, eventLogPath, getEventsDir } from './session-event-store.js';
 import { UsageLedger, eventLogSources, recordOf, summarize, usageLedgerPath, type ThreadLabel } from './usage-ledger.js';
 import { finishesReply, lastSystemInit, systemInfoOf } from '../shared/live-events.js';
 import { StreamDeltas, isStreamDelta } from './session-stream.js';
@@ -350,6 +350,17 @@ class AgentSessionManager {
   private eventListeners = new Map<string, ((event: AgentEvent) => void)[]>();
 
   private events = new SessionEventStore();
+  /** Threads can't be saved right now (SessionEventStore.onSaveTrouble). */
+  saveTrouble: SaveTrouble | null = null;
+  onSaveTroubleChanged: (() => void) | null = null;
+
+  constructor() {
+    this.events.onSaveTrouble = (trouble) => {
+      this.saveTrouble = trouble;
+      this.onSaveTroubleChanged?.();
+    };
+  }
+
   /** Every turn's usage, across threads, for the Usage dialog. */
   private usage = new UsageLedger(usageLedgerPath, async () => eventLogSources(getEventsDir(), new Map([
     ...Object.entries(loadConversationsToDelete()),
@@ -674,11 +685,15 @@ class AgentSessionManager {
 
     // Put in its place, a live agent would go on in the same folder with
     // nothing left to stop it.
-    if (this.sessions.has(id)) throw new Error('This thread has an agent already.');
+    const refuseSecond = () => { if (this.sessions.has(id)) throw new Error('This thread has an agent already.'); };
+    refuseSecond();
 
     // The log a stopped thread's pane already read, if still cached. The
     // store keeps no copy from now on: the session's own history is read.
-    const eventHistory = this.events.startLive(id);
+    // One that can't be read stops here: the thread doesn't start without it.
+    const eventHistory = await whenReadable(() => this.events.startLive(id));
+    // Another may have started during that wait.
+    refuseSecond();
 
     const session: ManagedSession = {
       id,
@@ -3753,7 +3768,8 @@ class AgentSessionManager {
    *  picks it up again. Its agent is told with its first message. */
   async noteSetupCutOff(id: string, unlinked: string[] = []): Promise<void> {
     const message = setupCutOff(unlinked);
-    const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
+    // Only added to, so what the log has needn't be read.
+    const log = { id, eventHistory: [], eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
     this.events.append(log, { type: 'status', level: 'warning', message });
     this.events.flushSync(log);
     await this.tellWithFirstMessage(id, setupNote([message]));
@@ -4074,7 +4090,7 @@ class AgentSessionManager {
     const [fromSession, fromModel] = [await worktreeManager.getProviderSessionId(id), await worktreeManager.getModel(id)];
     if (!worktree || !from || adapterRegistry.get(from) || this.sessions.has(id)) throw new Error(`Thread ${id} not found`);
     this.events.ensureDir();
-    const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
+    const log = { id, eventHistory: await whenReadable(() => this.events.startLive(id)), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
     const back = this.sessionToReturnTo(log.eventHistory, adapter);
     await worktreeManager.saveAdapterType(id, adapter.id);
     await worktreeManager.saveProviderSessionId(id, back?.sessionId ?? '');
@@ -4427,8 +4443,14 @@ class AgentSessionManager {
       });
     } else {
       // Session not running — clear disk log directly
-      const history = this.events.load(id);
-      this.events.clearStored(id, [...clearedHistory(history), ...keptFileOffers(history)]);
+      try {
+        const history = this.events.load(id);
+        this.events.clearStored(id, [...clearedHistory(history), ...keptFileOffers(history)]);
+      } catch (err) {
+        // Left whole, with the images and files its messages have.
+        logger.warn(`[clearEventHistory] could not clear the log of ${id}:`, err);
+        return;
+      }
     }
     worktreeManager.saveContextUsage(id, null).catch((e) => {
       logger.warn(`Failed to forget the context usage of ${id}:`, e);

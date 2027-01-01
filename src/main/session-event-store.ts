@@ -51,6 +51,44 @@ const HISTORY_CACHE_BUDGET = 48 * 1024 * 1024;
  *  every log and re-extract every event per keystroke. */
 const SEARCH_INDEX_BUDGET = 128 * 1024 * 1024;
 
+/** Waits between tries to write a log that couldn't be written, until it is. */
+const WRITE_RETRY_MS = [1_000, 2_000, 5_000, 15_000, 30_000, 60_000];
+/** The same while its thread closes, which waits for them: the app may be
+ *  quitting, and what isn't in the log then is lost. */
+const CLOSE_RETRY_MS = [100, 300, 600];
+/** Tries in a row that fail before the user is told: one lets a passing lock
+ *  go by. */
+const FAILURES_BEFORE_TELLING = 3;
+/** Most text kept of the lines a log still lacks. Past it, the log is written
+ *  whole from the thread's history once it can be (see takeQueued). */
+const MAX_UNWRITTEN_CHARS = 8 * 1024 * 1024;
+
+/** A log that is there but can't be read now (another program holds it): not
+ *  an empty history, which a thread would start afresh from. */
+export class HistoryUnreadableError extends Error {
+  constructor(cause: unknown) {
+    const code = (cause as NodeJS.ErrnoException | null)?.code;
+    super(`This thread's history can't be read${code ? ` (${code})` : ''}. Nothing is lost. Close the thread and open it again to try again.`, { cause });
+    this.name = 'HistoryUnreadableError';
+  }
+}
+
+const isMissing = (e: unknown) => (e as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+
+/** Run `read`, trying again after a moment while it says a history can't be
+ *  read. Reads themselves are synchronous, and can't wait for a lock. */
+export async function whenReadable<T>(read: () => T, delaysMs: readonly number[] = [50, 150, 400]): Promise<T> {
+  for (const ms of delaysMs) {
+    try {
+      return read();
+    } catch (e) {
+      if (!(e instanceof HistoryUnreadableError)) throw e;
+      await new Promise((r) => setTimeout(r, ms));
+    }
+  }
+  return read();
+}
+
 export const getEventsDir = () => path.join(app.getPath('userData'), 'worktrees', 'events');
 
 export const eventLogPath = (id: string) => path.join(getEventsDir(), `${id}.jsonl`);
@@ -63,24 +101,20 @@ export const isThreadId = (id: unknown): id is string => typeof id === 'string' 
 const logLines = (events: readonly AgentEvent[]) => events.map((e) => `${JSON.stringify(e)}\n`).join('');
 
 /** Whether a log ends half way through a line. */
-async function endsMidLine(handle: FileHandle): Promise<boolean> {
-  const { size } = await handle.stat();
+async function endsMidLine(handle: FileHandle, size: number): Promise<boolean> {
   if (size === 0) return false;
   const last = Buffer.alloc(1);
   await handle.read(last, 0, 1, size - 1);
   return last.toString() !== '\n';
 }
 
-/** The same, on the main process: for flushSync only. */
-function endsMidLineSync(file: string): boolean {
+/** What a log holds from `from` on, on the main process: for flushSync only. */
+function readTailSync(file: string, from: number): Buffer {
   let fd: number | undefined;
   try {
     fd = fs.openSync(file, 'r');
-    const { size } = fs.fstatSync(fd);
-    const last = Buffer.alloc(1);
-    return size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last.toString() !== '\n';
-  } catch {
-    return false; // no log yet
+    const tail = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - from));
+    return tail.subarray(0, fs.readSync(fd, tail, 0, tail.length, from));
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
@@ -88,6 +122,44 @@ function endsMidLineSync(file: string): boolean {
 
 /** The parts of a live session the store reads and writes. */
 type LoggedSession = Pick<ManagedSession, 'id' | 'eventHistory' | 'eventLogPath' | 'logBuffer' | 'logBufferBytes' | 'logFlushTimer'>;
+
+/** What a log doesn't have yet: the lines being written, and those of a write
+ *  that failed until a later one works. */
+interface Unwritten {
+  /** Oldest first. */
+  lines: string[];
+  chars: number;
+  /** The log's size when these lines were last tried: a write that failed
+   *  may have left some of them after it. */
+  from?: number;
+  /** The log is to be rewritten from this session's history (a rewind,
+   *  /clear), with `lines` after it. */
+  whole?: LoggedSession;
+  writing: boolean;
+  /** Tries in a row that failed. */
+  failures: number;
+  retryAt: number;
+  retryTimer?: ReturnType<typeof setTimeout>;
+}
+
+const newUnwritten = (): Unwritten => ({ lines: [], chars: 0, writing: false, failures: 0, retryAt: 0 });
+
+/** Take out the lines a write that failed part way did get into the log:
+ *  `tail` is what it holds from `rest.from` on. */
+function dropLanded(rest: Unwritten, tail: Buffer): void {
+  let at = tail[0] === 0x0a ? 1 : 0;
+  let landed = 0;
+  for (const line of rest.lines) {
+    const bytes = Buffer.from(line);
+    const there = tail.subarray(at, at + bytes.length);
+    // The last one may lack only its line break.
+    if (!there.equals(bytes) && !(there.length > 0 && there.equals(bytes.subarray(0, -1)))) break;
+    at += bytes.length;
+    landed++;
+  }
+  rest.lines = rest.lines.slice(landed);
+  rest.from = undefined;
+}
 
 /** A stopped thread's parsed log, valid while the file's mtime and size match. */
 interface CachedHistory {
@@ -111,7 +183,11 @@ export class SessionEventStore {
   private waitingAppends = new Map<LoggedSession, Promise<void>>();
   /** Logs kept open for appending (see appendTo), until closeLog or a
    *  rewrite closes them. */
-  private handles = new Map<string, FileHandle>();
+  private handles = new Map<string, { handle: FileHandle; size: number }>();
+  /** What each log lacks, by file (see writeOut). */
+  private unwritten = new Map<string, Unwritten>();
+  /** The logs the user was told can't be written. */
+  private failing = new Set<string>();
   /** Sessions whose log closeLog has closed. A line that comes after (a
    *  memory auto-save finishing) is still written, but doesn't open the log
    *  again for good: nothing would close it. */
@@ -121,6 +197,10 @@ export class SessionEventStore {
   private searchIndexes = new SearchIndexCache(SEARCH_INDEX_BUDGET);
   /** Cross-conversation search sweeps in progress (see beginSearch). */
   private searchSweeps = 0;
+
+  /** Called when threads can't be saved (`full`: the disk has no room), once
+   *  until they can again, and then with null. */
+  onSaveTrouble: ((trouble: { full: boolean } | null) => void) | null = null;
 
   /** `historyBudget`: bytes of log kept parsed (HISTORY_CACHE_BUDGET; tests pass less). */
   constructor(private readonly historyBudget = HISTORY_CACHE_BUDGET) {}
@@ -154,7 +234,8 @@ export class SessionEventStore {
   }
 
   /** Write any queued log lines, after the writes already under way. Settles
-   *  (never rejects) once everything queued for the log so far is written.
+   *  (never rejects) once everything queued for the log so far is written,
+   *  or a try to has failed: the store then tries again by itself.
    *
    *  One append waits behind the write under way at most: a flush while it
    *  waits joins it, and it takes every line queued by the time it starts.
@@ -164,20 +245,16 @@ export class SessionEventStore {
   flush(session: LoggedSession): Promise<void> {
     this.stopFlushTimer(session);
     const file = session.eventLogPath;
-    if (session.logBuffer.length === 0) return this.writes.get(file) ?? Promise.resolve();
+    const rest = this.unwritten.get(file);
+    if (session.logBuffer.length === 0 && (!rest || rest.writing)) return this.writes.get(file) ?? Promise.resolve();
     const waiting = this.waitingAppends.get(session);
     if (waiting) return waiting;
     const append: Promise<void> = this.write(file, async (label) => {
       // Cut by a rewrite (replace) while it waited: its lines went with it.
       if (this.waitingAppends.get(session) !== append) return;
       this.waitingAppends.delete(session);
-      const data = session.logBuffer.join('');
-      session.logBuffer = [];
-      session.logBufferBytes = 0;
-      if (!data) return;
-      label(`event log write, ${formatBytes(Buffer.byteLength(data))}`);
-      if (this.closedLogs.has(session)) await fs.promises.appendFile(file, data);
-      else await this.appendTo(file, data);
+      await this.writeOut(file, label, { session });
+      if (this.closedLogs.has(session)) await this.closeHandle(file);
     });
     this.waitingAppends.set(session, append);
     return append;
@@ -192,18 +269,52 @@ export class SessionEventStore {
    */
   flushSync(session: LoggedSession): void {
     this.stopFlushTimer(session);
-    if (session.logBuffer.length === 0 || this.deletedLogs.has(session.eventLogPath)) return;
-    // A log nothing was appended to yet may end half way through a line (see
-    // appendTo).
-    const start = !this.handles.has(session.eventLogPath) && endsMidLineSync(session.eventLogPath) ? '\n' : '';
+    const file = session.eventLogPath;
+    if (this.deletedLogs.has(file)) return;
+    const known = this.unwritten.get(file);
+    if (session.logBuffer.length === 0 && (!known || known.writing)) return;
+    // Under way: only what came after it.
+    const rest = known?.writing ? newUnwritten() : known ?? newUnwritten();
+    if (!known) this.unwritten.set(file, rest);
+    this.takeQueued(rest, session);
     try {
-      fs.appendFileSync(session.eventLogPath, start + session.logBuffer.join(''));
+      if (rest.whole) {
+        // Windows may not let an open file be replaced: the handle closes
+        // while the write waits to try again.
+        void this.closeHandle(file);
+        writeFileAtomicSync(file, this.wholeLog(rest));
+      } else {
+        this.appendSync(file, rest);
+      }
     } catch (e) {
-      logger.warn(`Could not write the event log of ${session.id}:`, e);
+      if (known?.writing) {
+        session.logBuffer = [...rest.lines, ...session.logBuffer];
+        session.logBufferBytes += rest.chars;
+        logger.warn(`Could not write the event log of ${session.id}:`, e);
+      } else {
+        this.writeFailed(file, rest, e);
+      }
       return;
     }
-    session.logBuffer = [];
-    session.logBufferBytes = 0;
+    if (!known?.writing) this.written(file, rest);
+  }
+
+  private appendSync(file: string, rest: Unwritten): void {
+    const open = this.handles.get(file);
+    let size = 0;
+    try { ({ size } = fs.statSync(file)); } catch { /* no log yet, or the append says why */ }
+    if (rest.from !== undefined && size > rest.from) dropLanded(rest, readTailSync(file, rest.from));
+    if (rest.lines.length === 0) return;
+    // A log nothing was appended to yet may end half way through a line (see
+    // appendTo).
+    let start = '';
+    try {
+      if (!open && size > 0 && readTailSync(file, size - 1).toString() !== '\n') start = '\n';
+    } catch { /* appended as it is */ }
+    const data = start + rest.lines.join('');
+    rest.from = size;
+    fs.appendFileSync(file, data);
+    if (open) open.size += Buffer.byteLength(data);
   }
 
   /** Write what is queued, then close the log: the session is going. A line
@@ -214,6 +325,11 @@ export class SessionEventStore {
     return this.write(file, async (label) => {
       label('event log close');
       this.closedLogs.add(session);
+      for (const ms of CLOSE_RETRY_MS) {
+        if (!this.unwritten.has(file)) break;
+        await new Promise((r) => setTimeout(r, ms));
+        await this.writeOut(file, () => {}, { now: true });
+      }
       await this.closeHandle(file);
     });
   }
@@ -228,37 +344,137 @@ export class SessionEventStore {
     session.logBufferBytes = 0;
     this.waitingAppends.delete(session);
     const file = session.eventLogPath;
-    const data = logLines(events);
-    return this.write(file, async (label) => {
-      label(`event log rewrite, ${events.length} events`);
-      // Closed first, so the rewrite starts the file afresh rather than
-      // racing the handle appends go through.
-      await this.closeHandle(file);
-      // Through a temp file: writing over the log would leave the thread
-      // with part of its history if the app stopped half way.
-      await writeFileAtomic(file, data).done;
-    });
+    // In place of what the log lacked: that is in the new history, or cut.
+    const before = this.unwritten.get(file);
+    clearTimeout(before?.retryTimer);
+    this.unwritten.set(file, { ...newUnwritten(), whole: session, failures: before?.failures ?? 0 });
+    return this.write(file, (label) => this.writeOut(file, label, { now: true }));
   }
 
-  /** Append `data` through the log's open handle, opening it first if need
-   *  be. Kept open, an append is one trip through libuv's thread pool rather
-   *  than three (open, write, close), and the pool's four threads are shared
-   *  with every other file read and write in the main process; on Windows
-   *  an antivirus can also hold each open. A failed append closes the
-   *  handle, so the next one opens the file again. */
-  private async appendTo(file: string, data: string): Promise<void> {
-    let handle = this.handles.get(file);
-    let opened = false;
-    if (!handle) {
-      // Read too, for how it ends.
-      handle = await fs.promises.open(file, 'a+');
-      this.handles.set(file, handle);
-      opened = true;
-    }
+  /**
+   * Write what a log lacks, and `session`'s queued lines after it: in an
+   * append, or by writing the log whole when that is what it lacks. Runs as
+   * one of the file's writes, so nothing else writes the log meanwhile.
+   *
+   * A write that fails (the file locked, the disk full) keeps it all, in
+   * order, for the next one: a flush, or a retry of its own after a wait that
+   * grows. During that wait, flushes only add their lines (`now` doesn't
+   * wait). Reads give these lines after what the log has (see read).
+   */
+  private async writeOut(file: string, label: (name: string) => void, { session, now }: { session?: LoggedSession; now?: boolean } = {}): Promise<void> {
+    const rest = this.unwritten.get(file) ?? newUnwritten();
+    if (session) this.takeQueued(rest, session);
+    if (!rest.whole && rest.lines.length === 0) return;
+    this.unwritten.set(file, rest);
+    if (!now && rest.failures > 1 && Date.now() < rest.retryAt) return;
+    rest.writing = true;
     try {
-      // A line cut off half way (a crash, a full disk) would take the first
-      // of these with it: they start on a line of their own.
-      await handle.appendFile(opened && await endsMidLine(handle).catch(() => false) ? `\n${data}` : data);
+      if (rest.whole) {
+        label(`event log rewrite, ${rest.whole.eventHistory.length} events`);
+        const data = this.wholeLog(rest);
+        // Closed first, so the rewrite starts the file afresh rather than
+        // racing the handle appends go through.
+        await this.closeHandle(file);
+        // Through a temp file: writing over the log would leave the thread
+        // with part of its history if the app stopped half way.
+        await writeFileAtomic(file, data).done;
+      } else {
+        label(`event log write, ${formatBytes(Buffer.byteLength(rest.lines.join('')))}`);
+        await this.appendTo(file, rest);
+      }
+      rest.writing = false;
+      this.written(file, rest);
+    } catch (e) {
+      rest.writing = false;
+      this.writeFailed(file, rest, e);
+    }
+  }
+
+  /** Move a session's queued lines to what its log lacks. */
+  private takeQueued(rest: Unwritten, session: LoggedSession): void {
+    const lines = session.logBuffer;
+    session.logBuffer = [];
+    session.logBufferBytes = 0;
+    // In its history already, which is to be written whole.
+    if (rest.whole === session) return;
+    rest.lines = rest.lines.concat(lines);
+    rest.chars = rest.lines.reduce((sum, line) => sum + line.length, 0);
+    if (rest.chars <= MAX_UNWRITTEN_CHARS) return;
+    // Held in memory anyway, as the thread's history: it starts with what
+    // the log had, and has these lines too.
+    rest.whole = session;
+    rest.lines = [];
+    rest.chars = 0;
+  }
+
+  /** The whole log of a rewrite, with all its session has queued. */
+  private wholeLog(rest: Unwritten): string {
+    const { whole } = rest;
+    if (!whole) return '';
+    this.takeQueued(rest, whole);
+    return logLines(whole.eventHistory) + rest.lines.join('');
+  }
+
+  private written(file: string, rest: Unwritten): void {
+    // Not when a rewrite was asked for meanwhile: that is still to come.
+    if (this.unwritten.get(file) !== rest) return;
+    clearTimeout(rest.retryTimer);
+    this.unwritten.delete(file);
+    this.noLongerFailing(file);
+  }
+
+  private writeFailed(file: string, rest: Unwritten, e: unknown): void {
+    if (this.unwritten.get(file) !== rest) return;
+    rest.failures++;
+    if (rest.failures === 1) logger.warn(`Could not write ${file}; trying again:`, e);
+    const wait = WRITE_RETRY_MS[Math.min(rest.failures, WRITE_RETRY_MS.length) - 1];
+    rest.retryAt = Date.now() + wait;
+    clearTimeout(rest.retryTimer);
+    rest.retryTimer = setTimeout(() => void this.write(file, async (label) => {
+      await this.writeOut(file, label, { now: true });
+      // Its thread may be closed by now.
+      await this.closeHandle(file);
+    }), wait);
+    (rest.retryTimer as { unref?: () => void }).unref?.();
+    if (rest.failures < FAILURES_BEFORE_TELLING || this.failing.has(file)) return;
+    this.failing.add(file);
+    if (this.failing.size === 1) this.onSaveTrouble?.({ full: (e as NodeJS.ErrnoException | null)?.code === 'ENOSPC' });
+  }
+
+  private noLongerFailing(file: string): void {
+    if (this.failing.delete(file) && this.failing.size === 0) this.onSaveTrouble?.(null);
+  }
+
+  /** Append `rest`'s lines through the log's open handle, opening it first if
+   *  need be. Kept open, an append is one trip through libuv's thread pool
+   *  rather than three (open, write, close), and the pool's four threads are
+   *  shared with every other file read and write in the main process; on
+   *  Windows an antivirus can also hold each open. A failed append closes the
+   *  handle, so the next one opens the file again, and finds what of it
+   *  landed. */
+  private async appendTo(file: string, rest: Unwritten): Promise<void> {
+    let log = this.handles.get(file);
+    let start = '';
+    try {
+      if (!log) {
+        // Read too, for how it ends.
+        log = { handle: await fs.promises.open(file, 'a+'), size: 0 };
+        this.handles.set(file, log);
+        log.size = (await log.handle.stat()).size;
+        if (rest.from !== undefined && log.size > rest.from) {
+          const tail = Buffer.alloc(log.size - rest.from);
+          const { bytesRead } = await log.handle.read(tail, 0, tail.length, rest.from);
+          dropLanded(rest, tail.subarray(0, bytesRead));
+        }
+        // A line cut off half way (a crash, a full disk) would take the first
+        // of these with it: they start on a line of their own.
+        if (await endsMidLine(log.handle, log.size).catch(() => false)) start = '\n';
+      }
+      if (rest.lines.length === 0) return;
+      const data = start + rest.lines.join('');
+      rest.from = log.size;
+      await log.handle.appendFile(data);
+      log.size += Buffer.byteLength(data);
     } catch (e) {
       await this.closeHandle(file);
       throw e;
@@ -266,10 +482,10 @@ export class SessionEventStore {
   }
 
   private async closeHandle(file: string): Promise<void> {
-    const handle = this.handles.get(file);
-    if (!handle) return;
+    const log = this.handles.get(file);
+    if (!log) return;
     this.handles.delete(file);
-    await handle.close().catch(() => { /* already gone */ });
+    await log.handle.close().catch(() => { /* already gone */ });
   }
 
   private stopFlushTimer(session: LoggedSession): void {
@@ -284,7 +500,7 @@ export class SessionEventStore {
    * are off the main process, so a slow disk or an antivirus scan delays the
    * log, not the window; one that took SLOW_EVENT_LOG_WRITE_MS or more is
    * noted, by the name `write` gives it with `label` (one that names
-   * nothing had nothing to write). A failed write is skipped, as before.
+   * nothing had nothing to write).
    */
   private write(file: string, write: (label: (name: string) => void) => Promise<void>): Promise<void> {
     const run = async () => {
@@ -293,7 +509,9 @@ export class SessionEventStore {
       const noted: { name?: string } = {};
       try {
         await write((name) => { noted.name = name; });
-      } catch { /* non-fatal */ }
+      } catch (e) {
+        logger.warn(`Writing ${file} failed:`, e);
+      }
       const ms = performance.now() - start;
       if (noted.name && ms >= SLOW_EVENT_LOG_WRITE_MS) perfLine('events', `${noted.name} took ${Math.round(ms)} ms (the window kept responding)`);
     };
@@ -315,6 +533,7 @@ export class SessionEventStore {
     this.forget(id);
     // One begun meanwhile, before the line above.
     await this.writes.get(file);
+    this.dropUnwritten(file);
     await this.closeHandle(file);
     try {
       await fs.promises.rm(file, { force: true });
@@ -325,9 +544,18 @@ export class SessionEventStore {
     }
   }
 
-  /** Empty a stopped conversation's log on disk, but for the events in `keep`. */
+  private dropUnwritten(file: string): void {
+    clearTimeout(this.unwritten.get(file)?.retryTimer);
+    this.unwritten.delete(file);
+    this.noLongerFailing(file);
+  }
+
+  /** Empty a stopped conversation's log on disk, but for the events in
+   *  `keep`. Throws when the log can't be written. */
   clearStored(id: string, keep: readonly AgentEvent[] = []): void {
-    try { writeFileAtomicSync(eventLogPath(id), logLines(keep)); } catch { /* non-fatal */ }
+    const file = eventLogPath(id);
+    writeFileAtomicSync(file, logLines(keep));
+    this.dropUnwritten(file);
     this.forget(id);
   }
 
@@ -344,6 +572,9 @@ export class SessionEventStore {
    * getEventHistory and search read while it runs) and appends to the log,
    * so the parse and the log's search index could never be read again, and
    * would hold memory and cache budget until the thread closed.
+   *
+   * Throws when the log can't be read (HistoryUnreadableError): a thread
+   * that started without its history would lose it at the next rewrite.
    */
   startLive(id: string): AgentEvent[] {
     // A log that wasn't cached isn't cached now, so it can't push out others.
@@ -359,7 +590,9 @@ export class SessionEventStore {
    *
    *  Reads are synchronous, so the requests a thread gets together (a pane's
    *  page, items and usage) run one after another and the later ones find the
-   *  first one's parse here: no parse is ever in flight to share. */
+   *  first one's parse here: no parse is ever in flight to share.
+   *
+   *  No log is an empty history; one that can't be read throws. */
   load(id: string): AgentEvent[] {
     return this.read(id, true);
   }
@@ -368,10 +601,10 @@ export class SessionEventStore {
    *  parsed now is cached when `keep` is set. */
   private read(id: string, keep: boolean): AgentEvent[] {
     const logPath = eventLogPath(id);
-    let stat: { mtimeMs: number; size: number };
-    try {
-      stat = fs.statSync(logPath);
-    } catch {
+    const rest = this.unwritten.get(logPath);
+    if (rest) return this.readWithUnwritten(id, logPath, rest);
+    const stat = this.statLog(logPath);
+    if (!stat) {
       this.dropHistory(id);
       return [];
     }
@@ -381,13 +614,30 @@ export class SessionEventStore {
       if (this.historyCache.delete(id)) this.historyCache.set(id, cached);
       return cached.events;
     }
+    if (!keep) this.dropHistory(id);
     const events = this.readLog(id, logPath, stat.size);
-    if (!events || !keep) {
-      this.dropHistory(id);
-      return events ?? [];
-    }
+    if (!keep) return events;
     this.cacheHistory(id, { mtimeMs: stat.mtimeMs, size: stat.size, events });
     return events;
+  }
+
+  /** A log's size and date; null when there is none. */
+  private statLog(logPath: string): { mtimeMs: number; size: number } | null {
+    try {
+      return fs.statSync(logPath);
+    } catch (e) {
+      if (isMissing(e)) return null;
+      throw new HistoryUnreadableError(e);
+    }
+  }
+
+  /** The events of a log that lacks some: what it has, then those. Of a
+   *  write that failed or is under way, the log's part isn't read. */
+  private readWithUnwritten(id: string, logPath: string, rest: Unwritten): AgentEvent[] {
+    const lines = rest.lines.map((line) => JSON.parse(line) as AgentEvent);
+    if (rest.whole) return [...rest.whole.eventHistory, ...lines];
+    const stat = this.statLog(logPath);
+    return stat ? [...this.readLog(id, logPath, stat.size, rest.from), ...lines] : lines;
   }
 
   /** What is kept for a thread, in the cache or the big log's slot. */
@@ -430,28 +680,30 @@ export class SessionEventStore {
     this.historyBytes -= cached.size;
   }
 
-  /** Parse a JSONL event log, or null if it can't be read (so callers don't
-   *  cache an empty history over a transient failure). */
-  private readLog(id: string, logPath: string, size: number): AgentEvent[] | null {
-    return freezeLog.timeWork(`event log read, ${formatBytes(size)}`, () => this.parseLog(id, logPath));
+  /** Parse a JSONL event log, up to `end` bytes when given. Throws when it
+   *  can't be read, so nobody takes a passing failure for an empty history. */
+  private readLog(id: string, logPath: string, size: number, end?: number): AgentEvent[] {
+    return freezeLog.timeWork(`event log read, ${formatBytes(size)}`, () => this.parseLog(id, logPath, end));
   }
 
-  private parseLog(id: string, logPath: string): AgentEvent[] | null {
+  private parseLog(id: string, logPath: string, end?: number): AgentEvent[] {
+    let data: string;
     try {
-      const data = fs.readFileSync(logPath, 'utf-8');
-      const events: AgentEvent[] = [];
-      for (const line of data.split('\n')) {
-        if (!line) continue;
-        try {
-          events.push(JSON.parse(line) as AgentEvent);
-        } catch {
-          logger.warn(`[loadEventHistory] skipping corrupt line in ${id}.jsonl`);
-        }
-      }
-      return events;
-    } catch {
-      return null;
+      data = end === undefined ? fs.readFileSync(logPath, 'utf-8') : fs.readFileSync(logPath).subarray(0, end).toString('utf-8');
+    } catch (e) {
+      if (isMissing(e)) return [];
+      throw new HistoryUnreadableError(e);
     }
+    const events: AgentEvent[] = [];
+    for (const line of data.split('\n')) {
+      if (!line) continue;
+      try {
+        events.push(JSON.parse(line) as AgentEvent);
+      } catch {
+        logger.warn(`[loadEventHistory] skipping corrupt line in ${id}.jsonl`);
+      }
+    }
+    return events;
   }
 
   /** Search index for a conversation's history, cached across searches. A
@@ -461,10 +713,13 @@ export class SessionEventStore {
   private searchIndex(id: string, live: AgentEvent[] | undefined): EventSearchIndex | null {
     if (live) return this.searchIndexes.live(id, live);
     const logPath = eventLogPath(id);
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(logPath);
-    } catch {
+    const rest = this.unwritten.get(logPath);
+    const stat = this.statLog(logPath);
+    if (rest) {
+      const version = `${stat?.mtimeMs}:${stat?.size}:${rest.from}:${rest.lines.length}:${rest.whole?.eventHistory.length}`;
+      return this.searchIndexes.snapshot(id, version, () => this.readWithUnwritten(id, logPath, rest));
+    }
+    if (!stat) {
       this.searchIndexes.delete(id);
       return null;
     }

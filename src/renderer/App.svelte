@@ -32,6 +32,7 @@
   import AddProjectToast from './components/AddProjectToast.svelte';
   import TrashedThreadsToast from './components/TrashedThreadsToast.svelte';
   import BackgroundStartToast from './components/BackgroundStartToast.svelte';
+  import SaveTroubleToast from './components/SaveTroubleToast.svelte';
   import SettingsLeftOutToast from './components/SettingsLeftOutToast.svelte';
   import DoneToast from './components/DoneToast.svelte';
   import CutOffToast from './components/CutOffToast.svelte';
@@ -1071,6 +1072,7 @@
   <AddProjectToast />
   <TrashedThreadsToast />
   <SettingsLeftOutToast />
+  <SaveTroubleToast />
   <DoneToast />
   <BackgroundStartToast />
   <CutOffToast

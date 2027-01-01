@@ -12,6 +12,7 @@ import { leftRunningNote, runSetupCommand, setupCommand, setupCommandFailed } fr
 import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
 import { linkChangeNote, setupNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
+import { whenReadable } from './session-event-store.js';
 import { SETUP_QUIT } from './session-types.js';
 import { todaySpend } from './session-limits.js';
 import { deletePrBranch, isCommitSha, isMergeMethod, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prReply, prSetResolved, prTarget, prUpdateBranch, isReviewThreadId, parseReply, type PrTarget } from './pr-actions.js';
@@ -1156,7 +1157,7 @@ export function registerHandlers() {
     const picked = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
     if (picked.canceled || !picked.filePath) return null;
 
-    const events = sessionManager.getEventHistory(sessionId);
+    const events = await whenReadable(() => sessionManager.getEventHistory(sessionId));
     const now = new Date();
     const json = path.extname(picked.filePath).toLowerCase() === '.json';
     const text = freezeLog.timeWork(`thread export, ${events.length} events`,
@@ -1172,7 +1173,7 @@ export function registerHandlers() {
     const thread = isThreadId(sessionId) ? await threadInfo(sessionId) : null;
     if (!thread) throw new Error('That thread is gone.');
     const { info, folder } = thread;
-    const events = sessionManager.getEventHistory(info.id);
+    const events = await whenReadable(() => sessionManager.getEventHistory(info.id));
     const text = freezeLog.timeWork(`thread reference, ${events.length} events`, () => threadReference(events, info, folder));
     if (!text) throw new Error('That thread has no messages yet.');
     return { title: info.title, text };
@@ -1943,7 +1944,7 @@ export function registerHandlers() {
     return prelaunch.length > 0 ? [...prelaunch, ...history] : history;
   });
 
-  ipcMain.handle(IPC.AGENT_HISTORY_PAGE, (_event, sessionId: string, limit: number, beforeIndex?: number): EventHistoryPage => {
+  ipcMain.handle(IPC.AGENT_HISTORY_PAGE, (_event, sessionId: string, limit: number, beforeIndex?: number) => whenReadable((): EventHistoryPage => {
     const prelaunch = prelaunchEvents.get(sessionId) ?? [];
     if (prelaunch.length === 0) return sessionManager.getEventHistoryPage(sessionId, limit, beforeIndex);
     // Page over the prelaunch-prefixed index space the renderer, search and
@@ -1953,7 +1954,7 @@ export function registerHandlers() {
     const end = beforeIndex !== undefined ? Math.min(beforeIndex, all.length) : all.length;
     const start = Math.max(0, end - limit);
     return { events: all.slice(start, end), totalCount: all.length, startIndex: start, turn: sessionManager.turnState(sessionId) };
-  });
+  }));
 
   ipcMain.handle(IPC.AGENT_SYSTEM_INFO, (_event, sessionId: unknown) =>
     isThreadId(sessionId) ? sessionManager.getSystemInfo(sessionId) : null);
@@ -3411,6 +3412,13 @@ export function registerHandlers() {
   worktreeManager.onThreadsTrashed = () => {
     for (const w of BrowserWindow.getAllWindows()) {
       if (!w.isDestroyed()) w.webContents.send(IPC.TRASHED_THREADS_CHANGED);
+    }
+  };
+
+  ipcMain.handle(IPC.SAVE_TROUBLE_GET, () => sessionManager.saveTrouble);
+  sessionManager.onSaveTroubleChanged = () => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send(IPC.SAVE_TROUBLE_CHANGED);
     }
   };
 

@@ -2435,6 +2435,10 @@ export interface GroveBenchAPI {
   openTrashedThreads(): Promise<void>;
   onTrashedThreadsChanged(callback: () => void): () => void;
 
+  /** Whether threads' newest messages can't be saved right now. */
+  getSaveTrouble(): Promise<SaveTrouble | null>;
+  onSaveTroubleChanged(callback: () => void): () => void;
+
   /** Branches kept though asked to go, by the sweep finishing a delete later
    *  or as a project left a thread. Each is given once: take them only to
    *  show them. */
@@ -3100,6 +3104,13 @@ export interface SettingsLeftOut {
   copies: string[];
   /** The last couldn't be copied: nothing is saved over the file until it is. */
   notSaving: boolean;
+}
+
+/** Threads' newest messages can't be written to their history files, and are
+ *  kept in memory until they can (main's session-event-store.ts). */
+export interface SaveTrouble {
+  /** The disk has no room. */
+  full: boolean;
 }
 
 /** How much the app log keeps: everything, no debug lines, or warnings and
@@ -3948,6 +3959,8 @@ export const IPC = {
   TRASHED_THREADS_OPEN: 'trashedThreads:open',
   /** Main → renderer: the sweep put more there, or removed a thread with none. */
   TRASHED_THREADS_CHANGED: 'trashedThreads:changed',
+  SAVE_TROUBLE_GET: 'saveTrouble:get',
+  SAVE_TROUBLE_CHANGED: 'saveTrouble:changed',
   /** Renderer → main: the branches kept since it last asked (KeptBranch). */
   KEPT_BRANCHES_TAKE: 'keptBranches:take',
   /** Main → renderer: there are some. */
