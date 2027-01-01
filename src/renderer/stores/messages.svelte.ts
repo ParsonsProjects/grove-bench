@@ -235,6 +235,10 @@ export interface ChatLimitMessage {
   decision?: 'continue' | 'stop';
   /** Stopped because nobody answered in time. */
   timedOut?: boolean;
+  /** When it asked. Older logs don't say. */
+  askedAt?: number;
+  /** How much further Continue let it go, in the limit's units. */
+  granted?: number;
 }
 
 /** The files the agent made in a turn, listed just before its result
@@ -3807,24 +3811,28 @@ class MessageStore {
       used: event.used,
       reachedAt: event.reachedAt,
       resolved: false,
+      ...(event.at !== undefined ? { askedAt: event.at } : {}),
     });
   }
 
-  private markLimitResolved(sessionId: string, requestId: string, decision: 'continue' | 'stop', timedOut = false): boolean {
+  private markLimitResolved(sessionId: string, requestId: string, decision: 'continue' | 'stop', event?: Extract<AgentEvent, { type: 'limit_resolved' }>): boolean {
     this.dropHeldQuestion(sessionId, requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     const idx = msgs.findIndex((m) => m.kind === 'limit' && m.requestId === requestId && !m.resolved);
     if (idx < 0) return false;
+    const msg = msgs[idx] as ChatLimitMessage;
+    // Older logs have only the new point to stop at, counted from `used`.
+    const granted = event?.setting ?? (event?.allowance !== undefined ? event.allowance - msg.used : undefined);
     this.setMessagesForMutation(sessionId, [
       ...msgs.slice(0, idx),
-      { ...(msgs[idx] as ChatLimitMessage), resolved: true, decision, ...(timedOut ? { timedOut: true } : {}) },
+      { ...msg, resolved: true, decision, ...(event?.reason === 'timeout' ? { timedOut: true } : {}), ...(granted !== undefined ? { granted } : {}) },
       ...msgs.slice(idx + 1),
     ]);
     return true;
   }
 
   private onLimitResolved(sessionId: string, event: Extract<AgentEvent, { type: 'limit_resolved' }>) {
-    const changed = this.markLimitResolved(sessionId, event.requestId, event.decision, event.reason === 'timeout');
+    const changed = this.markLimitResolved(sessionId, event.requestId, event.decision, event);
     if (!changed) this.noteOrphan(sessionId, event);
     // Stopping at a limit is a stop like the Stop button's: hold queued
     // prompts until the user resumes. Main is stopping the turn already. Not

@@ -117,6 +117,8 @@
     resolved={msg.resolved}
     decision={msg.decision}
     timedOut={msg.timedOut}
+    askedAt={msg.askedAt}
+    granted={msg.granted}
   />
 
 {:else if msg.kind === 'thinking'}

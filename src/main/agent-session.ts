@@ -2211,7 +2211,7 @@ class AgentSessionManager {
     const emit = session.emit ?? this.createEmitter(session);
     return {
       limits: session.limits,
-      settings: settings.getSettings(),
+      get settings() { return settings.getSettings(); },
       emit: (event) => {
         emit(event);
         // Letting the thread past its spend limit is saved with its spend.

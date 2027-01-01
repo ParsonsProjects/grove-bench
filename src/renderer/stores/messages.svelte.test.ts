@@ -1303,6 +1303,17 @@ describe('ingestEvent — limits', () => {
     expect(messageStore.needsInput(SID)).toBe(false);
   });
 
+  it('keeps what Continue gave, which an older log has only as the new point to stop at', () => {
+    messageStore.ingestEvent(SID, { ...request('lim-6'), used: 104 } as AgentEvent);
+    messageStore.ingestEvent(SID, { type: 'limit_resolved', requestId: 'lim-6', limit: 'turnToolCalls', decision: 'continue', allowance: 154 });
+    messageStore.ingestEvent(SID, request('lim-7'));
+    messageStore.ingestEvent(SID, { type: 'limit_resolved', requestId: 'lim-7', limit: 'turnToolCalls', decision: 'continue', allowance: 170, setting: 70 });
+    messageStore.ingestEvent(SID, request('lim-8'));
+    messageStore.ingestEvent(SID, { type: 'limit_resolved', requestId: 'lim-8', limit: 'turnToolCalls', decision: 'continue' });
+    const limits = messageStore.getMessages(SID).filter((m) => m.kind === 'limit');
+    expect(limits.map((m) => m.granted)).toEqual([50, 70, undefined]);
+  });
+
   it('treats a stop at a limit like Stop: queued prompts wait for Resume', () => {
     messageStore.setIsRunning(SID, true);
     messageStore.queuedBySession = { [SID]: [{ id: 'q1', displayText: 'next', outgoing: 'next' }] };

@@ -641,10 +641,12 @@ export type AgentEvent =
     }
   // A limit was reached (shared/limits.ts): the thread waits before its next
   // tool call until the user continues or stops. `used` and `reachedAt` are
-  // in the limit's units (USD, tool calls, minutes).
-  | { type: 'limit_request'; requestId: string; limit: LimitKind; used: number; reachedAt: number; nextAllowance: number }
+  // in the limit's units (USD, tool calls, minutes). `at`: when it asked.
+  | { type: 'limit_request'; requestId: string; limit: LimitKind; used: number; reachedAt: number; nextAllowance: number; at?: number }
   // How it ended. `allowance`: the new point to stop at after Continue, kept
-  // in the log so a thread's spend allowance survives a restart.
+  // in the log so a thread's spend allowance survives a restart, and
+  // `setting` the round of the limit it gave. Neither when nothing was in
+  // the way any more (a new day, the limit turned off).
   | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; setting?: number; reason?: 'timeout' | 'withdrawn' }
   // Memory auto-save status. `savedTo`: how many of the history's events have
   // been read for memory by then, so a thread opened again isn't read afresh,

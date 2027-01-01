@@ -2654,10 +2654,12 @@ describe('AgentSessionManager limits', () => {
       const request = sessionManager.getEventHistory('test-spend-allow').find((e) => e.type === 'limit_request');
       expect(request).toMatchObject({ limit: 'threadSpend' });
 
+      // Changed while the thread waits: Continue goes by the limit as it is now.
+      settingsMock.getSettings.mockImplementation(() => ({ ...baseSettings(), threadSpendLimitUsd: 2 }));
       vi.mocked(worktreeManager.saveThreadLimits).mockClear();
       sessionManager.respondToLimit('test-spend-allow', (request as { requestId: string }).requestId, 'continue');
       await expect(call).resolves.toBe('continue');
-      expect(worktreeManager.saveThreadLimits).toHaveBeenCalledWith('test-spend-allow', { spendUsd: 1.5, allowanceUsd: 2.5, allowedAt: 1 });
+      expect(worktreeManager.saveThreadLimits).toHaveBeenCalledWith('test-spend-allow', { spendUsd: 1.5, allowanceUsd: 3.5, allowedAt: 2 });
 
       await sessionManager.destroySession('test-spend-allow');
     } finally {

@@ -52,7 +52,7 @@ export interface ReachedLimit {
 const MINUTE_MS = 60_000;
 
 /** Where a limit stands: its setting, or the allowance past it. */
-function standsAt(setting: number, allowance: number | null, allowedAt: number | undefined): number {
+export function standsAt(setting: number, allowance: number | null, allowedAt: number | undefined): number {
   return allowance === null || (allowedAt !== undefined && setting < allowedAt) ? setting : Math.max(allowance, setting);
 }
 
@@ -140,16 +140,16 @@ export function limitReachedText(limit: LimitKind, used: number, reachedAt: numb
   }
 }
 
-/** What Continue grants, for its button. */
+/** What Continue grants (`setting`: a round of the limit), for its button. */
 export function limitGrantText(limit: LimitKind, setting: number): string {
   switch (limit) {
     case 'dailySpend':
     case 'threadSpend':
       return `another ${formatUsd(setting)}`;
     case 'turnToolCalls':
-      return `another ${plural(setting, 'tool call', 'tool calls')}`;
+      return `another ${plural(Math.round(setting), 'tool call', 'tool calls')}`;
     case 'turnMinutes':
-      return `another ${plural(setting, 'minute', 'minutes')}`;
+      return `another ${plural(Math.round(setting), 'minute', 'minutes')}`;
   }
 }
 

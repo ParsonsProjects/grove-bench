@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { PERMISSION_TIMEOUT_MINUTES } from '../shared/types.js';
 import type { AgentEvent, GroveBenchSettings, TokenCounts } from '../shared/types.js';
-import { limitSetting, localDay, nonNegative, reachedLimit, type LimitUsage, type ReachedLimit } from '../shared/limits.js';
+import { limitSetting, localDay, nonNegative, reachedLimit, standsAt, type LimitUsage, type ReachedLimit } from '../shared/limits.js';
 import { loadDailySpend, saveDailySpend } from './app-state.js';
 import type { Emit } from './session-types.js';
 
@@ -298,7 +298,9 @@ export function limitUsage(limits: SessionLimits, now = Date.now()): LimitUsage 
 
 export interface LimitGateContext {
   limits: SessionLimits;
-  settings: GroveBenchSettings;
+  /** Read again when a question is answered: a limit may be changed while
+   *  the thread waits. */
+  readonly settings: GroveBenchSettings;
   emit: Emit;
   /** Stop the turn, once the user chose to (or didn't answer in time). */
   stopTurn: () => void;
@@ -344,7 +346,7 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLim
   const { limits, emit } = ctx;
   const now = ctx.now ?? Date.now;
   const requestId = `limit_${randomUUID()}`;
-  const setting = limitSetting(ctx.settings, reached.limit);
+  const askedAt = now();
   let resolve!: PendingLimit['resolve'];
   const answer = new Promise<LimitDecision>((done) => {
     const timer = setTimeout(() => resolve('stop', 'timeout'), LIMIT_TIMEOUT_MS);
@@ -352,7 +354,7 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLim
       if (limits.pending?.requestId !== requestId) return;
       clearTimeout(timer);
       limits.pending = null;
-      const allowance = decision === 'continue' ? allow(limits, reached, setting, now()) : undefined;
+      const allowance = decision === 'continue' ? allow(ctx, reached, askedAt, now()) : undefined;
       // Only the calls it held are gone: the thread goes on, and the next
       // call asks again.
       if (decision === 'stop' && ending !== 'withdrawn') limits.stopped = true;
@@ -361,7 +363,7 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLim
         requestId,
         limit: reached.limit,
         decision,
-        ...(allowance !== undefined ? { allowance, setting } : {}),
+        ...allowance,
         ...(ending === 'timeout' || ending === 'withdrawn' ? { reason: ending } : {}),
       });
       done(decision);
@@ -377,34 +379,44 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLim
     used: reached.used,
     reachedAt: reached.reachedAt,
     nextAllowance: reached.nextAllowance,
+    at: askedAt,
   });
   void whileWaiting(limits, answer, now);
   return pending;
 }
 
-/** Let the thread go on to `reached.nextAllowance`, with the limit set to
- *  `setting`. Returns the allowance
- *  in the limit's units, for the log. */
-function allow(limits: SessionLimits, reached: ReachedLimit, setting: number, now: number): number {
-  const next = reached.nextAllowance;
+/** Let the thread go on for another round of the limit as it is set now, from
+ *  where its spend stands now: other threads add to today's while it waits.
+ *  Returns the new allowance, in the limit's units, and that setting, for the
+ *  log; undefined when nothing is in the way any more. */
+function allow(ctx: LimitGateContext, reached: ReachedLimit, askedAt: number, now: number): { allowance: number; setting: number } | undefined {
+  const { limits } = ctx;
+  const setting = limitSetting(ctx.settings, reached.limit);
+  // Turned off meanwhile.
+  if (setting <= 0) return undefined;
+  let allowance = reached.used + setting;
   switch (reached.limit) {
     case 'dailySpend': {
       const today = todaySpend(now);
-      saveToday(today.usd, next, setting, now);
+      // Past midnight the spend starts again, and so does the limit.
+      if (localDay(now) !== localDay(askedAt) && today.usd < standsAt(setting, today.allowanceUsd, today.allowedAt)) return undefined;
+      allowance = today.usd + setting;
+      saveToday(today.usd, allowance, setting, now);
       break;
     }
     case 'threadSpend':
-      limits.threadAllowanceUsd = next;
+      allowance = limits.threadSpendUsd + setting;
+      limits.threadAllowanceUsd = allowance;
       limits.threadAllowedAt = setting;
       break;
     case 'turnToolCalls':
-      if (limits.turn) Object.assign(limits.turn, { toolAllowance: next, toolsAllowedAt: setting });
+      if (limits.turn) Object.assign(limits.turn, { toolAllowance: allowance, toolsAllowedAt: setting });
       break;
     case 'turnMinutes':
-      if (limits.turn) Object.assign(limits.turn, { msAllowance: next * MINUTE_MS, minutesAllowedAt: setting });
+      if (limits.turn) Object.assign(limits.turn, { msAllowance: allowance * MINUTE_MS, minutesAllowedAt: setting });
       break;
   }
-  return next;
+  return { allowance, setting };
 }
 
 /** Answer the limit question waiting in the thread. False when there is
