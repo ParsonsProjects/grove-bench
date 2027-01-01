@@ -652,7 +652,7 @@ const api: Record<string, unknown> = {
   pickProjectParent: async () => 'D:\\work',
   repoKind: async (p: string) => (p.endsWith('notes') ? 'folder' : 'git'),
   // The added one was elsewhere before, so the question shows.
-  leftBehind: async (p: string) => (!p.endsWith('notes') ? null : { from: 'C:\\Users\\sam\\Documents\\old laptop\\notes', notes: 12, followUps: 3 }),
+  leftBehind: async (p: string) => (!p.endsWith('notes') ? null : { from: 'C:\\Users\\sam\\Documents\\old laptop\\notes', settings: true, notes: 12, followUps: 3 }),
   bringOver: async () => {},
   hasGitIdentity: async () => true,
   listSessions: async () => [],

@@ -445,9 +445,9 @@ const api: GroveBenchAPI = {
   pluginList: () => ipcRenderer.invoke(IPC.PLUGIN_LIST),
   pluginInstall: (pluginId: string, scope?: string) =>
     ipcRenderer.invoke(IPC.PLUGIN_INSTALL, pluginId, scope),
-  pluginUninstall: (pluginId: string) => ipcRenderer.invoke(IPC.PLUGIN_UNINSTALL, pluginId),
-  pluginEnable: (pluginId: string) => ipcRenderer.invoke(IPC.PLUGIN_ENABLE, pluginId),
-  pluginDisable: (pluginId: string) => ipcRenderer.invoke(IPC.PLUGIN_DISABLE, pluginId),
+  pluginUninstall: (pluginId: string, place: import('../shared/types.js').PluginPlace) => ipcRenderer.invoke(IPC.PLUGIN_UNINSTALL, pluginId, place),
+  pluginEnable: (pluginId: string, place: import('../shared/types.js').PluginPlace) => ipcRenderer.invoke(IPC.PLUGIN_ENABLE, pluginId, place),
+  pluginDisable: (pluginId: string, place: import('../shared/types.js').PluginPlace) => ipcRenderer.invoke(IPC.PLUGIN_DISABLE, pluginId, place),
 
   // Prerequisites
   checkPrerequisites: () => ipcRenderer.invoke(IPC.PREREQUISITES_CHECK),

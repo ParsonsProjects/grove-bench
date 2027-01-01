@@ -3389,13 +3389,14 @@ describe('adapters, skills and MCP config', () => {
     m.adapterRegistry.getBuiltInDefault.mockReturnValue(agent);
     await invoke(IPC.PLUGIN_INSTALL, 'p', 'project');
     await invoke(IPC.PLUGIN_INSTALL, 'q');
-    await invoke(IPC.PLUGIN_UNINSTALL, 'p');
-    await invoke(IPC.PLUGIN_ENABLE, 'p');
-    await invoke(IPC.PLUGIN_DISABLE, 'p');
+    const place = { scope: 'user' };
+    await invoke(IPC.PLUGIN_UNINSTALL, 'p', place);
+    await invoke(IPC.PLUGIN_ENABLE, 'p', place);
+    await invoke(IPC.PLUGIN_DISABLE, 'p', place);
     expect(agent.installPlugin.mock.calls).toEqual([['p', 'project'], ['q', 'user']]);
-    expect(agent.uninstallPlugin).toHaveBeenCalledWith('p');
-    expect(agent.enablePlugin).toHaveBeenCalledWith('p');
-    expect(agent.disablePlugin).toHaveBeenCalledWith('p');
+    expect(agent.uninstallPlugin).toHaveBeenCalledWith('p', place);
+    expect(agent.enablePlugin).toHaveBeenCalledWith('p', place);
+    expect(agent.disablePlugin).toHaveBeenCalledWith('p', place);
   });
 
   it('MCP_CONFIG_APPROVE approves a server for the project and all its worktrees', async () => {

@@ -112,14 +112,14 @@
   }
 
   function statusLabel(status: string): string {
-    return status === 'needs-approval' ? 'needs approval' : status;
+    return status === 'needs-approval' ? 'needs approval' : status === 'not-checked' ? 'not checked' : status;
   }
 
   function statusDot(status: string): string {
     return status === 'connected' ? 'bg-green-500'
       : status === 'pending' ? 'bg-status-working animate-pulse'
       : status === 'needs-auth' || status === 'needs-approval' ? 'bg-amber-500'
-      : status === 'disabled' || status === 'rejected' ? 'bg-muted-foreground'
+      : status === 'disabled' || status === 'rejected' || status === 'not-checked' ? 'bg-muted-foreground'
       : 'bg-red-500';
   }
 </script>
@@ -219,7 +219,8 @@
       <ul bind:this={list} class="flex flex-col gap-1.5" aria-label="Configured MCP servers">
         {#each mcpConfigStore.servers as server (server.name)}
           {@const unapproved = server.status === 'needs-approval' || server.status === 'rejected'}
-          <li class="flex items-center gap-2.5 border border-border px-2.5 py-2">
+          {@const pickScope = mcpConfigStore.pickScope?.name === server.name ? mcpConfigStore.pickScope.scopes : null}
+          <li class="flex flex-wrap items-center gap-2.5 border border-border px-2.5 py-2">
             <span class="w-2 h-2 shrink-0 {statusDot(server.status)}" aria-hidden="true"></span>
             <div class="flex-1 min-w-0">
               <div class="font-mono text-xs text-foreground truncate">{server.name}</div>
@@ -228,6 +229,8 @@
               </div>
               {#if server.managedBy}
                 <div class="text-xs text-muted-foreground">{server.managedBy.hint}</div>
+              {:else if server.statusHint}
+                <div class="text-xs text-muted-foreground">{server.statusHint}</div>
               {:else if server.status === 'needs-approval'}
                 <div class="text-xs text-muted-foreground">
                   {rules?.approvalHint ?? "Threads won't connect it until it is approved."}
@@ -271,6 +274,22 @@
               >
                 {mcpConfigStore.actionInProgress === server.name && mcpConfigStore.actionKind === 'remove' ? 'Removing...' : 'Remove'}
               </Button>
+            {/if}
+            {#if pickScope}
+              <div class="basis-full flex flex-wrap items-center gap-2 text-xs" role="group" aria-label="Where to remove {server.name} from">
+                <span class="text-muted-foreground" role="status">{server.name} is set up in {pickScope.length} places. Remove it from:</span>
+                {#each pickScope as scope (scope)}
+                  {@const known = rules?.scopes.find((s) => s.value === scope)}
+                  <Button
+                    variant="outline-destructive"
+                    size="xs"
+                    title={known?.description}
+                    busy={mcpConfigStore.actionInProgress !== null}
+                    onclick={() => mcpConfigStore.remove(server.name, scope)}
+                  >{known?.label ?? scope}</Button>
+                {/each}
+                <Button variant="quiet" size="xs" onclick={() => { mcpConfigStore.pickScope = null; endConfirm(server.name); }}>Cancel</Button>
+              </div>
             {/if}
           </li>
         {/each}

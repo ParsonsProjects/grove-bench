@@ -4,7 +4,7 @@ import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode } from '../shared/types.js';
 import { commandFor } from '../shared/shell-command.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
-import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
+import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, PluginPlace, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
@@ -430,9 +430,10 @@ export function registerHandlers() {
     return leftBehind(repoPath);
   });
 
-  ipcMain.handle(IPC.REPO_BRING_OVER, async (_event, from: string, repoPath: string) => {
+  ipcMain.handle(IPC.REPO_BRING_OVER, async (event, from: string, repoPath: string) => {
     if (![from, repoPath].every((p) => typeof p === 'string' && path.isAbsolute(p))) throw new Error('Needs two project folders');
-    await bringOver(from, repoPath);
+    const projectSettings = await bringOver(from, repoPath);
+    if (projectSettings) event.sender.send(IPC.SETTINGS_CHANGED, { projectSettings });
   });
 
   ipcMain.handle(IPC.GIT_HAS_IDENTITY, async (_event, dir: string) => {
@@ -2732,7 +2733,7 @@ export function registerHandlers() {
   ipcMain.handle(IPC.MCP_CONFIG_REMOVE, async (_event, name: string, scope?: import('../shared/types.js').McpConfigScope, cwd?: string, adapterType?: string) => {
     const adapter = resolveAdapter(adapterType);
     if (!adapter.removeConfiguredMcpServer) throw new Error(`Adapter "${adapter.id}" does not support MCP configuration`);
-    await adapter.removeConfiguredMcpServer(name, scope, cwd);
+    return adapter.removeConfiguredMcpServer(name, scope, cwd);
   });
 
   ipcMain.handle(IPC.MCP_CONFIG_APPROVE, async (_event, name: string, repoPath: string, adapterType?: string) => {
@@ -2755,7 +2756,7 @@ export function registerHandlers() {
       return await adapter.listPlugins();
     } catch (e) {
       logger.warn('Failed to list plugins:', e instanceof Error ? e.message : String(e));
-      return { installed: [], available: [] };
+      throw e;
     }
   });
 
@@ -2765,22 +2766,23 @@ export function registerHandlers() {
     await adapter.installPlugin(pluginId, scope);
   });
 
-  ipcMain.handle(IPC.PLUGIN_UNINSTALL, async (_event, pluginId: string, adapterType?: string) => {
+  ipcMain.handle(IPC.PLUGIN_UNINSTALL, async (_event, pluginId: string, place: PluginPlace, adapterType?: string) => {
     const adapter = resolveAdapter(adapterType, builtInAgent);
     if (!adapter.uninstallPlugin) throw new Error(`Adapter "${adapter.id}" does not support plugins`);
-    await adapter.uninstallPlugin(pluginId);
+    await adapter.uninstallPlugin(pluginId, place);
   });
 
-  ipcMain.handle(IPC.PLUGIN_ENABLE, async (_event, pluginId: string, adapterType?: string) => {
+  ipcMain.handle(IPC.PLUGIN_ENABLE, async (_event, pluginId: string, place: PluginPlace, adapterType?: string) => {
     const adapter = resolveAdapter(adapterType, builtInAgent);
     if (!adapter.enablePlugin) throw new Error(`Adapter "${adapter.id}" does not support plugins`);
-    await adapter.enablePlugin(pluginId);
+    const enable = () => adapter.enablePlugin!(pluginId, place);
+    await (place.projectPath ? trustOwnChange(adapter, place.projectPath, enable) : enable());
   });
 
-  ipcMain.handle(IPC.PLUGIN_DISABLE, async (_event, pluginId: string, adapterType?: string) => {
+  ipcMain.handle(IPC.PLUGIN_DISABLE, async (_event, pluginId: string, place: PluginPlace, adapterType?: string) => {
     const adapter = resolveAdapter(adapterType, builtInAgent);
     if (!adapter.disablePlugin) throw new Error(`Adapter "${adapter.id}" does not support plugins`);
-    await adapter.disablePlugin(pluginId);
+    await adapter.disablePlugin(pluginId, place);
   });
 
   // ─── PTY Terminal (per-session persistent shell) ───

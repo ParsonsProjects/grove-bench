@@ -302,16 +302,16 @@ describe('the claude CLI starts in the agent host, its lookup in the process hos
     const adapter = new ClaudeCodeAdapter();
     expect(await adapter.listPlugins()).toEqual({ installed: [], available: [] });
     await adapter.installPlugin('p@m');
-    await adapter.uninstallPlugin('p@m');
-    await adapter.enablePlugin('p@m');
-    await adapter.disablePlugin('p@m');
+    await adapter.uninstallPlugin('p@m', { scope: 'user' });
+    await adapter.enablePlugin('p@m', { scope: 'user' });
+    await adapter.disablePlugin('p@m', { scope: 'user' });
     expect(commands()).toEqual([]);
     expect(spawns().map(({ file, args, shell }) => ({ file, args, shell }))).toEqual([
       { file: 'claude', args: ['plugin', 'list', '--json', '--available'], shell: true },
       { file: 'claude', args: ['plugin', 'install', 'p@m', '--scope', 'user'], shell: true },
-      { file: 'claude', args: ['plugin', 'uninstall', 'p@m'], shell: true },
-      { file: 'claude', args: ['plugin', 'enable', 'p@m'], shell: true },
-      { file: 'claude', args: ['plugin', 'disable', 'p@m'], shell: true },
+      { file: 'claude', args: ['plugin', 'uninstall', 'p@m', '--scope', 'user'], shell: true },
+      { file: 'claude', args: ['plugin', 'enable', 'p@m', '--scope', 'user'], shell: true },
+      { file: 'claude', args: ['plugin', 'disable', 'p@m', '--scope', 'user'], shell: true },
     ]);
   });
 

@@ -1,8 +1,16 @@
-import type { InstalledPlugin, AvailablePlugin } from '../../shared/types.js';
+import type { InstalledPlugin, AvailablePlugin, PluginPlace } from '../../shared/types.js';
 import { errorMessage } from '../../shared/error-message.js';
 
 /** What a plugin's button is doing. */
 export type PluginAction = 'install' | 'uninstall' | 'enable' | 'disable';
+
+/** One installed copy of a plugin, which can be in several places. */
+export function installedKey({ id, scope, projectPath }: InstalledPlugin): string {
+  return JSON.stringify([id, scope, projectPath]);
+}
+
+/** What to send of where one is. */
+const placeOf = ({ scope, projectPath }: InstalledPlugin): PluginPlace => ({ scope, ...(projectPath ? { projectPath } : {}) });
 
 class PluginStore {
   installed = $state<InstalledPlugin[]>([]);
@@ -10,10 +18,11 @@ class PluginStore {
   loading = $state(false);
   /** Why the list couldn't be read. */
   error = $state<string | null>(null);
-  /** The action running now: one at a time. */
-  running = $state<{ id: string; action: PluginAction } | null>(null);
+  /** The action running now: one at a time. `key`: installedKey, or the id of
+   *  one being installed. */
+  running = $state<{ key: string; action: PluginAction } | null>(null);
   /** The last action, when it failed. */
-  failed = $state<{ id: string; message: string } | null>(null);
+  failed = $state<{ key: string; message: string } | null>(null);
 
   async refresh() {
     this.loading = true;
@@ -34,26 +43,26 @@ class PluginStore {
     return this.run(pluginId, 'install', () => window.groveBench.pluginInstall(pluginId, scope));
   }
 
-  uninstall(pluginId: string) {
-    return this.run(pluginId, 'uninstall', () => window.groveBench.pluginUninstall(pluginId));
+  uninstall(plugin: InstalledPlugin) {
+    return this.run(installedKey(plugin), 'uninstall', () => window.groveBench.pluginUninstall(plugin.id, placeOf(plugin)));
   }
 
-  enable(pluginId: string) {
-    return this.run(pluginId, 'enable', () => window.groveBench.pluginEnable(pluginId));
+  enable(plugin: InstalledPlugin) {
+    return this.run(installedKey(plugin), 'enable', () => window.groveBench.pluginEnable(plugin.id, placeOf(plugin)));
   }
 
-  disable(pluginId: string) {
-    return this.run(pluginId, 'disable', () => window.groveBench.pluginDisable(pluginId));
+  disable(plugin: InstalledPlugin) {
+    return this.run(installedKey(plugin), 'disable', () => window.groveBench.pluginDisable(plugin.id, placeOf(plugin)));
   }
 
-  private async run(id: string, action: PluginAction, call: () => Promise<unknown>) {
-    this.running = { id, action };
+  private async run(key: string, action: PluginAction, call: () => Promise<unknown>) {
+    this.running = { key, action };
     this.failed = null;
     try {
       await call();
       await this.refresh();
     } catch (e) {
-      this.failed = { id, message: errorMessage(e) };
+      this.failed = { key, message: errorMessage(e) };
     } finally {
       this.running = null;
     }

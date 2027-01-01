@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { onDestroy, type Snippet } from 'svelte';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
@@ -32,6 +32,7 @@
   const uid = $props.id();
   let value = $state('');
   let input = $state<HTMLInputElement | null>(null);
+  let root = $state<HTMLElement | null>(null);
   /** What the last Add found, until the field changes. */
   let issue = $state<Issue>(null);
   const trimmed = $derived(value.trim());
@@ -39,22 +40,38 @@
   const error = $derived(issue && 'error' in issue ? issue.error : null);
   const hint = $derived(issue && 'hint' in issue ? issue.hint : null);
 
-  function add() {
+  /** The example put in the field and not edited: nothing to add yet. */
+  let untouched = '';
+
+  function add(stay = true) {
     if (!trimmed || duplicate) return;
     const found = check?.(trimmed) ?? null;
     // A hint already shown for this text: the second Add means it.
     if (found && !(hint && 'hint' in found)) {
       issue = found;
       // An error turns Add off, and this is what to fix
-      if ('error' in found) input?.focus();
+      if ('error' in found && stay) input?.focus();
       return;
     }
     onadd(trimmed);
     value = '';
     issue = null;
     // Ready for the next one: Add is off again now the field is empty.
-    input?.focus();
+    if (stay) input?.focus();
   }
+
+  // Other fields here save as they are typed in, so a whole item typed and
+  // left without pressing Add goes in too. One with something to say about it
+  // says so, and waits.
+  function left(e: FocusEvent) {
+    const to = e.relatedTarget;
+    if (to instanceof Node && root?.contains(to)) return;
+    if (document.activeElement === input) return; // another window came up
+    if (trimmed !== untouched && !issue) add(false);
+  }
+  onDestroy(() => {
+    if (trimmed && trimmed !== untouched && !duplicate && !check?.(trimmed)) onadd(trimmed);
+  });
 
   /** Remove an item, and stay by it: its button now removes the next one,
    *  unless it was the last. */
@@ -65,7 +82,7 @@
   }
 
   function useExample(example: string) {
-    value = example;
+    value = untouched = example;
     issue = null;
     input?.focus();
   }
@@ -76,7 +93,7 @@
   }
 </script>
 
-<div data-setting={setting} class="flex flex-col gap-2">
+<div bind:this={root} data-setting={setting} class="flex flex-col gap-2" onfocusout={left}>
   <Label for="{uid}-input">{label}</Label>
   {#if help}
     <div id="{uid}-help" class="text-xs text-muted-foreground leading-relaxed">{@render help()}</div>
@@ -122,7 +139,7 @@
       onkeydown={(e: KeyboardEvent) => { if (e.key === 'Enter') add(); }}
     />
     <!-- Grey once a hint warns against it: Add anyway isn't the action to take. -->
-    <Button variant={hint ? 'subtle' : 'subtle-primary'} onclick={add} disabled={!trimmed || duplicate || error !== null}>
+    <Button variant={hint ? 'subtle' : 'subtle-primary'} onclick={() => add()} disabled={!trimmed || duplicate || error !== null}>
       {hint ? 'Add anyway' : 'Add'}
     </Button>
   </div>

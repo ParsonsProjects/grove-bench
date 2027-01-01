@@ -244,23 +244,38 @@ describe('ClaudeCodeAdapter MCP and plugin commands', () => {
     agentRunMock.mockResolvedValueOnce({ stdout: '{"installed":[{"id":"p@m"}],"available":[]}', stderr: '', exitCode: 0, failed: false, timedOut: false });
     expect(await adapter.listPlugins()).toEqual({ installed: [{ id: 'p@m' }], available: [] });
     await adapter.installPlugin('p@m', 'project');
-    await adapter.uninstallPlugin('p@m');
-    await adapter.enablePlugin('p@m');
-    await adapter.disablePlugin('p@m');
+    await adapter.uninstallPlugin('p@m', { scope: 'user' });
+    await adapter.enablePlugin('p@m', { scope: 'user' });
+    await adapter.disablePlugin('p@m', { scope: 'user' });
     expect(ran()).toEqual([
       // Only listing is safe to run again.
-      ['claude', ['plugin', 'list', '--json', '--available'], { shell: true, idempotent: true }],
+      ['claude', ['plugin', 'list', '--json', '--available'], { shell: true, idempotent: true, timeout: 60_000 }],
       ['claude', ['plugin', 'install', 'p@m', '--scope', 'project'], { shell: true }],
-      ['claude', ['plugin', 'uninstall', 'p@m'], { shell: true }],
-      ['claude', ['plugin', 'enable', 'p@m'], { shell: true }],
-      ['claude', ['plugin', 'disable', 'p@m'], { shell: true }],
+      ['claude', ['plugin', 'uninstall', 'p@m', '--scope', 'user'], { shell: true }],
+      ['claude', ['plugin', 'enable', 'p@m', '--scope', 'user'], { shell: true }],
+      ['claude', ['plugin', 'disable', 'p@m', '--scope', 'user'], { shell: true }],
     ]);
   });
 
-  it('passes a failed CLI command on, and lists no plugins when listing fails', async () => {
+  it("changes a project's plugin from its folder, and says so when that has gone", async () => {
+    const here = process.cwd();
+    await adapter.uninstallPlugin('p@m', { scope: 'project', projectPath: here });
+    expect(ran()).toEqual([['claude', ['plugin', 'uninstall', 'p@m', '--scope', 'project'], { shell: true, cwd: here }]]);
+    await expect(adapter.disablePlugin('p@m', { scope: 'local', projectPath: '/gone/app' })).rejects.toThrow("/gone/app, wasn't found");
+    expect(ran()).toHaveLength(1);
+  });
+
+  it('gives the scopes of a server set in several, for the user to pick one', async () => {
+    agentRunMock.mockRejectedValueOnce(Object.assign(new Error('exit 1'), { stderr: 'MCP server "same" exists in multiple scopes:\n  - Local config\n\nTo remove from a specific scope, use:\n  claude mcp remove same -s local\n  claude mcp remove same -s user\n' }));
+    expect(await adapter.removeConfiguredMcpServer('same', undefined, '/repo')).toEqual(['local', 'user']);
+  });
+
+  it('passes a failed CLI command on, a plugin list too', async () => {
     agentRunMock.mockRejectedValue(Object.assign(new Error('Command failed with exit code 1: claude plugin install x'), { exitCode: 1, stderr: 'not found' }));
     await expect(adapter.installPlugin('x')).rejects.toMatchObject({ exitCode: 1, stderr: 'not found' });
-    expect(await adapter.listPlugins()).toEqual({ installed: [], available: [] });
+    await expect(adapter.listPlugins()).rejects.toMatchObject({ stderr: 'not found' });
+    agentRunMock.mockResolvedValue({ stdout: 'Update available', stderr: '', exitCode: 0, failed: false, timedOut: false });
+    await expect(adapter.listPlugins()).rejects.toThrow("wasn't a list of plugins");
   });
 });
 

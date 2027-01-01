@@ -1,7 +1,7 @@
 <script lang="ts">
   import * as Tabs from '$lib/components/ui/tabs/index.js';
   import Fuse from 'fuse.js';
-  import { pluginStore } from '../../stores/plugins.svelte.js';
+  import { installedKey, pluginStore } from '../../stores/plugins.svelte.js';
   import { agentsStore } from '../../stores/agents.svelte.js';
   import PluginCard from '../PluginCard.svelte';
   import { moveFocus } from '../../lib/return-focus.js';
@@ -28,6 +28,10 @@
     const fuse = new Fuse(notInstalled, { keys: ['name', 'description'], threshold: 0.4 });
     return fuse.search(search).map((r) => r.item);
   });
+
+  /** There are hundreds: search finds the rest. */
+  const MOST_SHOWN = 100;
+  const shownAvailable = $derived(filteredAvailable.slice(0, MOST_SHOWN));
 
   const busy = $derived(pluginStore.running !== null);
   /** Nothing to show yet. A later refresh leaves the list in place, and the
@@ -60,10 +64,10 @@
 
   /** What this plugin's card shows: the action running on it, or why the
    *  last one failed. */
-  function cardState(id: string) {
+  function cardState(key: string) {
     return {
-      action: pluginStore.running?.id === id ? pluginStore.running.action : null,
-      error: pluginStore.failed?.id === id ? pluginStore.failed.message : null,
+      action: pluginStore.running?.key === key ? pluginStore.running.action : null,
+      error: pluginStore.failed?.key === key ? pluginStore.failed.message : null,
     };
   }
 
@@ -122,28 +126,31 @@
           </p>
         {:else}
           <div class="flex flex-col gap-2">
-            {#each filteredInstalled as plugin (plugin.id)}
+            {#each filteredInstalled as plugin (installedKey(plugin))}
               <PluginCard
                 installed={plugin}
                 available={findAvailable(plugin.id)}
                 {busy}
-                {...cardState(plugin.id)}
-                onuninstall={(id) => pluginStore.uninstall(id)}
-                onenable={(id) => pluginStore.enable(id)}
-                ondisable={(id) => pluginStore.disable(id)}
+                {...cardState(installedKey(plugin))}
+                onuninstall={(p) => pluginStore.uninstall(p)}
+                onenable={(p) => pluginStore.enable(p)}
+                ondisable={(p) => pluginStore.disable(p)}
               />
             {/each}
           </div>
         {/if}
       </Tabs.Content>
       <Tabs.Content value="discover">
-        {#if filteredAvailable.length === 0}
+        <!-- Drawn only when open: hidden, its hundreds of cards still cost. -->
+        {#if view !== 'discover'}
+          <!-- nothing -->
+        {:else if filteredAvailable.length === 0}
           <p class="text-sm text-muted-foreground text-center py-8">
             {search ? 'No matching plugins found.' : 'All available plugins are already installed.'}
           </p>
         {:else}
           <div class="flex flex-col gap-2">
-            {#each filteredAvailable as plugin (plugin.pluginId)}
+            {#each shownAvailable as plugin (plugin.pluginId)}
               <PluginCard
                 available={plugin}
                 {busy}
@@ -151,6 +158,9 @@
                 oninstall={(id) => pluginStore.install(id)}
               />
             {/each}
+            {#if filteredAvailable.length > MOST_SHOWN}
+              <p class="text-xs text-muted-foreground text-center py-2">Showing {MOST_SHOWN} of {filteredAvailable.length}. Search to find the others.</p>
+            {/if}
           </div>
         {/if}
       </Tabs.Content>
