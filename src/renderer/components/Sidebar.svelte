@@ -657,7 +657,7 @@
         continue;
       }
       item.state = 'removing';
-      const removed = await destroySessionById(item.id, deleteBranches, (message) => { item.error = message; });
+      const removed = await destroySessionById(item.id, deleteBranches, { onError: (message) => { item.error = message; }, conversation: true });
       item.state = removed ? 'done' : 'failed';
     }
     cleanupStore.finish();
@@ -996,8 +996,10 @@
   /** Full teardown of one session: main-process destroy plus all per-session
    *  renderer state (see forgetConversation). Shared
    *  by the per-row destroy flow and the bulk clean-up dialog. A failure is
-   *  shown as the app's error unless `onError` takes it instead. */
-  async function destroySessionById(id: string, deleteBranch: boolean, onError: (message: string) => void = (m) => store.setError(m)): Promise<boolean> {
+   *  shown as the app's error unless `onError` takes it instead.
+   *  `conversation`: the user deleted the thread itself, so what was said in
+   *  it goes from the disk too. */
+  async function destroySessionById(id: string, deleteBranch: boolean, { onError = (m) => store.setError(m), conversation = false }: { onError?: (message: string) => void; conversation?: boolean } = {}): Promise<boolean> {
     store.deleting = new Set([...store.deleting, id]);
 
     // Mark stopped immediately so the tab closes right away, and not as one
@@ -1009,7 +1011,7 @@
     if (store.activeSessionId === id) store.activeSessionId = null;
 
     try {
-      const kept = await window.groveBench.destroySession(id, deleteBranch);
+      const kept = await window.groveBench.destroySession(id, deleteBranch, ...(conversation ? [true] : []));
       // CleanupToast says which, and why.
       if (kept?.length) cleanupStore.kept = [...cleanupStore.kept, ...kept];
       trackEvent('session_destroyed');
@@ -1030,7 +1032,7 @@
     const id = confirmDestroyId;
     const deleteBranch = deleteBranchOnDestroy;
     confirmDestroyId = null;
-    await destroySessionById(id, deleteBranch);
+    await destroySessionById(id, deleteBranch, { conversation: true });
   }
 
   /** The conversations the remove-project dialog checked and will delete.

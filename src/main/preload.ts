@@ -51,8 +51,8 @@ const api: GroveBenchAPI = {
       ipcRenderer.removeListener(IPC.SESSION_LINKS_CHANGED, handler);
     };
   },
-  destroySession: (id: string, deleteBranch?: boolean) =>
-    ipcRenderer.invoke(IPC.SESSION_DESTROY, id, deleteBranch),
+  destroySession: (id: string, deleteBranch?: boolean, deleteConversation?: boolean) =>
+    ipcRenderer.invoke(IPC.SESSION_DESTROY, id, deleteBranch, deleteConversation),
   renameSession: (sessionId: string, displayName: string) =>
     ipcRenderer.invoke(IPC.SESSION_RENAME, sessionId, displayName),
   autoNameSession: (sessionId: string) =>

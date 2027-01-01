@@ -7,7 +7,8 @@ import { userEventText } from '../shared/prompt-text.js';
 import { openCutOff } from '../shared/cut-off.js';
 import { errorMessage } from '../shared/error-message.js';
 import { applyRateLimit } from '../shared/usage.js';
-import { listProjects, loadUsageSnapshot, saveUsageSnapshot } from './app-state.js';
+import { listProjects, loadConversationsToDelete, loadUsageSnapshot, saveUsageSnapshot, type DeletedThread } from './app-state.js';
+import { DeletedConversations } from './deleted-conversations.js';
 import { agentAfter, sessionToReturnTo, withoutCutSessions, withoutSession } from './agent-conversation.js';
 import { answering, canReadThread, clearedHistory, eventsSinceAgentChange, gaveUpTranscript, handoffNote, instructionsDue, lastAgentChange, pendingHandoff, readThread } from './agent-handoff.js';
 import { isSlashCommand } from '../shared/slash-command.js';
@@ -337,7 +338,11 @@ class AgentSessionManager {
 
   private events = new SessionEventStore();
   /** Every turn's usage, across threads, for the Usage dialog. */
-  private usage = new UsageLedger(usageLedgerPath, async () => eventLogSources(getEventsDir(), await worktreeManager.threadLabels()));
+  private usage = new UsageLedger(usageLedgerPath, async () => eventLogSources(getEventsDir(), new Map([
+    ...Object.entries(loadConversationsToDelete()),
+    ...await worktreeManager.threadLabels(),
+  ])));
+  private deletedConversations = new DeletedConversations(this.usage, this.events, () => worktreeManager.threadLabels());
   private skills = new SessionSkills();
   private promptSuggestions = new SessionPromptSuggestions();
 
@@ -3525,6 +3530,18 @@ class AgentSessionManager {
     await this.events.closeLog(session);
     this.events.forget(id);
     this.sessions.delete(id);
+  }
+
+  /** Delete the saved conversation of a thread the user deleted, after
+   *  destroySession and once the thread is gone from the manifest. In the
+   *  background: what can't go yet is left to finishDeletedConversations. */
+  deleteConversation(id: string, thread?: DeletedThread): void {
+    void this.deletedConversations.delete(id, thread);
+  }
+
+  /** Try again to delete those that couldn't be before. */
+  finishDeletedConversations(): Promise<void> {
+    return this.deletedConversations.finish();
   }
 
   /**

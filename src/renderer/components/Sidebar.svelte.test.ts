@@ -2154,7 +2154,7 @@ describe('Sidebar clean-up dialog', () => {
       await confirmRemove(dialog);
       await removalDone();
 
-      expect(destroySession.mock.calls).toEqual([['a', false], ['b', false]]);
+      expect(destroySession.mock.calls).toEqual([['a', false, true], ['b', false, true]]);
       expect(store.sessions.map((s) => s.id)).toEqual(['live', 'dirty', 'recent']);
       // Keeping the branches keeps their commits: nothing to check.
       expect(getBranchCommits).not.toHaveBeenCalled();
@@ -2186,7 +2186,7 @@ describe('Sidebar clean-up dialog', () => {
       await fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }));
       await removalDone();
 
-      expect(destroySession.mock.calls).toEqual([['a', true], ['b', true]]);
+      expect(destroySession.mock.calls).toEqual([['a', true, true], ['b', true, true]]);
     });
 
     it('leaves a thread with commits only in submodules unticked', async () => {
@@ -2417,7 +2417,7 @@ describe('Sidebar clean-up dialog', () => {
         // Still the user's call, as in the Delete dialog.
         await fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }));
         await removalDone();
-        expect(destroySession.mock.calls).toEqual([['a', true], ['b', true]]);
+        expect(destroySession.mock.calls).toEqual([['a', true, true], ['b', true, true]]);
       });
 
       it('waits for the check before Remove can be clicked', async () => {
@@ -2684,7 +2684,7 @@ describe('Sidebar delete conversation', () => {
     const { destroySession } = mockGroveBench;
     await openDeleteDialog();
     await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
-    await waitFor(() => expect(destroySession).toHaveBeenCalledWith('s2', false));
+    await waitFor(() => expect(destroySession).toHaveBeenCalledWith('s2', false, true));
   });
 
   it('keeps Back off a thread being deleted, though it was to reconnect when opened', async () => {
@@ -2722,7 +2722,7 @@ describe('Sidebar delete conversation', () => {
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Delete anyway' }));
     expect(del).not.toBeDisabled();
     await fireEvent.click(del);
-    await waitFor(() => expect(destroySession).toHaveBeenCalledWith('s2', false));
+    await waitFor(() => expect(destroySession).toHaveBeenCalledWith('s2', false, true));
   });
 
   it('treats a git status that throws as a failed check', async () => {
@@ -3810,7 +3810,7 @@ describe('Sidebar from the keyboard', () => {
     confirm.focus();
     await fireEvent.click(confirm);
     await waitFor(() => expect(row('Beta')).toHaveFocus());
-    expect(mockGroveBench.destroySession).toHaveBeenCalledWith('a', false);
+    expect(mockGroveBench.destroySession).toHaveBeenCalledWith('a', false, true);
   });
 
   it('Enter opens the thread and asks for its message box, and never closes the open one', async () => {

@@ -60,7 +60,7 @@ import {
   loadTodoSessionIds, saveTodoSessionIds, loadPinnedSessionIds, savePinnedSessionIds, loadSnoozedSessions, saveSnoozedSessions,
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
-  loadTrashedThreads, updateTrashedThreads, loadDailySpend, saveDailySpend,
+  loadTrashedThreads, updateTrashedThreads, loadConversationsToDelete, setConversationToDelete, loadDailySpend, saveDailySpend,
   forgetProjectTrust, loadProjectTrust, saveProjectTrust,
   loadBoardViews, saveBoardViews,
   loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadCollapsedFollowUpProjects,
@@ -408,6 +408,24 @@ describe('saving', () => {
     await appStateSaved();
     resetAppStateForTests(); // the next launch
     expect(loadTrashedThreads()).toEqual(threads);
+  });
+
+  it('remembers at once the deleted threads whose conversations are still to go', async () => {
+    useDisk(undefined);
+    setConversationToDelete('t1', { title: 'Fix login', agent: 'claude-code' });
+    setConversationToDelete('t2', {});
+    resetAppStateForTests(); // killed, and the next launch
+    expect(loadConversationsToDelete()).toEqual({ t1: { title: 'Fix login', agent: 'claude-code' }, t2: {} });
+    setConversationToDelete('t1', null);
+    vi.advanceTimersByTime(500);
+    await appStateSaved();
+    resetAppStateForTests();
+    expect(loadConversationsToDelete()).toEqual({ t2: {} });
+
+    // An id that isn't one could name another file to delete.
+    resetAppStateForTests();
+    useDisk({ schemaVersion: APP_STATE_SCHEMA_VERSION, conversationsToDelete: { '../settings': {} } });
+    expect(loadConversationsToDelete()).toEqual({});
   });
 
   it("remembers the answers about each project's own settings, the last 500 for each", () => {

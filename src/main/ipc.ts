@@ -1007,12 +1007,14 @@ export function registerHandlers() {
     });
   });
 
-  ipcMain.handle(IPC.SESSION_DESTROY, async (_event, id: string, deleteBranch: boolean = false) => {
+  ipcMain.handle(IPC.SESSION_DESTROY, async (_event, id: string, deleteBranch: boolean = false, deleteConversation?: boolean) => {
     logger.info(`Destroying session: id=${id}, deleteBranch=${deleteBranch}`);
     // Refuse before stopping anything if other conversations share its worktree.
     await worktreeManager.assertRemovable(id);
     deletingThreads.add(id);
     let kept: KeptBranch[];
+    // Read while the manifest still has it: its usage stays under its name.
+    const label = deleteConversation === true ? (await worktreeManager.threadLabels()).get(id) : undefined;
     try {
       previewManager.close(id);
       await terminalManager.killAllForSession(id);
@@ -1024,6 +1026,7 @@ export function registerHandlers() {
     // Cascade: no orphan bookmarks. The conversation is already gone, so a
     // bookmarks file that can't be read right now doesn't fail the delete.
     try { bookmarks.removeBookmarksForSession(id); } catch (err) { logger.warn(`Could not remove bookmarks for ${id}:`, err); }
+    if (deleteConversation === true) sessionManager.deleteConversation(id, label);
     void removeAttachments(id); // images and files shown in its thread
     goalAutoAttempts.delete(id);
     logger.info(`Session destroyed: id=${id}`);

@@ -350,6 +350,24 @@ describe('SessionEventStore', () => {
     expect((store as unknown as { handles: Map<string, unknown> }).handles.size).toBe(0);
   });
 
+  it('deleteLog() deletes the log for good: a late line or a quit writes nothing back', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('deleted');
+    store.append(s, text('one'));
+    void store.closeLog(s);
+
+    expect(await store.deleteLog('deleted')).toBe(true);
+    expect(fs.existsSync(eventLogPath('deleted'))).toBe(false);
+
+    store.append(s, text('late'));
+    await store.flush(s);
+    store.append(s, text('later'));
+    store.flushSync(s);
+    expect(fs.existsSync(eventLogPath('deleted'))).toBe(false);
+    expect(store.load('deleted')).toEqual([]);
+  });
+
   it('notes a slow close in the performance log', async () => {
     const store = new TestStore();
     store.ensureDir();

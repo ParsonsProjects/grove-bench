@@ -17,7 +17,7 @@ const m = vi.hoisted(() => {
   return {
     sessionManager: fns(
       'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
-      'closeSession', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'listSessions', 'renameSession',
+      'closeSession', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'deleteConversation', 'listSessions', 'renameSession',
       'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
@@ -32,7 +32,7 @@ const m = vi.hoisted(() => {
       'syncBranch', 'list', 'register', 'clearHalfMadeLinks', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote', 'fetchBranch',
       'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'unlinkProject',
-      'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads',
+      'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads', 'threadLabels',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
     previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage', 'find'),
@@ -1317,6 +1317,19 @@ describe('conversation lifecycle', () => {
     expect(order(m.terminalManager.killAllForSession)).toBeLessThan(order(m.sessionManager.destroySession));
     expect(order(m.sessionManager.destroySession)).toBeLessThan(order(m.worktreeManager.remove));
     expect(order(m.worktreeManager.remove)).toBeLessThan(order(m.bookmarks.removeBookmarksForSession));
+    // Not asked to: removing a project keeps what its threads said.
+    expect(m.sessionManager.deleteConversation).not.toHaveBeenCalled();
+  });
+
+  it('SESSION_DESTROY deletes the conversation when asked, once the thread is gone', async () => {
+    const label = { title: 'Fix it', repoPath: '/repo', agent: 'claude-code' };
+    m.worktreeManager.threadLabels.mockResolvedValue(new Map([['s1', label]]));
+    m.worktreeManager.remove.mockRejectedValueOnce(new Error('in use'));
+    await expect(invoke(IPC.SESSION_DESTROY, 's1', false, true)).rejects.toThrow('in use');
+    expect(m.sessionManager.deleteConversation).not.toHaveBeenCalled();
+
+    await invoke(IPC.SESSION_DESTROY, 's1', false, true);
+    expect(m.sessionManager.deleteConversation).toHaveBeenCalledExactlyOnceWith('s1', label);
   });
 });
 

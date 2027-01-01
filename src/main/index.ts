@@ -238,6 +238,7 @@ void app.whenReady().then(() => {
     worktreeManager.sweepStaleWorktrees().catch((e) => {
       logger.warn('Background worktree sweep failed:', e);
     });
+    void sessionManager.finishDeletedConversations();
   };
   let firstSweepScheduled = false;
   const scheduleFirstSweep = () => {

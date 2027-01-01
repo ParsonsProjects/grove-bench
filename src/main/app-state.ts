@@ -126,6 +126,16 @@ export interface AppState {
    *  folders are deleted (WorktreeManager.purgeTrash), and those it removed
    *  as their folders were gone, until the notice is closed. */
   trashedThreads?: TrashedThread[];
+  /** Threads the user deleted whose event logs are still to be deleted, with
+   *  what the usage ledger shows of them (deleted-conversations.ts). */
+  conversationsToDelete?: Record<string, DeletedThread>;
+}
+
+/** A deleted thread's name, project and agent, as far as they were known. */
+export interface DeletedThread {
+  title?: string;
+  repoPath?: string;
+  agent?: string;
 }
 
 export type ProjectTrustAnswer = 'use' | 'without';
@@ -275,6 +285,12 @@ const appStateSchema = z.object({
     branch: z.string().optional(),
     shownAt: z.number().finite().optional(),
     dismissed: z.boolean().optional(),
+  })).optional().catch(undefined),
+  // The ids name files to delete.
+  conversationsToDelete: z.record(z.string().regex(/^[\w-]+$/), z.object({
+    title: z.string().optional(),
+    repoPath: z.string().optional(),
+    agent: z.string().optional(),
   })).optional().catch(undefined),
 }) satisfies z.ZodType<AppState, unknown>;
 
@@ -940,6 +956,21 @@ export function loadTrashedThreads(): TrashedThread[] | null {
  *  is pending. */
 export function updateTrashedThreads(mutate: (threads: TrashedThread[]) => TrashedThread[]): void {
   change((state) => { state.trashedThreads = mutate(structuredClone(state.trashedThreads ?? [])); }, SAVE_DELAY_MS);
+}
+
+/** The deleted threads whose event logs are still to be deleted. None while
+ *  the file can't be read: they are asked for again. */
+export function loadConversationsToDelete(): Record<string, DeletedThread> {
+  return pick((state) => state.conversationsToDelete ?? {});
+}
+
+/** Add one (at once: the thread is gone, and nothing else knows of its log),
+ *  or with null take it off. */
+export function setConversationToDelete(id: string, thread: DeletedThread | null): void {
+  change((state) => {
+    const { [id]: _, ...rest } = state.conversationsToDelete ?? {};
+    state.conversationsToDelete = thread ? { ...rest, [id]: thread } : rest;
+  }, thread ? 0 : SAVE_DELAY_MS);
 }
 
 /** Saved within SAVE_DELAY_MS: a turn ends in every thread that is running. */
