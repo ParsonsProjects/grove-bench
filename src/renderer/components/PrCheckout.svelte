@@ -211,7 +211,7 @@
     return prInfo.mergeState === 'unstable' && (prInfo.checks?.failed ?? 0) > 0 ? "can, the failed checks aren't required" : null;
   });
   const stepState = (id: ShipStepId) => track.steps.find((step) => step.id === id)?.state ?? 'todo';
-  let otherPrs = $derived(prInfo ? prStore.getPrs(id).filter((p) => p.number !== prInfo.number) : []);
+  let otherPrs = $derived(prStore.getPrs(id).filter((p) => p.number !== prInfo?.number));
 
   // Mounted only while the tab is open. Leaving it, or its thread, counts
   // as having looked.
@@ -411,6 +411,9 @@
       <!-- Its head may be another branch than the one checked out: a PR the
            agent opened from a second branch, or one followed. -->
       <p class="truncate text-muted-foreground" data-testid="pr-branches">{otherHead ? `From ${otherHead}` : ''}{otherHead && intoText ? ', ' : ''}{otherHead ? intoText : intoText.replace(/^./, (c) => c.toUpperCase())}</p>
+      {#if otherHead && branch}
+        <Button variant="link" size="inline" class="self-start" onclick={() => { prStore.followBranch(id); onlost(); }} title="Stop following #{prInfo.number}: this tab, alerts and automatic turns go by the branch checked out here">Back to this branch</Button>
+      {/if}
     {/if}
     {#if showReview}
       <div class="flex items-start gap-2 text-muted-foreground" data-testid="step-review">
@@ -437,16 +440,16 @@
   {#if prInfo}
     <PrChecks {id} {prInfo} state={stepState('checks')} offerFix={track.next?.action !== 'fix-ci'} onfix={() => ask('fix-ci')} />
     <PrComments {id} {prInfo} offerAll={track.next?.action !== 'address-reviews'} sending={preparing} onsend={(thread: PrCommentThread) => asked(prStore.sendComments(id, thread.comments))} onsendall={() => ask('address-reviews')} />
-    {#if otherPrs.length > 0}<PrOthers {id} prs={otherPrs} />{/if}
   {:else}
     <p class="px-4 py-3 text-muted-foreground">
       {#if noGh}
         {gitSync.unpublished === 'no-remote' ? 'Publishing the project and opening pull requests need' : 'Pull requests need'} the GitHub CLI (gh), installed and signed in. Then this tab can open one and follow its checks and comments.
       {:else}
-        Once there is a pull request, its checks and comments show here.
+        Once there is a pull request{otherPrs.length > 0 ? ' from this branch' : ''}, its checks and comments show here.
       {/if}
     </p>
   {/if}
+  {#if otherPrs.length > 0}<PrOthers {id} prs={otherPrs} />{/if}
   </div>
   </div>
 

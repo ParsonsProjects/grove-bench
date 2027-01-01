@@ -420,7 +420,9 @@ class PrStore {
     return this.prsBySession[sessionId] ?? [];
   }
 
-  /** The primary PR — the one alerts and automation act on. */
+  /** The primary PR — the one alerts and automation act on: the one you
+   *  follow, else the branch's own. One from another branch the thread used
+   *  isn't this one's, so it is only followed when picked. */
   getPr(sessionId: string): PrInfo | null {
     const prs = this.getPrs(sessionId);
     const chosen = this.primaryBySession[sessionId];
@@ -428,7 +430,8 @@ class PrStore {
       const match = prs.find((pr) => pr.number === chosen);
       if (match) return match;
     }
-    return prs[0] ?? null;
+    const branch = this.branchOf(sessionId);
+    return prs.find((pr) => isBranchPr(pr, branch)) ?? null;
   }
 
   /** The open PR whose head is the branch checked out now: the one the
@@ -449,6 +452,13 @@ class PrStore {
     this.primaryBySession = { ...this.primaryBySession, [sessionId]: prNumber };
     // The newly primary PR seeds its own baseline on the next fetch; run
     // detection now so a PR already fetched doesn't wait a poll interval.
+    this.handleDetection(sessionId);
+  }
+
+  /** Go back to the branch's own PR, after following another. */
+  followBranch(sessionId: string): void {
+    const { [sessionId]: _chosen, ...rest } = this.primaryBySession;
+    this.primaryBySession = rest;
     this.handleDetection(sessionId);
   }
 
@@ -491,11 +501,12 @@ class PrStore {
   }
 
   /** A PR can be created from here: gh is installed, the project is on a
-   *  server, the thread is on a branch, and none of its PRs is open (none yet, or the last one was
-   *  merged or closed, so more work on the branch needs a new one). */
+   *  server, the thread is on a branch, and that has no open PR (none yet, or the last one was
+   *  merged or closed, so more work on the branch needs a new one). One open
+   *  from another branch of the thread is no reason against it. */
   canCreatePr(sessionId: string): boolean {
     const branch = this.branchOf(sessionId);
-    const noOpenPr = !this.getPrs(sessionId).some((p) => p.state === 'OPEN' || !p.state);
+    const noOpenPr = !this.getPrs(sessionId).some((p) => (p.state === 'OPEN' || !p.state) && isBranchPr(p, branch));
     return noOpenPr && !!branch && !this.getSync(sessionId).unpublished && sessionStore.prerequisites?.gh?.available === true;
   }
 

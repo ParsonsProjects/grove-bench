@@ -1085,10 +1085,27 @@ describe('The Branch button and tab', () => {
   });
 
   it('names the PR\'s own head branch, which may not be the thread\'s', async () => {
-    await renderWithPrs(pr({ number: 70, headRefName: 'feat-b', baseRefName: 'release' }));
+    await renderWithPrs(pr(), pr({ number: 70, headRefName: 'feat-b', baseRefName: 'release' }));
     const panel = await openBranch();
+    await fireEvent.click(within(panel).getByRole('button', { name: 'Follow #70' }));
     expect(within(panel).getByRole('button', { name: 'feat-a: switch branch' })).toBeInTheDocument();
     expect(within(panel).getByText('From feat-b, merges into release')).toBeInTheDocument();
+  });
+
+  it("lists another branch's PR without taking it for this one's, which can have its own", async () => {
+    vi.mocked(window.groveBench.getPrs).mockImplementation(async (id: string) => (id === ACTIVE ? [pr({ number: 70, headRefName: 'feat-b' })] : []));
+    renderButton();
+    await waitFor(() => expect(button().getAttribute('title')).toContain('no PR yet, 1 PR from other branches'));
+    const panel = await openBranch();
+    expect(within(panel).queryByTestId('pr-block')).toBeNull();
+    expect(within(panel).getByText(/Once there is a pull request from this branch/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create PR with agent' })).toBeInTheDocument();
+
+    await fireEvent.click(within(panel).getByRole('button', { name: 'Follow #70' }));
+    expect(within(panel).getByText(/^From feat-b/)).toBeInTheDocument();
+    await fireEvent.click(within(panel).getByRole('button', { name: 'Back to this branch' }));
+    expect(within(panel).queryByTestId('pr-block')).toBeNull();
+    expect(within(panel).getByRole('button', { name: 'Follow #70' })).toBeInTheDocument();
   });
 
   it('shows conflicts even with auto-merge on', async () => {

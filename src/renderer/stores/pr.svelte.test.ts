@@ -447,6 +447,27 @@ describe('multiple PRs per session', () => {
     expect(prStore.getPr(SID)?.number).toBe(50);
   });
 
+  it("leaves another branch's PR in the list, to follow or not, and lets this branch have its own", async () => {
+    setStatus('running');
+    sessionStore.prerequisites = { gh: { available: true } } as any;
+    try {
+      await refreshWith(stacked());
+      expect(prStore.getPr(SID)).toBeNull();
+      expect(prStore.getPrs(SID).map((p) => p.number)).toEqual([52]);
+      expect(prStore.canCreatePr(SID)).toBe(true);
+      prStore.setPrimary(SID, 52);
+      expect(prStore.getPr(SID)?.number).toBe(52);
+      expect(prStore.canCreatePr(SID)).toBe(true);
+      await refreshWith(stacked(), open());
+      expect(prStore.getPr(SID)?.number).toBe(52);
+      expect(prStore.canCreatePr(SID)).toBe(false);
+      prStore.followBranch(SID);
+      expect(prStore.getPr(SID)?.number).toBe(50);
+    } finally {
+      sessionStore.prerequisites = null;
+    }
+  });
+
   it('only watches the primary PR: feedback on another PR raises no alert', async () => {
     setStatus('running');
     await refreshWith(open(), stacked()); // seeds #50 only
@@ -489,6 +510,7 @@ describe('multiple PRs per session', () => {
   it('addresses the primary PR on its own head branch, not the session branch', async () => {
     setStatus('running');
     await refreshWith(stacked(), open());
+    prStore.setPrimary(SID, 52);
     mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [
       { id: 'r1', author: 'reviewer', authorAssociation: 'MEMBER', body: 'please rename this' },
     ], more: false });
