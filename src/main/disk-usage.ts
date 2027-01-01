@@ -25,7 +25,7 @@ const isFile = (file: string) => fs.promises.stat(file).then((s) => s.isFile(), 
 
 /** Whether a folder git ignores is filled again by a tool. `target` and
  *  `venv` are common words, so those need the file that says whose they are. */
-async function isRefilled(root: string, folder: string): Promise<boolean> {
+export async function isRefilled(root: string, folder: string): Promise<boolean> {
   const name = path.posix.basename(folder);
   const full = path.join(root, folder);
   if (REFILLED.has(name)) return true;
@@ -34,14 +34,19 @@ async function isRefilled(root: string, folder: string): Promise<boolean> {
   return false;
 }
 
+/** What git ignores in a worktree, as paths from it with `/`, a folder's
+ *  ending in one. Git lists a folder only when nothing in it is tracked, and
+ *  doesn't look in submodules, nor in a folder it lists whole. */
+export async function ignoredEntries(root: string, opts?: { timeout?: number }): Promise<string[]> {
+  return (await git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], root, opts)).split('\0').filter(Boolean);
+}
+
 /** The folders in a worktree that can be deleted and filled again, as paths
- *  from it with `/`. Git lists a folder only when nothing in it is tracked,
- *  and doesn't look in submodules. */
+ *  from it with `/`. */
 export async function refilledFolders(root: string): Promise<string[]> {
-  const ignored = await git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], root);
   const inLink = linkCheck(root);
   const found: string[] = [];
-  for (const entry of ignored.split('\0')) {
+  for (const entry of await ignoredEntries(root)) {
     if (!entry.endsWith('/')) continue;
     const folder = entry.slice(0, -1);
     // Git on Windows lists a junction as a folder: its files are elsewhere.

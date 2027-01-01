@@ -2193,7 +2193,7 @@ describe('Sidebar clean-up dialog', () => {
       const status = mockGroveBench.getGitStatus.getMockImplementation()!;
       mockGroveBench.getGitStatus.mockImplementation(async (id: string) => ({ ...(await status(id)), ...(id === 'a' ? { submoduleCommits: 2 } : {}) }));
       const dialog = await openDialog();
-      expect(await within(dialog).findByTestId('cleanup-submodule-a')).toHaveTextContent('2 commits in submodules not pushed');
+      expect(await within(dialog).findByTestId('cleanup-submodule-a')).toHaveTextContent('2 commits or stashes not pushed from a repository inside it');
       await waitFor(() => expect(within(dialog).getByText('1 of 3 selected')).toBeInTheDocument());
     });
 
@@ -2210,7 +2210,7 @@ describe('Sidebar clean-up dialog', () => {
       await fireEvent.click(within(within(dialog).getByTestId('cleanup-loose-a').closest('label')!).getByRole('checkbox'));
       await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove 2 threads' }));
       const confirm = await screen.findByRole('dialog', { name: 'Remove Threads?' });
-      expect(confirm).toHaveTextContent('1 of them has commits on no branch, or not pushed from a submodule, which can be lost even when branches are kept.');
+      expect(confirm).toHaveTextContent('1 of them has work on no branch, or not pushed from a repository inside it, which can be lost even when branches are kept.');
     });
 
     it('warns before removing a ticked thread with uncommitted changes', async () => {
@@ -2540,8 +2540,8 @@ describe('Sidebar delete conversation', () => {
     useView('projects');
     render(Sidebar);
     await fireEvent.click(await screen.findByTitle('Delete thread'));
-    expect(await screen.findByTestId('destroy-submodule')).toHaveTextContent("2 commits in its submodules aren't pushed, so deleting the thread can lose them even if you keep fix-parser.");
-    expect(await screen.findByTestId('destroy-linked-submodule')).toHaveTextContent("1 commit in the submodules of its worktree of repo-b isn't pushed, so deleting the thread can lose it.");
+    expect(await screen.findByTestId('destroy-submodule')).toHaveTextContent("2 commits or stashes in its submodules, or in other repositories inside it, aren't pushed, so deleting the thread can lose them even if you keep fix-parser.");
+    expect(await screen.findByTestId('destroy-linked-submodule')).toHaveTextContent("1 commit or stash in the submodules of its worktree of repo-b, or in other repositories inside it, isn't pushed, so deleting the thread can lose it.");
   });
 
   it("warns about commits on no branch in a linked project's worktree, and asks when they can't be counted", async () => {

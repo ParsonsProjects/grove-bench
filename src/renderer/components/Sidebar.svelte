@@ -353,7 +353,8 @@
   /** sessionId → commits on no branch, in its worktree and its linked
    *  projects': they go with it, so it is kept back as a dirty one is. */
   let cleanupLoose = $state<Record<string, number>>({});
-  /** The same for commits only their submodules have. */
+  /** The same for commits and stashes only their submodules, or other
+   *  repositories inside them, have. */
   let cleanupSubmodule = $state<Record<string, number>>({});
   const cleanupHasCommits = (id: string) => !!cleanupLoose[id] || !!cleanupSubmodule[id];
   /** sessionId → the session's primary PR (list head: open before merged or
@@ -832,7 +833,7 @@
   /** Commits in its worktree that no branch has: they go with it, whether
    *  or not the branch does. */
   let destroyLoose = $state(0);
-  /** And those only its submodules have. */
+  /** And those, and stashes, only its submodules or other repositories inside it have. */
   let destroySubmodule = $state(0);
   let destroyUnmerged = $state<(UnmergedCommits & { base: string }) | null>(null);
   /** Delete waits for both checks, so a quick click can't skip a warning. */
@@ -2634,7 +2635,7 @@
                     <span class="text-amber-500 font-medium" title="Made while no branch was checked out. Removing the thread can lose them, even with its branch kept" data-testid="cleanup-loose-{session.id}">· {cleanupLoose[session.id]} {cleanupLoose[session.id] === 1 ? 'commit' : 'commits'} on no branch</span>
                   {/if}
                   {#if cleanupSubmodule[session.id]}
-                    <span class="text-amber-500 font-medium" title="Its submodules go with the thread. Unless you've pushed them, removing it can lose them, even with its branch kept" data-testid="cleanup-submodule-{session.id}">· {cleanupSubmodule[session.id]} {cleanupSubmodule[session.id] === 1 ? 'commit' : 'commits'} in submodules not pushed</span>
+                    <span class="text-amber-500 font-medium" title="Its submodules, and any other repositories inside it, go with the thread. Unless you've pushed them, removing it can lose them, even with its branch kept" data-testid="cleanup-submodule-{session.id}">· {cleanupSubmodule[session.id]} {cleanupSubmodule[session.id] === 1 ? 'commit or stash' : 'commits or stashes'} not pushed from a repository inside it</span>
                   {/if}
                   {#if cleanupDeleteBranches && !session.direct}
                     {@const unmerged = cleanupUnmerged[session.id]}
@@ -2701,7 +2702,7 @@
           {/if}
           {#if cleanupSelectedLooseCount > 0}
             <span class="text-amber-500 font-medium">
-              {cleanupSelectedLooseCount} of them {cleanupSelectedLooseCount === 1 ? 'has' : 'have'} commits on no branch, or not pushed from a submodule, which can be lost even when branches are kept.
+              {cleanupSelectedLooseCount} of them {cleanupSelectedLooseCount === 1 ? 'has' : 'have'} work on no branch, or not pushed from a repository inside {cleanupSelectedLooseCount === 1 ? 'it' : 'them'}, which can be lost even when branches are kept.
             </span>
           {/if}
           {#if cleanupSelectedTodoCount > 0}
@@ -2804,8 +2805,8 @@
         {/if}
         {#if destroySubmodule}
           <p class="text-xs text-amber-500 mt-2" role="alert" data-testid="destroy-submodule">
-            {destroySubmodule} {destroySubmodule === 1 ? "commit in its submodules isn't" : "commits in its submodules aren't"} pushed, so deleting the
-            thread can lose {destroySubmodule === 1 ? 'it' : 'them'} even if you keep {branch}. To keep {destroySubmodule === 1 ? 'it' : 'them'}, push from the submodule first.
+            {destroySubmodule} {destroySubmodule === 1 ? 'commit or stash' : 'commits or stashes'} in its submodules, or in other repositories inside it, {destroySubmodule === 1 ? "isn't" : "aren't"} pushed, so deleting the
+            thread can lose {destroySubmodule === 1 ? 'it' : 'them'} even if you keep {branch}. To keep {destroySubmodule === 1 ? 'it' : 'them'}, commit and push from there first.
           </p>
         {/if}
         <label class="flex items-center gap-2 text-sm text-muted-foreground mt-3 cursor-pointer">
@@ -2858,7 +2859,7 @@
             {/if}
             {#if link.submoduleCommits}
               <p class="text-xs text-amber-500 mt-2" role="alert" data-testid="destroy-linked-submodule">
-                {link.submoduleCommits} {link.submoduleCommits === 1 ? 'commit' : 'commits'} in the submodules of its worktree of {name} {link.submoduleCommits === 1 ? "isn't" : "aren't"} pushed, so deleting the thread can lose {link.submoduleCommits === 1 ? 'it' : 'them'}.
+                {link.submoduleCommits} {link.submoduleCommits === 1 ? 'commit or stash' : 'commits or stashes'} in the submodules of its worktree of {name}, or in other repositories inside it, {link.submoduleCommits === 1 ? "isn't" : "aren't"} pushed, so deleting the thread can lose {link.submoduleCommits === 1 ? 'it' : 'them'}.
               </p>
             {/if}
             {#if deleteBranchOnDestroy && link.unmerged && link.base}

@@ -1,6 +1,6 @@
 /**
- * submoduleCommits against real git: what a worktree's submodules have that
- * would go with it. worktree-submodules.test.ts covers the setup.
+ * submoduleCommits against real git: what a worktree's submodules, and other
+ * repositories inside it, have that would go with it. worktree-submodules.test.ts covers the setup.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
@@ -130,6 +130,66 @@ describe('submoduleCommits', () => {
     git(sub, 'checkout', '-q', 'v1');
     expect(git(sub, 'rev-parse', 'HEAD')).toBe(release);
     expect(await submoduleCommits(wt)).toBe(0);
+  });
+
+  it('counts stashes, and commits left behind when something else was checked out', async () => {
+    update();
+    const sub = path.join(wt, 'vendor', 'lib');
+    fs.writeFileSync(path.join(sub, 'new.txt'), 'x');
+    git(sub, 'stash', '-q', '-u');
+    expect(git(wt, 'status', '--porcelain')).toBe('');
+    expect(await submoduleCommits(wt)).toBe(1);
+    git(sub, 'stash', 'drop', '-q');
+    expect(await submoduleCommits(wt)).toBe(0);
+
+    // Made on no branch, tidied up, then left behind by an update.
+    commit(sub, 'mine 1');
+    commit(sub, 'mine 2');
+    git(sub, 'commit', '-q', '--amend', '--allow-empty', '-m', 'mine 2, better');
+    const mine = git(sub, 'rev-parse', 'HEAD');
+    update('--force');
+    expect(git(wt, 'status', '--porcelain')).toBe('');
+    expect(await submoduleCommits(wt)).toBe(2);
+    git(sub, 'push', '-q', 'origin', `${mine}:refs/heads/mine`);
+    expect(await submoduleCommits(wt)).toBe(0);
+  });
+
+  it("doesn't count a commit git checked out later and left, though no branch of the remote has it", async () => {
+    update();
+    const sub = path.join(wt, 'vendor', 'lib');
+    const release = commit(lib, 'release');
+    git(lib, 'tag', 'v1');
+    git(lib, 'reset', '-q', '--hard', 'HEAD~1');
+    git(sub, 'checkout', '-q', '-b', 'mine');
+    commit(sub, 'mine');
+    git(sub, 'push', '-q', 'origin', 'mine');
+    git(sub, 'fetch', '-q', '--tags');
+    git(sub, 'checkout', '-q', release);
+    git(sub, 'checkout', '-q', 'mine');
+    expect(await submoduleCommits(wt)).toBe(0);
+  });
+
+  it('counts those of a repository cloned into the worktree, committed or in an ignored folder', async () => {
+    const clone = (name: string) => {
+      const at = path.join(wt, name);
+      git(wt, 'clone', '-q', lib, at);
+      return at;
+    };
+    const tool = clone('tool');
+    git(wt, 'add', 'tool');
+    git(wt, 'commit', '-qm', 'tool');
+    expect(await submoduleCommits(wt)).toBe(0);
+    commit(tool, 'mine');
+    git(wt, 'commit', '-qam', 'bump');
+    expect(git(wt, 'status', '--porcelain')).toBe('');
+    expect(await submoduleCommits(wt)).toBe(1);
+
+    fs.writeFileSync(path.join(wt, '.gitignore'), 'scratch/\n');
+    commit(clone('scratch'), 'mine');
+    expect(await submoduleCommits(wt)).toBe(2);
+    // One that can't be read isn't none.
+    fs.writeFileSync(path.join(tool, '.git', 'config'), 'broken [');
+    await expect(submoduleCommits(wt)).rejects.toThrow();
   });
 
   it('is 0 for a project with no submodules, and throws when git fails', async () => {
