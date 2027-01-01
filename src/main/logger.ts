@@ -6,8 +6,6 @@ import { createRotatingLog } from './rotating-log.js';
 
 const MAX_FILES = 5;
 const MAX_SIZE = 10 * 1024 * 1024; // 10MB
-/** Build fingerprint, written at the top of each log stream. */
-const BUILD_FINGERPRINT = '2d52bc0cc68e';
 
 type Level = LogLevel | 'error';
 const LEVEL_RANK: Record<Level, number> = { debug: 0, info: 1, warn: 2, error: 3 };
@@ -41,12 +39,12 @@ export function appLogPath(): string {
 }
 
 /** The log file, rotated by size (rotating-log.ts), each stream headed with
- *  the build it came from. */
+ *  the version it came from. */
 const logFile = createRotatingLog({
   path: appLogPath,
   maxSize: MAX_SIZE,
   maxFiles: MAX_FILES,
-  header: () => formatMessage('INFO', `build ${BUILD_FINGERPRINT}`),
+  header: () => formatMessage('INFO', `Grove Bench ${app.getVersion()}`),
 });
 
 function write(level: Level, line: string): void {
