@@ -92,6 +92,13 @@ function openHtml(text: string, all: boolean): Set<number> {
     // Past the last of what ends one, nothing is finished: known without
     // reading to the end of a long message for each.
     const last = { comment: raw.lastIndexOf('-->'), instruction: raw.lastIndexOf('?>'), tag: raw.lastIndexOf('>') };
+    const lastEndTags = new Map<string, number>();
+    const endTagFrom = (name: string, from: number) => {
+      const tag = `</${name}`;
+      const lastOne = lastEndTags.get(name) ?? lower.lastIndexOf(tag);
+      lastEndTags.set(name, lastOne);
+      return lastOne < from ? -1 : lower.indexOf(tag, from);
+    };
     HTML_START.lastIndex = 0;
     let at = seen;
     let counted = 0;
@@ -111,7 +118,7 @@ function openHtml(text: string, all: boolean): Set<number> {
         if (from >= 0) found.push(...elements.splice(from).slice(1).filter((e) => TAKES_REST.has(e.name)));
       } else if (!NO_END_TAG.has(name) && (!m[3] || TAKES_REST.has(name))) {
         elements.push({ name, at, stretch });
-        const end = ONLY_TEXT.has(name) ? lower.indexOf(`</${name}`, HTML_START.lastIndex) : -1;
+        const end = ONLY_TEXT.has(name) ? endTagFrom(name, HTML_START.lastIndex) : -1;
         if (end >= 0) HTML_START.lastIndex = end;
       }
     }
