@@ -4,10 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { app, session, BrowserWindow } from 'electron';
+import { BrowserWindow, WebContentsView, app, session } from 'electron';
 import { frameWasUsed } from './preview-devtools.js';
 import { PreviewCall } from './preview-call.js';
 import { PreviewManager, blocksCookies, isOffMachineRequest, previewPartition, withoutHeader } from './preview.js';
+import type { PreviewLogin, PreviewPageState } from '../shared/types.js';
 import { DEFAULT_EMULATION } from '../shared/preview-emulation.js';
 import { KEPT_SHUT, keepShutScript, openInTabScript } from './preview-scripts.js';
 
@@ -282,6 +283,90 @@ describe('PreviewManager.closeAgentPage', () => {
     expect(win.destroy).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledOnce();
   });
+});
+
+describe('PreviewManager: your page\'s life', () => {
+  type FakeContents = EventEmitter & { mainFrame: { executeJavaScript: ReturnType<typeof vi.fn> }; close: ReturnType<typeof vi.fn> };
+  type Internals = {
+    ensureEntry(sessionId: string, worktreePath: string, repoPath: string): { user: unknown };
+    ensureUserPage(entry: unknown): { view: { webContents: FakeContents }; state: { url: string } };
+    window: unknown;
+    wirePage: unknown;
+  };
+
+  function setUp() {
+    vi.mocked(WebContentsView).mockReset().mockImplementation(function () {
+      return {
+        setBackgroundColor: vi.fn(), setVisible: vi.fn(), setBounds: vi.fn(),
+        webContents: Object.assign(new EventEmitter(), {
+          id: 1, isDestroyed: () => false, isFocused: () => true, focus: vi.fn(), close: vi.fn(), stop: vi.fn(),
+          loadURL: vi.fn(() => Promise.resolve()), setWindowOpenHandler: vi.fn(), getURL: () => '',
+          mainFrame: { executeJavaScript: vi.fn(() => Promise.resolve()) },
+          navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+        }),
+      };
+    });
+    const ses = { setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(), setDevicePermissionHandler: vi.fn(), on: vi.fn(), clearStorageData: vi.fn(),
+      webRequest: { onBeforeRequest: vi.fn(), onBeforeSendHeaders: vi.fn(), onHeadersReceived: vi.fn(), onCompleted: vi.fn(), onErrorOccurred: vi.fn() } };
+    vi.mocked(session.fromPartition).mockReset().mockReturnValue(ses as never);
+    const m = new PreviewManager();
+    const internals = m as unknown as Internals;
+    const send = vi.fn();
+    const grove = { focus: vi.fn(), send, getZoomFactor: () => 1 };
+    const contentView = { addChildView: vi.fn(), removeChildView: vi.fn() };
+    internals.window = { isDestroyed: () => false, isFocused: () => true, webContents: grove, contentView };
+    const entry = internals.ensureEntry('s1', path.resolve('/wt'), path.resolve('/repo'));
+    const page = internals.ensureUserPage(entry);
+    page.state.url = 'https://staging.test/';
+    const wc = page.view.webContents;
+    /** The sign-in question the Preview tab shows now. */
+    const shown = (): PreviewLogin | null => (send.mock.calls.filter((c) => c[0] === 'preview:state' && c[2] === 'user').at(-1)?.[3] as PreviewPageState | null | undefined)?.login ?? null;
+    const login = (url: string, over = {}) => {
+      const event = { preventDefault: vi.fn() };
+      const callback = vi.fn();
+      wc.emit('login', event, { url, firstAuthAttempt: true }, { isProxy: false, realm: 'Team', ...over }, callback);
+      return { event, callback };
+    };
+    return { m, internals, entry, page, wc, grove, send, contentView, ses, shown, login };
+  }
+
+  it("asks for a name and password for the page's own site, and passes the answer on", () => {
+    const { m, shown, login } = setUp();
+    const { event, callback } = login('https://staging.test/');
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(shown()).toMatchObject({ site: 'staging.test', realm: 'Team', encrypted: true, failed: false });
+    m.answerLogin('s1', shown()!.id, { username: 'ann', password: 'pw' });
+    expect(callback).toHaveBeenCalledExactlyOnceWith('ann', 'pw');
+    expect(shown()).toBeNull();
+  });
+
+  it('leaves a proxy as it is, and lets another site\'s picture go without, which its console says', () => {
+    const { wc, shown, login } = setUp();
+    expect(login('https://staging.test/', { isProxy: true }).event.preventDefault).not.toHaveBeenCalled();
+    expect(wc.mainFrame.executeJavaScript).not.toHaveBeenCalled();
+    const { event, callback } = login('https://ads.test/a.png?token=1');
+    expect(event.preventDefault).not.toHaveBeenCalled();
+    expect(callback).not.toHaveBeenCalled();
+    expect(shown()).toBeNull();
+    expect(wc.mainFrame.executeJavaScript).toHaveBeenCalledExactlyOnceWith('console.warn("https://ads.test asked for a name and password, and went without.")');
+  });
+
+  it('drops the question when the page goes elsewhere, is stopped, ends or its thread closes', () => {
+    const { m, wc, shown, login } = setUp();
+    for (const leave of [
+      () => wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: 'https://staging.test/b' }),
+      () => m.command('s1', 'user', 'stop'),
+      () => wc.emit('render-process-gone', {}, { reason: 'crashed' }),
+      () => m.close('s1'),
+    ]) {
+      const { callback } = login('https://staging.test/');
+      expect(shown()).not.toBeNull();
+      leave();
+      expect(callback).toHaveBeenCalledExactlyOnceWith();
+      expect(shown()).toBeNull();
+    }
+  });
+
 });
 
 describe('PreviewManager: the keyboard and your page', () => {

@@ -35,7 +35,7 @@ const m = vi.hoisted(() => {
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads', 'threadLabels',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
-    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage', 'find'),
+    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage', 'find', 'answerLogin'),
     adapterRegistry: fns('get', 'getDefault', 'getBuiltInDefault', 'list'),
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut', 'forgetProjectSettings'),
@@ -1208,6 +1208,18 @@ describe('conversation lifecycle', () => {
     expect(m.previewManager.focusPage).toHaveBeenCalledWith('s1');
     expect(() => invoke(IPC.PREVIEW_FOCUS, { id: 's1' })).toThrow('Invalid preview request');
     expect(m.previewManager.focusPage).toHaveBeenCalledOnce();
+  });
+
+  it('PREVIEW_ANSWER_LOGIN passes a name and password on, or a Cancel, and takes nothing else', () => {
+    const signIn = { username: 'ann', password: '' };
+    invoke(IPC.PREVIEW_ANSWER_LOGIN, 's1', 3, { ...signIn, more: 1 });
+    expect(m.previewManager.answerLogin).toHaveBeenLastCalledWith('s1', 3, signIn);
+    invoke(IPC.PREVIEW_ANSWER_LOGIN, 's1', 3, null);
+    expect(m.previewManager.answerLogin).toHaveBeenLastCalledWith('s1', 3, null);
+    for (const bad of [[1, 3, null], ['s1', '3', null], ['s1', 3, undefined], ['s1', 3, { username: 'ann' }]]) {
+      expect(() => invoke(IPC.PREVIEW_ANSWER_LOGIN, ...bad)).toThrow('Invalid preview request');
+    }
+    expect(m.previewManager.answerLogin).toHaveBeenCalledTimes(2);
   });
 
   it('PREVIEW_FIND finds text in the page, or closes the search, and takes nothing else', () => {

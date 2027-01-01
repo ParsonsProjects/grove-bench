@@ -29,6 +29,7 @@
   import type { PreviewBounds, PreviewCommand } from '../../shared/types.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Input } from '$lib/components/ui/input/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
@@ -54,8 +55,10 @@
   let panelEl: HTMLDivElement | undefined = $state();
   let enterEl = $state<HTMLElement | null>(null);
   let retryEl = $state<HTMLElement | null>(null);
-  /** An address was opened with Enter, or tried again: the keyboard goes on
-   *  into the page once it is on screen, unless you do something else first. */
+  let usernameEl = $state<HTMLInputElement | null>(null);
+  /** An address was opened with Enter, tried again or signed in to: the
+   *  keyboard goes on into the page once it is on screen, unless you do
+   *  something else first. */
   let enterWhenShown = false;
   let navError = $state('');
   /** Shown for a few seconds after Clear sign-ins. */
@@ -94,7 +97,7 @@
   // As the keyboard leaves your page it lands here: on the way back in.
   $effect(() => previewStore.onLeavePage(sessionId, () => {
     // A dialog that opened by itself keeps it.
-    if (!panelEl?.contains(document.activeElement) && !modalOpen()) (enterEl ?? retryEl ?? addressEl)?.focus();
+    if (!panelEl?.contains(document.activeElement) && !modalOpen()) (enterEl ?? usernameEl ?? retryEl ?? addressEl)?.focus();
   }));
 
   keepPanelFocus(
@@ -106,7 +109,8 @@
 
   // ─── Your page: keep the native view over the content area ───
 
-  let userShowable = $derived(!!user?.url && !user.error && !user.crashed);
+  let login = $derived(user?.login ?? null);
+  let userShowable = $derived(!!user?.url && !user.error && !user.crashed && !login);
   let showUserView = $derived(active && mode === 'user' && userShowable);
 
   $effect(() => {
@@ -334,6 +338,25 @@
     cmd('reload');
   }
 
+  // ─── A site asks for a name and password ───
+
+  let username = $state('');
+  let password = $state('');
+  let loginId = $derived(login?.id);
+  $effect(() => {
+    // Another question, or none: what was typed isn't for it.
+    void loginId;
+    password = '';
+    // On from the address it was opened from. Elsewhere, typing goes on.
+    if (loginId !== undefined && enterWhenShown && panelEl?.contains(document.activeElement)) usernameEl?.focus();
+  });
+
+  function answerLogin(signIn: { username: string; password: string } | null) {
+    if (!login) return;
+    enterWhenShown = true;
+    window.groveBench.previewAnswerLogin(sessionId, login.id, signIn).catch((err: unknown) => { navError = ipcErrorText(err); });
+  }
+
   function cmd(command: PreviewCommand) {
     previewStore.command(sessionId, mode, command);
   }
@@ -513,7 +536,32 @@
   <div class="flex-1 min-h-0 relative">
     {#if mode === 'user'}
       <div bind:this={hostEl} class="absolute inset-0 overflow-hidden bg-background">
-        {#if !user?.url && user?.loading}
+        {#if login}
+          <div class="h-full flex p-6 overflow-auto">
+            <form
+              aria-label="Sign in to {login.site}"
+              class="m-auto w-full max-w-sm flex flex-col gap-3 text-xs"
+              onsubmit={(e) => { e.preventDefault(); answerLogin({ username, password }); }}
+            >
+              <div>
+                <p class="text-sm text-foreground mb-1 break-words"><span class="font-mono">{login.site}</span> asks for a name and password</p>
+                {#if login.realm}<p class="text-muted-foreground break-words">The site says: <span dir="auto">"{login.realm}"</span></p>{/if}
+              </div>
+              {#if login.failed}
+                <Notice tone="danger"><p>That name and password didn't work.</p></Notice>
+              {/if}
+              {#if !login.encrypted}
+                <Notice tone="warning"><p>This connection isn't encrypted. Others on the network could read the password.</p></Notice>
+              {/if}
+              <Input bind:ref={usernameEl} bind:value={username} aria-label="Name" placeholder="Name" autocomplete="off" spellcheck={false} />
+              <Input bind:value={password} type="password" aria-label="Password" placeholder="Password" autocomplete="off" />
+              <div class="flex justify-end gap-2">
+                <Button size="xs" variant="subtle" onclick={() => answerLogin(null)}>Cancel</Button>
+                <Button size="xs" type="submit">Sign in</Button>
+              </div>
+            </form>
+          </div>
+        {:else if !user?.url && user?.loading}
           <div class="h-full flex items-center justify-center text-xs text-muted-foreground">Loading…</div>
         {:else if !user?.url}
           <!-- m-auto rather than centring the flex box, so a long list still

@@ -30,6 +30,7 @@ import { IPC } from '../shared/types.js';
 import type { PreviewBounds, PreviewCommand, PreviewFound, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../shared/types.js';
 import { isLocalHostname, isLocalHttpUrl, normalizeTypedUrl } from '../shared/preview-url.js';
 import { checkFileRequest, checkNavigation } from './preview-policy.js';
+import { PreviewLogins } from './preview-login.js';
 import { PreviewLog, consoleLevel, formatLogEntries } from './preview-log.js';
 import { keyPressEvents, parseKeyPress, previewKeyAction } from './preview-keys.js';
 import { KEPT_SHUT, focusedScript, keepShutScript, locateScript, openInTabScript, readScript, type LocateResult, type PageReadResult } from './preview-scripts.js';
@@ -173,6 +174,7 @@ interface UserPage {
   visible: boolean;
   /** It had the keyboard as it was hidden. */
   hadKeyboard: boolean;
+  logins: PreviewLogins;
   /** What find is looking for: its latest request, whose answer counts, and
    *  whether to look again once the page that came since has loaded. */
   find: { text: string; request: number; again: boolean } | null;
@@ -323,6 +325,7 @@ export class PreviewManager {
     this.queues.delete(sessionId);
     if (entry.user) {
       const wc = entry.user.view.webContents;
+      entry.user.logins.drop();
       try { this.window?.contentView.removeChildView(entry.user.view); } catch { /* window gone */ }
       if (!wc.isDestroyed()) wc.close();
       this.sendState(sessionId, 'user', null);
@@ -499,7 +502,7 @@ export class PreviewManager {
     view.setBackgroundColor('#ffffff');
     view.setVisible(false);
     win.contentView.addChildView(view);
-    const page: UserPage = { view, state: blankState(), visible: false, hadKeyboard: false, find: null };
+    const page: UserPage = { view, state: blankState(), visible: false, hadKeyboard: false, find: null, logins: new PreviewLogins((login) => this.updateState(entry, 'user', { login })) };
     entry.user = page;
     this.wirePage(entry, 'user', view.webContents);
     this.wireUserExtras(entry, view.webContents);
@@ -766,6 +769,14 @@ export class PreviewManager {
     });
 
     const page = entry.user;
+    wc.on('did-start-navigation', (details) => { if (details.isMainFrame && !details.isSameDocument) page?.logins.leaveFor(details.url); });
+    wc.on('did-redirect-navigation', (details) => { if (details.isMainFrame) page?.logins.sentOnTo(details.url); });
+    wc.on('render-process-gone', () => page?.logins.drop());
+    wc.on('login', (event, details, auth, callback) => {
+      if (auth.isProxy || !page) return;
+      if (page.logins.ask(page.state.url, details.url, auth.realm, details.firstAuthAttempt, callback)) event.preventDefault();
+      else noteInConsole(wc, `${originOf(details.url)} asked for a name and password, and went without.`);
+    });
     wc.on('found-in-page', (_event, { requestId, activeMatchOrdinal, matches, finalUpdate }) => {
       if (!finalUpdate || page?.find?.request !== requestId) return;
       this.sendFound(entry.sessionId, { at: activeMatchOrdinal, of: matches });
@@ -897,7 +908,13 @@ export class PreviewManager {
 
   command(sessionId: string, kind: PreviewPageKind, command: PreviewCommand): void {
     const wc = this.pageContents(sessionId, kind);
+    if (kind === 'user' && command === 'stop') this.entries.get(sessionId)?.user?.logins.drop();
     if (wc) this.runCommand(wc, command);
+  }
+
+  /** Your answer to what a site asked your page (PreviewPageState.login). */
+  answerLogin(sessionId: string, id: number, signIn: { username: string; password: string } | null): void {
+    this.entries.get(sessionId)?.user?.logins.answer(id, signIn);
   }
 
   /** Show your page at `bounds` (CSS pixels in the window), or hide it.

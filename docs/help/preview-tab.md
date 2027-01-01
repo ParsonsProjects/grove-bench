@@ -26,6 +26,8 @@ Every page in a project shares one set of cookies and site storage: both pages o
 
 Pop-ups, and links that ask for a new tab, open in the same page. One from an embedded frame is blocked when Grove Bench can tell you didn't click in that frame, as is an address the page can't open. So is one a page opens empty to fill in later, such as a print view. The console in **Developer tools** says so. For those, use **Open in system browser**.
 
+When a site asks for a name and password the browser's own way, the tab asks you for them. Grove Bench doesn't save them, and they work until it closes or you use **Clear sign-ins**. Only the page's own site can ask. A picture or script from another site goes without.
+
 The toolbar has back, forward, reload, **Go to page**, **Open in system browser**, **Developer tools** and **Clear sign-ins**. Right-click the page for copy, paste, back, reload and **Inspect Element**.
 
 When a page can't load, the tab says why. For example, a refused connection usually means the dev server isn't running.

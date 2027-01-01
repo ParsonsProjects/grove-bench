@@ -2104,6 +2104,8 @@ export interface PreviewPageState {
   error: { code: number; description: string; url: string } | null;
   /** The page's process died. Reload to recover. */
   crashed: boolean;
+  /** Your page only: a site asks for a name and password (HTTP Basic). */
+  login?: PreviewLogin | null;
   /** The agent's page only: its last action and when it happened. */
   lastAction?: { text: string; at: number } | null;
   /** The agent's page only: viewport size in CSS pixels. */
@@ -2111,6 +2113,19 @@ export interface PreviewPageState {
   /** The agent's page only: the device settings preview_emulate changed.
    *  Absent or null while the page runs as normal. */
   emulation?: PreviewEmulation | null;
+}
+
+/** A site asking your page for a name and password. */
+export interface PreviewLogin {
+  id: number;
+  /** Host, with its port. */
+  site: string;
+  /** What the site calls what it guards. Its own words, maybe ''. */
+  realm: string;
+  /** https, or this computer: nobody can read the password on its way. */
+  encrypted: boolean;
+  /** The last name and password didn't work. */
+  failed: boolean;
 }
 
 export type PreviewCommand = 'back' | 'forward' | 'reload' | 'hardReload' | 'stop' | 'devtools';
@@ -2653,6 +2668,8 @@ export interface GroveBenchAPI {
    *  was pressed in Grove since it was hidden, so it gets the keyboard again
    *  if it had it. */
   previewSetViewport(sessionId: string, bounds: PreviewBounds | null, giveBack?: boolean): void;
+  /** Answer your page's `login`; null cancels it. */
+  previewAnswerLogin(sessionId: string, id: number, signIn: { username: string; password: string } | null): Promise<void>;
   /** A picture of your page (JPEG data URL), shown while an overlay covers it. */
   previewSnapshot(sessionId: string): Promise<string | null>;
   /** Put the keyboard in your page. False when it isn't on screen. */
@@ -3954,6 +3971,7 @@ export const IPC = {
   PREVIEW_NAVIGATE: 'preview:navigate',
   PREVIEW_COMMAND: 'preview:command',
   PREVIEW_SET_VIEWPORT: 'preview:setViewport',
+  PREVIEW_ANSWER_LOGIN: 'preview:answerLogin',
   PREVIEW_SNAPSHOT: 'preview:snapshot',
   PREVIEW_FOCUS: 'preview:focus',
   PREVIEW_FIND: 'preview:find',

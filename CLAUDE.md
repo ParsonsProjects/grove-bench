@@ -74,7 +74,7 @@ src/
     git-status-parser.ts
     pr-actions.ts      # PR actions from the Branch tab: merge (or bypass), auto-merge, ready/draft, close/reopen, update branch, delete branch
     preview.ts         # Preview tab: your page (WebContentsView) + the agent's (offscreen)
-    preview-*.ts       # Preview URL rules, console log, network log, in-page scripts, keys, DevTools calls (eval, emulation), one tool call and what it may still send
+    preview-*.ts       # Preview URL rules, console log, network log, in-page scripts, keys, sign-in questions (HTTP Basic), DevTools calls (eval, emulation), one tool call and what it may still send
     attachments.ts     # Attached files and images tools return, served over grove-attachment://
     worktree-files.ts  # Worktree files the thread shows or opens (agent's images, links, files made)
     disk-usage*.ts     # What a thread's worktrees take on disk, added up in a worker thread (6th Vite entry), and which folders (node_modules, caches) can go while the thread stays

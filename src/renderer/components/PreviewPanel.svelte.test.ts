@@ -73,6 +73,24 @@ describe('PreviewPanel', () => {
     expect(mockGroveBench.previewCommand).toHaveBeenCalledWith('s1', 'user', 'reload');
   });
 
+  it('asks for a name and password, says what to watch for, and forgets the password for the next question', async () => {
+    const login = { id: 1, site: 'staging.test', realm: 'Team', encrypted: false, failed: false };
+    previewStore.applyState('s1', 'user', page({ login }));
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    expect(screen.getByRole('form', { name: 'Sign in to staging.test' })).toHaveTextContent('"Team"');
+    expect(screen.getByText(/isn't encrypted/)).toBeInTheDocument();
+    expect(screen.queryByText(/didn't work/)).toBeNull();
+    // It may open while you type elsewhere.
+    expect(document.body).toHaveFocus();
+    await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'pw' } });
+    previewStore.applyState('s1', 'user', page({ login: { ...login, id: 2, encrypted: true, failed: true } }));
+    await waitFor(() => expect(screen.getByText(/didn't work/)).toBeInTheDocument());
+    expect(screen.queryByText(/isn't encrypted/)).toBeNull();
+    expect(screen.getByLabelText('Password')).toHaveValue('');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mockGroveBench.previewAnswerLogin).toHaveBeenCalledExactlyOnceWith('s1', 2, null);
+  });
+
   it('says Loading behind your page only while it loads', async () => {
     previewStore.applyState('s1', 'user', page({ loading: true }));
     render(PreviewPanel, { sessionId: 's1', active: true });
@@ -186,6 +204,23 @@ describe('PreviewPanel', () => {
       expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
       await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       previewStore.applyState('s1', 'user', page());
+      await waitFor(() => expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1'));
+    });
+
+    it('goes to a name and password the page asks for, and back into the page after', async () => {
+      const login = { id: 4, site: 'staging.test', realm: 'Team', encrypted: false, failed: false };
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      previewStore.applyState('s1', 'user', page({ login }));
+      await waitFor(() => expect(lastViewport()).toEqual(['s1', null]));
+      leftPage();
+      const name = screen.getByRole('textbox', { name: 'Name' });
+      expect(name).toHaveFocus();
+      await fireEvent.input(name, { target: { value: 'ann' } });
+      await fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'pw' } });
+      await fireEvent.submit(name.closest('form')!);
+      expect(mockGroveBench.previewAnswerLogin).toHaveBeenCalledExactlyOnceWith('s1', 4, { username: 'ann', password: 'pw' });
+      previewStore.applyState('s1', 'user', page({ login: null }));
       await waitFor(() => expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1'));
     });
 
