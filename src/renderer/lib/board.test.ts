@@ -28,6 +28,8 @@ describe('boardStage', () => {
       expect(boardStage(state, { state: 'OPEN' })).toBe('review');
       expect(boardStage(state, { state: 'MERGED' })).toBe('done');
       expect(boardStage(state, { state: 'CLOSED' })).toBe('done');
+      // More work on the branch since.
+      expect(boardStage(state, { state: 'MERGED' }, true)).toBe('review');
     }
   });
 

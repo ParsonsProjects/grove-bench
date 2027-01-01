@@ -1318,7 +1318,8 @@ export function parseCheckoutBranches(raw: string, sinceMs: number): string[] {
  * the one it was made from. `pr`, the PR of the branch, says where GitHub has
  * it now. That tells what is not pushed once the copy here was pruned (its
  * branch deleted after a merge), and that GitHub has commits never fetched.
- * One that is over says no more than where the branch was when it ended.
+ * One that is over says no more than where the branch was when it ended, and
+ * so what was pushed since.
  *
  * Throws when git can't count: no answer isn't nothing to push.
  */
@@ -1370,11 +1371,23 @@ export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 
     if (exitCode !== 0 && exitCode !== 1) throw new Error(stderr.trim() || 'git cat-file failed');
     return exitCode === 0;
   };
-  /** The copy has commits from after the PR's head. */
-  let newer = false;
+  const beyond = async (from: string, ...has: string[]) =>
+    Number((await git(['rev-list', '--count', '--no-merges', '--ignore-missing', from, '--not', headSha, ...has], cwd, opts)).trim());
+  /** Only commits made since the PR ended. */
+  const made = pr.endedAt && `--since=${pr.endedAt}`;
+  /** The copy has commits from after the PR's head, or may: that was never
+   *  fetched. */
+  let newer: boolean | 'maybe' = false;
   // One it follows by another name is the branch it was made from.
   if (!upstream?.endsWith(`/${pr.headRefName}`)) {
-    if (!(await fetched())) return { upstream: null, ahead: 0, behind: 0, ...(pr.over ? {} : { unfetched: true }) };
+    if (!(await fetched())) {
+      if (!pr.over) return { upstream: null, ahead: 0, behind: 0, unfetched: true };
+      // Where the PR left off isn't here to count from: what was committed
+      // since it ended is new, and whether anything older is in it is unknown.
+      const left = await beyond(tip, '--remotes=origin');
+      const ahead = left > 0 && made ? await beyond(tip, '--remotes=origin', made) : 0;
+      return { upstream: null, ahead, behind: 0, ...(left > 0 && ahead === 0 ? { uncounted: true } : {}) };
+    }
     copy = headSha;
     upstream = null;
     position = await count(copy);
@@ -1386,15 +1399,18 @@ export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 
     else if (exitCode === 1) newer = true;
     else if (await fetched()) throw new Error(stderr.trim() || 'git merge-base failed');
     else if (!pr.over) return { upstream, ...position, unfetched: true };
+    else newer = 'maybe';
   }
-  const beyond = async (from: string, ...has: string[]) =>
-    Number((await git(['rev-list', '--count', '--no-merges', '--ignore-missing', from, '--not', headSha, ...has], cwd, opts)).trim());
   // The base's own commits, brought in since the merge, are no new work.
   if (pr.mergedInto && position.ahead > 0) position.ahead = await beyond(tip, copy, `refs/remotes/origin/${pr.mergedInto}`);
   // What was merged is in the base, and a branch that is gone has nothing to
   // give: only what was pushed since is there to pull.
-  if (position.behind > 0 && (pr.mergedInto || (pr.over && !upstream))) position.behind = newer ? await beyond(copy, tip) : 0;
-  return { upstream, ...position };
+  if (position.behind > 0 && (pr.mergedInto || (pr.over && !upstream))) position.behind = newer === true ? await beyond(copy, tip) : 0;
+  // Pushed since the merge: in the copy, and in neither the PR nor its base.
+  const sinceMerge = pr.mergedInto && upstream && (newer === true || (newer && made))
+    ? await beyond(copy, `refs/remotes/origin/${pr.mergedInto}`, ...(newer === 'maybe' && made ? [made] : []))
+    : 0;
+  return { upstream, ...position, ...(sinceMerge > 0 ? { sinceMerge } : {}) };
 }
 
 /** branchCommits found neither <base> nor origin/<base> in a repository git

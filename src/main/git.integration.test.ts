@@ -908,7 +908,46 @@ describe('syncStatus: where the branch stands against GitHub', () => {
     expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
     expect(await syncStatus(repo, pr(head, { over: true }))).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 0 });
     run('update-ref', '-d', 'refs/remotes/origin/feat');
-    expect(await syncStatus(repo, over)).toEqual({ upstream: null, ahead: 0, behind: 0 });
+    expect(await syncStatus(repo, over)).toEqual({ upstream: null, ahead: 0, behind: 0, uncounted: true });
+  });
+
+  it('counts what was pushed since the merge, but not the base brought in', async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    run('checkout', '-q', 'main');
+    commit('squashed.txt', 'feat, squashed');
+    run('push', '-q', 'origin', 'main');
+    run('checkout', '-q', 'feat');
+    const over = pr(head, { over: true, mergedInto: 'main' });
+    const level = { upstream: 'origin/feat', ahead: 0, behind: 0 };
+    expect(await syncStatus(repo, over)).toEqual(level);
+    run('merge', '-q', '--no-edit', 'main');
+    run('push', '-q', 'origin', 'feat');
+    expect(await syncStatus(repo, over)).toEqual(level);
+    commit('more.txt', 'more');
+    expect(await syncStatus(repo, over)).toEqual({ ...level, ahead: 1 });
+    run('push', '-q', 'origin', 'feat');
+    expect(await syncStatus(repo, over)).toEqual({ ...level, sinceMerge: 1 });
+    // One closed instead says so by itself (a new PR is offered anyway).
+    expect(await syncStatus(repo, pr(head, { over: true }))).toEqual(level);
+  });
+
+  it('counts by when it was made what came after a PR whose last commit was never fetched', async () => {
+    await push(repo, 'feat');
+    const missing = 'a'.repeat(40);
+    const ended = (at: string, over = {}) => pr(missing, { over: true, mergedInto: 'main', endedAt: at, ...over });
+    const [before, after] = ['2001-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z'];
+    const level = { upstream: 'origin/feat', ahead: 0, behind: 0 };
+    expect(await syncStatus(repo, ended(after))).toEqual(level);
+    expect(await syncStatus(repo, ended(before))).toEqual({ ...level, sinceMerge: 1 });
+    run('update-ref', '-d', 'refs/remotes/origin/feat');
+    for (const over of [{}, { mergedInto: undefined }]) {
+      expect(await syncStatus(repo, ended(after, over))).toEqual({ upstream: null, ahead: 0, behind: 0, uncounted: true });
+      expect(await syncStatus(repo, ended(before, over))).toEqual({ upstream: null, ahead: 1, behind: 0 });
+    }
+    // Nothing of its own: that much is certain.
+    run('reset', '-q', '--hard', 'origin/main');
+    expect(await syncStatus(repo, ended(after))).toEqual({ upstream: null, ahead: 0, behind: 0 });
   });
 
   it('counts new work started from the base after a merge, with the old commits left behind', async () => {
@@ -921,7 +960,7 @@ describe('syncStatus: where the branch stands against GitHub', () => {
     // Pushed to since the merge: that is there to pull.
     pushFromOther('later.txt');
     run('fetch', '-q', 'origin');
-    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 1 });
+    expect(await syncStatus(repo, over)).toEqual({ upstream: 'origin/feat', ahead: 1, behind: 1, sinceMerge: 1 });
     run('update-ref', '-d', 'refs/remotes/origin/feat');
     expect(await syncStatus(repo, over)).toEqual({ upstream: null, ahead: 1, behind: 0 });
     expect(await syncStatus(repo, pr(head, { over: true }))).toEqual({ upstream: null, ahead: 1, behind: 0 });

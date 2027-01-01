@@ -96,7 +96,7 @@ Turn on **Board (alpha)** in Settings → General (The grove) to get a board but
 - **Working**: the agent is working or starting up
 - **Needs you**: a permission prompt or question is waiting, or the thread stopped with an error. These cards have an amber edge
 - **Review**: finished for now. It stays here until its pull request is merged or closed. A card with something new since you last looked (a finished turn, or a pull request alert such as a new review) has a green edge and says **New**. One whose pull request needs you has an amber edge, and its pull request badge says why: **Changes requested**, **Checks failing** or **Conflicts** (a draft doesn't count, as it isn't ready for review)
-- **Done**: its pull request was merged or closed. Close the thread when you're done with it, and its card goes
+- **Done**: its pull request was merged or closed. It goes back to **Review** if its branch gets more work after that. Close the thread when you're done with it, and its card goes
 
 A card shows the thread's status (its grove character or dot), its name, project and branch, the same line the sidebar shows under it (what the agent is doing or last said), and its pull request with how it stands (for example **Checks failing**, **Approved**, **Merged**, or **Blocked** when GitHub won't merge it and doesn't say why here). A thread started from a follow-up names it along the bottom of its card (marked **done** or **closed** once it is); click that line to show the follow-up in the Follow-ups list. Click the rest of the card to open its thread; the board closes. Click **Back to the list** to go back to the thread you had open before. The project tiles are at the top here too. Closed threads aren't on the board.
 

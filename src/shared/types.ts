@@ -1358,6 +1358,12 @@ export interface GitSyncStatus {
   /** GitHub has commits of the branch that were never fetched, which
    *  `behind` doesn't count. */
   unfetched?: true;
+  /** Commits pushed since the branch's PR was merged, in neither it nor its
+   *  base. Absent when there are none. */
+  sinceMerge?: number;
+  /** The branch has commits that may be from after its PR ended or not: where
+   *  that left off was never fetched. `ahead` doesn't count them. */
+  uncounted?: true;
   /** The project has no remote to push to, or its origin has nothing on it
    *  yet (unpublished in git.ts). */
   unpublished?: 'no-remote' | 'empty';
@@ -1372,6 +1378,8 @@ export interface SyncPr {
   over?: true;
   /** Its base, once merged. */
   mergedInto?: string;
+  /** When it was merged or closed. */
+  endedAt?: string;
   /** Its branch is in another repository than origin. */
   fork?: true;
 }

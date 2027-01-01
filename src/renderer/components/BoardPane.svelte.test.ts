@@ -105,6 +105,17 @@ describe('BoardPane', () => {
     expect(column('done')).toEqual(['done']);
   });
 
+  it('keeps a thread with more work since its pull request was merged in Review', () => {
+    prStore.syncBySession = { done: { upstream: 'origin/tabs', ahead: 0, behind: 0, sinceMerge: 1 } };
+    try {
+      render(BoardPane);
+      expect(column('done')).toEqual([]);
+      expect(column('review').sort()).toEqual(['done', 'quiet']);
+    } finally {
+      prStore.syncBySession = {};
+    }
+  });
+
   it('leaves closed threads off the board', () => {
     render(BoardPane);
     expect(document.querySelector('[data-board-card="closed"]')).toBeNull();

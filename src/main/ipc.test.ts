@@ -2543,6 +2543,11 @@ describe('git handlers', () => {
     const pr = { headSha: 'a'.repeat(40), headRefName: 'feat', mergedInto: 'main' };
     await invoke(IPC.GIT_SYNC_STATUS, 's1', pr);
     expect(git.syncStatus).toHaveBeenLastCalledWith(wt, { pr });
+    // A time as git reads one, or none.
+    for (const [endedAt, as] of [['2026-06-01T12:00:00Z', '2026-06-01T12:00:00.000Z'], ['yesterday --all', undefined]]) {
+      await invoke(IPC.GIT_SYNC_STATUS, 's1', { ...pr, endedAt });
+      expect(git.syncStatus).toHaveBeenLastCalledWith(wt, { pr: { ...pr, endedAt: as } });
+    }
     for (const bad of [{ ...pr, headSha: '--all' }, { ...pr, headRefName: 7 }, { ...pr, mergedInto: '-x' }, null]) {
       await invoke(IPC.GIT_SYNC_STATUS, 's1', bad);
       expect(git.syncStatus).toHaveBeenLastCalledWith(wt, undefined);

@@ -2339,7 +2339,8 @@ export function registerHandlers() {
     if (!worktree || worktree.noGit) return { upstream: null, ahead: 0, behind: 0 };
     try {
       const known = pr && COMMIT_ID.test(pr.headSha) && isRefArg(pr.headRefName) && (pr.mergedInto === undefined || isRefArg(pr.mergedInto));
-      return await syncStatus(worktree.path, known ? { pr } : undefined);
+      const ended = Date.parse(pr?.endedAt ?? '');
+      return await syncStatus(worktree.path, known ? { pr: { ...pr, endedAt: Number.isNaN(ended) ? undefined : new Date(ended).toISOString() } } : undefined);
     } catch (e) {
       // The renderer keeps the last one, and a merge says it couldn't be read.
       if (!isSkipped(e)) logger.warn(`git sync status failed for session ${sessionId}:`, e);

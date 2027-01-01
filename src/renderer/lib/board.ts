@@ -74,9 +74,10 @@ export function boardFollowUps(
 }
 
 /** The column a thread's card is in, from its status (the colour its
- *  character or square wears) and its primary PR. Null for a thread being
+ *  character or square wears) and its primary PR: done once that ended,
+ *  unless its branch has work from since (`more`). Null for a thread being
  *  removed: it has no card. */
-export function boardStage(state: AgentSpriteState, pr: Pick<PrInfo, 'state'> | null): BoardStage | null {
+export function boardStage(state: AgentSpriteState, pr: Pick<PrInfo, 'state'> | null, more = false): BoardStage | null {
   switch (state) {
     case 'removing':
       return null;
@@ -89,7 +90,7 @@ export function boardStage(state: AgentSpriteState, pr: Pick<PrInfo, 'state'> | 
     case 'error':
       return 'needs-you';
     default:
-      return pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? 'done' : 'review';
+      return (pr?.state === 'MERGED' || pr?.state === 'CLOSED') && !more ? 'done' : 'review';
   }
 }
 

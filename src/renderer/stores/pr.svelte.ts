@@ -16,7 +16,7 @@ import { isTrustedAssociation } from '../../shared/author-association.js';
 import type { PrWatchState, PrWatchEvent } from '../lib/pr-watch.js';
 import { commentThreads, commentVersion, shownComments, threadMarked, threadsToSend } from '../lib/pr-comments.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
-import { shipTrack, type ShipTrack } from '../lib/ship-track.js';
+import { isBranchPr, moreWork, shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { threadWorking } from '../lib/thread-working.js';
@@ -462,6 +462,13 @@ class PrStore {
     return this.getSync(id).ahead;
   }
 
+  /** The thread's own PR ended, and its branch has work from since: the PR
+   *  being merged isn't the end of it. As the Branch tab's next step says. */
+  moreSinceEnded(id: string): boolean {
+    const pr = this.getPr(id);
+    return (pr?.state === 'MERGED' || pr?.state === 'CLOSED') && isBranchPr(pr, this.branchOf(id)) && moreWork(this.getSync(id));
+  }
+
   /** Of these PRs, the one from the branch checked out there, which says
    *  where GitHub has the branch. */
   private branchPr(id: string, prs: PrInfo[]): SyncPr | undefined {
@@ -473,6 +480,7 @@ class PrStore {
       headRefName: branch,
       ...(pr.state === 'MERGED' || pr.state === 'CLOSED' ? { over: true as const } : {}),
       ...(pr.state === 'MERGED' && pr.baseRefName ? { mergedInto: pr.baseRefName } : {}),
+      ...(pr.closedAt ? { endedAt: pr.closedAt } : {}),
       ...(pr.headRepo ? { fork: true as const } : {}),
     };
   }

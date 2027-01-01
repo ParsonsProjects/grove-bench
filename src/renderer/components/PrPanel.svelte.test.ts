@@ -1240,6 +1240,24 @@ describe('The Branch button and tab', () => {
     expect(screen.queryByRole('button', { name: /^Create PR/ })).toBeNull();
   });
 
+  it('offers a new PR for work pushed since the merge, and when it can\'t tell if there is any', async () => {
+    const sync = vi.mocked(window.groveBench.getGitSyncStatus);
+    sync.mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    await renderWithPrs(pr({ state: 'MERGED', baseRefName: 'main' }));
+    await openBranch();
+    expect(screen.queryByRole('button', { name: /^Create PR/ })).toBeNull();
+
+    sync.mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0, sinceMerge: 1 });
+    await prStore.refresh(ACTIVE, true);
+    expect(await within(nextNotice()).findByText('More work since #42 merged')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create PR with agent' })).toBeInTheDocument();
+
+    sync.mockResolvedValue({ upstream: null, ahead: 0, behind: 0, uncounted: true });
+    await prStore.refresh(ACTIVE, true);
+    expect(await within(nextNotice()).findByText(/can't tell if this branch has more work/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create PR with agent' })).toBeInTheDocument();
+  });
+
   it("colours other PRs as the button's icon would be", async () => {
     await renderWithPrs(
       pr(),

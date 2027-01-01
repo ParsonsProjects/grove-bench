@@ -40,7 +40,7 @@
   import { prStateWord } from '../lib/linked-summary.js';
   import type { PrReviewer } from '../../shared/types.js';
   import ShipDot from './ShipDot.svelte';
-  import type { ShipStepId } from '../lib/ship-track.js';
+  import { moreWork, type ShipStepId } from '../lib/ship-track.js';
   import type { AskAction } from './PrFoot.svelte';
   import DropdownMenu, { type DropdownItem } from './DropdownMenu.svelte';
   import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
@@ -79,8 +79,8 @@
   /** The PR's own branch, when it isn't the one checked out. */
   let otherHead = $derived(prInfo?.headRefName && prInfo.headRefName !== branch ? prInfo.headRefName : null);
   /** A PR can be made. After a merge, only once there is something to put in
-   *  a new one. */
-  let showCreatePr = $derived(prStore.canCreatePr(id) && (prInfo?.state !== 'MERGED' || gitSync.ahead > 0 || (prStore.uncommittedIn(id) ?? 0) > 0));
+   *  a new one, or that can't be told. */
+  let showCreatePr = $derived(prStore.canCreatePr(id) && (prInfo?.state !== 'MERGED' || moreWork(gitSync) || gitSync.uncounted || (prStore.uncommittedIn(id) ?? 0) > 0));
   let track = $derived(prStore.branchShip(id).track);
   /** gh isn't there, so no PR can be found or made: said rather than left out. */
   let noGh = $derived(!prInfo && store.prerequisites?.gh?.available === false);

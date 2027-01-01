@@ -98,6 +98,10 @@ function pushRefused({ sync, branch, pr }: Pick<ShipTrackInput, 'sync' | 'branch
   return sync.ahead > 0 && moreThere(sync) && !!branch && (sync.upstream === `origin/${branch}` || (pr?.state === 'OPEN' && (!sync.upstream || !!pr.headRepo)));
 }
 
+/** The branch has commits its PR, merged or closed, doesn't: here, or pushed
+ *  since the merge. */
+export const moreWork = (sync: GitSyncStatus) => sync.ahead > 0 || (sync.sinceMerge ?? 0) > 0;
+
 /** GitHub has commits of the branch it doesn't have here. */
 const moreThere = (sync: GitSyncStatus) => sync.behind > 0 || !!sync.unfetched;
 
@@ -152,7 +156,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branc
       : sync.unfetched
         ? { id: 'push', label: 'Push', state: 'done', detail: 'GitHub has newer commits' }
       : !sync.upstream && sync.behind === 0
-        ? { id: 'push', label: 'Push', state: pr ? 'done' : 'todo', detail: pr ? '' : sync.unpublished === 'no-remote' ? 'project not on GitHub' : 'not pushed yet' }
+        ? { id: 'push', label: 'Push', state: pr ? 'done' : 'todo', detail: pr ? (sync.uncounted ? "can't tell what isn't pushed" : '') : sync.unpublished === 'no-remote' ? 'project not on GitHub' : 'not pushed yet' }
         : { id: 'push', label: 'Push', state: 'done', detail: sync.behind > 0 ? `up to date, ${sync.behind} behind` : 'up to date' };
 
   const prStep: ShipStep = !pr
@@ -267,10 +271,10 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
   if (pushFailed) return { step: 'push', headline: 'Push failed', detail: 'The error is above.', action: 'retry-push', tone: 'act' };
 
   if (!open) {
-    if (canCreatePr && (sync.ahead > 0 || (!pr && pushed))) {
+    if (canCreatePr && (moreWork(sync) || (!pr && pushed))) {
       return {
         step: 'pr',
-        headline: pr ? `More work since #${pr.number} ${pr.state === 'MERGED' ? 'merged' : 'closed'}` : 'No PR yet',
+        headline: pr && here ? `More work since #${pr.number} ${pr.state === 'MERGED' ? 'merged' : 'closed'}` : pr ? `No open PR from ${branch}` : 'No PR yet',
         detail: 'The agent commits, pushes and opens one.',
         action: 'create-pr',
         tone: 'act',
@@ -278,7 +282,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
     }
     if (sync.ahead > 0) return { step: 'push', headline: `${plural(sync.ahead, 'commit')} not pushed`, action: 'push', tone: 'act' };
     if (pr?.state === 'MERGED') {
-      return { step: 'merge', headline: `Merged into ${pr.baseRefName ?? 'its base'}`, action: 'tidy', tone: 'done' };
+      return { step: 'merge', headline: `Merged into ${pr.baseRefName ?? 'its base'}`, ...(here && sync.uncounted ? { detail: "Its last commit was never fetched, so Grove Bench can't tell if this branch has more work since." } : {}), action: 'tidy', tone: 'done' };
     }
     if (pr?.state === 'CLOSED') {
       return { step: 'merge', headline: `#${pr.number} closed without merging`, ...(canCreatePr ? { detail: 'Open a new PR for more work on this branch.', action: 'create-pr' as const } : {}), tone: 'wait' };
