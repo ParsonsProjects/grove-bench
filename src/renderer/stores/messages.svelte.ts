@@ -2776,7 +2776,9 @@ class MessageStore {
     const shown = this.shownReply[sessionId];
     const index = this._currentEventIndex;
     const kept = shown?.index !== undefined;
-    const continues = !!shown && (kept ? shown.index === index : finishesReply(event.text, shown.text));
+    // Only its end shows when the window loaded part way through it.
+    const continues = !!shown && (kept ? shown.index === index
+      : finishesReply(event.text, shown.text) || event.text.trimEnd().endsWith(shown.text.trim()));
     // One main kept, or that ends such a one, is of a turn that is over.
     if (!event.unfinished && !(kept && continues)) this.setIsRunning(sessionId, true);
     this.streamingText[sessionId] = '';

@@ -279,6 +279,17 @@ describe('ingestEvent — text streaming', () => {
       expect(reopened([user('go'), asks, ev({ type: 'files_kept', reason: 'bring_back', copy: 'c' }), whole])).toEqual(live);
     });
 
+    it.each([['whole', { uuid: 'w1' }], ['as far as it got', { uuid: '', unfinished: true }]])('shows it once when only its end came in, as after the window loaded part way (%s)', (_, sent) => {
+      messageStore.replayEvents(SID, [user('go')]);
+      partial('lo world');
+      messageStore.markSessionStopped(SID, { byUser: true });
+      const [id] = textIds();
+      send(ev({ type: 'assistant_text', text: 'Hello world', ...sent }), 1);
+      send(ended, 2);
+      expect(textIds()).toEqual([id]);
+      expect(shown()).toEqual(['user: go', 'text: Hello world', 'result']);
+    });
+
     it('stays ahead of the next message while main has yet to get that', () => {
       send(user('go'), 0);
       partial('Hello ');
