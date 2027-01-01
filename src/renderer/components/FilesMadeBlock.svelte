@@ -63,6 +63,8 @@
     <div class="text-caption text-muted-foreground mt-1">and {more} more</div>
   {/if}
   {#if incomplete}
-    <div class="text-caption text-muted-foreground mt-1">Too much changed at once to check everything, so there may be others</div>
+    <div class="text-caption text-muted-foreground mt-1">{files.length
+      ? "Grove Bench couldn't check every change, so there may be others"
+      : "Grove Bench couldn't check every change, so there may be some it missed"}</div>
   {/if}
 </div>

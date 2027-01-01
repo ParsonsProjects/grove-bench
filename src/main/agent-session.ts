@@ -1666,7 +1666,7 @@ class AgentSessionManager {
     }
     try {
       const { files, more, incomplete } = await turnFiles.finish();
-      if (files.length === 0) return;
+      if (files.length === 0 && !incomplete) return;
       const made = await storeMadeFiles(session.id, files);
       emit({ type: 'files_made', files: made, ...(more > 0 && { more }), ...(incomplete && { incomplete }) });
     } catch (err) {

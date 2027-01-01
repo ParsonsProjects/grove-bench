@@ -9660,6 +9660,17 @@ describe('AgentSessionManager files a turn makes', () => {
     await sessionManager.destroySession('files-made');
   });
 
+  it('says so when it found none but may have missed some', async () => {
+    const { win } = await startSession('files-missed');
+    turnFiles.incomplete = true;
+    await sessionManager.sendMessage('files-missed', 'install it');
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(eventsSent(win).some((e: AgentEvent) => e.type === 'result')).toBe(true));
+
+    expect(eventsSent(win).find((e: AgentEvent) => e.type === 'files_made')).toEqual({ type: 'files_made', files: [], incomplete: true });
+    await sessionManager.destroySession('files-missed');
+  });
+
   it('sends nothing for a turn that made no files', async () => {
     const { win } = await startSession('files-none');
     await sessionManager.sendMessage('files-none', 'explain the code');

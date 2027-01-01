@@ -122,6 +122,13 @@ describe('TurnFiles', () => {
     expect((await t.finish()).files.map((f) => f.path)).toEqual(['copied.png']);
   });
 
+  it('leaves out the static files a build copies to build/ or out/, but not what is written there', async () => {
+    const old = { mtimeMs: START - 86_400_000 };
+    const { t, change } = turn({ 'build/logo.png': old, 'web/out/index.html': old, 'build/report.html': {}, 'layout/copy.png': old });
+    for (const p of ['build/logo.png', 'web/out/index.html', 'build/report.html', 'layout/copy.png']) change(p);
+    expect((await t.finish()).files.map((f) => f.path)).toEqual(['layout/copy.png', 'build/report.html']);
+  });
+
   it('allows for file times that trail the clock', async () => {
     const { t, change } = turn({ 'shot.png': { mtimeMs: START - 1500, birthtimeMs: START - 1500 } });
     change('shot.png');

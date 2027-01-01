@@ -240,6 +240,10 @@ export interface FoundFile {
   size: number;
 }
 
+/** Where builds copy a project's static files (its logo, its PDFs), which
+ *  keep their dates: those aren't the turn's. What is written there is. */
+const COPIED_BY_BUILDS = /(^|[\\/])(build|out)[\\/]/i;
+
 export class TurnFiles {
   private readonly candidates = new Set<string>();
   /** Files the agent edited in place, keyed by caseKey. */
@@ -318,6 +322,7 @@ export class TurnFiles {
       try {
         const st = await this.stat(absPath);
         if (!kind || !st.isFile() || st.size === 0 || !changedSince(st, since)) return;
+        if (st.mtimeMs < since && COPIED_BY_BUILDS.test(rel)) return;
         if (kind === 'html' && (this.edited.has(this.caseKey(absPath)) || !(st.birthtimeMs >= since))) return;
         found.push({ path: rel.split(path.sep).join('/'), absPath, kind, size: st.size });
       } catch { /* gone again: a temp file */ }

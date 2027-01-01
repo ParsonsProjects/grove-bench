@@ -72,4 +72,9 @@ describe('FilesMadeBlock', () => {
     render(FilesMadeBlock, { sessionId: SID, files: [{ path: 'a.pdf', kind: 'pdf', size: 1 }], incomplete: true });
     expect(screen.getByText(/there may be others/)).toBeInTheDocument();
   });
+
+  it('says so when it found none at all', () => {
+    render(FilesMadeBlock, { sessionId: SID, files: [], incomplete: true });
+    expect(screen.getByText(/there may be some it missed/)).toBeInTheDocument();
+  });
 });
