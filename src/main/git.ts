@@ -64,7 +64,8 @@ export async function git(args: string[], cwd: string, opts?: GitOptions): Promi
 }
 
 /** `git <args>`'s exit code and error output, without throwing on a non-zero
- *  exit: for commands whose exit code is the answer (merge-base --is-ancestor). */
+ *  exit: for commands whose exit code is the answer (merge-base --is-ancestor).
+ *  One stopped at its time limit has none, so that throws. */
 export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<{ exitCode: number; stderr: string }> {
   let result: ProcessResult;
   try {
@@ -75,6 +76,7 @@ export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOption
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     return { exitCode: -1, stderr: 'git was not found' };
   }
+  if (result.timedOut) throw Object.assign(new Error(`git ${args[0]} timed out`), { timedOut: true });
   return { exitCode: result.exitCode ?? -1, stderr: withoutUrlSignIns(String(result.stderr ?? '')) };
 }
 
@@ -724,9 +726,15 @@ export async function hashWorkingFiles(cwd: string, relPaths: string[], opts?: P
   const hashes = new Map<string, string>();
   let left = relPaths.filter((p) => !/^"|[\r\n]/.test(p));
   for (let failures = 0; left.length > 0 && failures < MAX_UNREADABLE; failures++) {
-    const { stdout, failed, timedOut } = await runProcess('git', ['hash-object', '--stdin-paths'], {
+    const result = await runProcess('git', ['hash-object', '--stdin-paths'], {
       cwd, input: left.join('\n') + '\n', reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+    }).catch((e: unknown) => {
+      // Stopped at the limit for background work.
+      if ((e as { timedOut?: unknown } | null)?.timedOut === true) return null;
+      throw e;
     });
+    if (!result) break;
+    const { stdout, failed, timedOut } = result;
     const read = parseHashObjectOutput(stdout, left);
     for (const [file, hash] of read) hashes.set(file, hash);
     if (!failed || timedOut) break;

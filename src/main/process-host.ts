@@ -645,10 +645,13 @@ export function createProcessHost(deps: ProcessHostDeps) {
 
   function settle(reply: HostReply): void {
     const stuck = pending.get(reply.id);
-    if (stuck?.background && !reply.ok && reply.error.timedOut && (stuck.options?.timeout ?? 0) >= BACKGROUND_LIMIT_MS) {
-      failWaitingFor(stuck, reply.error);
+    const timeout = stuck?.options?.timeout ?? 0;
+    if (stuck?.background && (reply.ok ? reply.result : reply.error).timedOut && timeout >= BACKGROUND_LIMIT_MS) {
+      // One with `reject: false` rejects too: its caller reads how it exited.
+      const error = reply.ok ? { name: 'Error', message: `Command timed out after ${timeout} milliseconds: ${stuck.label}`, ...reply.result } : reply.error;
+      failWaitingFor(stuck, error);
       take(reply.id);
-      stuck.reject(fromCaller(noAnswer(reply.error), stuck.origin));
+      stuck.reject(fromCaller(noAnswer(error), stuck.origin));
       return;
     }
     const waiting = take(reply.id);

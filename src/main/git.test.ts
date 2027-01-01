@@ -21,6 +21,7 @@ import {
   branchExists,
   branchExistsAnywhere,
   getDefaultBranch,
+  hashWorkingFiles,
   listBranches,
   validateBranchName,
   mergeNoCommit,
@@ -102,6 +103,24 @@ describe('gitExit', () => {
     expect((await gitExit(['ls-files'], '/repo')).exitCode).toBe(-1);
     vi.mocked(execa).mockImplementationOnce((() => { throw new Error('the host stopped'); }));
     await expect(gitExit(['ls-files'], '/repo')).rejects.toThrow('the host stopped');
+  });
+
+  it('throws when git was stopped at its time limit, which is no answer', async () => {
+    mockExeca.mockResolvedValueOnce({ stdout: '', stderr: '', failed: true, timedOut: true } as GitResult);
+    await expect(gitExit(['cat-file', '-e', 'abc'], '/repo', { timeout: 15_000 })).rejects.toMatchObject({ message: 'git cat-file timed out', timedOut: true });
+  });
+});
+
+describe('hashWorkingFiles', () => {
+  it('stops at the first try that runs out of time, with what was hashed by then', async () => {
+    const hash = 'a'.repeat(40);
+    mockExeca.mockResolvedValueOnce({ stdout: hash, failed: true, timedOut: true } as GitResult);
+    expect(await hashWorkingFiles('/repo', ['a.ts', 'b.ts'], { timeout: 15_000 })).toEqual(new Map([['a.ts', hash]]));
+    // At the limit for background work it rejects, `reject: false` or not.
+    mockExeca.mockResolvedValueOnce({ stdout: hash, failed: true, timedOut: false } as GitResult);
+    mockExeca.mockRejectedValueOnce(Object.assign(new Error('Command timed out'), { timedOut: true, skipped: true }));
+    expect(await hashWorkingFiles('/repo', ['a.ts', 'gone.ts', 'b.ts'])).toEqual(new Map([['a.ts', hash]]));
+    expect(mockExeca).toHaveBeenCalledTimes(3);
   });
 });
 

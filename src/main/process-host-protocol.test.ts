@@ -174,6 +174,21 @@ describe('a command that leaves a program running with its output open', () => {
     expect(exec).toHaveBeenCalledWith('git', ['status'], { cwd: '/r' });
   });
 
+  it('says that it timed out when it is not to reject, though the kill left it an exit code', async () => {
+    vi.useFakeTimers();
+    let end!: (result: object) => void;
+    const running = Object.assign(new Promise((resolve) => { end = resolve; }), { pid: 4242, once: vi.fn(), kill: vi.fn(() => true), killed: false, stdout: new PassThrough(), stderr: new PassThrough() });
+    // taskkill ends it with 1, and execa, without the limit, sees only that.
+    const killTree = vi.fn(async () => { end({ stdout: 'half', stderr: '', exitCode: 1, failed: true, timedOut: false }); return undefined; });
+    const reply = runRequest({ id: 1, file: 'git', args: ['cat-file', '-e', 'x'], options: { timeout: 300_000, reject: false } }, () => running, undefined, undefined, undefined, killTree);
+    running.stdout.write('half');
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(await reply).toEqual({
+      id: 1, ok: true, launchMs: expect.any(Number),
+      result: { stdout: 'half', stderr: '', failed: true, timedOut: true, command: 'git cat-file -e x' },
+    });
+  });
+
   it('gives bytes as bytes', async () => {
     const reply = await runRequest({ id: 1, file: process.execPath, args: ['-e', leaves('process.exit(0)')], options: { encoding: 'buffer', stripFinalNewline: false } }, execaRun);
     if (!reply.ok) throw new Error(reply.error.message);

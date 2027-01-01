@@ -1805,6 +1805,21 @@ describe('process host: background commands of a project that does not answer', 
     expect(await Promise.all([runs[0], runs[2], runs[3]])).toEqual(Array(3).fill([true, true]));
     expect(sent()).toEqual(['/0', '/1', '/4', '/5', '/6']);
   });
+
+  it('fail at the limit though they are not to reject, as how they exited is no answer', async () => {
+    const { host, latest } = up();
+    const run = (timeout: number) => host.run('git', ['cat-file', '-e', 'x'], { cwd: '/stuck', background: true, reject: false, timeout });
+    const stopped = { stdout: '', stderr: '', failed: true, timedOut: true };
+    const polled = run(BACKGROUND_LIMIT_MS);
+    latest().reply({ id: 1, ok: true, launchMs: 1, result: stopped });
+    const error = await polled.catch((e: unknown) => e);
+    expect(error).toMatchObject({ message: 'Command timed out after 300000 milliseconds: git cat-file', timedOut: true });
+    expect(isSkipped(error)).toBe(true);
+    // A limit of its caller's own is for the caller to read.
+    const timed = run(15_000);
+    latest().reply({ id: 2, ok: true, launchMs: 1, result: stopped });
+    await expect(timed).resolves.toEqual(stopped);
+  });
 });
 
 describe('runProcess in the main process', () => {

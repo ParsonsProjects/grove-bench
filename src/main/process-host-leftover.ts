@@ -134,7 +134,13 @@ export function settledAfterExit(
     running.finally(() => {
       clearTimeout(limit);
       quiet?.stop();
-    }).then(resolve, (e: Error) => {
+    }).then((result) => {
+      // With `reject: false` a killed command resolves, and execa, which
+      // didn't keep the limit, doesn't say why it ended. On Windows the kill
+      // even leaves it an exit code of 1, which reads as git's answer.
+      if (timedOut && (result as Partial<ProcessResult> | undefined)?.failed) settle(null, null);
+      else resolve(result);
+    }, (e: Error) => {
       if (timedOut) settle(null, null);
       else reject(e);
     });
