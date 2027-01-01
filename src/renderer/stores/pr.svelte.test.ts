@@ -8,6 +8,7 @@ import { settingsStore } from './settings.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
 import type { GitStatusResult, PrInfo, PrReviewComment, SessionStatus } from '../../shared/types.js';
+import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 import { CI_RERUN_UNANSWERED } from '../../shared/ci-log.js';
 
 const SID = 'pr-test-session';
@@ -196,6 +197,23 @@ describe('refresh — partial failure', () => {
     await refreshWith(pr({ number: 8 }));
     expect(prStore.fetchFailedBySession[SID]).toBe(false);
     expect(prStore.getPr(SID)?.number).toBe(8);
+  });
+
+  it('has no PRs, nothing stale and none to open for a project that is not on GitHub', async () => {
+    setStatus('running');
+    sessionStore.prerequisites = { gh: { available: true } } as any;
+    try {
+      mockGroveBench.getPrs.mockRejectedValue(new Error(`Error invoking remote method 'pr:list': Error: ${NOT_ON_GITHUB}`));
+      await prStore.refresh(SID, true);
+      expect(prStore.getPrs(SID)).toEqual([]);
+      expect(prStore.fetchFailedBySession[SID]).toBeFalsy();
+      expect(prStore.canCreatePr(SID)).toBe(false);
+      // Its origin was changed to one on GitHub.
+      await refreshWith();
+      expect(prStore.canCreatePr(SID)).toBe(true);
+    } finally {
+      sessionStore.prerequisites = null;
+    }
   });
 
   it('does not flag the PR as stale when only the local sync check fails', async () => {

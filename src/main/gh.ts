@@ -1119,6 +1119,10 @@ export async function ghGitProtocol(host: string): Promise<'https' | 'ssh'> {
 /** gh's "this project has no remote", so it can have no PRs either. */
 export const isNoRemoteError = (e: unknown) => /no git remotes found/i.test(ghSaid(e));
 
+/** gh's "none of the git remotes configured for this repository point to a
+ *  known GitHub host". */
+export const isNotGithubError = (e: unknown) => /none of the git remotes .* point to a known GitHub host/i.test(ghSaid(e));
+
 /** Create a PR for an already-pushed branch and return its full status. */
 export async function prCreate(repoPath: string, branch: string, opts: PrCreateOpts): Promise<PrInfo> {
   const args = ['pr', 'create', '--head', branch, '--title', opts.title, '--body', opts.body];

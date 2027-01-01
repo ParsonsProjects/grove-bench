@@ -14,6 +14,7 @@ import { prStore } from '../stores/pr.svelte.js';
 import { panelStore } from '../stores/panels.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import type { GitStatusResult } from '../../shared/types.js';
+import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 import { DEFAULT_REPO_COLORS } from '../lib/repo-colors.js';
 import { HOLD_MS } from '../lib/held-ctrl.js';
 import { AGENT_SPRITES } from '../lib/agent-sprite.js';
@@ -1824,6 +1825,15 @@ describe('Sidebar clean-up dialog', () => {
     expect(await screen.findByTestId('cleanup-pr-nopr')).toHaveTextContent('no PR');
     // Running sessions are not candidates, so no gh call is spent on them.
     expect(mockGroveBench.getPrs).not.toHaveBeenCalledWith('live');
+  });
+
+  it("says no PR for a project that isn't on GitHub, and that it can't tell when the look failed", async () => {
+    mockGroveBench.getPrs.mockImplementation(async (id: string) => {
+      throw new Error(`Error invoking remote method 'pr:list': Error: ${id === 'nopr' ? NOT_ON_GITHUB : 'boom'}`);
+    });
+    await openDialog();
+    expect(await screen.findByTestId('cleanup-pr-nopr')).toHaveTextContent('no PR');
+    expect(await screen.findByTestId('cleanup-pr-open')).not.toHaveTextContent('no PR');
   });
 
   it('is off while what you keep is not read, so nothing you kept is offered', async () => {

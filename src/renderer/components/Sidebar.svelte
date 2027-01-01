@@ -102,6 +102,7 @@
   import { deriveSessionName } from '../../shared/session-name.js';
   import { onMount, untrack, tick } from 'svelte';
   import { errorMessage } from '../../shared/error-message.js';
+  import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 
   /** The draft's row: its first line, or for a skill run the name the
    *  thread will get ("triage: Fix the login bug"), not the line every one
@@ -539,8 +540,8 @@
           let result: PrInfo | null | 'unknown';
           try {
             result = (await window.groveBench.getPrs(s.id))[0] ?? null;
-          } catch {
-            result = 'unknown';
+          } catch (e) {
+            result = errorMessage(e) === NOT_ON_GITHUB ? null : 'unknown';
           }
           if (generation === cleanupGeneration) cleanupPr = { ...cleanupPr, [s.id]: result };
         });

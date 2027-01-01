@@ -15,6 +15,7 @@ import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 import { PUSH_STOPPED, type PrActionOptions, type PrInfo, type PrReviewComment } from '../../shared/types.js';
+import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 
 const ACTIVE = 's-active';
 
@@ -1249,6 +1250,17 @@ describe('The Branch button and tab', () => {
     expect(screen.getByRole('button', { name: 'Create PR with agent' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create PR manually…' })).toBeInTheDocument();
     expect(button().querySelector('.bg-primary')).toBeNull();
+  });
+
+  it("says a project isn't on GitHub, and offers it no PR", async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: null, ahead: 2, behind: 0 });
+    vi.mocked(window.groveBench.getPrs).mockRejectedValue(new Error(`Error invoking remote method 'pr:list': Error: ${NOT_ON_GITHUB}`));
+    renderButton();
+    await openBranch();
+    expect(await screen.findByText(/isn't on a GitHub host that gh is signed in to/)).toBeInTheDocument();
+    expect(screen.queryByText(/last GitHub fetch failed/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Create PR/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Push 2 commits' })).toBeInTheDocument();
   });
 
   it('does not offer a new PR while one is open', async () => {

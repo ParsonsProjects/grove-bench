@@ -3,6 +3,7 @@ import { PUSH_STOPPED } from '../../shared/types.js';
 import type { PublishOpts } from '../../shared/publish.js';
 import { CI_RERUN_UNANSWERED, type CiLogTail } from '../../shared/ci-log.js';
 import { errorMessage } from '../../shared/error-message.js';
+import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 import { messageStore } from './messages.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
@@ -309,6 +310,9 @@ class PrStore {
   /** True after the gh fetch fails — the displayed PR data may be stale. A
    *  local sync failure doesn't count: the PR data didn't come from it. */
   fetchFailedBySession = $state<Record<string, boolean>>({});
+  /** Checkouts of projects whose remotes are on no GitHub host gh knows: no
+   *  PRs to list or open there. */
+  offGithubBySession = $state<Record<string, true>>({});
   /** The last failed push per session, whichever button started it (the
    *  status bar's ↑N or the Changes tab's "& Push"), so both agree. */
   pushErrorBySession = $state<Record<string, PushError>>({});
@@ -500,14 +504,14 @@ class PrStore {
     return this.getSync(id).unpublished === 'no-remote' && sessionStore.prerequisites?.gh?.available === true;
   }
 
-  /** A PR can be created from here: gh is installed, the project is on a
-   *  server, the thread is on a branch, and that has no open PR (none yet, or the last one was
+  /** A PR can be created from here: gh is installed, the project is on
+   *  GitHub, the thread is on a branch, and that has no open PR (none yet, or the last one was
    *  merged or closed, so more work on the branch needs a new one). One open
    *  from another branch of the thread is no reason against it. */
   canCreatePr(sessionId: string): boolean {
     const branch = this.branchOf(sessionId);
     const noOpenPr = !this.getPrs(sessionId).some((p) => (p.state === 'OPEN' || !p.state) && isBranchPr(p, branch));
-    return noOpenPr && !!branch && !this.getSync(sessionId).unpublished && sessionStore.prerequisites?.gh?.available === true;
+    return noOpenPr && !this.offGithubBySession[sessionId] && !!branch && !this.getSync(sessionId).unpublished && sessionStore.prerequisites?.gh?.available === true;
   }
 
   /** The branch's icon and its words, for the header's PR button
@@ -621,6 +625,16 @@ class PrStore {
     this.clearAlerts(sessionId, 'new_comments');
   }
 
+  /** The PRs, none for a project that isn't on GitHub. */
+  private async listPrs(id: string): Promise<{ prs: PrInfo[]; offGithub?: true }> {
+    try {
+      return { prs: await window.groveBench.getPrs(id) };
+    } catch (e) {
+      if (errorMessage(e) !== NOT_ON_GITHUB) throw e;
+      return { prs: [], offGithub: true };
+    }
+  }
+
   async refresh(sessionId: string, force = false): Promise<void> {
     const now = Date.now();
     const last = this.lastFetch.get(sessionId) ?? 0;
@@ -638,12 +652,12 @@ class PrStore {
     const fetchNo = ++this.syncFetches;
     const against = this.branchPr(sessionId, this.getPrs(sessionId));
     const [pr, firstSync] = await Promise.allSettled([
-      window.groveBench.getPrs(sessionId),
+      this.listPrs(sessionId),
       window.groveBench.getGitSyncStatus(sessionId, against),
     ]);
     // The PR was made, pushed to or merged since the last refresh: counted
     // against where it is now, before either is shown.
-    const moved = pr.status === 'fulfilled' ? this.branchPr(sessionId, pr.value) : against;
+    const moved = pr.status === 'fulfilled' ? this.branchPr(sessionId, pr.value.prs) : against;
     const again = fetchNo > this.takenOf(sessionId).prs && JSON.stringify(moved) !== JSON.stringify(against);
     const syncNo = again ? ++this.syncFetches : fetchNo;
     const [sync] = again ? await Promise.allSettled([window.groveBench.getGitSyncStatus(sessionId, moved)]) : [firstSync];
@@ -654,7 +668,9 @@ class PrStore {
     this.taken.set(sessionId, { ...taken, prs: newPrs ? fetchNo : taken.prs, outcome: Math.max(fetchNo, taken.outcome) });
     if (newPrs) {
       const baseBefore = this.reviewablePr(sessionId)?.baseRefName;
-      this.prsBySession = { ...this.prsBySession, [sessionId]: pr.value };
+      this.prsBySession = { ...this.prsBySession, [sessionId]: pr.value.prs };
+      const { [sessionId]: _was, ...others } = this.offGithubBySession;
+      this.offGithubBySession = pr.value.offGithub ? { ...others, [sessionId]: true } : others;
       this.pruneReruns(sessionId);
       if (this.reviewablePr(sessionId)?.baseRefName !== baseBefore) this.prBaseChanged(sessionId);
     }
@@ -1727,6 +1743,8 @@ class PrStore {
     persistAuto(sessionId, AUTO_OFF); // drops the saved toggles
     const { [sessionId]: _f, ...restFailed } = this.fetchFailedBySession;
     this.fetchFailedBySession = restFailed;
+    const { [sessionId]: _og, ...restOffGithub } = this.offGithubBySession;
+    this.offGithubBySession = restOffGithub;
     const { [sessionId]: _o, ...restOptions } = this.actionOptionsBySession;
     this.actionOptionsBySession = restOptions;
     const { [sessionId]: _ac, ...restActions } = this.prActionBySession;

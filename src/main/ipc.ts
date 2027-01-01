@@ -6,6 +6,7 @@ import { commandFor } from '../shared/shell-command.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, PluginPlace, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
+import { NOT_ON_GITHUB } from '../shared/github-links.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
 import { linkChangeNote } from './session-config.js';
@@ -35,7 +36,7 @@ import { projectPickerStart } from './folder-picker.js';
 import { cloneProject, createProject, stopClone } from './new-project.js';
 import { publishChoices, publishProject, pushBase, readyToPush } from './publish-project.js';
 import type { PublishOpts } from '../shared/publish.js';
-import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isNoRemoteError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
+import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isNoRemoteError, isNotGithubError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
@@ -2629,6 +2630,7 @@ export function registerHandlers() {
       return await prsForBranches(worktree.repoPath, branches, ghLogin, worktree.createdAt);
     } catch (e) {
       if (isNoRemoteError(e)) return [];
+      if (isNotGithubError(e)) throw new Error(NOT_ON_GITHUB, { cause: e });
       rethrowGhFailure(e);
     }
   }));

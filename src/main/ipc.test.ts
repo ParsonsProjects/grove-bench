@@ -146,6 +146,7 @@ import { ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import { shouldAnnounce, showOsNotification } from './notifications.js';
 import { IPC, PUSH_STOPPED } from '../shared/types.js';
 import { checkoutId } from '../shared/checkout-id.js';
+import { NOT_ON_GITHUB } from '../shared/github-links.js';
 import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionPreview } from '../shared/types.js';
 import { localDay } from '../shared/limits.js';
 import * as git from './git.js';
@@ -2702,6 +2703,11 @@ describe('pull requests', () => {
   it('has no PRs, and no error, for a project with no remote', async () => {
     vi.mocked(gh.prsForBranches).mockRejectedValue(Object.assign(new Error('Command failed'), { stderr: 'no git remotes found\n' }));
     expect(await invoke(IPC.PR_LIST, 's1')).toEqual([]);
+  });
+
+  it("says a project isn't on GitHub, rather than that the fetch failed", async () => {
+    vi.mocked(gh.prsForBranches).mockRejectedValue(Object.assign(new Error('Command failed'), { stderr: 'none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`\n' }));
+    await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow(NOT_ON_GITHUB);
   });
 
   it('pushes nothing, and opens no PR, when the project is not ready to be pushed', async () => {
