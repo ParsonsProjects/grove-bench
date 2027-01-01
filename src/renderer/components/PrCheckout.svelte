@@ -110,6 +110,14 @@
     }
   }
 
+  /** Never pushed, with commits to push (or it isn't known): pushing it is
+   *  offered, not called for. */
+  let canFirstPush = $derived.by(() => {
+    const sync = prStore.syncBySession[id];
+    if (!sync || sync.upstream || sync.unpublished || sync.ahead > 0 || prInfo || !branch || pushError || retrying) return false;
+    return isLinked ? linked?.unmerged !== 0 : gitStatusStore.getStatus(sessionId).committed !== 0;
+  });
+
   // A failed push shows its error in the PR tab, with Retry and Dismiss. The
   // store clears the error as a push starts, so the PR tab keeps showing the
   // last one while a retry runs, then drops it if it went through.
@@ -347,10 +355,10 @@
           />
         </StatusBarPopover>
       {/if}
-      {#if syncText}
+      {#if syncText || canFirstPush}
         <span class="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground">
           {syncText}
-          {#if gitSync.ahead > 0 && track.next?.step !== 'push'}
+          {#if canFirstPush || (gitSync.ahead > 0 && track.next?.step !== 'push')}
             <Button size="2xs" variant="subtle" onclick={doPush} busy={pushing} title="Push this branch's commits to origin">
               {pushing ? 'Pushing…' : 'Push'}
             </Button>

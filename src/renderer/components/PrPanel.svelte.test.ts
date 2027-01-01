@@ -1326,6 +1326,23 @@ describe('The Branch button and tab', () => {
     expect(screen.queryByRole('button', { name: 'Retry push' })).toBeNull();
   });
 
+  it.each([['with gh', true], ['without', false]])('offers to push a branch never pushed, %s, and does not call for it', async (_what, available) => {
+    store.prerequisites = { gh: { available } } as never;
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: null, ahead: 0, behind: 0 });
+    vi.mocked(window.groveBench.push).mockResolvedValue(undefined);
+    gitStatusStore.statusBySession = { ...gitStatusStore.statusBySession, [ACTIVE]: { entries: [], committed: 0 } };
+    renderButton();
+    await openBranch();
+    await waitFor(() => expect(prStore.syncBySession[ACTIVE]).toBeDefined());
+    expect(screen.queryByRole('button', { name: 'Push' })).toBeNull();
+    gitStatusStore.statusBySession = { ...gitStatusStore.statusBySession, [ACTIVE]: { entries: [], committed: 1 } };
+    const push = await screen.findByRole('button', { name: 'Push' });
+    expect(button().querySelector('.bg-primary')).toBeNull();
+    await fireEvent.click(push);
+    expect(window.groveBench.push).toHaveBeenCalledWith(ACTIVE);
+    gitStatusStore.clear(ACTIVE);
+  });
+
   it('retries a failed push from the PR tab: the new error on failure, gone on success', async () => {
     vi.mocked(window.groveBench.push).mockRejectedValueOnce(new Error('rejected: non-fast-forward'));
     renderButton();
