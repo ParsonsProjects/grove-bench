@@ -277,6 +277,10 @@ describe('gitStatusStore: what it compares with, and which tab it shows', () => 
       expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('own', { scope: 'working', base: 'next' });
       await gitStatusStore.refresh(checkoutId('own', '/b'));
       expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('own', { scope: 'working', base: 'trunk', linkedRepo: '/b' });
+      // One without: its default branch, which its branch was made from, not
+      // the base for every project.
+      await gitStatusStore.refresh(checkoutId('own', '/c'));
+      expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('own', { scope: 'working', base: 'main', linkedRepo: '/c' });
     } finally {
       sessionStore.sessions = before;
       settingsStore.current = { ...settingsStore.current, projectSettings: {} };

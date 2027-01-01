@@ -9,15 +9,23 @@ import type { ITerminalOptions } from '@xterm/xterm';
 
 // xterm draws on a canvas jsdom doesn't have; the panel's states and its key
 // handler are what's tested.
-const xterm = vi.hoisted((): { selection: string; keys: ((e: KeyboardEvent) => boolean) | null; options: ITerminalOptions; focus: () => void } =>
-  ({ selection: '', keys: null, options: {}, focus: vi.fn() }));
+const xterm = vi.hoisted((): { selection: string; keys: ((e: KeyboardEvent) => boolean) | null; options: ITerminalOptions; focus: () => void; typed: (data: string) => void; written: string[]; reset: () => void } =>
+  ({ selection: '', keys: null, options: {}, focus: vi.fn(), typed: () => {}, written: [], reset: vi.fn() }));
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     cols = 80; rows = 24; options = {};
     textarea: HTMLTextAreaElement | undefined;
     constructor(options: ITerminalOptions) { xterm.options = options; }
     focus() { xterm.focus(); }
-    loadAddon() {} onData() {} write() {} clear() {} dispose() {}
+    loadAddon() {} clear() {} dispose() {}
+    reset() { xterm.reset(); }
+    onData(handler: (data: string) => void) { xterm.typed = handler; }
+    write(data: string, done?: () => void) {
+      if (data) xterm.written.push(data);
+      // A program that asked where the cursor is gets its answer as typed text.
+      if (data.includes('\x1b[6n')) xterm.typed('\x1b[1;1R');
+      done?.();
+    }
     open(parent: HTMLElement) { this.textarea = parent.appendChild(document.createElement('textarea')); }
     attachCustomKeyEventHandler(handler: (e: KeyboardEvent) => boolean) { xterm.keys = handler; }
     hasSelection() { return xterm.selection !== ''; }
@@ -40,6 +48,33 @@ afterEach(() => {
   mockGroveBench.ptySpawn.mockResolvedValue({ ok: true });
   mockGroveBench.ptyIsAlive.mockReset();
   mockGroveBench.ptyIsAlive.mockResolvedValue(false);
+});
+
+describe('TerminalPanel: its text', () => {
+  it('draws what the shell printed before it opened, without answering its questions again', async () => {
+    let arrive: (data: string, replay?: boolean) => void = () => {};
+    mockGroveBench.onPtyData.mockImplementationOnce(((_id: string, callback: typeof arrive) => { arrive = callback; return () => {}; }) as never);
+    mockGroveBench.ptyIsAlive.mockResolvedValue(true);
+    mockGroveBench.ptyWrite.mockClear();
+    mockGroveBench.ptyReplay.mockClear();
+    render(TerminalPanel, { sessionId: SID });
+    await waitFor(() => expect(mockGroveBench.ptyReplay).toHaveBeenCalledWith(SID));
+    xterm.written = [];
+    arrive('npm run dev\x1b[6n', true);
+    expect(xterm.written).toEqual(['\x1bcnpm run dev\x1b[6n']);
+    expect(mockGroveBench.ptyWrite).not.toHaveBeenCalled();
+    arrive('more\x1b[6n');
+    expect(mockGroveBench.ptyWrite).toHaveBeenCalledWith(SID, '\x1b[1;1R');
+  });
+
+  it("tells xterm which Windows it runs on, resets for a new shell, and clears Windows' copy too", async () => {
+    const { findByRole, getByRole } = render(TerminalPanel, { sessionId: SID });
+    expect(xterm.options.windowsPty).toEqual({ backend: 'conpty', buildNumber: 26100 });
+    await fireEvent.click(await findByRole('button', { name: 'Clear' }));
+    expect(mockGroveBench.ptyClear).toHaveBeenCalledWith(SID);
+    await fireEvent.click(getByRole('button', { name: 'Restart' }));
+    expect(xterm.reset).toHaveBeenCalled();
+  });
 });
 
 describe('TerminalPanel: starting the shell', () => {

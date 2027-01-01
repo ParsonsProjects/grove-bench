@@ -32,6 +32,8 @@ export interface ReviewThread {
   /** Open (store.isOpenTab): its PR is polled, so the Pull requests view
    *  lists it. */
   open: boolean;
+  /** It works in the project folder, so holds no branch of its own. */
+  direct?: boolean;
 }
 
 const pathKey = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -60,8 +62,9 @@ export function reviewRequestGroups(
       if (pr.isCrossRepository) continue;
       const onBranch = mine.filter((t) => t.branch === pr.headRefName);
       if (onBranch.some((t) => t.open)) continue;
-      const hold: ReviewHold | null = onBranch.length > 0
-        ? { kind: 'thread', sessionId: onBranch[0].id }
+      const holder = onBranch.find((t) => !t.direct);
+      const hold: ReviewHold | null = holder
+        ? { kind: 'thread', sessionId: holder.id }
         : pr.checkedOutAt
           ? { kind: 'checkedOut', at: pr.checkedOutAt, projectFolder: pathKey(pr.checkedOutAt) === pathKey(repoPath) }
           : null;

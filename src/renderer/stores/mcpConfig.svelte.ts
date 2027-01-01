@@ -30,6 +30,8 @@ class McpConfigStore {
   actionInProgress = $state<string | null>(null);
   /** What is being done to `actionInProgress`. */
   actionKind = $state<Exclude<McpConfigAction, 'list'> | null>(null);
+  /** Remove found the server in several scopes: the user picks one. */
+  pickScope = $state<{ name: string; scopes: McpConfigScope[] } | null>(null);
   /** Project the list was loaded for. Project and local servers only show
    *  for one project; undefined lists user-level servers only. */
   cwd = $state<string | undefined>(undefined);
@@ -65,6 +67,7 @@ class McpConfigStore {
       return;
     }
     this.loading = true;
+    this.pickScope = null;
     this.clearError();
     try {
       const listed = await window.groveBench.mcpConfigList(this.cwd, this.adapterType);
@@ -109,8 +112,9 @@ class McpConfigStore {
     this.actionKind = 'remove';
     this.clearError();
     try {
-      await window.groveBench.mcpConfigRemove(name, scope, this.cwd, this.adapterType);
-      await this.refresh();
+      const scopes = await window.groveBench.mcpConfigRemove(name, scope, this.cwd, this.adapterType);
+      if (scopes) this.pickScope = { name, scopes };
+      else await this.refresh();
     } catch (e) {
       this.fail('remove', errorMessage(e));
     } finally {

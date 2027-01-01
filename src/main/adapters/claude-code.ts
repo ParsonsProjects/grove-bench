@@ -1,7 +1,7 @@
 /**
  * Claude Code adapter — wraps the @anthropic-ai/claude-agent-sdk.
  */
-import type { ControlDescriptor, ControlOption, McpServerInfo, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpServerContextCost, McpServerManager, McpSupport, PermissionMode, ProviderUsage, SkillDefinition, ThinkingLevel, TokenCounts, UsageWindow } from '../../shared/types.js';
+import type { ControlDescriptor, ControlOption, McpServerInfo, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpServerContextCost, McpServerManager, McpSupport, PermissionMode, PluginPlace, ProviderUsage, SkillDefinition, ThinkingLevel, TokenCounts, UsageWindow } from '../../shared/types.js';
 import { CONTROL_IDS, PERMISSION_TIMEOUT_MINUTES, THINKING_LEVELS, isImageMediaType, isPermissionMode } from '../../shared/types.js';
 import { powershellCommand } from '../../shared/shell-command.js';
 import { isRecord } from '../persisted-state.js';
@@ -26,6 +26,7 @@ import type {
 } from './types.js';
 import { ResumeNotFoundError } from './types.js';
 import { getApiKey } from '../credentials.js';
+import { findInstalled } from '../windows-path.js';
 import { loadModelCatalog, saveModelCatalog } from '../app-state.js';
 import { catalogs } from '../catalogs.js';
 import { z } from 'zod';
@@ -1663,7 +1664,10 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
   const servers: McpConfiguredServer[] = [];
   for (const rawLine of stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
-    const statusSep = line.lastIndexOf(' - ');
+    // The one before the status' mark (✔, ✘, ⏸, !): an argument or the
+    // error can hold another.
+    const mark = line.search(/ - (?=(?:!|\P{ASCII}+) |(?:- )?not checked\b)/iu);
+    const statusSep = mark >= 0 ? mark : line.lastIndexOf(' - ');
     if (statusSep < 0) continue; // banner/blank lines
     const left = line.slice(0, statusSep);
     const statusText = line.slice(statusSep + 3).toLowerCase();
@@ -1687,6 +1691,7 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
     const status: McpConfiguredServer['status'] =
       /^\S*\s*pending approval\b/.test(statusText) ? 'needs-approval'
         : /^\S*\s*rejected\b/.test(statusText) ? 'rejected'
+        : /^\S*\s*not checked\b/.test(statusText) ? 'not-checked'
         : statusText.includes('connected') && !statusText.includes('not connected') ? 'connected'
         : statusText.includes('auth') ? 'needs-auth'
         : statusText.includes('pending') ? 'pending'
@@ -1697,6 +1702,15 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
     servers.push({ name, target, ...(transport ? { transport } : {}), status, ...(managedBy ? { managedBy } : {}) });
   }
   return servers;
+}
+
+/** The scopes `claude mcp remove` names when it won't pick one itself:
+ *  `claude mcp remove <name> -s <scope>`, a line each. */
+function scopesToPickFrom(e: unknown): McpConfigScope[] {
+  const { stderr, stdout } = e as Partial<ProcessResult>;
+  const said = `${stderr ?? ''}\n${stdout ?? ''}`;
+  if (!said.includes('multiple scopes')) return [];
+  return [...said.matchAll(/mcp remove .+ -s (\w+)/g)].map((m) => m[1]).filter((s): s is McpConfigScope => CONFIG_SCOPES.has(s));
 }
 
 /** Shape of the CLI's `mcp_authenticate` control response (undocumented). */
@@ -2426,7 +2440,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     });
   }
 
-  async checkPrerequisites(): Promise<AdapterPrerequisiteStatus> {
+  /** The last check didn't find the CLI, so the next one also looks in
+   *  folders added to PATH since. */
+  private cliMissing = false;
+
+  /** Where the claude CLI is, if anywhere. */
+  private async findCli(): Promise<string | undefined> {
     // Try to locate the claude CLI binary.  On Windows, Electron processes
     // launched from Start Menu / desktop shortcuts often inherit a minimal
     // PATH that does not include user-level directories such as
@@ -2464,6 +2483,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         }
       }
     }
+    return claudePath;
+  }
+
+  async checkPrerequisites(): Promise<AdapterPrerequisiteStatus> {
+    const claudePath = await findInstalled(() => this.findCli(), this.cliMissing);
+    this.cliMissing = !claudePath;
 
     // Conversations run on the SDK's bundled binary, not the installed CLI,
     // so credentials in the environment are enough on their own. The CLI is
@@ -3283,7 +3308,18 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       idempotent: true,
       ...this.cliEnv(),
     });
-    return parseMcpListOutput(stdout);
+    const servers = parseMcpListOutput(stdout);
+    if (!cwd || !servers.some((s) => s.status === 'not-checked' || s.status === 'needs-approval')) return servers;
+    // Neither is checked in a folder the user hasn't trusted in Claude Code,
+    // where one approved already still reads as waiting for approval.
+    const settings = await readSettingsFile(localSettingsOf(cwd).file).catch((): Record<string, unknown> => ({}));
+    const approved = (name: string) => settings.enableAllProjectMcpServers === true
+      || (Array.isArray(settings.enabledMcpjsonServers) && settings.enabledMcpjsonServers.includes(name));
+    const why = `Claude Code doesn't check servers in a folder you haven't trusted there. Threads in Grove Bench still connect it. To see its status here, run claude once in ${cwd} and say you trust the folder.`;
+    return servers.map((s): McpConfiguredServer => {
+      if (s.status === 'not-checked') return { ...s, statusHint: why };
+      return s.status === 'needs-approval' && approved(s.name) ? { ...s, status: 'not-checked', statusHint: `Approved. ${why}` } : s;
+    });
   }
 
   async addConfiguredMcpServer(opts: McpAddServerOpts): Promise<void> {
@@ -3295,51 +3331,64 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     }).catch((e: unknown) => { throw new Error(mcpAddFailure(e, opts)); });
   }
 
-  async removeConfiguredMcpServer(name: string, scope?: McpConfigScope, cwd?: string): Promise<void> {
+  async removeConfiguredMcpServer(name: string, scope?: McpConfigScope, cwd?: string): Promise<McpConfigScope[] | void> {
     const managedBy = mcpServerManager(name);
     if (managedBy) {
       throw new Error(`${name} can't be removed from Grove Bench (${managedBy.label}). ${managedBy.hint}`);
     }
     validateMcpName(name);
     const args = ['mcp', 'remove', ...(scope ? ['-s', validateConfigScope(scope)] : []), quoteArg(name)];
-    await runClaudeCli('claude', args, {
-      ...(cwd ? { cwd } : {}),
-      timeout: 30_000,
-      ...this.cliEnv(),
-    });
+    try {
+      await runClaudeCli('claude', args, {
+        ...(cwd ? { cwd } : {}),
+        timeout: 30_000,
+        ...this.cliEnv(),
+      });
+    } catch (e) {
+      const scopes = scope ? [] : scopesToPickFrom(e);
+      if (scopes.length < 2) throw e;
+      return scopes;
+    }
   }
 
   // ─── Plugin management (delegates to `claude` CLI) ───
 
+  /** Where the CLI is to change a plugin. A project's is changed from its
+   *  folder. */
+  private pluginAt({ scope, projectPath }: PluginPlace) {
+    if (projectPath && !existsSync(projectPath)) throw new Error(`The project it is installed in, ${projectPath}, wasn't found.`);
+    return { args: ['--scope', validateConfigScope(scope)], options: { ...(projectPath ? { cwd: projectPath } : {}), ...this.cliEnv() } };
+  }
+
   async listPlugins(): Promise<{ installed: Array<{ id: string; name?: string; enabled?: boolean }>; available: unknown[] }> {
-    try {
-      const { stdout } = await runClaudeCli('claude', ['plugin', 'list', '--json', '--available'], { idempotent: true, ...this.cliEnv() });
-      // The CLI's own JSON: a part that isn't there, or isn't a list, reads as empty.
-      const parsed: unknown = JSON.parse(stdout);
-      if (!isRecord(parsed)) return { installed: [], available: [] };
-      return {
-        installed: Array.isArray(parsed.installed) ? parsed.installed as Array<{ id: string; name?: string; enabled?: boolean }> : [],
-        available: Array.isArray(parsed.available) ? parsed.available : [],
-      };
-    } catch {
-      return { installed: [], available: [] };
-    }
+    const { stdout } = await runClaudeCli('claude', ['plugin', 'list', '--json', '--available'], { idempotent: true, timeout: 60_000, ...this.cliEnv() });
+    let parsed: unknown;
+    try { parsed = JSON.parse(stdout); } catch { /* said below */ }
+    if (!isRecord(parsed)) throw new Error("Claude Code's answer wasn't a list of plugins. Updating Claude Code may help.");
+    // The CLI's own JSON: a part that isn't there, or isn't a list, reads as empty.
+    return {
+      installed: Array.isArray(parsed.installed) ? parsed.installed as Array<{ id: string; name?: string; enabled?: boolean }> : [],
+      available: Array.isArray(parsed.available) ? parsed.available : [],
+    };
   }
 
   async installPlugin(pluginId: string, scope = 'user'): Promise<void> {
     await runClaudeCli('claude', ['plugin', 'install', validatePluginId(pluginId), '--scope', validateConfigScope(scope)], this.cliEnv());
   }
 
-  async uninstallPlugin(pluginId: string): Promise<void> {
-    await runClaudeCli('claude', ['plugin', 'uninstall', validatePluginId(pluginId)], this.cliEnv());
+  async uninstallPlugin(pluginId: string, place: PluginPlace): Promise<void> {
+    const { args, options } = this.pluginAt(place);
+    await runClaudeCli('claude', ['plugin', 'uninstall', validatePluginId(pluginId), ...args], options);
   }
 
-  async enablePlugin(pluginId: string): Promise<void> {
-    await runClaudeCli('claude', ['plugin', 'enable', validatePluginId(pluginId)], this.cliEnv());
+  async enablePlugin(pluginId: string, place: PluginPlace): Promise<void> {
+    const { args, options } = this.pluginAt(place);
+    await runClaudeCli('claude', ['plugin', 'enable', validatePluginId(pluginId), ...args], options);
   }
 
-  async disablePlugin(pluginId: string): Promise<void> {
-    await runClaudeCli('claude', ['plugin', 'disable', validatePluginId(pluginId)], this.cliEnv());
+  async disablePlugin(pluginId: string, place: PluginPlace): Promise<void> {
+    const { args, options } = this.pluginAt(place);
+    await runClaudeCli('claude', ['plugin', 'disable', validatePluginId(pluginId), ...args], options);
   }
 
   // ─── Text generation (for memory extraction) ───

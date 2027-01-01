@@ -9,7 +9,7 @@ vi.mock('./app-state.js', () => ({
 }));
 
 import {
-  addSpend, backgroundAgents, beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit, savedThreadLimits, todaySpend, toolCallSeen,
+  limitUsage, addSpend, backgroundAgents, beforeToolUse, cancelLimit, limitsFromHistory, promptSent, respondToLimit, savedThreadLimits, todaySpend, toolCallSeen,
   turnActive, turnElapsedMs, turnEnded, turnSpend, turnStopped, whileAsleep, whileWaiting, type LimitGateContext, type SessionLimits,
 } from './session-limits.js';
 
@@ -244,7 +244,9 @@ describe('beforeToolUse', () => {
     respondToLimit(limits, (events[0] as { requestId: string }).requestId, 'continue');
     await call;
     expect(limits.threadAllowanceUsd).toBeCloseTo(2.2);
-    expect(events[1]).toMatchObject({ type: 'limit_resolved', limit: 'threadSpend', allowance: 2.2 });
+    expect(events[1]).toMatchObject({ type: 'limit_resolved', limit: 'threadSpend', allowance: 2.2, setting: 1 });
+    // Opened again, from its history or what was saved
+    for (const again of [limitsFromHistory(events), limitsFromHistory([], savedThreadLimits(limits))]) expect(limitUsage(again)).toMatchObject({ threadAllowanceUsd: 2.2, threadAllowedAt: 1 });
   });
 
   it('saves the daily allowance for every thread after Continue', async () => {
@@ -255,7 +257,7 @@ describe('beforeToolUse', () => {
     expect(events[0]).toMatchObject({ limit: 'dailySpend', used: 21, reachedAt: 20, nextAllowance: 41 });
     respondToLimit(limits, (events[0] as { requestId: string }).requestId, 'continue');
     await call;
-    expect(todaySpend()).toEqual({ usd: 21, allowanceUsd: 41 });
+    expect(todaySpend()).toEqual({ usd: 21, allowanceUsd: 41, allowedAt: 20 });
     const other = limitsFromHistory([]);
     await expect(beforeToolUse(gate(other, { dailySpendLimitUsd: 20 }).ctx, 'u1')).resolves.toBe('continue');
   });

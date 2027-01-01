@@ -9,7 +9,7 @@ import type { SkillDirs } from '../skills.js';
 import type { MemorySearchOptions, MemorySearchResult } from '../memory-search.js';
 import type { FollowUp, FollowUpPriority } from '../../shared/follow-ups.js';
 import type { PreviewEmulation } from '../../shared/preview-emulation.js';
-import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, ScheduledPrompt, TokenCounts, PermissionMode, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
+import type { AgentStage, AgentEvent, MemoryEntry, ModelTotals, ScheduledPrompt, TokenCounts, PermissionMode, PluginPlace, ControlDescriptor, ProviderUsage, McpServerInfo, McpAuthStartResult, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpElicitationResponse, McpServerContextCost, McpSupport, SkillDefinition, SkillInfo, ToolCategory, ToolRule, ImageAttachment, ImageMediaType } from '../../shared/types.js';
 import type { ShellCommand } from '../../shared/shell-command.js';
 
 // ─── Capability Flags ───
@@ -789,8 +789,10 @@ export interface AgentAdapter {
   listConfiguredMcpServers?(cwd?: string): Promise<McpConfiguredServer[]>;
   /** Register a new MCP server in the provider's configuration. */
   addConfiguredMcpServer?(opts: McpAddServerOpts): Promise<void>;
-  /** Remove an MCP server from the provider's configuration. */
-  removeConfiguredMcpServer?(name: string, scope?: McpConfigScope, cwd?: string): Promise<void>;
+  /** Remove an MCP server from the provider's configuration. Gives the scopes
+   *  it is set in, with nothing removed, when that is more than one and
+   *  `scope` doesn't say which. */
+  removeConfiguredMcpServer?(name: string, scope?: McpConfigScope, cwd?: string): Promise<McpConfigScope[] | void>;
 
   // ─── Optional plugin management ───
 
@@ -799,11 +801,11 @@ export interface AgentAdapter {
   /** Install a plugin by ID. */
   installPlugin?(pluginId: string, scope?: string): Promise<void>;
   /** Uninstall a plugin by ID. */
-  uninstallPlugin?(pluginId: string): Promise<void>;
+  uninstallPlugin?(pluginId: string, place: PluginPlace): Promise<void>;
   /** Enable an installed plugin. */
-  enablePlugin?(pluginId: string): Promise<void>;
+  enablePlugin?(pluginId: string, place: PluginPlace): Promise<void>;
   /** Disable an installed plugin. */
-  disablePlugin?(pluginId: string): Promise<void>;
+  disablePlugin?(pluginId: string, place: PluginPlace): Promise<void>;
 
   // ─── Optional skill management ───
 

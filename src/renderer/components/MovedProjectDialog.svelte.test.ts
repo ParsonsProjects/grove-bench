@@ -12,7 +12,7 @@ const api = window.groveBench;
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.addRepo).mockResolvedValue({ kind: 'git', path: 'C:\\new\\api' });
-  vi.mocked(api.leftBehind).mockResolvedValue({ from: 'C:\\old\\api', notes: 12, followUps: 1 });
+  vi.mocked(api.leftBehind).mockResolvedValue({ from: 'C:\\old\\api', notes: 12, followUps: 1, settings: false });
 });
 
 afterEach(() => {
@@ -37,8 +37,17 @@ describe('MovedProjectDialog', () => {
     expect(api.bringOver).toHaveBeenCalledWith('C:\\old\\api', 'C:\\new\\api');
   });
 
+  it('names its own settings too', async () => {
+    vi.mocked(api.leftBehind).mockResolvedValue({ from: 'C:\\old\\api', notes: 1, followUps: 2, settings: true });
+    render(MovedProjectDialog);
+    await addProjectStore.addFolder();
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('its 1 memory file, 2 follow-ups and own settings are still here');
+    expect(dialog).toHaveTextContent('bring its memory, follow-ups and settings over');
+  });
+
   it('names only what there is, and moves nothing on Not now', async () => {
-    vi.mocked(api.leftBehind).mockResolvedValue({ from: 'C:\\old\\api', notes: 1, followUps: 0 });
+    vi.mocked(api.leftBehind).mockResolvedValue({ from: 'C:\\old\\api', notes: 1, followUps: 0, settings: false });
     render(MovedProjectDialog);
     await addProjectStore.addFolder();
     const dialog = await screen.findByRole('dialog');

@@ -620,7 +620,7 @@ describe('a base branch that shares its name with a tag, with real git', () => {
     expect(git(info.path, 'symbolic-ref', '--short', 'HEAD')).toBe('n1');
   });
 
-  it("pulls the remote's branch first", async () => {
+  it("starts from the remote's latest, leaving the branch checked out in the project folder", async () => {
     const clone = path.join(tmp, 'clone');
     git(tmp, 'clone', '-q', repo, clone);
     git(repo, 'commit', '-q', '--allow-empty', '-m', 'pushed since the clone');
@@ -629,7 +629,7 @@ describe('a base branch that shares its name with a tag, with real git', () => {
     const info = await new WorktreeManager().create({ repoPath: clone, branchName: 'n1', baseBranch: 'dev', id: 'b1' });
 
     expect(git(info.path, 'rev-parse', 'HEAD')).toBe(latest);
-    expect(git(clone, 'rev-parse', 'refs/heads/dev')).toBe(latest);
+    expect(git(clone, 'rev-parse', 'refs/heads/dev')).toBe(git(repo, 'rev-parse', 'HEAD^'));
   });
 
   it("corrects a thread recorded as heads/<name> once it's checked", async () => {

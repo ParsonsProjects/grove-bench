@@ -50,6 +50,13 @@ describe('reachedLimit', () => {
     expect(reachedLimit(settings, { ...NONE, threadSpendUsd: 12, threadAllowanceUsd: 10 })).toBeNull();
   });
 
+  it('goes by a limit set lower after Continue, and by the allowance again once it is back', () => {
+    const usage = { ...NONE, threadSpendUsd: 12, threadAllowanceUsd: 20, threadAllowedAt: 10 };
+    expect(reachedLimit({ ...OFF, threadSpendLimitUsd: 10 }, usage)).toBeNull();
+    expect(reachedLimit({ ...OFF, threadSpendLimitUsd: 5 }, usage)).toMatchObject({ reachedAt: 5, nextAllowance: 17 });
+    expect(reachedLimit({ ...OFF, turnMinutesLimit: 10 }, { ...NONE, turnMs: 31 * MIN, turnMsAllowance: 60 * MIN, turnMinutesAllowedAt: 30 })).toMatchObject({ reachedAt: 10 });
+  });
+
   it('ignores an allowance once its limit is turned off', () => {
     expect(reachedLimit(OFF, { ...NONE, threadSpendUsd: 12, threadAllowanceUsd: 10 })).toBeNull();
   });

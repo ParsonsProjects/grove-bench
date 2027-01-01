@@ -338,6 +338,19 @@ describe('parseMcpListOutput()', () => {
     ]);
   });
 
+  it("finds the status after an argument or an error with a dash, and one that wasn't checked", () => {
+    const out = [
+      'a: true - x - ✘ Failed to connect — Connection closed - code 1',
+      'b: true - x - - Not checked (folder not trusted; run `claude` here)',
+      'c: https://c.example/mcp (HTTP) - Not checked',
+    ].join('\n');
+    expect(parseMcpListOutput(out)).toEqual([
+      { name: 'a', target: 'true - x', status: 'failed' },
+      { name: 'b', target: 'true - x', status: 'not-checked' },
+      { name: 'c', target: 'https://c.example/mcp', transport: 'HTTP', status: 'not-checked' },
+    ]);
+  });
+
   it('skips banner and blank lines', () => {
     expect(parseMcpListOutput('Checking MCP server health…\n\n')).toEqual([]);
   });
@@ -681,7 +694,7 @@ describe('plugin and scope arguments for the claude CLI', () => {
     const adapter = new ClaudeCodeAdapter();
     await expect(adapter.installPlugin('x & y')).rejects.toThrow('Invalid plugin id');
     await expect(adapter.installPlugin('ok', 'all')).rejects.toThrow('Invalid scope');
-    await expect(adapter.disablePlugin('x|y')).rejects.toThrow('Invalid plugin id');
+    await expect(adapter.disablePlugin('x|y', { scope: 'user' })).rejects.toThrow('Invalid plugin id');
   });
 });
 

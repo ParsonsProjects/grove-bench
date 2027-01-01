@@ -27,6 +27,17 @@ export function withSavedPath(current: string, saved: string): string {
   return added.length > 0 ? [current.replace(/;+$/, ''), ...added].filter(Boolean).join(';') : current;
 }
 
+/** What `look` finds. When the last look found nothing either (`missing`),
+ *  the program may have been installed since: it looks again with the folders
+ *  added to PATH meanwhile, by this or by another check. */
+export async function findInstalled<T>(look: () => Promise<T | null | undefined>, missing: boolean): Promise<T | null | undefined> {
+  const before = process.env.PATH;
+  const found = await look();
+  if (found || !missing) return found;
+  await refreshWindowsPath();
+  return process.env.PATH === before ? found : look();
+}
+
 let running: Promise<boolean> | null = null;
 
 /** Take new folders into Grove's own PATH, which the programs it starts get.

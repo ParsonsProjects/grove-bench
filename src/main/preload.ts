@@ -448,9 +448,9 @@ const api: GroveBenchAPI = {
   pluginList: () => ipcRenderer.invoke(IPC.PLUGIN_LIST),
   pluginInstall: (pluginId: string, scope?: string) =>
     ipcRenderer.invoke(IPC.PLUGIN_INSTALL, pluginId, scope),
-  pluginUninstall: (pluginId: string) => ipcRenderer.invoke(IPC.PLUGIN_UNINSTALL, pluginId),
-  pluginEnable: (pluginId: string) => ipcRenderer.invoke(IPC.PLUGIN_ENABLE, pluginId),
-  pluginDisable: (pluginId: string) => ipcRenderer.invoke(IPC.PLUGIN_DISABLE, pluginId),
+  pluginUninstall: (pluginId: string, place: import('../shared/types.js').PluginPlace) => ipcRenderer.invoke(IPC.PLUGIN_UNINSTALL, pluginId, place),
+  pluginEnable: (pluginId: string, place: import('../shared/types.js').PluginPlace) => ipcRenderer.invoke(IPC.PLUGIN_ENABLE, pluginId, place),
+  pluginDisable: (pluginId: string, place: import('../shared/types.js').PluginPlace) => ipcRenderer.invoke(IPC.PLUGIN_DISABLE, pluginId, place),
 
   // Prerequisites
   checkPrerequisites: () => ipcRenderer.invoke(IPC.PREREQUISITES_CHECK),
@@ -543,9 +543,15 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.PTY_IS_ALIVE, sessionId),
   terminalShells: () =>
     ipcRenderer.invoke(IPC.PTY_SHELLS),
-  onPtyData: (sessionId: string, callback: (data: string) => void) => {
+  ptyReplay: (sessionId: string) =>
+    ipcRenderer.send(IPC.PTY_REPLAY, sessionId),
+  ptyClear: (sessionId: string) =>
+    ipcRenderer.send(IPC.PTY_CLEAR, sessionId),
+  windowsBuild: () =>
+    (process.platform === 'win32' && Number(process.getSystemVersion().split('.')[2])) || null,
+  onPtyData: (sessionId: string, callback: (data: string, replay?: boolean) => void) => {
     const channel = `${IPC.PTY_DATA}:${sessionId}`;
-    const handler = (_event: Electron.IpcRendererEvent, data: string) => callback(data);
+    const handler = (_event: Electron.IpcRendererEvent, data: string, replay?: boolean) => callback(data, replay);
     ipcRenderer.on(channel, handler);
     return () => {
       ipcRenderer.removeListener(channel, handler);

@@ -45,6 +45,12 @@ describe('CommandLine', () => {
     expect(shown()).toBe('for cmd');
   });
 
+  it('says an npm command needs Node.js, and where to get it', async () => {
+    show('npm install -g x', 'cmd', ['cmd']);
+    (await screen.findByRole('button', { name: 'Get Node.js' })).click();
+    expect(mockGroveBench.openExternal).toHaveBeenCalledWith('https://nodejs.org/en/download');
+  });
+
   it('offers no shells for a command they all take', async () => {
     show('npm install -g x', 'powershell', ['cmd', 'powershell']);
     await vi.waitFor(() => expect(commandShell.current).toBe('powershell'));

@@ -215,7 +215,7 @@ vi.mock('./turn-files.js', () => ({
     }
   },
 }));
-vi.mock('./credentials.js', () => ({ markApiKeyRejected: vi.fn() }));
+vi.mock('./credentials.js', () => ({ markApiKeyRejected: vi.fn(), apiKeyVersion: vi.fn(() => 0) }));
 // The disk is a stand-in here, so app state can't be saved.
 vi.mock('./app-state.js', async (importOriginal) => {
   const saved: Record<string, Record<string, 'use' | 'without'>> = {};
@@ -417,7 +417,7 @@ const settingsMock = await import('./settings.js') as unknown as { getSettings: 
 const { getGitIdentity, isGitRepo } = await import('./git.js');
 const { CheckpointManager } = await import('./checkpoints.js') as unknown as { CheckpointManager: { instances: unknown[] } };
 const { logger } = await import('./logger.js');
-const { markApiKeyRejected } = await import('./credentials.js');
+const { apiKeyVersion, markApiKeyRejected } = await import('./credentials.js');
 const { PromptUnsentError, ResumeNotFoundError } = await import('./adapters/types.js');
 
 beforeEach(() => {
@@ -2570,7 +2570,7 @@ describe('AgentSessionManager limits', () => {
       vi.mocked(worktreeManager.saveThreadLimits).mockClear();
       sessionManager.respondToLimit('test-spend-allow', (request as { requestId: string }).requestId, 'continue');
       await expect(call).resolves.toBe('continue');
-      expect(worktreeManager.saveThreadLimits).toHaveBeenCalledWith('test-spend-allow', { spendUsd: 1.5, allowanceUsd: 2.5 });
+      expect(worktreeManager.saveThreadLimits).toHaveBeenCalledWith('test-spend-allow', { spendUsd: 1.5, allowanceUsd: 2.5, allowedAt: 1 });
 
       await sessionManager.destroySession('test-spend-allow');
     } finally {
@@ -5296,6 +5296,27 @@ describe('AgentSessionManager sleep and wake', () => {
     expect(statusesSent(win, 'test-sleep').at(-1)).toBe('sleeping');
 
     await sessionManager.destroySession('test-sleep');
+  });
+
+  it('starts its agent again for the next message once the API key has changed, and lets the new key be', async () => {
+    const { session } = await startSession('test-key-changed');
+    const starts = vi.spyOn(mockAdapter, 'start');
+    vi.mocked(markApiKeyRejected).mockClear();
+    vi.mocked(apiKeyVersion).mockReturnValue(1);
+    try {
+      // The old key, turned down after the new one was saved.
+      session.emit!({ type: 'error', message: 'Invalid API key', keyRejected: true });
+      expect(markApiKeyRejected).not.toHaveBeenCalled();
+
+      await sessionManager.sendMessage('test-key-changed', 'again');
+      expect(starts).toHaveBeenCalledOnce();
+      session.emit!({ type: 'error', message: 'Invalid API key', keyRejected: true });
+      expect(markApiKeyRejected).toHaveBeenCalledExactlyOnceWith('mock');
+    } finally {
+      vi.mocked(apiKeyVersion).mockReturnValue(0);
+      starts.mockRestore();
+      await sessionManager.destroySession('test-key-changed');
+    }
   });
 
   it("lists a thread's agent process, with its executable, while it runs, and not once asleep", async () => {

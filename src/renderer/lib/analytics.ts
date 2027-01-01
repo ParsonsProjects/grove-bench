@@ -86,8 +86,9 @@ export function crashReportingActive(): boolean {
 }
 
 export function trackEvent(event: string, properties?: Record<string, unknown>): void {
-  if (!posthog) return;
-  posthog.capture(event, properties);
+  if (posthog) posthog.capture(event, properties);
+  // Agreed to, and still loading, as it is for app_launched.
+  else if (desiredEnabled) void ensureInitialized().then((ph) => { if (desiredEnabled) ph?.capture(event, properties); });
 }
 
 /**

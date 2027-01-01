@@ -37,7 +37,7 @@ class TerminalStore {
   private exitCleanups = new Map<string, () => void>();
 
   /** Callbacks registered by the TerminalPanel to receive raw PTY data. */
-  private dataHandlers = new Map<string, (data: string) => void>();
+  private dataHandlers = new Map<string, (data: string, replay?: boolean) => void>();
 
   /** Callbacks registered for PTY exit. */
   private exitHandlers = new Map<string, (exitCode: number, signal?: number) => void>();
@@ -101,7 +101,7 @@ class TerminalStore {
   }
 
   /** Register a handler to receive raw PTY data (called by TerminalPanel). */
-  onData(sessionId: string, handler: (data: string) => void) {
+  onData(sessionId: string, handler: (data: string, replay?: boolean) => void) {
     this.dataHandlers.set(sessionId, handler);
   }
 
@@ -114,9 +114,10 @@ class TerminalStore {
   subscribe(sessionId: string) {
     if (this.dataCleanups.has(sessionId)) return;
 
-    const dataCleanup = window.groveBench.onPtyData(sessionId, (data) => {
+    const dataCleanup = window.groveBench.onPtyData(sessionId, (data, replay) => {
       const handler = this.dataHandlers.get(sessionId);
-      if (handler) handler(data);
+      if (handler) handler(data, replay);
+      if (replay) return; // nothing new
       if (Date.now() < (this.commandUntil.get(sessionId) ?? 0)) this.awaitSettled(sessionId);
       // A dev server started here prints its URL; offer it in the Preview tab.
       previewStore.noteStream(sessionId, data);
@@ -209,6 +210,15 @@ class TerminalStore {
       this.commandUntil.set(sessionId, Date.now() + COMMAND_WINDOW_MS);
       this.awaitSettled(sessionId);
     }
+  }
+
+  /** Have what the shell printed so far sent to a view that has just opened. */
+  replay(sessionId: string) {
+    window.groveBench.ptyReplay(sessionId);
+  }
+
+  clear(sessionId: string) {
+    window.groveBench.ptyClear(sessionId);
   }
 
   /** Resize the PTY. */

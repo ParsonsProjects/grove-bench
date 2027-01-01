@@ -8,7 +8,7 @@ All of a project's threads share these files, and so do you. An agent can only w
 
 Memory files are markdown documents organized into folders. They are stored per project, so each project has its own set of notes.
 
-Memory is kept by the project's folder. If you moved or renamed a folder further up, add the project again from its new place: when it has no memory or follow-ups yet, and a project with the same folder name is gone from where it was, Grove Bench asks whether to **Bring over** that one's memory and follow-ups. They move, so the old path no longer has them. **Not now** leaves them where they are, and you are asked again the next time you add the project. A project whose own folder got a new name isn't recognised, nor is one that still exists in its old place. Removing a project from Grove Bench keeps its memory and follow-ups.
+Memory is kept by the project's folder. If you moved or renamed a folder further up, add the project again from its new place: when it has no memory or follow-ups yet, and a project with the same folder name is gone from where it was, Grove Bench asks whether to **Bring over** that one's memory and follow-ups, and its own settings (base branch, permission mode and so on) if the new one has none. They move, so the old path no longer has them. **Not now** leaves them where they are, and you are asked again the next time you add the project. A project whose own folder got a new name isn't recognised, nor is one that still exists in its old place. Removing a project from Grove Bench keeps its memory and follow-ups.
 
 When a thread starts, the agent gets:
 

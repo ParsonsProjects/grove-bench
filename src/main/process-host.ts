@@ -942,6 +942,20 @@ const agentHost = createProcessHost({
   timeOutput: freezeLog.timeAgentOutput,
 });
 
+const PATH_AT_START = process.env.PATH;
+
+/** `options` with Grove's PATH, once it has changed (windows-path.ts): the
+ *  hosts keep the one they were started with. One the caller sets stays. */
+export function withGrovePath(options: HostedOptions | undefined): HostedOptions | undefined {
+  const { PATH } = process.env;
+  const own = options?.extendEnv === false || Object.keys(options?.env ?? {}).some((name) => name.toUpperCase() === 'PATH');
+  return PATH === PATH_AT_START || own ? options : { ...options, env: { ...options?.env, PATH } };
+}
+
+/** withGrovePath for a spawn, whose `env` is the whole environment. */
+const withGroveEnv = (options: SpawnProcessOptions | undefined): SpawnProcessOptions | undefined =>
+  (process.env.PATH === PATH_AT_START || options?.env ? options : { ...options, env: { ...process.env } });
+
 /**
  * Run `file` with `args` like execa, in the process host when it's up, or
  * once it is when it's starting (for HOST_WAIT_MS at most).
@@ -952,7 +966,8 @@ const agentHost = createProcessHost({
 export function runProcess(file: string, args: string[], options: HostedOptions & { encoding: 'buffer' }): Promise<ProcessResult<Uint8Array>>;
 export function runProcess(file: string, args: string[], options?: HostedOptions): Promise<ProcessResult>;
 export function runProcess(file: string, args: string[], options?: HostedOptions): Promise<unknown> {
-  return processHost.run(file, args, isBackground() ? { ...options, background: true } : options);
+  const withPath = withGrovePath(options);
+  return processHost.run(file, args, isBackground() ? { ...withPath, background: true } : withPath);
 }
 
 /**
@@ -986,7 +1001,7 @@ export function agentHostGaveUp(): boolean {
  * waits for the OS (or an antivirus) to create it. Returns at once.
  */
 export function spawnProcess(file: string, args: string[], options?: SpawnProcessOptions): HostedProcess {
-  return agentHost.spawn(file, args, options);
+  return agentHost.spawn(file, args, withGroveEnv(options));
 }
 
 /**
@@ -996,7 +1011,7 @@ export function spawnProcess(file: string, args: string[], options?: SpawnProces
  * process list (process-memory.ts).
  */
 export function spawnProcessInHost(file: string, args: string[], options?: SpawnProcessOptions): HostedProcess {
-  return agentHost.spawnInHost(file, args, options);
+  return agentHost.spawnInHost(file, args, withGroveEnv(options));
 }
 
 /** Start the process and agent hosts. Electron allows it once the app is ready. */

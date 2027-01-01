@@ -391,6 +391,31 @@ describe('SettingsPanel permission rules', () => {
     await waitFor(() => expect(lastSaved().toolDenyRules).toEqual([{ pattern: 'shel(npm *)' }]));
   });
 
+  it('adds a rule typed and left without Add, and says what is wrong with a broken one', async () => {
+    const field = await openRules();
+    await fireEvent.input(field, { target: { value: 'shell(rm -rf *)' } });
+    await fireEvent.focusOut(field, { relatedTarget: screen.getByRole('textbox', { name: 'Tool allow rules' }) });
+    await waitFor(() => expect(lastSaved().toolDenyRules).toEqual([{ pattern: 'shell(rm -rf *)' }]));
+    expect(field).toHaveValue('');
+
+    await fireEvent.input(field, { target: { value: 'shell(npm *' } });
+    await fireEvent.focusOut(field, { relatedTarget: null });
+    expect(screen.getByRole('alert')).toHaveTextContent('Did you mean shell(npm *)?');
+  });
+
+  it('adds a rule still in the field when another section is opened, but not an example left as it was', async () => {
+    const field = await openRules();
+    await fireEvent.input(field, { target: { value: 'shell(rm -rf *)' } });
+    await openSection('General');
+    await waitFor(() => expect(lastSaved().toolDenyRules).toEqual([{ pattern: 'shell(rm -rf *)' }]));
+
+    await openSection('Permissions');
+    const group = screen.getByRole('textbox', { name: 'Tool deny rules' }).closest<HTMLElement>('[data-setting]')!;
+    await fireEvent.click(within(group).getAllByTitle('Start from this rule')[0]);
+    await openSection('General');
+    expect(settingsStore.draft.toolDenyRules).toHaveLength(1);
+  });
+
   it('puts a clicked example in the field to edit', async () => {
     const field = await openRules();
     await fireEvent.click(screen.getByRole('button', { name: 'shell(git push *)' }));
@@ -694,6 +719,24 @@ describe('SettingsPanel Claude accounts', () => {
 
     await waitFor(() => expect(lastSaved().claudeAccounts).toEqual([]));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove the Work account' })).not.toBeInTheDocument());
+  });
+
+  it("deletes an account's saved key with it, and keeps both when it can't be removed", async () => {
+    agentsStore.list = [claudeWithAccounts, work];
+    mockGroveBench.getSettings.mockResolvedValue({ ...settings(), claudeAccounts: [{ id: 'work', name: 'Work', configDir: '' }] });
+    store.prerequisites = { agents: { [work.id]: { available: true, authenticated: true, apiKey: { saved: true } } } } as never;
+    await openAgentSection();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Remove the Work account' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Remove the Work account?' });
+    expect(dialog).toHaveTextContent('Its saved API key is deleted.');
+    mockGroveBench.saveSettings.mockRejectedValueOnce(new Error('disk full'));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove account' }));
+    await within(dialog).findByText(/disk full/);
+    expect(settingsStore.draft.claudeAccounts).toHaveLength(1);
+    expect(mockGroveBench.clearApiKey).not.toHaveBeenCalled();
+
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Remove account' }));
+    await waitFor(() => expect(mockGroveBench.clearApiKey).toHaveBeenCalledWith(work.id));
   });
 
   it('offers Add account only on the agent that can add accounts', async () => {
@@ -1252,6 +1295,21 @@ describe('SettingsPanel MCP servers', () => {
     await waitFor(() => expect(mockGroveBench.mcpConfigRemove).toHaveBeenCalledWith('github', undefined, undefined, 'claude-code'));
   });
 
+  it('asks where to remove a server from when it is set up in two places', async () => {
+    mockGroveBench.mcpConfigList.mockResolvedValue({ servers: [{ name: 'same', target: 'npx same', status: 'not-checked', statusHint: 'Trust the folder first.' }] });
+    mockGroveBench.mcpConfigRemove.mockResolvedValueOnce(['local', 'user']);
+    await renderPanel();
+    await openSection('MCP servers');
+    expect(await screen.findByText('Trust the folder first.')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+
+    const places = await screen.findByRole('group', { name: 'Where to remove same from' });
+    await fireEvent.click(within(places).getByRole('button', { name: /^user$/i }));
+    await waitFor(() => expect(mockGroveBench.mcpConfigRemove).toHaveBeenLastCalledWith('same', 'user', undefined, 'claude-code'));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Where to remove same from' })).toBeNull());
+  });
+
   it("starts on an agent that can edit MCP config, not a default agent that can't", async () => {
     const gemini = { id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {} };
     agentsStore.list = [{ ...claude, capabilities: { mcpConfig: true } }, gemini];
@@ -1351,7 +1409,36 @@ describe('SettingsPanel plugins', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-    await waitFor(() => expect(mockGroveBench.pluginUninstall).toHaveBeenCalledWith('lint@market'));
+    await waitFor(() => expect(mockGroveBench.pluginUninstall).toHaveBeenCalledWith('lint@market', { scope: 'user' }));
+  });
+
+  it('lists one plugin in two places, and changes the one clicked', async () => {
+    const copy = { id: 'lint@market', version: '1.0.0', enabled: true };
+    mockGroveBench.pluginList.mockResolvedValue({
+      installed: [{ ...copy, scope: 'user' }, { ...copy, scope: 'project', projectPath: '/dev/app' }, { id: 'flag@builtin', version: 'unknown', scope: 'user', enabled: true }],
+      available: [],
+    } as never);
+    await renderPanel();
+    await openSection('Plugins');
+    const disable = await screen.findAllByRole('button', { name: 'Disable' });
+    expect(disable).toHaveLength(3);
+    // The one that comes with Claude Code can only be turned off.
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2);
+    expect(screen.queryByText('vunknown')).toBeNull();
+    await fireEvent.click(disable[1]);
+    await waitFor(() => expect(mockGroveBench.pluginDisable).toHaveBeenCalledWith('lint@market', { scope: 'project', projectPath: '/dev/app' }));
+  });
+
+  it('draws the first hundred to discover, once that is opened', async () => {
+    const available = Array.from({ length: 250 }, (_, i) => ({ pluginId: `p${i}@m`, name: `plugin-${i}`, description: '', marketplaceName: 'm', version: '1' }));
+    mockGroveBench.pluginList.mockResolvedValue({ installed: [], available } as never);
+    await renderPanel();
+    await openSection('Plugins');
+    await waitFor(() => expect(pluginStore.available).toHaveLength(250));
+    expect(document.querySelectorAll('[data-plugin]')).toHaveLength(0);
+    await fireEvent.click(screen.getByRole('button', { name: 'Discover' }));
+    expect(await screen.findByText(/^Showing 100 of 250/)).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-plugin]')).toHaveLength(100);
   });
 
   it('keeps the keyboard on a plugin turned off, and moves on when one is removed', async () => {

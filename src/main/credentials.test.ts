@@ -9,6 +9,7 @@ vi.mock('./logger.js', () => ({
 }));
 
 import {
+  apiKeyVersion,
   canStoreApiKey,
   clearApiKey,
   getApiKey,
@@ -58,6 +59,17 @@ describe('credentials', () => {
     resetCredentialsCache();
     expect(getApiKey('claude-code')).toBe('sk-test-123');
     expect(hasApiKey('claude-code')).toBe(true);
+  });
+
+  it('tells a key saved or removed since from the one before', () => {
+    const versions = [apiKeyVersion('claude-code')];
+    saveApiKey('claude-code', 'sk-a');
+    versions.push(apiKeyVersion('claude-code'));
+    saveApiKey('gemini', 'sk-b');
+    expect(apiKeyVersion('claude-code')).toBe(versions[1]);
+    clearApiKey('claude-code');
+    versions.push(apiKeyVersion('claude-code'));
+    expect(new Set(versions).size).toBe(3);
   });
 
   it('trims surrounding whitespace from a pasted key', () => {

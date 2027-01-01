@@ -178,11 +178,12 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
   let { branch } = thread;
   let link: LinkedCheckout | undefined;
   let hookError: string | undefined;
+  let notice: string | undefined;
   for (let attempt = 0; !link; attempt++) {
     const [plan] = await planLinks(thread.repoPath, [repoPath], branch, opts);
     if (!plan) throw new Error("A thread can't link its own project.");
     try {
-      ({ hookError, ...link } = await worktreeManager.createLink(thread.id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting }));
+      ({ hookError, notice, ...link } = await worktreeManager.createLink(thread.id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting }));
     } catch (e) {
       if (!(e instanceof ThreadBranchMovedError) || attempt > 0) throw e;
       branch = e.branch;
@@ -190,6 +191,7 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
   }
   const project = path.basename(link.repoPath);
   const warning = [
+    notice,
     hookError && linkHookFailed(project, hookError),
     await linkSubmodules(link.path, project, signal),
     await setUpLink(link, project, signal),

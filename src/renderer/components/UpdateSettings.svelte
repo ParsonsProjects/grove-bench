@@ -30,7 +30,12 @@
     }
   }
 
-  function describe(status: UpdateStatus | null): string {
+  const describe = (status: UpdateStatus | null): string => {
+    const text = describeState(status);
+    return status && 'checkError' in status && status.checkError ? `${text} Couldn't check for a newer one: ${status.checkError}` : text;
+  };
+
+  function describeState(status: UpdateStatus | null): string {
     switch (status?.state) {
       case 'checking': return 'Checking...';
       case 'not-available': return "You're up to date.";

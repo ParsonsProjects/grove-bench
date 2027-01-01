@@ -47,12 +47,14 @@ export interface CloneProjectOpts extends NewProjectOpts {
 /** `warning`: cloned, but not every file could be written. */
 export type ClonedProject = PickedProject & { warning?: string };
 
-/** What a project just added can bring over: the memory files and follow-ups
- *  of one with the same folder name, whose folder (`from`) is gone. */
+/** What a project just added can bring over: the memory files, follow-ups and
+ *  own settings of one with the same folder name, whose folder (`from`) is
+ *  gone. */
 export interface LeftBehind {
   from: string;
   notes: number;
   followUps: number;
+  settings: boolean;
 }
 
 /** What a project path is now: a git repository, a plain folder (projects
@@ -639,7 +641,7 @@ export type AgentEvent =
   | { type: 'limit_request'; requestId: string; limit: LimitKind; used: number; reachedAt: number; nextAllowance: number }
   // How it ended. `allowance`: the new point to stop at after Continue, kept
   // in the log so a thread's spend allowance survives a restart.
-  | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; reason?: 'timeout' | 'withdrawn' }
+  | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; setting?: number; reason?: 'timeout' | 'withdrawn' }
   // Memory auto-save status. `savedTo`: how many of the history's events have
   // been read for memory by then, so a thread opened again isn't read afresh,
   // but for the messages at `unread`, which didn't fit.
@@ -1738,7 +1740,9 @@ export interface McpConfiguredServer {
   transport?: string;
   /** `needs-approval` and `rejected` are project (.mcp.json) servers the user
    *  hasn't approved, or has turned down. Neither is connected. */
-  status: McpServerInfo['status'] | 'needs-approval' | 'rejected';
+  status: McpServerInfo['status'] | 'needs-approval' | 'rejected' | 'not-checked';
+  /** Why it wasn't checked, and what to do about it. */
+  statusHint?: string;
   /** Set when something else owns the server (e.g. a plugin), so it can't be
    *  removed from Grove. */
   managedBy?: McpServerManager;
@@ -1948,13 +1952,17 @@ export interface StoredFile {
 export interface InstalledPlugin {
   id: string;
   version: string;
-  scope: 'user' | 'project' | 'local';
+  scope: McpConfigScope;
   enabled: boolean;
   installPath: string;
   installedAt: string;
   lastUpdated: string;
   projectPath?: string;
 }
+
+/** Which installed copy of a plugin: it can be in several projects, and for
+ *  the user too. */
+export type PluginPlace = Pick<InstalledPlugin, 'scope' | 'projectPath'>;
 
 export interface AvailablePlugin {
   pluginId: string;
@@ -2595,7 +2603,9 @@ export interface GroveBenchAPI {
   // picks the agent; the default agent when omitted.
   mcpConfigList(cwd?: string, adapterType?: string): Promise<McpConfigList>;
   mcpConfigAdd(opts: McpAddServerOpts, adapterType?: string): Promise<void>;
-  mcpConfigRemove(name: string, scope?: McpConfigScope, cwd?: string, adapterType?: string): Promise<void>;
+  /** Gives the scopes it is set in, with nothing removed, when that is more
+   *  than one and `scope` doesn't say which. */
+  mcpConfigRemove(name: string, scope?: McpConfigScope, cwd?: string, adapterType?: string): Promise<McpConfigScope[] | void>;
   /** Approve a project server that must be approved before it connects, for
    *  the project at `repoPath` and its conversations' worktrees. */
   mcpConfigApprove(name: string, repoPath: string, adapterType?: string): Promise<void>;
@@ -2603,9 +2613,9 @@ export interface GroveBenchAPI {
   // Plugins
   pluginList(): Promise<PluginListResult>;
   pluginInstall(pluginId: string, scope?: string): Promise<void>;
-  pluginUninstall(pluginId: string): Promise<void>;
-  pluginEnable(pluginId: string): Promise<void>;
-  pluginDisable(pluginId: string): Promise<void>;
+  pluginUninstall(pluginId: string, place: PluginPlace): Promise<void>;
+  pluginEnable(pluginId: string, place: PluginPlace): Promise<void>;
+  pluginDisable(pluginId: string, place: PluginPlace): Promise<void>;
 
   // Folder
   /** Open the thread's folder, or with `linkedRepo` its worktree of that
@@ -2648,7 +2658,16 @@ export interface GroveBenchAPI {
   ptyIsAlive(sessionId: string): Promise<boolean>;
   /** The shells on this PC, to pick from in Settings. */
   terminalShells(): Promise<TerminalShell[]>;
-  onPtyData(sessionId: string, callback: (data: string) => void): () => void;
+  /** Ask for what the shell printed so far, which onPtyData gets as
+   *  `replay`, in place of anything drawn before it. */
+  ptyReplay(sessionId: string): void;
+  /** The terminal was cleared: Windows' copy of its screen goes too, which
+   *  it could otherwise draw again. */
+  ptyClear(sessionId: string): void;
+  /** Windows' build number, by which xterm knows how its console behaves;
+   *  null elsewhere. */
+  windowsBuild(): number | null;
+  onPtyData(sessionId: string, callback: (data: string, replay?: boolean) => void): () => void;
   onPtyExit(sessionId: string, callback: (exitCode: number, signal?: number) => void): () => void;
 
   // Settings
@@ -2879,7 +2898,7 @@ export interface RegistryAgentSummary {
   description?: string;
   website?: string;
   /** A command to copy (npm or uv), or a download for this computer. */
-  install: { command: string } | { download: string } | null;
+  install: { command: ShellCommand } | { download: string } | null;
   /** How Grove would start it, or null when there is nothing for this
    *  computer. */
   launch: RegistryLaunch | null;
@@ -3452,11 +3471,12 @@ export interface UpdateInfo {
 export type UpdateStatus =
   | { state: 'checking'; manual: boolean }
   /** Found, waiting for the user to download it (automatic download off). */
-  | { state: 'available'; info: UpdateInfo }
+  | { state: 'available'; info: UpdateInfo; checkError?: string }
   | { state: 'not-available'; manual: boolean }
   | { state: 'downloading'; info: UpdateInfo; percent: number; manual: boolean }
-  /** Ready: installs on the next quit, or now via restartToUpdate(). */
-  | { state: 'downloaded'; info: UpdateInfo }
+  /** Ready: installs on the next quit, or now via restartToUpdate().
+   *  `checkError`, here and above: why the user's last check failed. */
+  | { state: 'downloaded'; info: UpdateInfo; checkError?: string }
   | { state: 'error'; message: string; during: 'check' | 'download'; manual: boolean };
 
 export interface UpdateState {
@@ -3817,6 +3837,8 @@ export const IPC = {
   PTY_KILL: 'pty:kill',
   PTY_IS_ALIVE: 'pty:isAlive',
   PTY_SHELLS: 'pty:shells',
+  PTY_REPLAY: 'pty:replay',
+  PTY_CLEAR: 'pty:clear',
   PTY_DATA: 'pty:data',      // pty:data:{sessionId}
   PTY_EXIT: 'pty:exit',      // pty:exit:{sessionId}
   AGENT_REWIND: 'agent:rewind',

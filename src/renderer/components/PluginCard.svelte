@@ -16,16 +16,18 @@
     /** Why the last one on this plugin failed. */
     error?: string | null;
     oninstall?: (pluginId: string) => void;
-    onuninstall?: (pluginId: string) => void;
-    onenable?: (pluginId: string) => void;
-    ondisable?: (pluginId: string) => void;
+    onuninstall?: (plugin: InstalledPlugin) => void;
+    onenable?: (plugin: InstalledPlugin) => void;
+    ondisable?: (plugin: InstalledPlugin) => void;
   }
 
   let { installed, available, busy, action = null, error = null, oninstall, onuninstall, onenable, ondisable }: Props = $props();
 
   const name = $derived(installed ? installed.id.split('@')[0] : available?.name ?? '');
   const description = $derived(available?.description ?? '');
-  const marketplace = $derived(installed ? installed.id.split('@')[1] : available?.marketplaceName ?? '');
+  /** Comes with Claude Code: it can be off, but not removed, and has no version. */
+  const builtIn = $derived(installed?.id.endsWith('@builtin') ?? false);
+  const marketplace = $derived(builtIn ? 'Comes with Claude Code' : installed ? installed.id.split('@')[1] : available?.marketplaceName ?? '');
   const version = $derived(installed?.version ?? available?.version ?? '');
   const scope = $derived(installed?.scope);
   const enabled = $derived(installed?.enabled ?? true);
@@ -50,7 +52,7 @@
     <div class="min-w-0">
       <div class="flex items-center gap-2">
         <span class="text-sm font-medium text-foreground truncate">{name}</span>
-        <Badge tone="muted" variant="solid">v{version}</Badge>
+        {#if version && !builtIn}<Badge tone="muted" variant="solid">v{version}</Badge>{/if}
         {#if scope}
           <Badge tone="muted" variant="solid">{scope}</Badge>
         {/if}
@@ -65,6 +67,9 @@
         {#if marketplace}
           <span class="text-xs text-muted-foreground">{marketplace}</span>
         {/if}
+        {#if installed?.projectPath}
+          <span class="text-xs text-muted-foreground truncate" title={installed.projectPath}>{installed.projectPath}</span>
+        {/if}
         {#if installCount != null}
           <span class="text-xs text-muted-foreground">{formatCount(installCount)} installs</span>
         {/if}
@@ -78,7 +83,7 @@
           message="Remove {name}?"
           confirm="Remove"
           disabled={busy}
-          onconfirm={() => { endConfirm(); onuninstall?.(installed.id); }}
+          onconfirm={() => { endConfirm(); onuninstall?.(installed); }}
           oncancel={endConfirm}
         />
       {:else if installed}
@@ -87,15 +92,15 @@
           variant={enabled ? 'quiet' : 'subtle-primary'}
           size="xs"
           {busy}
-          onclick={() => (enabled ? ondisable : onenable)?.(installed.id)}
+          onclick={() => (enabled ? ondisable : onenable)?.(installed)}
         >{action === 'disable' ? 'Disabling…' : action === 'enable' ? 'Enabling…' : enabled ? 'Disable' : 'Enable'}</Button>
-        <Button
+        {#if !builtIn}<Button
           bind:ref={removeButton}
           variant="outline-destructive"
           size="xs"
           {busy}
           onclick={() => (confirmingRemove = true)}
-        >{action === 'uninstall' ? 'Removing…' : 'Remove'}</Button>
+        >{action === 'uninstall' ? 'Removing…' : 'Remove'}</Button>{/if}
       {:else if available}
         <Button
           variant="subtle-primary"

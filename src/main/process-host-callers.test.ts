@@ -187,6 +187,22 @@ describe('commands the main process runs start in the process host', () => {
     expect(commands()).toEqual([{ file: 'ps', args: ['-A', '-o', 'pid=,ppid='], options: { timeout: 10_000, reject: false } }]);
   });
 
+  it("gives both hosts the app's PATH once it has changed, as they keep the one they started with", async () => {
+    const before = process.env.PATH;
+    try {
+      await git(['status'], '/repo');
+      process.env.PATH = '/just/installed';
+      await git(['status'], '/repo');
+      await ghVersion();
+      const [old, now] = commands().map(({ options }) => (options as { env?: NodeJS.ProcessEnv }).env?.PATH);
+      expect(old).toBeUndefined();
+      expect(now).toBe('/just/installed');
+      expect(spawns()[0].env?.PATH).toBe('/just/installed');
+    } finally {
+      process.env.PATH = before;
+    }
+  });
+
   // In Grove's own folder, with NO_CWD_LOOKUP left out.
   const editorOptions = { cwd: path.dirname(process.execPath), env: { NoDefaultCurrentDirectoryInExePath: undefined } };
 
@@ -286,16 +302,16 @@ describe('the claude CLI starts in the agent host, its lookup in the process hos
     const adapter = new ClaudeCodeAdapter();
     expect(await adapter.listPlugins()).toEqual({ installed: [], available: [] });
     await adapter.installPlugin('p@m');
-    await adapter.uninstallPlugin('p@m');
-    await adapter.enablePlugin('p@m');
-    await adapter.disablePlugin('p@m');
+    await adapter.uninstallPlugin('p@m', { scope: 'user' });
+    await adapter.enablePlugin('p@m', { scope: 'user' });
+    await adapter.disablePlugin('p@m', { scope: 'user' });
     expect(commands()).toEqual([]);
     expect(spawns().map(({ file, args, shell }) => ({ file, args, shell }))).toEqual([
       { file: 'claude', args: ['plugin', 'list', '--json', '--available'], shell: true },
       { file: 'claude', args: ['plugin', 'install', 'p@m', '--scope', 'user'], shell: true },
-      { file: 'claude', args: ['plugin', 'uninstall', 'p@m'], shell: true },
-      { file: 'claude', args: ['plugin', 'enable', 'p@m'], shell: true },
-      { file: 'claude', args: ['plugin', 'disable', 'p@m'], shell: true },
+      { file: 'claude', args: ['plugin', 'uninstall', 'p@m', '--scope', 'user'], shell: true },
+      { file: 'claude', args: ['plugin', 'enable', 'p@m', '--scope', 'user'], shell: true },
+      { file: 'claude', args: ['plugin', 'disable', 'p@m', '--scope', 'user'], shell: true },
     ]);
   });
 

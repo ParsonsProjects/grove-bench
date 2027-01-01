@@ -121,6 +121,7 @@ interface ManifestEntry {
    *  event log they would otherwise be rebuilt from. */
   threadSpendUsd?: number;
   threadAllowanceUsd?: number;
+  threadAllowedAt?: number;
   /** Tokens over the thread's life, kept with its spend. */
   threadInputTokens?: number;
   threadOutputTokens?: number;
@@ -320,6 +321,14 @@ async function addWorktree(
 /** The folder a worktree is in: `<root>/<hash>/<id>`. */
 function rootOf(wtPath: string): string {
   return path.dirname(path.dirname(wtPath));
+}
+
+/** What to tell the user about a worktree that was made all the same. */
+interface SetupNotes {
+  /** What the project's post-checkout hook printed when it failed. */
+  hookError?: string;
+  /** Its branch or base may not be origin's latest, and why. */
+  notice?: string;
 }
 
 /** createLink was asked for a branch name the thread no longer has: it
@@ -639,8 +648,8 @@ export class WorktreeManager {
 
   /** Make a thread's worktree. `hookError` is what the project's
    *  post-checkout hook printed when it failed (addWorktree). */
-  async create(config: WorktreeConfig): Promise<WorktreeInfo & { hookError?: string }> {
-    const { repoPath, branchName, baseBranch, useExisting } = config;
+  async create(config: WorktreeConfig): Promise<WorktreeInfo & SetupNotes> {
+    const { repoPath, branchName, useExisting } = config;
 
     const id = config.id ?? crypto.randomUUID().slice(0, 8);
     const hash = this.repoHash(repoPath);
@@ -659,25 +668,20 @@ export class WorktreeManager {
       // Create worktree: existing branch or new branch. A new branch whose
       // name is taken fails here: git refuses, and nothing is deleted to make
       // room (the name may belong to another conversation's worktree).
-      let hookError: string | undefined;
-      if (useExisting) {
-        hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, lock });
-      } else {
-        // Pull the latest base branch so the new agent starts from what's on origin
-        const startPoint = baseBranch ? await this.pullBaseBranch(repoPath, baseBranch) : undefined;
-        hookError = await addWorktree(repoPath, wtPath, branchName, { startPoint, lock });
-      }
+      const { startPoint, notice } = await this.pullStart(repoPath, config);
+      const hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, startPoint, lock });
 
       // Generate agent-specific settings (e.g. .claude/settings.local.json)
       await this.generateAdapterSettings(wtPath, repoPath, config.adapterType);
 
-      const info: WorktreeInfo & { hookError?: string } = {
+      const info: WorktreeInfo & SetupNotes = {
         id,
         path: wtPath,
         branch: branchName,
         repoPath,
         createdAt: Date.now(),
         ...(hookError === undefined ? {} : { hookError }),
+        ...(notice ? { notice } : {}),
       };
 
       this.setWorktree(info);
@@ -711,12 +715,12 @@ export class WorktreeManager {
    * otherwise a new branch is made from `baseBranch`, brought up to date
    * first. `hookError` is as create()'s.
    */
-  async createLink(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout & { hookError?: string }> {
+  async createLink(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout & SetupNotes> {
     return this.withThreadLock(id, () => this.createLinkLocked(id, config));
   }
 
-  private async createLinkLocked(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout & { hookError?: string }> {
-    const { repoPath, branchName, baseBranch, useExisting } = config;
+  private async createLinkLocked(id: string, config: { repoPath: string; branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<LinkedCheckout & SetupNotes> {
+    const { repoPath, branchName, useExisting } = config;
     const info = this.worktrees.get(id);
     if (!info) throw new Error(`Thread ${id} not found`);
     // Renamed since the caller read it (the name after the first reply):
@@ -732,13 +736,8 @@ export class WorktreeManager {
     // while its drive is away.
     const lock = inDataFolder ? [] : ['--lock'];
     await fs.mkdir(path.dirname(wtPath), { recursive: true });
-    let hookError: string | undefined;
-    if (useExisting) {
-      hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, lock });
-    } else {
-      const startPoint = baseBranch ? await this.pullBaseBranch(repoPath, baseBranch) : undefined;
-      hookError = await addWorktree(repoPath, wtPath, branchName, { startPoint, lock });
-    }
+    const { startPoint, notice } = await this.pullStart(repoPath, config);
+    const hookError = await addWorktree(repoPath, wtPath, branchName, { useExisting, startPoint, lock });
     const link: LinkedCheckout = { repoPath, path: wtPath, branch: branchName };
     const recorded = await this.withManifest((manifest) => {
       const entry = manifest[id];
@@ -754,38 +753,97 @@ export class WorktreeManager {
     }
     const live = this.worktrees.get(id);
     if (live) live.linked = [...(live.linked ?? []), link];
-    return hookError === undefined ? link : { ...link, hookError };
+    return { ...link, ...(hookError === undefined ? {} : { hookError }), ...(notice ? { notice } : {}) };
   }
 
   /**
    * Bring `base` up to date with `origin/<base>` and return the ref the new
    * worktree should branch from.
    *
-   * Fetches origin, then fast-forwards the local branch: via `merge --ff-only`
-   * when it is checked out in the main repo, via `branch -f` when it is not
-   * checked out anywhere. When the local branch cannot be moved (dirty
-   * checkout, checked out in another agent's worktree) the freshly fetched
-   * remote commit is returned instead, so the agent still gets the latest
-   * changes. Offline, missing remote, or a diverged local branch fall back to
-   * the local ref — this never blocks session creation.
+   * Fetches origin, then fast-forwards the local branch when it is not
+   * checked out anywhere. One that is checked out, in the project folder or a
+   * worktree, is left alone, as moving it would change files under whoever
+   * works there: the remote's commit is returned instead, so the agent still
+   * gets the latest changes. A missing remote or a diverged local branch fall
+   * back to the local ref. When the fetch fails it goes by what was last
+   * fetched, with a `notice` that says so: this never blocks session creation.
    *
    * With no local branch, the remote's commit is returned, by its SHA: given
    * a name that only a remote has, `git worktree add -b <new>` ignores -b,
    * and makes and checks out a local branch of that name instead.
    */
-  private async pullBaseBranch(repoPath: string, base: string): Promise<string> {
-    if (!(await branchHasRemote(repoPath, base))) return branchRef(repoPath, base);
+  private async pullStart(repoPath: string, config: { branchName: string; baseBranch?: string; useExisting?: boolean }): Promise<{ startPoint?: string; notice?: string }> {
+    const { branchName, baseBranch, useExisting } = config;
+    if (useExisting) return { notice: await this.pullExisting(repoPath, branchName) };
+    if (!baseBranch || !(await branchHasRemote(repoPath, baseBranch))) return { startPoint: baseBranch && await branchRef(repoPath, baseBranch) };
+    const failed = await this.fetchBranch(repoPath, baseBranch);
+    return {
+      startPoint: await this.newestBase(repoPath, baseBranch),
+      // Not for a base only another remote has, which was never fetched here.
+      ...(failed && await remoteTrackingRef(repoPath, baseBranch) === `origin/${baseBranch}`
+        ? { notice: `Couldn't fetch ${baseBranch} from origin, so this starts from the newest commit already on this PC, which may be behind. Git said: ${failed}` } : {}),
+    };
+  }
+
+  /** Bring a branch that is about to be checked out up to date with origin's,
+   *  for a PR to review, say. What to tell the user when it may not be. */
+  private async pullExisting(repoPath: string, branch: string): Promise<string | undefined> {
+    const remote = `origin/${branch}`;
+    if (await remoteTrackingRef(repoPath, branch) !== remote) return undefined;
+    const failed = await this.fetchBranch(repoPath, branch);
+    const local = localRef(branch);
+    if (await localBranchExists(repoPath, branch) && !(await this.isAncestor(repoPath, remote, local))) {
+      if (!(await this.isAncestor(repoPath, local, remote))) {
+        return `Your copy of ${branch} and origin's have different commits, so this is your copy, without what is new on origin.`;
+      }
+      try {
+        await git(['branch', '-f', branch, remote], repoPath);
+      } catch (e) {
+        logger.warn(`Could not fast-forward ${branch}`, e);
+        return `Your copy of ${branch} is behind origin's and couldn't be brought up to date. Git said: ${gitOutput(e)}`;
+      }
+    }
+    // Deleted there, once merged: what was last fetched is all there is.
+    if (!failed || /couldn't find remote ref/i.test(failed)) return undefined;
+    return `Couldn't fetch ${branch} from origin, so this is the newest copy already on this PC, which may be behind. Git said: ${failed}`;
+  }
+
+  /** The last fetch of each project: one runs at a time, as two that move
+   *  the same ref fail ("cannot lock ref"). */
+  private readonly fetches = new Map<string, Promise<unknown>>();
+
+  /** Fetch `branch` from origin. What git said when it couldn't, else null. */
+  async fetchBranch(repoPath: string, branch: string): Promise<string | null> {
+    const fetch = () => git(['fetch', 'origin', localRef(branch)], repoPath, { timeout: FETCH_TIMEOUT_MS });
+    const before = this.fetches.get(repoPath);
+    const fetched = (async () => {
+      await before;
+      try {
+        // Another program, or the branch list, may be fetching too.
+        await fetch().catch(async (e: unknown) => {
+          if (!/cannot lock ref/i.test(gitOutput(e))) throw e;
+          await fetch();
+        });
+        return null;
+      } catch (e) {
+        logger.warn(`Could not fetch origin/${branch}`, e);
+        return gitOutput(e) || 'nothing';
+      }
+    })();
+    this.fetches.set(repoPath, fetched);
+    try {
+      return await fetched;
+    } finally {
+      if (this.fetches.get(repoPath) === fetched) this.fetches.delete(repoPath);
+    }
+  }
+
+  /** The ref to start from of `base` and origin's, just fetched. */
+  private async newestBase(repoPath: string, base: string): Promise<string> {
 
     const remote = `origin/${base}`;
     const local = localRef(base);
     const hasLocal = await localBranchExists(repoPath, base);
-    try {
-      await git(['fetch', 'origin', local], repoPath, { timeout: FETCH_TIMEOUT_MS });
-    } catch (e) {
-      logger.warn(`Could not fetch ${remote}; starting from ${hasLocal ? `local ${base}` : 'the last commit fetched'}`, e);
-      if (hasLocal) return local;
-    }
-
     if (!hasLocal) {
       const ref = await remoteTrackingRef(repoPath, base);
       return ref ? (await git(['rev-parse', '--verify', `${ref}^{commit}`], repoPath)).trim() : base;
@@ -802,18 +860,8 @@ export class WorktreeManager {
     }
 
     // Local is strictly behind. Fast-forward it if we safely can.
-    const headBranch = await git(['symbolic-ref', '-q', 'HEAD'], repoPath)
-      .then((s) => s.trim())
-      .catch(() => '');
     let updated = false;
-    if (headBranch === local) {
-      try {
-        await git(['merge', '--ff-only', remote], repoPath);
-        updated = true;
-      } catch (e) {
-        logger.warn(`Could not fast-forward checked-out ${base} (uncommitted changes?)`, e);
-      }
-    } else if (!(await this.isCheckedOutInWorktree(repoPath, base))) {
+    if (!(await this.isCheckedOutInWorktree(repoPath, base))) {
       try {
         await git(['branch', '-f', base, remote], repoPath);
         updated = true;
@@ -821,7 +869,7 @@ export class WorktreeManager {
         logger.warn(`Could not fast-forward ${base}`, e);
       }
     } else {
-      logger.info(`${base} is checked out in another worktree; not touching it`);
+      logger.info(`${base} is checked out; not touching it`);
     }
     if (updated) {
       logger.info(`Fast-forwarded ${base} to ${remote}`);
@@ -971,6 +1019,8 @@ export class WorktreeManager {
       entry.threadSpendUsd = saved.spendUsd;
       if (saved.allowanceUsd !== undefined) entry.threadAllowanceUsd = saved.allowanceUsd;
       else delete entry.threadAllowanceUsd;
+      if (saved.allowedAt !== undefined) entry.threadAllowedAt = saved.allowedAt;
+      else delete entry.threadAllowedAt;
       if (saved.tokens) {
         entry.threadInputTokens = saved.tokens.input;
         entry.threadOutputTokens = saved.tokens.output;
@@ -988,6 +1038,7 @@ export class WorktreeManager {
     return {
       spendUsd: entry.threadSpendUsd,
       ...(isUsd(entry.threadAllowanceUsd) ? { allowanceUsd: entry.threadAllowanceUsd } : {}),
+      ...(isUsd(entry.threadAllowedAt) ? { allowedAt: entry.threadAllowedAt } : {}),
       ...(isUsd(entry.threadInputTokens) && isUsd(entry.threadOutputTokens)
         ? { tokens: { input: entry.threadInputTokens, output: entry.threadOutputTokens } } : {}),
     };

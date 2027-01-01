@@ -24,6 +24,7 @@ src/
     background-work.ts # Marks the app's own polling (git status, PR status) so its git never runs in the main process
     process-host*.ts   # Utility processes git, gh and the agents' programs (claude, ACP agents) launch from, so launches can't freeze the window (3rd Vite entry)
     worktree-manager.ts
+    new-branch.ts      # Checks a new thread's branch and base before it starts: the name, here and on origin, and whether the base exists
     new-project.ts     # Adds a project that isn't on this PC yet: a clone, or an empty one with git and a first commit
     publish-project.ts # Puts a project with no remote on GitHub: the repository, origin, and the base branch pushed first
     unattended-git.ts  # git that goes to the network with nobody to answer it: no prompts, stopped once it goes quiet (clones, submodules)
@@ -51,7 +52,7 @@ src/
     memory-operations.ts # Memory as a thread's agent works on it: it can't write over what changed since it read a file
     memory-autosave.ts # Saves what a thread taught to memory, after its turns (at most every 3 minutes)
     project-trust.ts   # Asks once per project before a thread uses the project's own agent settings, when those run something without asking; then only about something new or changed. Trust given in Claude Code itself counts
-    moved-project.ts   # Offers a project just added the memory and follow-ups it had where its folder was before
+    moved-project.ts   # Offers a project just added the memory, follow-ups and own settings it had where its folder was before
     follow-ups.ts      # Work agents leave for later threads (follow-ups.json), for the grove-followups tools, the Follow-ups drawer and the board's Follow-ups column
     skill-schedules.ts # Skills run in a new thread on a schedule (docs/skill-schedules-plan.md)
     skill-sharing.ts   # Skills every agent can use: .agents/skills, with links in .claude/skills for Claude Code

@@ -4,10 +4,15 @@ import { ghVersion, ghAuthenticated } from './gh.js';
 import { adapterRegistry } from './adapters/index.js';
 import type { AdapterPrerequisiteStatus, AgentAdapter } from './adapters/types.js';
 import { MIN_GIT } from '../shared/prerequisites.js';
+import { findInstalled } from './windows-path.js';
 import { canStoreApiKey, hasApiKey, isApiKeyRejected, isApiKeyUnverified } from './credentials.js';
 
+/** What the last check didn't find, so the next looks for a new install. */
+const missing = { git: false, gh: false };
+
 export async function checkGit(): Promise<PrerequisiteStatus['git']> {
-  const info = await gitVersion();
+  const info = await findInstalled(gitVersion, missing.git);
+  missing.git = !info;
   if (!info) {
     return { available: false };
   }
@@ -23,7 +28,8 @@ export async function checkGit(): Promise<PrerequisiteStatus['git']> {
 
 /** GitHub CLI detection — optional; only gates PR automation in the UI. */
 export async function checkGh(): Promise<NonNullable<PrerequisiteStatus['gh']>> {
-  const version = await ghVersion();
+  const version = await findInstalled(ghVersion, missing.gh);
+  missing.gh = !version;
   if (!version) {
     return { available: false };
   }

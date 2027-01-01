@@ -99,7 +99,8 @@ export function readFileWithRetry(filePath: string, sleep?: (ms: number) => Prom
  */
 export async function writeFileAtomic(filePath: string, data: string, sleep?: (ms: number) => Promise<void>): Promise<void> {
   const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmp, data);
+  // On the disk before the rename is, which a power cut could leave empty.
+  await fs.writeFile(tmp, data, { flush: true });
   try {
     await withLockRetry(() => fs.rename(tmp, filePath), undefined, sleep);
   } catch (err) {

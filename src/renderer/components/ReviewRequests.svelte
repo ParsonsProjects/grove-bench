@@ -24,7 +24,7 @@
   let groups = $derived(reviewRequestGroups(
     reviewRequestsStore.byRepo,
     store.repos,
-    store.sessions.map((s) => ({ id: s.id, repoPath: s.repoPath, branch: s.branch, open: store.isOpenTab(s) })),
+    store.sessions.map((s) => ({ id: s.id, repoPath: s.repoPath, branch: s.branch, direct: s.direct, open: store.isOpenTab(s) })),
   ));
   let count = $derived(groups.reduce((n, g) => n + g.rows.length, 0));
   let forks = $derived(groups.reduce((n, g) => n + g.forks, 0));

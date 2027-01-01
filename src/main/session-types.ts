@@ -310,6 +310,8 @@ export interface ManagedSession {
   savedContextUsage?: ThreadContextUsage | null;
   /** Why idle sleep last refused, so the log says it once, not on every ask. */
   sleepRefusal?: string | null;
+  /** apiKeyVersion when its agent started. */
+  keyVersion?: number;
 }
 
 export interface SessionCompletionResult {

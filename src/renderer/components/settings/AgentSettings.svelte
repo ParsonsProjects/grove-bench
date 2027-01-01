@@ -27,6 +27,7 @@
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import MarkdownBlock from '../MarkdownBlock.svelte';
   import { lazyComponent } from '$lib/lazy-component.js';
+  import { errorMessage } from '../../../shared/error-message.js';
   import { keepFocus, moveFocus } from '../../lib/return-focus.js';
   import { joinArgs, splitArgs } from '$lib/split-args.js';
   import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
@@ -202,15 +203,30 @@
     document.querySelector(`[data-agent-group="${openId}"]`)?.firstElementChild?.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
 
+  const keySaved = (id: string) => store.prerequisites?.agents[id]?.apiKey?.saved === true;
+
   async function removeAccount() {
     const account = removingAccount;
     if (!account) return;
     removeError = null;
+    const accounts = $state.snapshot(settingsStore.draft.claudeAccounts);
     settingsStore.removeClaudeAccount(account.id);
     await settingsStore.save();
     if (settingsStore.error) {
       removeError = settingsStore.error;
+      // Still there, so the next setting saved doesn't take it away.
+      settingsStore.draft.claudeAccounts = accounts;
       return;
+    }
+    // Its key went unseen otherwise, and an account added later under the
+    // same name would use it.
+    if (keySaved(account.id)) {
+      try {
+        await prerequisitesStore.clearApiKey(account.id);
+      } catch (e) {
+        removeError = `The account is removed, but not its saved API key. ${errorMessage(e)}`;
+        return;
+      }
     }
     removingAccount = null;
     await agentsStore.refresh();
@@ -481,7 +497,7 @@
       <Dialog.Header>
         <Dialog.Title>Remove the {account.name} account?</Dialog.Title>
         <Dialog.Description>
-          It won't be offered for new threads. Threads already on it keep working until Grove Bench restarts, then can't start again until you add it back. Its folder stays on this computer with its sign-in and history, so adding an account with the same name and folder brings them back.
+          It won't be offered for new threads. Threads already on it keep working until Grove Bench restarts, then can't start again until you add it back. Its folder stays on this computer with its sign-in and history, so adding an account with the same name and folder brings them back.{#if keySaved(removingAccount.id)}{' '}Its saved API key is deleted.{/if}
         </Dialog.Description>
       </Dialog.Header>
       {#if removeError}

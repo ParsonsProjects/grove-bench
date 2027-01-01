@@ -16,6 +16,11 @@ vi.mock('./credentials.js', () => ({
   isApiKeyUnverified: vi.fn(() => false),
 }));
 
+const refreshPath = vi.hoisted(() => vi.fn(() => Promise.resolve(true)));
+vi.mock('./windows-path.js', () => ({
+  findInstalled: async (look: () => Promise<unknown>, missing: boolean) => await look() || (missing && await refreshPath() ? look() : null),
+}));
+
 // Mock the adapter registry: the checks run every registered adapter.
 const mockCheckPrerequisites = vi.fn();
 function makeAdapter(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -45,6 +50,24 @@ beforeEach(() => {
   vi.mocked(canStoreApiKey).mockReturnValue(true);
   vi.mocked(isApiKeyRejected).mockReturnValue(false);
   vi.mocked(isApiKeyUnverified).mockReturnValue(false);
+});
+
+describe('a program installed while the app is open', () => {
+  it.each([['git', checkGit, mockGitVersion, { version: '2.50.0' }], ['gh', checkGh, mockGhVersion, '2.65.0']] as const)('finds %s in a folder added to PATH since the last check', async (_name, check, version, found) => {
+    mockGhAuthenticated.mockResolvedValue(true);
+    // Found at the last look, whatever the test before this one did.
+    version.mockResolvedValue(found as never);
+    await check();
+    refreshPath.mockClear();
+    version.mockResolvedValue(null);
+    expect((await check()).available).toBe(false);
+    expect(refreshPath).not.toHaveBeenCalled();
+    refreshPath.mockImplementationOnce(() => { version.mockResolvedValue(found as never); return Promise.resolve(true); });
+    expect((await check()).available).toBe(true);
+    // Found: the next check has no need to look.
+    await check();
+    expect(refreshPath).toHaveBeenCalledOnce();
+  });
 });
 
 describe('checkGit()', () => {

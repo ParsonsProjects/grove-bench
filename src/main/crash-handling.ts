@@ -8,7 +8,8 @@
  * running: a stray rejection in one session's git call is not a reason to
  * drop the other sessions.
  */
-import type { BrowserWindow } from 'electron';
+import path from 'node:path';
+import { app, dialog, type BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { AppErrorReport } from '../shared/types.js';
 import { logger } from './logger.js';
@@ -95,6 +96,51 @@ export function handleMainError(
     // Never let the error handler itself throw.
     logger.warn('Failed to forward main-process error to renderer:', e);
   }
+}
+
+/** Page crashes in a minute before the user is asked whether to go on. */
+const RELOADS_PER_MINUTE = 3;
+
+/** Load the window's page again when its process dies, which leaves it blank
+ *  while the threads work on in this one. */
+export function reloadWhenPageCrashes(win: BrowserWindow, limiter = new ForwardLimiter(RELOADS_PER_MINUTE)): void {
+  win.webContents.on('render-process-gone', (_event, { reason, exitCode }) => {
+    if (reason === 'clean-exit') return;
+    logger.error(`The window's page crashed: ${reason} (${exitCode})`);
+    const reload = () => { if (!win.isDestroyed()) win.webContents.reload(); };
+    if (limiter.allow()) return reload();
+    void dialog.showMessageBox(win, {
+      type: 'error',
+      message: "Grove Bench's window keeps crashing",
+      detail: 'Your threads are still running. Load the window again, or quit, which stops them; they reopen the next time.',
+      buttons: ['Load again', 'Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    }).then(({ response }) => (response === 1 ? app.quit() : reload()));
+  });
+}
+
+/** What the files hold that can't be fetched again, by name. */
+const SAVED: Record<string, string> = {
+  'app-state.json': 'your projects, open threads and layout',
+  'settings.json': 'your settings',
+  'credentials.json': 'your saved API keys',
+  'bookmarks.json': 'your bookmarks',
+  'follow-ups.json': 'your follow-ups',
+};
+
+/** Tell the user of saved files that were damaged, so start afresh. */
+export function tellOfDamagedFiles(win: BrowserWindow | null, files: readonly string[]): void {
+  const lost = files.filter((f) => path.basename(f) in SAVED);
+  if (lost.length === 0 || !win || win.isDestroyed()) return;
+  void dialog.showMessageBox(win, {
+    type: 'warning',
+    message: "Some of what Grove Bench had saved couldn't be read",
+    detail: lost.map((f) => `The file with ${SAVED[path.basename(f)]} was damaged, so they start afresh. What was in it is kept in:\n${f}.corrupt`).join('\n\n'),
+    buttons: ['OK'],
+    noLink: true,
+  });
 }
 
 /** Log a renderer-reported error to the file log (the renderer already

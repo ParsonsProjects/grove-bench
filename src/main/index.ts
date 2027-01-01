@@ -14,7 +14,8 @@ import { previewManager } from './preview.js';
 import { IPC, type CutOffReason } from '../shared/types.js';
 import { followDefaultAgent, initAdapters, refreshAgentModels } from './adapters/index.js';
 import { initAutoUpdater } from './auto-updater.js';
-import { installProcessErrorHandlers } from './crash-handling.js';
+import { installProcessErrorHandlers, reloadWhenPageCrashes, tellOfDamagedFiles } from './crash-handling.js';
+import { takeDamagedFiles } from './json-file.js';
 import { appMenuTemplate } from './app-menu.js';
 import { installSpellcheckMenu } from './spellcheck.js';
 import { loadOnlyAppFiles, lockToAppPage } from './window-guard.js';
@@ -128,6 +129,7 @@ function createWindow() {
   // Spell checker setup (the renderer draws the suggestion menu)
   installSpellcheckMenu(mainWindow.webContents);
   lockToAppPage(mainWindow.webContents);
+  reloadWhenPageCrashes(mainWindow);
   loadOnlyAppFiles(mainWindow.webContents.session, path.join(__dirname, '../renderer'));
 
   if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
@@ -182,8 +184,15 @@ function createWindow() {
   logger.info('Grove Bench started');
 }
 
+/** Quitting has begun. */
+let closing = false;
+/** Started again while it was closing: it opens again once it has. */
+let openAgain = false;
+
 // A second copy was started: it quits, and this one comes to the front.
 app.on('second-instance', () => {
+  // An update opens the app again itself.
+  if (closing && quitReason === 'quit') openAgain = true;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
@@ -231,6 +240,7 @@ void app.whenReady().then(() => {
     setTimeout(runSweep, 5_000);
   };
   appEvents.once('restore-complete', scheduleFirstSweep);
+  appEvents.once('restore-complete', () => tellOfDamagedFiles(mainWindow, takeDamagedFiles()));
   setTimeout(scheduleFirstSweep, 60_000);
 
   // The ACP Registry and models.dev (catalogs.ts): at most once a day, after
@@ -307,6 +317,7 @@ app.on('window-all-closed', () => {
 // still had the host; stopping it first means its exit isn't taken for a crash.
 app.on('will-quit', () => {
   stopProcessHost();
+  if (openAgain) app.relaunch();
   // A stall seen at the last tick waits for the next one, which won't come.
   freezeLog.flush();
 });
@@ -329,6 +340,8 @@ let quitReason: CutOffReason = 'quit';
  * Runs once: quitting and "Restart to update" both wait on it.
  */
 function shutdown(reason: CutOffReason = quitReason): Promise<void> {
+  closing = true;
+  if (reason === 'update') quitReason = reason;
   shutdownDone ??= (async () => {
     // Restart to update comes here before before-quit: no schedule may
     // start a thread while the others are closing.
@@ -345,6 +358,7 @@ function shutdown(reason: CutOffReason = quitReason): Promise<void> {
 }
 
 app.on('before-quit', (event) => {
+  closing = true;
   // The window closes for real from here on, whatever closing it does.
   closeToTray.markQuitting();
   // App-state changes (open tabs, groups, …) not in the file yet, waiting to

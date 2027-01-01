@@ -33,6 +33,11 @@ describe('reviewRequestGroups()', () => {
     expect(groups[0].rows[0].hold).toEqual({ kind: 'thread', sessionId: 's1' });
   });
 
+  it("offers to review a branch a closed thread in the project folder was once on", () => {
+    const groups = reviewRequestGroups({ '/a': [pr(1, 'feat')] }, ['/a'], [{ ...thread('s1', '/a', 'feat', false), direct: true }]);
+    expect(groups[0].rows[0].hold).toBeNull();
+  });
+
   it('says where a branch is checked out when no thread of the project holds it', () => {
     const groups = reviewRequestGroups(
       { 'C:/dev/a': [pr(1, 'feat', { checkedOutAt: 'C:\\dev\\a\\' }), pr(2, 'x', { checkedOutAt: 'D:/elsewhere' })] },

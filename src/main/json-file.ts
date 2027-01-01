@@ -30,6 +30,22 @@ const LOCK_RETRY_DELAYS_MS = [50, 150];
 /** The async versions wait with timers, so they can ride out longer locks. */
 const ASYNC_LOCK_RETRY_DELAYS_MS = [50, 150, 500, 1000, 2000];
 
+/** Damaged files this run has read, for the user to be told of. */
+const damaged = new Set<string>();
+
+/** Their paths, once: the next call has only later ones. */
+export function takeDamagedFiles(): string[] {
+  const files = [...damaged];
+  damaged.clear();
+  return files;
+}
+
+function noteDamaged(filePath: string): JsonFileRead {
+  damaged.add(filePath);
+  logger.warn(`[json-file] ${filePath} is not valid JSON; kept a copy at ${filePath}.corrupt`);
+  return { kind: 'corrupt' };
+}
+
 function errorCode(err: unknown): string | undefined {
   return (err as NodeJS.ErrnoException)?.code;
 }
@@ -96,8 +112,7 @@ export function readJsonFile(filePath: string, waitForLock = true): JsonFileRead
   } catch {
     // Keep the damaged file before a later save replaces it.
     try { fs.copyFileSync(filePath, `${filePath}.corrupt`); } catch { /* best effort */ }
-    logger.warn(`[json-file] ${filePath} is not valid JSON; kept a copy at ${filePath}.corrupt`);
-    return { kind: 'corrupt' };
+    return noteDamaged(filePath);
   }
 }
 
@@ -116,8 +131,7 @@ export async function readJsonFileAsync(filePath: string): Promise<JsonFileRead>
     return { kind: 'ok', value: parseJson(text) };
   } catch {
     try { await fs.promises.copyFile(filePath, `${filePath}.corrupt`); } catch { /* best effort */ }
-    logger.warn(`[json-file] ${filePath} is not valid JSON; kept a copy at ${filePath}.corrupt`);
-    return { kind: 'corrupt' };
+    return noteDamaged(filePath);
   }
 }
 
@@ -129,11 +143,13 @@ function tempPathFor(filePath: string): string {
   return `${filePath}.${process.pid}.${Date.now()}.${++tempCount}.tmp`;
 }
 
-/** Write a temp file beside `filePath`, then rename it over the original. */
+/** Write a temp file beside `filePath`, then rename it over the original.
+ *  `flush`: on the disk before the rename is, or a power cut can leave the
+ *  file there and empty. */
 export function writeFileAtomicSync(filePath: string, data: string, mode?: number): void {
   const tmp = tempPathFor(filePath);
   try {
-    fs.writeFileSync(tmp, data, mode === undefined ? undefined : { mode });
+    fs.writeFileSync(tmp, data, { mode, flush: true });
     withLockRetrySync(() => fs.renameSync(tmp, filePath));
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
@@ -169,7 +185,7 @@ export function writeFileAtomic(filePath: string, data: string, mode?: number): 
   const removeTemp = () => fs.promises.rm(tmp, { force: true }).catch(() => { /* best effort */ });
   const done = (async (): Promise<'written' | 'cancelled'> => {
     try {
-      await fs.promises.writeFile(tmp, data, mode === undefined ? undefined : { mode });
+      await fs.promises.writeFile(tmp, data, { mode, flush: true });
       if (!cancelled) {
         await withLockRetry(() => fs.promises.rename(tmp, filePath), () => cancelled);
         return 'written';
