@@ -105,6 +105,22 @@ describe('a PR of an earlier branch of the same name', () => {
     expect(await kept()).toEqual([4]);
   });
 
+  it("isn't the thread's when a merge commit brought it into the base, unless the thread goes on with that branch", async () => {
+    run('checkout', '-q', 'main');
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '-q', '--no-ff', '-m', 'merge #4', old);
+    run('checkout', '-q', '-B', 'patch-1', 'main');
+    listed = [over(4, old, BEFORE)];
+    expect(await kept()).toEqual([]);
+    commit('the new work');
+    expect(await kept()).toEqual([]);
+
+    run('checkout', '-q', '-B', 'patch-1', old);
+    expect(await kept()).toEqual([4]);
+    commit('more of it');
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '-q', '-m', 'bring main in', 'main');
+    expect(await kept()).toEqual([4]);
+  });
+
   it("is the thread's own if it ended since, though its branch was started over after a squash", async () => {
     listed = [over(4, old, AFTER)];
     expect(await kept()).toEqual([4]);

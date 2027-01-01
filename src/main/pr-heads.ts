@@ -106,9 +106,9 @@ export async function ownPrs(repoPath: string, branch: string, prs: PrInfo[], fu
 
 /**
  * The PRs without those of an earlier branch of the same name: merged or
- * closed before the thread was made (`since`), and with a last commit this
- * branch doesn't have. A thread opened on a branch to go on with it has that
- * commit, so it keeps its PR, and one whose PR was squashed and its branch
+ * closed before the thread was made (`since`), and with a last commit that
+ * isn't one of this branch's own. A thread opened on a branch to go on with
+ * it has that commit, so it keeps its PR, and one whose PR was squashed and its branch
  * started over keeps it by the time. Where it can't tell, the PR is kept.
  */
 export async function withoutEarlierPrs(repoPath: string, branch: string, prs: PrInfo[], since: number): Promise<PrInfo[]> {
@@ -120,11 +120,19 @@ export async function withoutEarlierPrs(repoPath: string, branch: string, prs: P
   return kept;
 }
 
-/** Whether the branch is here and, for certain, doesn't have the commit. */
+/** Whether the branch is here and, for certain, doesn't have the commit as
+ *  its own: it lacks it, or only has it through a merge commit, as a branch
+ *  started from a base the commit was merged into does. */
 async function lacksCommit(repoPath: string, branch: string, sha: string): Promise<boolean> {
   try {
     const { exitCode } = await gitExit(['merge-base', '--is-ancestor', sha, localRef(branch)], repoPath);
-    if (exitCode === 0 || exitCode === 1) return exitCode === 1;
+    if (exitCode === 1) return true;
+    if (exitCode === 0) {
+      // Going back by first parents only, its own comes right before the
+      // oldest one listed. None listed: the branch is at it.
+      const oldest = (await git(['rev-list', '--first-parent', '--parents', `${sha}..${localRef(branch)}`], repoPath)).trim().split('\n').at(-1);
+      return !!oldest && oldest.split(' ')[1] !== sha;
+    }
     // git knows one of the two not at all. A commit that isn't here isn't in
     // the branch, unless the clone leaves out older ones.
     if ((await gitExit(['rev-parse', '--verify', '--quiet', localRef(branch)], repoPath)).exitCode !== 0) return false;
