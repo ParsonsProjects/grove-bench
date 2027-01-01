@@ -13,6 +13,7 @@ let dir: string;
 let file: string;
 
 beforeEach(() => {
+  takeDamagedFiles(); // another test's
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-json-'));
   file = path.join(dir, 'state.json');
 });
