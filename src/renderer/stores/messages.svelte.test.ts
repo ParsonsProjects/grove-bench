@@ -746,6 +746,17 @@ describe('ingestEvent: files_made', () => {
   });
 });
 
+describe('ingestEvent: rewind', () => {
+  it('empties the context meter, which counted the turns taken back, but not for files only', () => {
+    messageStore.ingestEvent(SID, { type: 'user_message', text: 'First', uuid: 'u1' });
+    messageStore.ingestEvent(SID, { type: 'usage', inputTokens: 10, outputTokens: 5, cacheReadTokens: 180_000 });
+    messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'u1', filesOnly: true });
+    expect(messageStore.getUsage(SID).cacheReadTokens).toBe(180_000);
+    messageStore.ingestEvent(SID, { type: 'rewind', toMessageId: 'u1' });
+    expect(messageStore.getUsage(SID)).toMatchObject({ inputTokens: 0, cacheReadTokens: 0 });
+  });
+});
+
 describe('ingestEvent: files_kept', () => {
   it('adds the line offering the replaced files back after the rewind', () => {
     messageStore.ingestEvent(SID, { type: 'user_message', text: 'First', uuid: 'u1' });

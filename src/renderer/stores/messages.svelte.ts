@@ -4100,6 +4100,11 @@ class MessageStore {
     const rewindIdx = msgs.findLastIndex(
       (m) => m.kind === 'user' && m.uuid === event.toMessageId,
     );
+    // The context meter's figures counted the turns taken back.
+    if (this._replayBuffer === null) {
+      this.noteContextChange(sessionId);
+      delete this.usageBySession[sessionId];
+    }
     // Only a live one puts the message back in the box: a replayed rewind is
     // old news, and what it put back then was saved (unsentStore) or has gone.
     const live = this._replayBuffer === null && this.sideEffects;

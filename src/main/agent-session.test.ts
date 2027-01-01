@@ -6796,6 +6796,25 @@ describe('a restore Grove Bench quit during', () => {
 });
 
 describe('AgentSessionManager.rewindFiles()', () => {
+  it('forgets how full the context was, unless only files go back', async () => {
+    const id = 'test-rewind-context';
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    const session = sessionManager.getSession(id)!;
+    await sessionManager.sendMessage(id, 'First');
+    const { uuid } = session.eventHistory.find((e) => e.type === 'user_message') as { uuid: string };
+    mockAdapter.control!.emitEvent({ type: 'usage', inputTokens: 10, outputTokens: 5, cacheReadTokens: 180_000 });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false, contextWindow: 200_000 });
+    await vi.waitFor(() => expect(session.contextUsage).toMatchObject({ cacheReadTokens: 180_000 }));
+
+    await sessionManager.rewindFiles(id, uuid, { filesOnly: true });
+    expect(await sessionManager.contextUsage(id)).toMatchObject({ cacheReadTokens: 180_000 });
+    await sessionManager.rewindFiles(id, uuid, { conversationOnly: true });
+    expect(await sessionManager.contextUsage(id)).toBeNull();
+    expect(worktreeManager.saveContextUsage).toHaveBeenLastCalledWith(id, null);
+    await sessionManager.destroySession(id);
+  });
+
   it('offers the replaced files back after a rewind of files and thread, but not of the thread only', async () => {
     await sessionManager.createSession({
       id: 'test-rewind-kept', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',

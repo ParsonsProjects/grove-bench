@@ -4107,6 +4107,8 @@ class AgentSessionManager {
     const rewound: Extract<AgentEvent, { type: 'rewind' }> = { type: 'rewind', toMessageId: userMessageId, ...(options?.conversationOnly && { conversationOnly: true }) };
     const target = cutEvents[0]?.type === 'user_message' ? cutEvents[0] : null;
     this.flushStream(session);
+    // They counted the turns just cut. The next reply brings new ones.
+    this.resetContextUsage(session);
     this.events.append(session, rewound);
     this.deliver(session, !target ? rewound : {
       ...rewound,
