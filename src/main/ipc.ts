@@ -29,7 +29,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, knownDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, isPushRefused, fetchAfterStop, remoteTrackingRef, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
+import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, knownDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, isPushRefused, fetchAfterStop, remoteTrackingRef, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, isRepoGone, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { bringOver, leftBehind } from './moved-project.js';
 import { projectPickerStart } from './folder-picker.js';
@@ -2422,7 +2422,7 @@ export function registerHandlers() {
         unmerged,
         loose,
         ...(inSubmodules === undefined ? {} : { submoduleCommits: inSubmodules }),
-        ...(porcelain === null && !(await pathExists(path.join(link.repoPath, '.git'))) ? { projectMissing: true } : {}),
+        ...(porcelain === null && await isRepoGone(link.repoPath) ? { projectMissing: true } : {}),
         ...ignored,
       };
     }));

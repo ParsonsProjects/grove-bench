@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import { MAX_LISTED_COMMITS, type BranchCommit, type CommitEntry, type FileDiffResult, type GitOperation, type GitOpResult, type GitSyncStatus, type SyncPr } from '../shared/types.js';
 import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
 import { copyIndex } from './index-copy.js';
-import { withLockRetry } from './fs-utils.js';
+import { pathExists, withLockRetry } from './fs-utils.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
@@ -144,6 +144,14 @@ export async function isGitRepo(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Whether the repository that was at `repoPath` is gone, so nothing there can
+ *  say what its worktrees hold. A bare one has no `.git`, and is its own git
+ *  folder; in a folder inside another repository, that one's git answers. */
+export async function isRepoGone(repoPath: string): Promise<boolean> {
+  if (await pathExists(path.join(repoPath, '.git'))) return false;
+  return git(['rev-parse', '--git-dir'], repoPath).then((dir) => dir.trim() !== '.', () => true);
 }
 
 /** The ref a local branch's name is short for. Commands that take any commit

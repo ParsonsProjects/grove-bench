@@ -116,8 +116,8 @@ vi.mock('./git.js', async (importOriginal) => {
   const runsGit = [
     'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'knownDefaultBranch', 'fileDiff',
     'fileDiffBetween', 'imageAt', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
-    'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'commitsSince', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick', 'remoteTrackingRef', 'fetchAfterStop',
-    'squashSince', 'currentBranch', 'knownDefaultBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
+    'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'commitsSince', 'looseCommits', 'isRepoGone', 'logCommits', 'rebaseOnto', 'cherryPick', 'remoteTrackingRef', 'fetchAfterStop',
+    'squashSince', 'currentBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
     'gitOperation', 'continueGitOperation', 'abortGitOperation',
   ];
   return { ...actual, ...Object.fromEntries(runsGit.map((n) => [n, vi.fn()])) };
@@ -2713,14 +2713,13 @@ describe('git handlers', () => {
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockRejectedValue(new Error('boom'));
       vi.mocked(git.looseCommits).mockRejectedValue(new Error('boom'));
+      vi.mocked(git.isRepoGone).mockResolvedValue(true);
 
       const [b] = await invoke(IPC.GIT_LINKED_STATUS, 's1');
 
       expect(b).toMatchObject({ branch: 'feat', uncommitted: null, sync: null, unmerged: null, loose: null, projectMissing: true });
-      // The project's folder is there: git couldn't read it this time.
-      fs.mkdirSync(path.join(tmp, 'b', '.git'), { recursive: true });
-      const there = [{ repoPath: path.join(tmp, 'b'), path: wt, branch: 'feat' }];
-      m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? { ...wtInfo(), linked: there } : undefined));
+      // The project is there: git couldn't read it this time.
+      vi.mocked(git.isRepoGone).mockResolvedValue(false);
       expect((await invoke(IPC.GIT_LINKED_STATUS, 's1'))[0]).not.toHaveProperty('projectMissing');
       expect(await invoke(IPC.GIT_LINKED_STATUS, 'unknown')).toEqual([]);
     });

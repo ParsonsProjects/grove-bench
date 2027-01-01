@@ -248,6 +248,35 @@ describe('WorktreeManager.unlinkProject', () => {
     expect(fs.readFileSync(path.join(files, 'mine.txt'), 'utf8')).toBe('mine');
   });
 
+  it('removes the worktree of a bare repository, which has no .git folder, and its branch', async () => {
+    const bare = path.join(tmp, 'bare.git');
+    git(tmp, 'clone', '-q', '--bare', repoB, bare);
+    const manager = new WorktreeManager();
+    await manager.create({ repoPath: repoA, branchName: 'feat', id: ID });
+    const { path: linked } = await manager.createLink(ID, { repoPath: bare, branchName: 'feat' });
+
+    await manager.unlinkProject(ID, bare, true);
+
+    expect(fs.existsSync(linked)).toBe(false);
+    expect(worktreesOf(bare)).not.toContain(ID);
+    expect(git(bare, 'branch', '--list', 'feat')).toBe('');
+    expect(manager.trashedThreads().filter((t) => t.repoPath === bare)).toEqual([]);
+  });
+
+  it("puts the worktree in the trash when only the project's .git is gone, inside another repository or not", async () => {
+    // Git in the folder above answers for it, knowing nothing of the worktree.
+    git(tmp, 'init', '-q');
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    fs.writeFileSync(path.join(linked.path, 'mine.txt'), 'mine');
+    fs.renameSync(path.join(repoB, '.git'), path.join(tmp, 'git-off'));
+
+    await manager.unlinkProject(ID, repoB, true);
+
+    const files = manager.trashedThreads().flatMap((t) => t.path ?? []).find((p) => p.startsWith(tmp))!;
+    expect(fs.readFileSync(path.join(files, 'mine.txt'), 'utf8')).toBe('mine');
+  });
+
   it("moves nothing when git can't read the project", async () => {
     const manager = new WorktreeManager();
     const { linked } = await linkedThread(manager);

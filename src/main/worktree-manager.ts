@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, gitExit, gitEnv, worktreeGitDir, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, gitOperation } from './git.js';
+import { git, gitExit, gitEnv, worktreeGitDir, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, isRepoGone, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, gitOperation } from './git.js';
 import { logger } from './logger.js';
 import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
@@ -1516,7 +1516,7 @@ export class WorktreeManager {
     const keptBranches: KeptBranch[] = [];
     // Looked at before anything moves: git forgets the worktree last, and
     // failing there would leave the link with its folder gone.
-    if (!(await pathExists(path.join(link.repoPath, '.git'))) && !(await this.linkOutOfReach(link))) {
+    if (await isRepoGone(link.repoPath) && !(await this.linkOutOfReach(link))) {
       const entry = (await this.loadManifest())[id];
       await this.trashLink(entry?.displayName || entry?.branch || link.branch, link);
     } else if (await git(['rev-parse', '--git-dir'], link.repoPath).then(() => false, () => true)) {
