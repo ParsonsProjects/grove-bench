@@ -350,13 +350,27 @@ async function failedOp(cwd: string, opErr: unknown, abortArgs: string[]): Promi
   return { success: false, error: errMsg.trim().slice(0, 500) };
 }
 
-/** Rebase the current branch onto `onto`. Conflicts abort the rebase. */
-export async function rebaseOnto(cwd: string, onto: string): Promise<GitOpResult> {
+/** Where to rebase onto: origin's copy of a local branch that is strictly
+ *  behind it, as the base branch checked out in the project folder often is. */
+async function newestOf(cwd: string, onto: string): Promise<string> {
+  const local = await branchRef(cwd, onto);
+  const copy = `refs/remotes/origin/${onto}`;
+  if (local === onto || (await gitExit(['rev-parse', '--verify', '--quiet', copy], cwd)).exitCode !== 0) return local;
+  return await isAncestor(cwd, local, copy) ? copy : local;
+}
+
+/** Rebase the current branch onto `onto`, once `fetchFirst` has brought what
+ *  origin has of it: that says what went wrong, or null. Conflicts abort the
+ *  rebase. */
+export async function rebaseOnto(cwd: string, onto: string, fetchFirst?: () => Promise<string | null>): Promise<GitOpResult> {
   const notReady = await requireReadyTree(cwd);
   if (notReady) return notReady;
+  const notFetched = !!(await fetchFirst?.());
+  const head = async () => (await git(['rev-parse', 'HEAD'], cwd)).trim();
   try {
-    await git(['rebase', await branchRef(cwd, onto)], cwd);
-    return { success: true };
+    const before = await head();
+    await git(['rebase', await newestOf(cwd, onto)], cwd);
+    return { success: true, ...(await head() === before ? { upToDate: true } : {}), ...(notFetched ? { notFetched } : {}) };
   } catch (e) {
     return failedOp(cwd, e, ['rebase', '--abort']);
   }
@@ -371,6 +385,12 @@ export async function cherryPick(cwd: string, sha: string): Promise<GitOpResult>
     await git(['cherry-pick', sha], cwd);
     return { success: true };
   } catch (e) {
+    // Stopped with nothing to commit. Git's words for it speak of a conflict.
+    const empty = (await gitOperation(cwd).catch(() => null))?.kind === 'cherry-pick' && await isWorkingTreeClean(cwd).catch(() => false);
+    if (empty) {
+      await git(['cherry-pick', '--abort'], cwd).catch(() => {});
+      return { success: false, error: 'that commit changes nothing here, as this branch already has what it does.' };
+    }
     return failedOp(cwd, e, ['cherry-pick', '--abort']);
   }
 }
@@ -415,17 +435,15 @@ export async function squashSince(cwd: string, base: string, message: string): P
  *  says before each signed commit. */
 const LOG = ['log', '--no-show-signature'];
 
-/** Commits reachable from `ref` but not from `base`, newest first, with ids
- *  (for cherry-pick pickers). Falls back to origin/<base> like branchCommits. */
+/** Commits on `ref` since it left `base`, newest first, with ids: what
+ *  squashSince folds, so by the same merge base. Against HEAD, those to pick
+ *  from: not ones whose change the branch has already, as another commit. */
 export async function logCommits(cwd: string, ref: string, base: string): Promise<CommitEntry[]> {
-  const [from, to] = await Promise.all([branchRef(cwd, base), branchRef(cwd, ref)]);
-  for (const baseRef of [from, `origin/${base}`]) {
-    try {
-      const raw = await git([...LOG, '--format=%H%x1f%h%x1f%s%x1e', `${baseRef}..${to}`], cwd);
-      return parseLogCommits(raw);
-    } catch { /* base ref missing — try the remote-tracking name */ }
-  }
-  return [];
+  const to = await branchRef(cwd, ref);
+  const list = async (range: string[]) => parseLogCommits(await git([...LOG, '--format=%H%x1f%h%x1f%s%x1e', ...range], cwd));
+  if (base === 'HEAD') return list(['--cherry-pick', '--right-only', `HEAD...${to}`]);
+  const from = await resolveMergeBase(cwd, base, {}, to);
+  return from ? list([`${from.mergeBase}..${to}`]) : [];
 }
 
 /** HEAD's commits since `ref` that one can look at by itself, newest first.

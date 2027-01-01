@@ -1041,30 +1041,34 @@ describe('branch operations', () => {
     });
 
     it('rebases a clean tree', async () => {
-      clean();
-      mockExeca.mockResolvedValueOnce(printed('')); // show-ref: a local branch
-      mockExeca.mockResolvedValueOnce(printed('Successfully rebased'));
+      let head = 'old';
+      mockExeca.mockImplementation((async (_cmd: string, args: string[]) => {
+        if (args[0] === 'rebase') head = 'new';
+        if (args.includes('--quiet') && args[0] === 'rev-parse') return { stdout: '', exitCode: 1 }; // not on origin
+        return { stdout: args[0] === 'rev-parse' && args[1] === 'HEAD' ? head : '', exitCode: 0 };
+      }) as never);
       const r = await rebaseOnto('/repo', 'main');
       expect(r).toEqual({ success: true });
       expect(mockExeca).toHaveBeenCalledWith('git', ['rebase', 'refs/heads/main'], { cwd: '/repo' });
     });
 
     it('aborts and reports conflicting files', async () => {
-      clean();
-      mockExeca.mockResolvedValueOnce(printed('')); // show-ref: a local branch
-      mockExeca.mockRejectedValueOnce(Object.assign(new Error('rebase failed'), { stderr: 'CONFLICT (content): Merge conflict in src/a.ts' }));
-      mockExeca.mockResolvedValueOnce(printed('UU src/a.ts\0UU src/b.ts\0')); // status
-      mockExeca.mockResolvedValueOnce(printed('')); // rebase --abort
+      scriptGit({
+        'status --porcelain -z': 'UU src/a.ts\0UU src/b.ts\0',
+        'rebase --abort': '',
+        'rebase': Object.assign(new Error('rebase failed'), { stderr: 'CONFLICT (content): Merge conflict in src/a.ts' }),
+      });
       const r = await rebaseOnto('/repo', 'main');
       expect(r).toEqual({ success: false, conflicts: ['src/a.ts', 'src/b.ts'] });
       expect(mockExeca).toHaveBeenCalledWith('git', ['rebase', '--abort'], { cwd: '/repo' });
     });
 
     it('reports a non-conflict failure as an error and still unwinds', async () => {
-      clean();
-      mockExeca.mockRejectedValueOnce(new Error('exit 1')); // show-ref: not a local branch
-      mockExeca.mockRejectedValueOnce(Object.assign(new Error('x'), { stderr: 'fatal: invalid upstream nope' }));
-      mockExeca.mockRejectedValueOnce(new Error('no rebase in progress')); // abort
+      scriptGit({
+        'show-ref': new Error('exit 1'), // not a local branch
+        'rebase --abort': new Error('no rebase in progress'),
+        'rebase': Object.assign(new Error('x'), { stderr: 'fatal: invalid upstream nope' }),
+      });
       const r = await rebaseOnto('/repo', 'nope');
       expect(r.success).toBe(false);
       expect(r.error).toBe('fatal: invalid upstream nope');
@@ -1088,10 +1092,11 @@ describe('branch operations', () => {
     });
 
     it('aborts on conflict', async () => {
-      clean();
-      mockExeca.mockRejectedValueOnce(Object.assign(new Error('x'), { stderr: 'error: could not apply abc1234... subject\nCONFLICT (content): Merge conflict in src/c.ts' }));
-      mockExeca.mockResolvedValueOnce(printed('UU src/c.ts\0'));
-      mockExeca.mockResolvedValueOnce(printed('')); // abort
+      scriptGit({
+        'status --porcelain -z': 'UU src/c.ts\0',
+        'cherry-pick --abort': '',
+        'cherry-pick': Object.assign(new Error('x'), { stderr: 'error: could not apply abc1234... subject\nCONFLICT (content): Merge conflict in src/c.ts' }),
+      });
       const r = await cherryPick('/repo', 'abc1234');
       expect(r).toEqual({ success: false, conflicts: ['src/c.ts'] });
       expect(mockExeca).toHaveBeenCalledWith('git', ['cherry-pick', '--abort'], { cwd: '/repo' });
@@ -1156,13 +1161,14 @@ describe('branch operations', () => {
     });
 
     it('falls back to origin/<base> when the local base is missing', async () => {
-      mockExeca.mockRejectedValueOnce(new Error('exit 1')); // show-ref main
-      mockExeca.mockResolvedValueOnce(printed('')); // show-ref feat/x
-      mockExeca.mockRejectedValueOnce(new Error('unknown revision'));
-      mockExeca.mockResolvedValueOnce(printed('cccc\x1fc1\x1fThird\x1e'));
+      scriptGit({
+        'merge-base refs/heads/main refs/heads/feat/x': Object.assign(new Error('none'), { exitCode: 1 }),
+        'merge-base origin/main': 'base123',
+        'log': 'cccc\x1fc1\x1fThird\x1e',
+      });
       const r = await logCommits('/repo', 'feat/x', 'main');
       expect(r).toEqual([{ sha: 'cccc', shortSha: 'c1', subject: 'Third' }]);
-      expect(mockExeca).toHaveBeenLastCalledWith('git', ['log', '--no-show-signature', '--format=%H%x1f%h%x1f%s%x1e', 'origin/main..refs/heads/feat/x'], { cwd: '/repo' });
+      expect(mockExeca).toHaveBeenLastCalledWith('git', ['log', '--no-show-signature', '--format=%H%x1f%h%x1f%s%x1e', 'base123..refs/heads/feat/x'], { cwd: '/repo' });
     });
   });
 });

@@ -1432,6 +1432,10 @@ export interface GitOpResult {
   success: boolean;
   conflicts?: string[];
   error?: string;
+  /** A rebase that had nothing to move: the branch has all of it already. */
+  upToDate?: boolean;
+  /** A rebase that couldn't fetch first, so what it used may be behind. */
+  notFetched?: boolean;
 }
 
 /** Outcome of switching a conversation's checkout to another branch. Every

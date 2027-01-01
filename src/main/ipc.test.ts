@@ -2315,6 +2315,19 @@ describe('git handlers', () => {
     expect(git.squashSince).not.toHaveBeenCalled();
   });
 
+  it('GIT_REBASE fetches the branch first when origin has it', async () => {
+    vi.mocked(git.rebaseOnto).mockImplementation(async (_cwd, _onto, fetchFirst) => ({ success: true, notFetched: !!(await fetchFirst?.()) }));
+    m.worktreeManager.fetchBranch.mockClear();
+    vi.mocked(git.remoteTrackingRef).mockResolvedValueOnce('origin/main');
+    m.worktreeManager.fetchBranch.mockResolvedValueOnce('could not resolve host');
+    expect(await invoke(IPC.GIT_REBASE, 's1', 'main')).toEqual({ success: true, notFetched: true });
+    expect(m.worktreeManager.fetchBranch).toHaveBeenCalledWith('/repo', 'main');
+
+    vi.mocked(git.remoteTrackingRef).mockResolvedValueOnce(null);
+    await invoke(IPC.GIT_REBASE, 's1', 'grove/ab12');
+    expect(m.worktreeManager.fetchBranch).toHaveBeenCalledTimes(1);
+  });
+
   it('GIT_STATUS branch scope explains a missing base or merge base', async () => {
     vi.mocked(git.git).mockResolvedValue('');
     expect(await invoke(IPC.GIT_STATUS, 's1', { scope: 'branch' })).toEqual({ ...clean, scopeError: 'No base branch' });

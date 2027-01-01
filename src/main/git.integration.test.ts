@@ -109,9 +109,66 @@ describe('a local base behind origin', () => {
     expect(run('diff', '--name-only', 'HEAD~1', 'HEAD').split('\n')).toEqual(['m1.txt', 'm2.txt']);
   });
 
+  it('lists the commits a squash folds in, and no others', async () => {
+    staleLocalBase();
+    expect((await logCommits(repo, 'HEAD', 'main')).map((c) => c.subject)).toEqual(['mine 2', 'mine 1']);
+  });
+
   it('branchCommits lists only the branch\'s own commits', async () => {
     staleLocalBase();
     expect((await branchCommits(repo, 'main')).map((c) => c.subject)).toEqual(['mine 2', 'mine 1']);
+  });
+});
+
+describe('rebaseOnto a base branch origin is ahead of', () => {
+  /** A branch with one commit, on a local main origin has moved past. */
+  function behindOrigin() {
+    run('checkout', '-q', '-b', 'upstream');
+    const theirs = commit('up.txt', 'upstream');
+    run('checkout', '-q', '-b', 'feat', 'main');
+    commit('mine.txt', 'mine');
+    return theirs;
+  }
+
+  it('fetches first, and takes origin\'s copy of a local base that is behind it', async () => {
+    const theirs = behindOrigin();
+    const fetch = async () => { run('update-ref', 'refs/remotes/origin/main', theirs); return null; };
+    expect(await rebaseOnto(repo, 'main', fetch)).toEqual({ success: true });
+    expect(run('rev-parse', 'HEAD~1')).toBe(theirs);
+    expect(await rebaseOnto(repo, 'main', fetch)).toEqual({ success: true, upToDate: true });
+  });
+
+  it('says when it could not fetch', async () => {
+    run('update-ref', 'refs/remotes/origin/main', behindOrigin());
+    expect(await rebaseOnto(repo, 'main', async () => 'could not resolve host')).toEqual({ success: true, notFetched: true });
+  });
+
+  it('keeps to the local base when it has commits origin lacks', async () => {
+    const theirs = behindOrigin();
+    run('update-ref', 'refs/remotes/origin/main', theirs);
+    run('checkout', '-q', 'main');
+    const local = commit('local.txt', 'only here');
+    run('checkout', '-q', 'feat');
+    expect(await rebaseOnto(repo, 'main')).toEqual({ success: true });
+    expect(run('rev-parse', 'HEAD~1')).toBe(local);
+  });
+});
+
+describe('cherryPick of a change the branch has already', () => {
+  it('says so, leaves nothing under way, and does not list it to pick', async () => {
+    run('checkout', '-q', '-b', 'source');
+    const picked = commit('a.txt', 'one');
+    const other = commit('b.txt', 'two');
+    run('checkout', '-q', '-b', 'feat', 'main');
+    commit('mine.txt', 'mine');
+    expect((await logCommits(repo, 'source', 'HEAD')).map((c) => c.sha)).toEqual([other, picked]);
+    expect(await cherryPick(repo, picked)).toEqual({ success: true });
+
+    const again = await cherryPick(repo, picked);
+    expect(again.conflicts).toBeUndefined();
+    expect(again.error).toContain('this branch already has');
+    expect(await gitOperation(repo)).toBeNull();
+    expect((await logCommits(repo, 'source', 'HEAD')).map((c) => c.sha)).toEqual([other]);
   });
 });
 

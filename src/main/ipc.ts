@@ -2407,7 +2407,13 @@ export function registerHandlers() {
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     if (typeof onto !== 'string' || !onto.trim() || onto.startsWith('-')) return { success: false, error: 'Pick a branch to rebase onto.' };
     logger.info(`Rebasing session ${sessionId} (${worktree.branch}) onto ${onto}`);
-    return rebaseOnto(worktree.path, onto.trim());
+    const branch = onto.trim();
+    return rebaseOnto(worktree.path, branch, async () => {
+      // Only one origin has: a commit, a tag or a branch of your own is as it is.
+      const name = branch.replace(/^origin\//, '');
+      if (await remoteTrackingRef(worktree.repoPath, name) !== `origin/${name}`) return null;
+      return worktreeManager.fetchBranch(worktree.repoPath, name);
+    });
   });
 
   ipcMain.handle(IPC.GIT_CHERRY_PICK, async (_event, sessionId: string, sha: string) => {
