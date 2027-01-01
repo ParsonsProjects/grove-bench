@@ -73,6 +73,8 @@ const ONLY_TEXT = new Set(['script', 'style', 'title', 'textarea', 'xmp', 'ifram
 /** A comment, an instruction, a declaration or a tag in HTML, or the start of
  *  one that isn't finished (no group). */
 const HTML_PART = /<!--[^]*?-->|<\?[^]*?\?>|<!\[CDATA\[[^]*?\]\]>|<![a-z][^>]*>|<(\/?)([a-z][^\s/>]*)(?:\s(?:"[^"]*"|'[^']*'|[^'">])*?)?(\/?)>|<(?=[a-z/!?])/gi;
+/** Where one may start. */
+const HTML_START = /<(?=[a-z/!?])/gi;
 
 /** The `<` of each bit of HTML in `text` that is never finished or closed,
  *  counted from the first `<` in it. Only the first of each stretch of HTML,
@@ -87,12 +89,19 @@ function openHtml(text: string, all: boolean): Set<number> {
   const readHtml = (raw: string) => {
     stretch++;
     const lower = raw.toLowerCase();
-    HTML_PART.lastIndex = 0;
+    // Past the last of what ends one, nothing is finished: known without
+    // reading to the end of a long message for each.
+    const last = { comment: raw.lastIndexOf('-->'), instruction: raw.lastIndexOf('?>'), tag: raw.lastIndexOf('>') };
+    HTML_START.lastIndex = 0;
     let at = seen;
     let counted = 0;
-    for (let m = HTML_PART.exec(raw); m; m = HTML_PART.exec(raw)) {
-      at += count(raw.slice(counted, m.index));
-      counted = m.index;
+    for (let start = HTML_START.exec(raw); start; start = HTML_START.exec(raw)) {
+      at += count(raw.slice(counted, start.index));
+      counted = start.index;
+      const end = raw.startsWith('<!--', counted) ? last.comment : raw[counted + 1] === '?' ? last.instruction : last.tag;
+      HTML_PART.lastIndex = counted;
+      const m = end > counted ? HTML_PART.exec(raw)! : start;
+      HTML_START.lastIndex = counted + m[0].length;
       const name = m[2]?.toLowerCase();
       if (!name) {
         if (m[0] === '<') found.push({ at, stretch });
@@ -102,8 +111,8 @@ function openHtml(text: string, all: boolean): Set<number> {
         if (from >= 0) found.push(...elements.splice(from).slice(1).filter((e) => TAKES_REST.has(e.name)));
       } else if (!NO_END_TAG.has(name) && (!m[3] || TAKES_REST.has(name))) {
         elements.push({ name, at, stretch });
-        const end = ONLY_TEXT.has(name) ? lower.indexOf(`</${name}`, HTML_PART.lastIndex) : -1;
-        if (end >= 0) HTML_PART.lastIndex = end;
+        const end = ONLY_TEXT.has(name) ? lower.indexOf(`</${name}`, HTML_START.lastIndex) : -1;
+        if (end >= 0) HTML_START.lastIndex = end;
       }
     }
   };
@@ -134,14 +143,15 @@ const MAX_HTML_PASSES = 10;
 
 /** `text` with the HTML it leaves open (a `<script>` someone asks about)
  *  as text: a viewer would take all that follows in the file for part of it.
- *  Code, and HTML that is closed, stay as they are. */
+ *  Code, and HTML that is closed, stay as they are. As `&lt;`, since a
+ *  backslash is only one more character in a block of HTML. */
 function closeHtml(text: string): string {
   let left = text;
   for (let pass = 0; pass < MAX_HTML_PASSES && /<[a-z/!?]/i.test(left); pass++) {
     const open = openHtml(left, pass === MAX_HTML_PASSES - 1);
     if (open.size === 0) break;
     let n = 0;
-    left = left.replace(/</g, (lt) => (open.has(n++) ? '\\<' : lt));
+    left = left.replace(/</g, (lt) => (open.has(n++) ? '&lt;' : lt));
   }
   return left;
 }

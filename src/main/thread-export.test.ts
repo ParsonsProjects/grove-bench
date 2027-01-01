@@ -72,19 +72,28 @@ describe('threadMarkdown', () => {
     };
 
     it('shows a tag, comment or instruction that is left open as text', () => {
-      expect(said('<script setup> in App.vue fails, why?')).toBe('\\<script setup> in App.vue fails, why?');
-      expect(said('<style is not applied')).toBe('\\<style is not applied');
-      expect(said('<!-- TODO in index.html, remove it?')).toBe('\\<!-- TODO in index.html, remove it?');
-      expect(said('<?php echo 1;')).toBe('\\<?php echo 1;');
-      expect(said('Why is <title> empty?')).toBe('Why is \\<title> empty?');
-      expect(said('Why is <title/> empty?')).toBe('Why is \\<title/> empty?');
-      expect(said('- a\n- a `<b>` in Array<string>\n\n> <details> too')).toBe('- a\n- a `<b>` in Array\\<string>\n\n> \\<details> too');
+      expect(said('<script setup> in App.vue fails, why?')).toBe('&lt;script setup> in App.vue fails, why?');
+      expect(said('<style is not applied')).toBe('&lt;style is not applied');
+      expect(said('<!-- TODO in index.html, remove it?')).toBe('&lt;!-- TODO in index.html, remove it?');
+      expect(said('<?php echo 1;')).toBe('&lt;?php echo 1;');
+      expect(said('Why is <title> empty?')).toBe('Why is &lt;title> empty?');
+      expect(said('Why is <title/> empty?')).toBe('Why is &lt;title/> empty?');
+      expect(said('- a\n- a `<b>` in Array<string>\n\n> <details> too')).toBe('- a\n- a `<b>` in Array&lt;string>\n\n> &lt;details> too');
     });
 
     it('finds those an open tag had hidden, and leaves code after it alone', () => {
       expect(said('<script setup> fails\n\n<style> too\n\n```html\n<script>\n```\n\nand `<title>`'))
-        .toBe('\\<script setup> fails\n\n\\<style> too\n\n```html\n<script>\n```\n\nand `<title>`');
-      expect(said('<div>\n\n```js\nlet a = "<script>";')).toBe('\\<div>\n\n```js\nlet a = "<script>";\n```');
+        .toBe('&lt;script setup> fails\n\n&lt;style> too\n\n```html\n<script>\n```\n\nand `<title>`');
+      expect(said('<div>\n\n```js\nlet a = "<script>";')).toBe('&lt;div>\n\n```js\nlet a = "<script>";\n```');
+    });
+
+    it('shows a tag left open in a block of HTML as text', () => {
+      expect(said('<details>\n<summary>How <script> loads</summary>\n\nBody\n\n</details>'))
+        .toBe('<details>\n<summary>How &lt;script> loads</summary>\n\nBody\n\n</details>');
+      expect(said('<p>Use a <textarea> here</p>')).toBe('<p>Use a &lt;textarea> here</p>');
+      expect(said('<style>a {}</style><script>')).toBe('<style>a {}</style>&lt;script>');
+      expect(said('<div>\n<!-- one\n</div>')).toBe('<div>\n&lt;!-- one\n</div>');
+      expect(said('- one\n\n  <p>a <title> b</p>\n\n> <p>a <svg> b</p>')).toBe('- one\n\n  <p>a &lt;title> b</p>\n\n> <p>a &lt;svg> b</p>');
     });
 
     it('leaves what rendered right as it is', () => {
@@ -98,6 +107,8 @@ describe('threadMarkdown', () => {
         '    <script> as indented code',
         '```html\n<script>\n<!-- x\n```',
         '| a | b |\n|---|---|\n| `<title>` | <b>x</b> |',
+        'a \\<script> and &lt;title> and [b](c "a <style> d")',
+        '<p>an &lt;script> too</p>',
       ]) expect(said(text)).toBe(text);
     });
 
@@ -108,6 +119,7 @@ describe('threadMarkdown', () => {
     it('stays fast on a long message full of open tags', () => {
       const started = performance.now();
       said('<script> and <!-- and <title>\n\n'.repeat(2000));
+      for (const open of ['<!-- ', '<a ', '<?', '<a b="']) said('<script>' + open.repeat(30_000));
       expect(performance.now() - started).toBeLessThan(5000);
     });
   });
