@@ -219,6 +219,9 @@ interface AgentPage {
   /** How to answer an alert or confirm the page opens. The action that may
    *  open one sets it; otherwise dialogs get OK. */
   dialogAnswer: 'accept' | 'dismiss';
+  /** That action, until it is done. One that ended early stays, as its
+   *  dialog may still come, until the page goes elsewhere. */
+  dialogsOf: PreviewCall | null;
   /** Requests the page made, for preview_network. */
   network: PreviewNetwork;
   /** What preview_emulate set. Applied again whenever the debugger attaches. */
@@ -601,6 +604,7 @@ export class PreviewManager {
       // On from the old one's, so the Preview tab fetches the new page.
       frameVersion: from ? from.frameVersion + 1 : 0,
       dialogAnswer: 'accept',
+      dialogsOf: null,
       network: from?.network ?? new PreviewNetwork(),
       emulation: { ...(from?.emulation ?? DEFAULT_EMULATION) },
       ensureDebugger: () => {},
@@ -622,6 +626,9 @@ export class PreviewManager {
     wc.on('did-navigate', () => {
       page.loadsShown++;
       page.goingTo = null;
+      if (!page.dialogsOf?.ended) return;
+      page.dialogsOf = null;
+      page.dialogAnswer = 'accept';
     });
     wc.on('did-stop-loading', () => {
       page.goingTo = null;
@@ -1699,11 +1706,17 @@ export class PreviewManager {
    *  an action that ended early: the dialog it opens may still come. */
   private async withDialogAnswer<T>(call: PreviewCall, page: AgentPage, answer: 'accept' | 'dismiss' | undefined, fn: () => Promise<T>): Promise<T> {
     page.ensureDebugger();
+    // What an action that ended early sent goes first, with its own answer.
+    if (page.dialogsOf?.ended && page.dialogAnswer === 'dismiss') await this.withDebugger(call, page, (send) => runInPage(send, '1'));
+    page.dialogsOf = call;
     page.dialogAnswer = answer ?? 'accept';
     try {
       return await fn();
     } finally {
-      if (!call.ended) page.dialogAnswer = 'accept';
+      if (!call.ended) {
+        page.dialogsOf = null;
+        page.dialogAnswer = 'accept';
+      }
     }
   }
 

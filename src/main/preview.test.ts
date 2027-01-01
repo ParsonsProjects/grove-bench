@@ -89,6 +89,7 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
       log: { lastSeq: 0, since: () => [] },
       emulation: { ...DEFAULT_EMULATION },
       dialogAnswer: 'accept',
+      dialogsOf: null,
       ensureDebugger: () => {},
       loadsStarted: 1,
       loadsShown: 1,
@@ -274,6 +275,25 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
     expect(agent.dialogAnswer).toBe('dismiss');
   });
 
+  it('gives the dialog of a call that ended early its answer, before the next call sets its own', async () => {
+    let wake!: () => void;
+    const answers: string[] = [];
+    const { ops, agent } = setUp((expression) => {
+      if (expression === '1') return new Promise<void>((resolve) => { wake = () => { answers.push(agent.dialogAnswer); resolve(); }; });
+      return expression.includes(TYPE) ? new Promise(() => {}) : { ...spot, sets: true };
+    });
+    const type = expect(ops.type({ label: 'Role' }, 'Member', { dialogs: 'dismiss' })).rejects.toThrow('The text was sent to the page');
+    await vi.advanceTimersByTimeAsync(45_000);
+    await type;
+    const click = ops.click({ text: 'Buy' });
+    await vi.advanceTimersByTimeAsync(1000);
+    wake();
+    await vi.advanceTimersByTimeAsync(1000);
+    await click;
+    expect(answers).toEqual(['dismiss']);
+    expect(agent.dialogAnswer).toBe('accept');
+  });
+
   it.each([
     ['as typed', { value: 'hey', length: 3 }, {}, undefined],
     ['changed by the app', { value: 'HEY', length: 3 }, {}, 'The field now holds "HEY".'],
@@ -378,6 +398,28 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
     expect(page).toMatchObject({ frameVersion: 8, emulation, state: { url: '', size: { width: 390, height: 844 }, emulation } });
     expect((page as typeof from).log).toBe(from.log);
     expect((page as typeof from).network).toBe(from.network);
+  });
+
+  it('keeps Cancel for the dialog of a call that ended early until another page comes up', () => {
+    const { internals } = setUp(() => 1);
+    const contents = Object.assign(new EventEmitter(), {
+      setFrameRate: vi.fn(), setAudioMuted: vi.fn(), setWindowOpenHandler: vi.fn(), isDestroyed: () => false, debugger: Object.assign(new EventEmitter(), { isAttached: () => true }),
+    });
+    vi.mocked(BrowserWindow).mockImplementationOnce(function () { return { webContents: contents, on: vi.fn(), isDestroyed: () => false }; });
+    const page = internals.ensureAgentPage({ agent: null }) as { dialogAnswer: string; dialogsOf: PreviewCall | null; goingTo: string | null };
+    const call = new PreviewCall('The click');
+    Object.assign(page, { dialogAnswer: 'dismiss', dialogsOf: call });
+    const go = (isSameDocument: boolean) => contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument, url: 'http://localhost:5173/b' });
+    // The page an action still going opens is part of it.
+    contents.emit('did-navigate', {}, 'http://localhost:5173/a');
+    expect(page.dialogAnswer).toBe('dismiss');
+    call.cancel('Stopped.');
+    go(true);
+    expect(page.goingTo).toBeNull();
+    go(false);
+    expect(page).toMatchObject({ dialogAnswer: 'dismiss', goingTo: 'http://localhost:5173/b' });
+    contents.emit('did-navigate', {}, 'http://localhost:5173/b');
+    expect(page).toMatchObject({ dialogAnswer: 'accept', goingTo: null });
   });
 });
 
