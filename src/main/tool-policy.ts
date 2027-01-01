@@ -177,14 +177,10 @@ function ruleVerdict(call: PolicyCall, ctx: Pick<PolicyContext, 'cwd' | 'linkedW
     verdicts = paths.map((p) => {
       const file = path.resolve(ctx.cwd, p);
       const spelled = pathSpellings(ctx.cwd, file).map((s) => check(s));
-      // Denied too: what a link in the worktree leads to, and in an agent's
-      // own worktree or a linked project's the file as named from there.
-      const linked = linkTarget(ctx.cwd, p);
-      const target = linked ? pathSpellings(realTarget(ctx.cwd), linked).map((s) => check(s)) : [];
-      const copy = AGENT_WORKTREE.exec(file.split(path.sep).join('/'));
-      const inCopy = copy ? pathSpellings(file.slice(0, copy[0].length), file).map((s) => check(s)) : [];
-      const inLinked = toolDenyRules.length > 0 ? linkedSpellings(file, ctx).map((s) => check(s)) : [];
-      const denied = [...spelled, ...target, ...inCopy, ...inLinked].find((v) => v?.behavior === 'deny');
+      const denied = [
+        ...spelled,
+        ...(toolDenyRules.length > 0 ? [file, ...otherNames(file, ctx)].flatMap((name) => deniedSpellings(name, ctx)).map((s) => check(s)) : []),
+      ].find((v) => v?.behavior === 'deny');
       if (denied) return denied;
       if (!spelled.some((v) => v?.behavior === 'allow')) return null;
       // An edit also needs a rule for where its links lead.
@@ -217,6 +213,35 @@ function pathSpellings(cwd: string, file: string): string[] {
   const spellings = [path.relative(cwd, file) || '.', file];
   return [...new Set(spellings.flatMap((s) => [s, s.split(path.sep).join('/')]))];
 }
+
+/** What else a deny rule may call a file: where a link in the worktree leads,
+ *  and in an agent's own worktree or a linked project's its name from there. */
+function deniedSpellings(file: string, ctx: Pick<PolicyContext, 'cwd' | 'linkedWorktrees'>): string[] {
+  const target = linkTarget(ctx.cwd, file);
+  const copy = AGENT_WORKTREE.exec(file.split(path.sep).join('/'));
+  return [
+    ...pathSpellings(ctx.cwd, file),
+    ...(target ? pathSpellings(realTarget(ctx.cwd), target) : []),
+    ...(copy ? pathSpellings(file.slice(0, copy[0].length), file) : []),
+    ...linkedSpellings(file, ctx),
+  ];
+}
+
+/** The names in the thread's own folders of a file named by another path to
+ *  one of them. None for a path on another computer: only looking there
+ *  signs in to it. */
+function otherNames(file: string, { cwd, linkedWorktrees }: Pick<PolicyContext, 'cwd' | 'linkedWorktrees'>): string[] {
+  const roots = [cwd, ...(linkedWorktrees ?? [])];
+  if (ON_ANOTHER_COMPUTER.test(file) || roots.some((root) => isPathInside(root, file))) return [];
+  const target = realTarget(file);
+  return roots.flatMap((root) => {
+    const real = realTarget(root);
+    return isPathInside(real, target) ? [path.join(root, path.relative(real, target))] : [];
+  });
+}
+
+/** `\\server\share`, but not a drive written in full (`\\?\C:\`). */
+const ON_ANOTHER_COMPUTER = /^[\\/]{2}(?![?.][\\/][a-z]:)/i;
 
 /** The names a file has in the linked projects' worktrees, so a rule for
  *  `src/**` means each one's own: of the file, and of where a link in one of
