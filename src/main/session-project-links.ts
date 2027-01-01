@@ -48,8 +48,9 @@ export interface ProjectLinksHost {
   projects(): Promise<readonly string[]>;
   /** The git repository a path is in, whether the user added it or not. */
   repoOf(p: string, projects: readonly string[]): Promise<FoundRepo | null>;
-  /** Not one to ask about when it is edited: another thread's worktree, or
-   *  one in the system's temporary folder that the user hasn't added. */
+  /** Not one to ask about when it is edited: another thread's worktree, or in
+   *  the system's temporary folder a repository the user hasn't added, or a
+   *  scratch worktree of any. */
   leaveAlone(repo: FoundRepo, added: boolean): Promise<boolean>;
   hasCommits(repoPath: string): Promise<boolean>;
   /** Folders outside the worktree the user lets the agent work in. */

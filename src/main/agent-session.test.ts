@@ -1890,6 +1890,24 @@ describe('AgentSessionManager: a project change the agent has not heard of yet',
     await sessionManager.destroySession('test-note-dropped');
   });
 
+  it("is told once when its turn was stopped and the next message went before that turn's result", async () => {
+    await open('test-note-stopped');
+    await sessionManager.setLinked('test-note-stopped', [], 'Note: b is gone.\n');
+    await sessionManager.sendMessage('test-note-stopped', 'Carry on');
+    await sessionManager.interruptQuery('test-note-stopped');
+    await sessionManager.sendMessage('test-note-stopped', 'Something else');
+    // The stopped turn's, then the next one's.
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'error', isError: true });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(kept).toBe(''));
+    await sessionManager.closeSession('test-note-stopped');
+
+    await open('test-note-stopped', 'mock-session-id');
+    await sessionManager.sendMessage('test-note-stopped', 'Later');
+    expect(sent('test-note-stopped').at(-1)).toBe('Later');
+    await sessionManager.destroySession('test-note-stopped');
+  });
+
   it('is kept for a thread closed while the project was added', async () => {
     kept = 'Note: a is gone.\n';
     await sessionManager.setLinked('test-note-closed', [], 'Note: b is linked.\n');
@@ -2055,6 +2073,11 @@ describe('AgentSessionManager: the agent asks to work in another project', () =>
     const result = config.projectOperations!.link(other);
     await answer('test-any-repo', 'Add it to this thread');
     expect(await result).toContain(b.path);
+    // Linked now: its own folder isn't to be edited, but a scratch worktree of it there may be.
+    session.linked = [{ ...b, repoPath: other }];
+    git(other, 'worktree', 'add', '-q', path.join(root, 'scratch'));
+    expect(await edit(path.join(other, 'a.ts'))).toContain('make the edit there instead');
+    expect(await edit(path.join(root, 'scratch', 'a.ts'))).toBeNull();
     expect(linkProject.make).toHaveBeenCalledWith(expect.anything(), other, { anyRepo: true });
     await sessionManager.destroySession('test-any-repo');
     disk.rmSync(root, { recursive: true, force: true });

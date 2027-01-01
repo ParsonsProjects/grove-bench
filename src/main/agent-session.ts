@@ -69,7 +69,7 @@ import {
   initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote,
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
-import { gitRepoOf, hasCommits, inTempFolder } from './git-repo-of.js';
+import { gitRepoOf, hasCommits, inOtherCheckout, inTempFolder } from './git-repo-of.js';
 import { folderKey, isLinking, linkProject, otherGitProjects, stopLinking, type MadeLink } from './link-project.js';
 import { SessionProjectLinks, type ProjectLinksHost } from './session-project-links.js';
 
@@ -2136,8 +2136,12 @@ class AgentSessionManager {
         else if (!turnRunning) session.handoffSent = undefined;
         queryHandle.sendMessage(message);
         if (turnRunning) session.promptBehindTurn = queryHandle;
+        // A stopped turn's result may still be to come, and doesn't settle
+        // what that turn's prompt said: the saved copy goes here instead.
+        const unsettled = !turnRunning && !!session.turnLinkNote;
         session.turnLinkNote = linkNote ?? (turnRunning ? session.turnLinkNote : null);
         if (linkNote) session.linkNote = null;
+        if (unsettled) this.keepLinkNote(session);
         if (linkNote && conventionsNote) {
           session.conventionsNote = null;
           this.toldConventions(session, conventionsNote.digest);
@@ -2903,7 +2907,8 @@ class AgentSessionManager {
       session,
       projects: async () => await otherGitProjects(session.id, { unsure: true }) ?? [],
       repoOf: gitRepoOf,
-      leaveAlone: async ({ folder }, added) => await worktreeManager.isInWorktreeFolder(folder) || (!added && await inTempFolder(folder)),
+      leaveAlone: async (found, added) => await worktreeManager.isInWorktreeFolder(found.folder)
+        || (await inTempFolder(found.folder) && (!added || await inOtherCheckout(found))),
       hasCommits,
       beingAdded: (repoPath) => isLinking(session.id, repoPath),
       workingDirectories: () => settings.getSettings().workingDirectories,

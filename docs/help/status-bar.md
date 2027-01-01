@@ -222,7 +222,7 @@ You're asked once for each project in a thread, in every mode, and only about ch
 
 - A project that holds your home folder or the thread's own copy, as other programs keep their files there
 - Another thread's copy of a project
-- A repository in Windows' temporary folder, unless it's one of your projects
+- A repository in Windows' temporary folder, unless it's one of your projects, and a scratch worktree of any project there, such as one the agent made to try something
 - A repository with no commits yet, such as one the agent has just started: it can't have a copy
 - A repository on a network path (`\\server\share`), unless it's one of your projects
 
