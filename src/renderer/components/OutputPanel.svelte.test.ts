@@ -122,6 +122,27 @@ describe("OutputPanel: a turn's end", () => {
     expect(getByText(/done/)).toHaveTextContent('0.8s');
   });
 
+  it('leaves the cost out in Detailed on a plan, and asks whether it is one', async () => {
+    const refresh = vi.spyOn(usageStore, 'refresh').mockResolvedValue();
+    const providerId = usageStore.providerFor(SID);
+    messageStore.setViewMode(SID, 'detailed');
+    messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }, { ...done, totalCostUsd: 1.5 }] };
+    try {
+      const { getByText } = render(OutputPanel, { sessionId: SID });
+      await tick();
+      expect(getByText(/done/)).toHaveTextContent('$1.5000');
+      expect(refresh).toHaveBeenCalledWith(SID);
+
+      usageStore.byProvider[providerId] = { available: true, plan: 'max', windows: [], fetchedAt: Date.now() };
+      await tick();
+      expect(getByText(/done/)).toHaveTextContent('0.8s');
+      expect(getByText(/done/)).not.toHaveTextContent('$');
+    } finally {
+      usageStore.reset();
+      refresh.mockRestore();
+    }
+  });
+
   it("puts a turn's time and cost on its summary line in Summary", async () => {
     messageStore.setViewMode(SID, 'summary');
     messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }, { ...done, totalCostUsd: 0.41, durationMs: 192_000 }] };
