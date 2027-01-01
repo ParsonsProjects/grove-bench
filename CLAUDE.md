@@ -22,6 +22,7 @@ src/
     git.ts             # Git CLI wrapper (execa, through the process host)
     brought-in.ts      # What a merge, pull or rebase brought into the worktree during a turn, which By turn leaves out of its diff
     background-work.ts # Marks the app's own polling (git status, PR status) so its git never runs in the main process
+    git-underway.ts    # git and gh commands under way for the user (a commit, a push), which quitting waits for
     process-host*.ts   # Utility processes git, gh and the agents' programs (claude, ACP agents) launch from, so launches can't freeze the window (3rd Vite entry)
     worktree-manager.ts
     new-branch.ts      # Checks a new thread's branch and base before it starts: the name, here and on origin, and whether the base exists
