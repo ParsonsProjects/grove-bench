@@ -26,7 +26,7 @@ const m = vi.hoisted(() => {
       'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'usageRecords', 'getSystemInfo', 'setLinked', 'unlinkStopped',
     ),
     worktreeManager: fns(
-      'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'defaultCopyPatterns',
+      'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'copyPatterns', 'defaultCopyPatterns',
       'copyConfigFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'clearHalfMadeLinks', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
@@ -102,6 +102,7 @@ vi.mock('./worktree-submodules.js', async (importOriginal) => ({
   readSubmoduleConfig: vi.fn(),
   submoduleCommits: vi.fn(),
 }));
+vi.mock('./disk-usage.js', async (importOriginal) => ({ ...(await importOriginal<object>()), ignoredFiles: vi.fn() }));
 const newProject = vi.hoisted(() => ({ cloneProject: vi.fn(), createProject: vi.fn(), stopClone: vi.fn() }));
 vi.mock('./new-project.js', () => newProject);
 vi.mock('./commit-message.js', () => ({ generateCommitMessage: vi.fn() }));
@@ -156,6 +157,7 @@ import { generateBranchName } from './branch-name.js';
 import { generateGoal } from './session-goal.js';
 import { launchEditor } from './editor-launch.js';
 import { detectPackageManager, installDependencies } from './deps-install.js';
+import { ignoredFiles } from './disk-usage.js';
 import { initSubmodules, readSubmoduleConfig, submoduleCommits } from './worktree-submodules.js';
 import { logRendererError } from './crash-handling.js';
 import * as prActions from './pr-actions.js';
@@ -239,6 +241,8 @@ beforeEach(() => {
     id: c.id, path: wt, branch: c.branchName, repoPath: '/repo', createdAt: 0,
   }));
   m.worktreeManager.copyConfigFiles.mockResolvedValue(0);
+  m.worktreeManager.copyPatterns.mockResolvedValue(['.env']);
+  vi.mocked(ignoredFiles).mockResolvedValue({ ignored: [], changedCopies: [] });
   m.worktreeManager.threadsLinking.mockResolvedValue([]);
   m.appState.rememberProject.mockImplementation((p: string) => p);
   m.appState.removedProjects.mockReturnValue([]);
@@ -2486,6 +2490,11 @@ describe('git handlers', () => {
 
     vi.mocked(git.looseCommits).mockRejectedValueOnce(new Error('timed out'));
     expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true })).toEqual({ entries: [], error: 'timed out' });
+
+    // And what git ignores that goes with it, changed copies apart.
+    vi.mocked(ignoredFiles).mockResolvedValueOnce({ ignored: ['.env', 'dist/'], changedCopies: ['.env'] });
+    expect(await invoke(IPC.GIT_STATUS, 's1', { loose: true })).toMatchObject({ ignored: ['.env', 'dist/'], changedCopies: ['.env'] });
+    expect(ignoredFiles).toHaveBeenLastCalledWith(wt, '/repo', ['.env'], { timeout: undefined });
   });
 
   it('GIT_STATUS reads as no operation when checking for one fails', async () => {
@@ -2625,12 +2634,14 @@ describe('git handlers', () => {
       vi.mocked(git.getDefaultBranch).mockResolvedValue('main');
       vi.mocked(git.branchCommits).mockResolvedValue([]);
       vi.mocked(git.looseCommits).mockResolvedValue(0);
-      vi.mocked(submoduleCommits).mockReset().mockResolvedValueOnce(2).mockRejectedValueOnce(new Error('boom'));
+      vi.mocked(submoduleCommits).mockReset().mockResolvedValueOnce(2).mockRejectedValueOnce(new Error('boom')).mockResolvedValue(0);
 
       expect((await invoke(IPC.GIT_LINKED_STATUS, 's1'))[0]).not.toHaveProperty('submoduleCommits');
       expect(submoduleCommits).not.toHaveBeenCalled();
       expect((await invoke(IPC.GIT_LINKED_STATUS, 's1', { loose: true }))[0]).toMatchObject({ submoduleCommits: 2 });
       expect((await invoke(IPC.GIT_LINKED_STATUS, 's1', { loose: true }))[0]).toMatchObject({ submoduleCommits: null });
+      vi.mocked(ignoredFiles).mockResolvedValueOnce({ ignored: ['dist/'], changedCopies: [] });
+      expect((await invoke(IPC.GIT_LINKED_STATUS, 's1', { loose: true }))[0]).toMatchObject({ uncommitted: 0, ignored: ['dist/'] });
     });
 
     it("reads what git can't as null", async () => {

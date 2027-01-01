@@ -83,7 +83,7 @@ import { recordTrace, lastTracePath } from './perf-trace.js';
 import { perfLogPath } from './perf-log.js';
 import { mayUseProjectSettings, trustOwnChange } from './project-trust.js';
 import { matchCopyFiles, unignoredFiles } from './copy-files.js';
-import { measureTree, refilledFolders } from './disk-usage.js';
+import { ignoredFiles, measureTree, refilledFolders } from './disk-usage.js';
 import { branchNamingRule } from '../shared/project-settings.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleCommits, submoduleEnv } from './worktree-submodules.js';
@@ -221,6 +221,13 @@ function addLineCounts(entries: GitStatusEntry[], numstat: string): void {
       entry.deletions = stat.deletions;
     }
   }
+}
+
+/** What git ignores that goes with a worktree (disk-usage.ts), for the checks
+ *  before it is deleted: only what there is some of. */
+async function ignoredWithWorktree(cwd: string, repoPath: string, timeout?: number): Promise<Pick<GitStatusResult, 'ignored' | 'changedCopies'>> {
+  const { ignored, changedCopies } = await ignoredFiles(cwd, repoPath, await worktreeManager.copyPatterns(repoPath), { timeout });
+  return { ...(ignored.length > 0 ? { ignored } : {}), ...(changedCopies.length > 0 ? { changedCopies } : {}) };
 }
 
 /** How many files these rows are of: one partly staged has two. */
@@ -2072,11 +2079,11 @@ export function registerHandlers() {
    *  (docs/linked-projects-plan.md). Undefined for a thread that isn't
    *  known, or a project it doesn't link. Writes (stage, revert, commit)
    *  only ever take the thread's own. */
-  function readCheckout(sessionId: string, linkedRepo: unknown): { path: string; noGit?: boolean } | undefined {
+  function readCheckout(sessionId: string, linkedRepo: unknown): { path: string; repoPath: string; noGit?: boolean } | undefined {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree || linkedRepo === undefined) return worktree;
     const link = typeof linkedRepo === 'string' ? worktree.linked?.find((l) => l.repoPath === linkedRepo) : undefined;
-    return link ? { path: link.path } : undefined;
+    return link ? { path: link.path, repoPath: link.repoPath } : undefined;
   }
 
   ipcMain.handle(IPC.FILE_REVERT, async (_event, sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean) => {
@@ -2364,7 +2371,7 @@ export function registerHandlers() {
     return Promise.all(links.map(async (link): Promise<LinkedProjectStatus> => {
       const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null };
       if (!(await pathExists(link.path))) return { ...empty, missing: true };
-      const [branch, porcelain, sync, base, loose, inSubmodules] = await Promise.all([
+      const [branch, porcelain, sync, base, loose, inSubmodules, ignored] = await Promise.all([
         currentBranch(link.path, timed).catch(() => null),
         // As the Changes tab reads it: every untracked file, and no lock
         // taken that would get in the agent's way.
@@ -2373,18 +2380,20 @@ export function registerHandlers() {
         linkBase(link.repoPath).catch(() => null),
         looseCommits(link.path, timed).catch(() => null),
         deleting ? submoduleCommits(link.path, timed).catch(() => null) : undefined,
+        deleting ? ignoredWithWorktree(link.path, link.repoPath, timeout).catch(() => null) : undefined,
       ]);
       const unmerged = base ? await branchCommits(link.path, base, { ...timed, branch: link.branch }).then((c) => c.length, () => null) : null;
       return {
         ...empty,
         branch,
-        uncommitted: porcelain === null ? null : filesIn(parseGitStatusPorcelain(porcelain).entries),
+        uncommitted: porcelain === null || ignored === null ? null : filesIn(parseGitStatusPorcelain(porcelain).entries),
         sync,
         base,
         unmerged,
         loose,
         ...(inSubmodules === undefined ? {} : { submoduleCommits: inSubmodules }),
         ...(porcelain === null && !(await pathExists(path.join(link.repoPath, '.git'))) ? { projectMissing: true } : {}),
+        ...ignored,
       };
     }));
   }));
@@ -2564,6 +2573,7 @@ export function registerHandlers() {
       if (opts?.loose) {
         result.loose = await looseCommits(cwd, { timeout });
         result.submoduleCommits = await submoduleCommits(cwd, { timeout });
+        Object.assign(result, await ignoredWithWorktree(cwd, worktree.repoPath, timeout));
       }
       if (!branch && result.entries.length > 0) {
         const sinceHead = await attachNumstat(cwd, result.entries, timeout);

@@ -2197,6 +2197,20 @@ describe('Sidebar clean-up dialog', () => {
       await waitFor(() => expect(within(dialog).getByText('1 of 3 selected')).toBeInTheDocument());
     });
 
+    it('leaves a thread whose copied files were changed unticked, and only names other ignored files', async () => {
+      const status = mockGroveBench.getGitStatus.getMockImplementation()!;
+      const ignored: Record<string, object> = { a: { ignored: ['.env', 'dist/'], changedCopies: ['.env'] }, b: { ignored: ['dist/'] } };
+      mockGroveBench.getGitStatus.mockImplementation(async (id: string) => ({ ...(await status(id)), ...ignored[id] }));
+      const dialog = await openDialog();
+      expect(await within(dialog).findByTestId('cleanup-copies-a')).toHaveTextContent('changed .env');
+      expect(await within(dialog).findByTestId('cleanup-ignored-b')).toHaveTextContent('ignored files go too: dist/');
+      // Not as a change git shows, which only the dirty one has.
+      expect(await within(dialog).findAllByText('· uncommitted changes')).toHaveLength(1);
+      await waitFor(() => expect(within(dialog).getByText('1 of 3 selected')).toBeInTheDocument());
+      expect(within(within(dialog).getByTestId('cleanup-ignored-b').closest('label')!).getByRole('checkbox')).toBeChecked();
+      expect(within(dialog).getByRole('button', { name: 'Select all except 2 with changes' })).toBeInTheDocument();
+    });
+
     it('leaves a thread with commits on no branch unticked, and warns if it is ticked', async () => {
       const status = mockGroveBench.getGitStatus.getMockImplementation()!;
       mockGroveBench.getGitStatus.mockImplementation(async (id: string) => ({ ...(await status(id)), ...(id === 'a' ? { loose: 1 } : {}) }));
@@ -2528,6 +2542,22 @@ describe('Sidebar delete conversation', () => {
     expect(await screen.findByTestId('destroy-loose')).toHaveTextContent("2 commits in the worktree aren't on any branch, so deleting the thread can lose them even if you keep fix-parser.");
     expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith('s2', { timeout: 15_000, loose: true });
     expect(screen.getByRole('checkbox', { name: 'Also delete the branch' })).not.toBeChecked();
+  });
+
+  it('names the ignored files that go with the worktrees, without making a warning of it', async () => {
+    mockGroveBench.getGitStatus.mockResolvedValueOnce({ entries: [], ignored: ['.env', 'dist/'], changedCopies: ['.env'] });
+    mockGroveBench.getLinkedStatus.mockResolvedValueOnce([{
+      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 0, sync: null, base: 'main', unmerged: 0, loose: 0, submoduleCommits: 0, ignored: ['notes.md'],
+    }]);
+    store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
+    store.activeSessionId = null;
+    useView('projects');
+    render(Sidebar);
+    await fireEvent.click(await screen.findByTitle('Delete thread'));
+    expect(await screen.findByTestId('destroy-ignored')).toHaveTextContent('Files git ignores go too: .env and dist/.');
+    expect(await screen.findByTestId('destroy-linked-ignored')).toHaveTextContent('Files git ignores in its worktree of repo-b go too: notes.md.');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Delete' })).toBeEnabled();
   });
 
   it("warns about commits only in submodules, the thread's own and a linked project's", async () => {

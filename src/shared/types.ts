@@ -923,6 +923,13 @@ export interface GitStatusResult {
    *  have that their remotes don't, when `loose` is asked for: their clones
    *  go with the worktree. */
   submoduleCommits?: number;
+  /** Files and folders git ignores that go with the worktree, when `loose` is
+   *  asked for and there are any: not those a tool fills again, nor files
+   *  copied from the project and still the same there. */
+  ignored?: string[];
+  /** Those of them that were copied from the project (.env) and differ from
+   *  its own now. */
+  changedCopies?: string[];
   /** Set when git could not read the status: `entries` being empty then
    *  does not mean the tree is clean. */
   error?: string;
@@ -1412,6 +1419,9 @@ export interface LinkedProjectStatus {
    *  have that their remotes don't, which go with the worktree too. Null when they can't be counted, absent when not
    *  asked for (`loose`). */
   submoduleCommits?: number | null;
+  /** As GitStatusResult's, for its worktree, when `loose` is asked for. */
+  ignored?: string[];
+  changedCopies?: string[];
 }
 
 /** A branch that deleting a thread was asked to delete too and kept: it has

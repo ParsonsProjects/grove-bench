@@ -8,9 +8,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { linkCheck } from './copy-files.js';
+import { linkCheck, matchCopyFiles } from './copy-files.js';
 import { measure, type Measured, type MeasureRequest } from './disk-usage-walk.js';
 import { git } from './git.js';
+import { WRITTEN_BY_GROVE } from '../shared/project-settings.js';
 
 /** The measuring thread's file name next to the main bundle (vite.main.config.mjs). */
 const WORKER_BUNDLE_NAME = 'disk-usage-worker.js';
@@ -55,6 +56,53 @@ export async function refilledFolders(root: string): Promise<string[]> {
     if (stat?.isDirectory() && !found.some((f) => folder.startsWith(`${f}/`))) found.push(folder);
   }
   return found;
+}
+
+const sameFile = async (a: string, b: string): Promise<boolean> => {
+  const [one, other] = await Promise.all([a, b].map((f) => fs.promises.stat(f).catch(() => null)));
+  if (!one?.isFile() || !other?.isFile() || one.size !== other.size) return false;
+  const [text, otherText] = await Promise.all([a, b].map((f) => fs.promises.readFile(f)));
+  return text.equals(otherText);
+};
+
+/**
+ * The files git ignores in a worktree that deleting it takes for good, as
+ * paths from it, a folder's ending in `/`. Left out are folders a tool fills
+ * again, what Grove wrote, and the files `patterns` copied from the project
+ * at `repoPath` that are still the same there. Those that aren't (a changed
+ * .env) are in `changedCopies` too, and come first. Folders git ignores
+ * whole aren't walked, so a big worktree takes no longer.
+ */
+export async function ignoredFiles(root: string, repoPath: string, patterns: readonly string[], opts?: { timeout?: number }): Promise<{ ignored: string[]; changedCopies: string[] }> {
+  const all = await ignoredEntries(root, opts);
+  const entries: string[] = [];
+  for (const entry of all) {
+    if (WRITTEN_BY_GROVE.includes(entry.toLowerCase())) continue;
+    // Git also names a folder that only holds ignored files and folders, and
+    // then those, which say more.
+    if (entry.endsWith('/') && (all.some((e) => e !== entry && e.startsWith(entry)) || await isRefilled(root, entry.slice(0, -1)))) continue;
+    entries.push(entry);
+  }
+  const same = new Set<string>();
+  const changedCopies: string[] = [];
+  for (const file of (await matchCopyFiles(root, patterns)).files) {
+    // One git doesn't ignore shows as a change.
+    if (!entries.some((e) => e === file || (e.endsWith('/') && file.startsWith(e)))) continue;
+    if (await sameFile(path.join(root, file), path.join(repoPath, file))) same.add(file);
+    else changedCopies.push(file);
+  }
+  const copies = new Set([...same, ...changedCopies]);
+  const rest: string[] = [];
+  for (const entry of entries) {
+    if (copies.has(entry)) continue;
+    if (entry.endsWith('/') && [...copies].some((f) => f.startsWith(entry))) {
+      // Nothing but copies in it?
+      const inside = (await git(['ls-files', '--others', '-z', '--', `:(literal)${entry}`], root, opts)).split('\0').filter(Boolean);
+      if (inside.every((f) => copies.has(f))) continue;
+    }
+    rest.push(entry);
+  }
+  return { ignored: [...changedCopies, ...rest], changedCopies };
 }
 
 /** Add up a worktree, and `folders` in it, in a thread of its own. */
