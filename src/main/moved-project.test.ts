@@ -91,7 +91,7 @@ describe("a project's own settings", () => {
   it('are offered and brought over, also on their own', async () => {
     saveSettings({ ...getSettings(), projectSettings: { [OLD]: own } });
     expect(await leftBehind(NEW)).toEqual({ from: OLD, notes: 0, followUps: 0, settings: true });
-    expect(await bringOver(OLD, NEW)).toEqual({ [NEW]: own });
+    await bringOver(OLD, NEW);
     expect(getSettings().projectSettings).toEqual({ [NEW]: own });
   });
 
@@ -100,12 +100,15 @@ describe("a project's own settings", () => {
     const mine = { baseBranch: 'main' };
     saveSettings({ ...getSettings(), projectSettings: { [OLD]: own, [NEW]: mine } });
     expect(await leftBehind(NEW)).toMatchObject({ settings: false });
-    expect(await bringOver(OLD, NEW)).toBeNull();
+    await bringOver(OLD, NEW);
     expect(getSettings().projectSettings[NEW]).toEqual(mine);
   });
 });
 
 describe('bringOver', () => {
+  beforeEach(() => resetSettingsCache());
+  afterEach(() => resetSettingsCache());
+
   it('moves memory with its archive, and the follow-ups, and leaves other projects alone', async () => {
     note(OLD, 'repo/overview.md', 'What it is');
     const archived = path.join(memory.getMemoryDir(OLD), '_pruned-sessions', '1-sessions__a.md');
@@ -161,13 +164,16 @@ describe('bringOver', () => {
       if (fs.statSync(from).isDirectory()) throw Object.assign(new Error('in use'), { code: 'EXDEV' });
       rename(from, to);
     });
+    saveSettings({ ...getSettings(), projectSettings: { [OLD]: { baseBranch: 'develop' } } });
     await expect(bringOver(OLD, NEW)).rejects.toThrow(/couldn't move/);
+    expect(getSettings().projectSettings).toEqual({ [OLD]: { baseBranch: 'develop' } });
     expect(memory.readMemoryFile(OLD, 'repo/overview.md')).toBe('old');
     expect(titles(OLD)).toEqual(['Fix login']);
     spy.mockRestore();
     await bringOver(OLD, NEW);
     expect(memory.readMemoryFile(NEW, 'repo/overview.md')).toBe('old');
     expect(titles(NEW)).toEqual(['Fix login']);
+    expect(getSettings().projectSettings).toEqual({ [NEW]: { baseBranch: 'develop' } });
   });
 
   it('finishes when it stopped between the two, also after the project is added again', async () => {
