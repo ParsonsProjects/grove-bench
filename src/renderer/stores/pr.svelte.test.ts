@@ -1241,6 +1241,44 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     expect(turns()[0][1]).toContain('Rename that');
   });
 
+  const many = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ id: `comment-${from + i}`, author: 'amy', authorAssociation: 'MEMBER', body: `note ${from + i}.` }));
+
+  it('sends what is new first when one turn can\'t hold them all, and only calls those sent', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr({ commentSignature: [] })); // seeds
+    comments(...many(1, 30));
+    await refreshWith(pr({ commentSignature: ['c:1'] }));
+    await settle();
+    free();
+    comments(...many(1, 31));
+    await refreshWith(pr({ commentSignature: ['c:1', 'c:31'] }));
+    await settle();
+    expect(turns()).toHaveLength(2);
+    expect(turns()[1][1]).toContain('note 31.');
+    expect(turns()[1][1]).not.toContain('for another turn');
+  });
+
+  it('sends the rest in later turns, each comment once, and then stops', async () => {
+    prStore.setAuto(SID, { addressReviews: true });
+    await refreshWith(pr({ commentSignature: [] })); // seeds
+    comments(...many(1, 70));
+    await refreshWith(pr({ commentSignature: ['c:1'] }));
+    await settle();
+    expect(turns()).toHaveLength(1);
+    expect(turns()[0][1]).toContain('40 more comments are for another turn');
+    expect(prStore.getSentComments(SID)).toEqual(many(1, 30).map((c) => c.id));
+    for (let i = 0; i < 5; i++) {
+      free();
+      await refreshWith(pr({ commentSignature: ['c:1'] }));
+      await settle();
+    }
+    expect(turns()).toHaveLength(3);
+    for (const { id, body } of many(1, 70)) {
+      expect(prStore.getSentComments(SID), id).toContain(id);
+      expect(turns().filter(([, text]) => String(text).includes(body)).length, body).toBeGreaterThan(0);
+    }
+  });
+
   /** A review comments fetch that answers when told to. */
   function slowComments() {
     let answer!: () => void;

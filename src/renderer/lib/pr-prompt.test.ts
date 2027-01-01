@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildCatchUpPrompt, buildConflictsPrompt, inLinkedProject, buildCreatePrPrompt, buildFixCiPrompt, buildAddressReviewsPrompt, buildReviewPrPrompt } from './pr-prompt.js';
+import { buildCatchUpPrompt, buildConflictsPrompt, inLinkedProject, buildCreatePrPrompt, buildFixCiPrompt, buildAddressReviewsPrompt, buildReviewPrPrompt, commentsThatFit } from './pr-prompt.js';
 import type { PrInfo, PrReviewComment } from '../../shared/types.js';
 
 describe('buildCreatePrPrompt()', () => {
@@ -141,9 +141,16 @@ describe('buildAddressReviewsPrompt()', () => {
 
   it('truncates long bodies and caps the comment count', () => {
     const many = Array.from({ length: 40 }, (_, i) => comment({ id: `c${i}`, body: 'x'.repeat(600) }));
-    const prompt = buildAddressReviewsPrompt(1, 'b', many);
+    const prompt = buildAddressReviewsPrompt(1, 'b', many, { later: 10 });
     expect(prompt).toContain('…');
-    expect(prompt).toContain('10 more comments');
+    expect(prompt.match(/^- alice: /gm)).toHaveLength(30);
+    expect(prompt).toContain('10 more comments are for another turn');
+  });
+
+  it('holds the comments of the lowest rank, in the order they came', () => {
+    const many = Array.from({ length: 40 }, (_, i) => comment({ id: `c${i}` }));
+    const held = commentsThatFit(many, (c) => (c.id === 'c39' ? 0 : 1)).map((c) => c.id);
+    expect(held).toEqual([...many.slice(0, 29).map((c) => c.id), 'c39']);
   });
 
   it('marks non-collaborator comments as external with a caution line', () => {

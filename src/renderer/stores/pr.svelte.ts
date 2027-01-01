@@ -7,7 +7,7 @@ import { messageStore } from './messages.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { linkedStore } from './linked.svelte.js';
-import { buildAddressReviewsPrompt, buildCatchUpPrompt, buildConflictsPrompt, buildCreatePrPrompt, buildFixCiPrompt, inLinkedProject } from '../lib/pr-prompt.js';
+import { buildAddressReviewsPrompt, buildCatchUpPrompt, buildConflictsPrompt, buildCreatePrPrompt, buildFixCiPrompt, commentsThatFit, inLinkedProject } from '../lib/pr-prompt.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
 import { checkoutId, parseCheckoutId, threadOf } from '../../shared/checkout-id.js';
 import { notifyOs } from '../lib/os-notify.js';
@@ -1341,15 +1341,28 @@ class PrStore {
     this.setMarks(id, { ...marks, dismissed: dismissed ? [...others, ...commentIds] : others, versions: this.versionsWith(id, now) });
   }
 
-  /** Ask the agent to address these comments. `someHidden`: some may be
+  /** What a turn is for, lowest first: a comment the agent never had, one
+   *  edited since, and then one it has (or will, once its turn comes) or your
+   *  own. */
+  private commentRank(id: string, comments: readonly PrReviewComment[]): (c: PrReviewComment) => number {
+    const handled = this.handledComments(id, comments);
+    const { versions } = this.marksOf(id);
+    return (c) => (c.mine || handled.has(c.id) ? 2 : c.id in versions ? 1 : 0);
+  }
+
+  /** Ask the agent to address these comments, as many as one turn holds: the
+   *  others stay to send. `someHidden`: some may be
    *  hidden on GitHub, as when the tab's own couldn't be checked. */
   sendComments(
     sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId), someHidden = this.getComments(sessionId)?.hidden === null,
   ): 'sent' | 'queued' | false {
     if (!pr || comments.length === 0) return false;
-    const went = this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments, { someHidden }), comments.map((c) => `comment:${c.id}` as const));
+    const rank = this.commentRank(sessionId, comments);
+    const held = commentsThatFit(comments, rank);
+    const later = comments.filter((c) => rank(c) < 2 && !held.includes(c)).length;
+    const went = this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), held, { someHidden, later }), held.map((c) => `comment:${c.id}` as const));
     // Marked as sent once the agent has them (onAsked), as they are here.
-    if (went) this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, comments) });
+    if (went) this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, held) });
     return went;
   }
 
@@ -1381,15 +1394,17 @@ class PrStore {
       ? all.filter((c) => !c.resolved && !dismissed.has(c.id) && isTrustedAssociation(c.authorAssociation))
       : threadsToSend(all, this.handledComments(sessionId, all), dismissed).flatMap((t) => t.comments);
     if (comments.length === 0) return 'empty';
-    if (opts.auto) {
-      const { sent, versions } = this.marksOf(sessionId);
-      if (comments.every((c) => c.mine || sent.includes(c.id) || c.id in versions)) return 'empty';
-    }
+    const rank = this.commentRank(sessionId, comments);
+    const isNews = (c: PrReviewComment) => rank(c) === 0;
+    if (opts.auto && !comments.some(isNews)) return 'empty';
+    const held = new Set(commentsThatFit(comments, rank));
     // May have changed during the fetch.
     const went = canGo() && this.sendComments(sessionId, comments, pr, someHidden);
     if (!went) return 'busy';
     this.clearAlerts(sessionId, 'new_comments');
-    this.dropPending(sessionId, 'comments');
+    // Each turn leaves fewer that are news, so this ends.
+    if (!comments.some((c) => isNews(c) && !held.has(c))) this.dropPending(sessionId, 'comments');
+    else if (opts.auto) this.queueAuto(sessionId, pr.number, { comments: true });
     return went;
   }
 

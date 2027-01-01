@@ -130,6 +130,15 @@ const MAX_COMMENT_CHARS = 500;
 const FEW_COMMENTS = 5;
 const MAX_CHARS_OF_FEW = 4000;
 
+/** The comments one turn holds, in their order. With more than fit, those of
+ *  a lower `rank` go first. */
+export function commentsThatFit(comments: readonly PrReviewComment[], rank: (c: PrReviewComment) => number = () => 0): PrReviewComment[] {
+  const said = comments.filter((c) => commentText(c.body) !== '');
+  if (said.length <= MAX_COMMENTS_IN_PROMPT) return said;
+  const held = new Set([...said].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_COMMENTS_IN_PROMPT));
+  return said.filter((c) => held.has(c));
+}
+
 /** Every line of a comment under its bullet, so that none reads as another
  *  comment or as what is asked for. */
 export function underBullet(who: string, body: string): string {
@@ -139,11 +148,12 @@ export function underBullet(who: string, body: string): string {
 
 /** The turn sent to address review feedback on the branch's PR: the words the
  *  PR tab shows of each comment (commentText), never what it hides.
+ *  `comments` are those one turn holds (commentsThatFit), and `later` how many
+ *  more there are to answer.
  *  `someHidden`: GitHub didn't say which comments it hides, so some of these
  *  may be. */
-export function buildAddressReviewsPrompt(prNumber: number, branch: string, comments: PrReviewComment[], { someHidden = false } = {}): string {
-  const said = comments.map((c) => ({ ...c, body: commentText(c.body) })).filter((c) => c.body !== '');
-  const shown = said.slice(0, MAX_COMMENTS_IN_PROMPT);
+export function buildAddressReviewsPrompt(prNumber: number, branch: string, comments: PrReviewComment[], { someHidden = false, later = 0 } = {}): string {
+  const shown = commentsThatFit(comments).map((c) => ({ ...c, body: commentText(c.body) }));
   const maxChars = shown.length <= FEW_COMMENTS ? MAX_CHARS_OF_FEW : MAX_COMMENT_CHARS;
   let hasUntrusted = false;
   const bullets = shown.map((c) => {
@@ -153,11 +163,10 @@ export function buildAddressReviewsPrompt(prNumber: number, branch: string, comm
     if (!trusted) hasUntrusted = true;
     return underBullet(drawnLine(`${where}${c.author}${trusted ? '' : ' [external]'}`), body);
   });
-  const omitted = said.length - shown.length;
   return [
     `Address the review feedback on PR #${prNumber} for this branch (${drawnLine(branch)}):`,
     ...bullets,
-    ...(omitted > 0 ? [`(${omitted} more comments — fetch the rest with \`gh api\` on \`repos/{owner}/{repo}/pulls/${prNumber}/comments\`, \`.../pulls/${prNumber}/reviews\`, and \`repos/{owner}/{repo}/issues/${prNumber}/comments\`.)`] : []),
+    ...(later > 0 ? [`(${later} more ${later === 1 ? 'comment is' : 'comments are'} for another turn: leave ${later === 1 ? 'it' : 'them'} for now.)`] : []),
     ...(someHidden ? ["(Some of these may be hidden on GitHub, as spam or off-topic say, which couldn't be checked.)"] : []),
     '',
     '- Make the code changes each comment calls for; if you disagree with one, explain why instead of changing the code.',
