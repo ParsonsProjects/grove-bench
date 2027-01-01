@@ -13,6 +13,7 @@
  * stop it (mayGoQuiet).
  */
 import { spawnProcess } from './process-host.js';
+import { onceQuiet, throwAway } from './process-host-leftover.js';
 import { logger } from './logger.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
@@ -97,17 +98,22 @@ export interface UnattendedGitOptions {
  * git's output without its progress, when git fails or writes nothing for
  * GIT_IDLE_MS (unless `mayGoQuiet`), and with the signal's reason when aborted. Both of those
  * reject at once; `closed` settles once git has ended, for a caller that has
- * to clean up after it.
+ * to clean up after it. Neither is held up by what git left running, such as
+ * a server one of its hooks started (process-host-leftover.ts). An abort once
+ * git is done changes nothing.
  */
 export function runUnattendedGit(args: string[], { cwd, env, signal, onOutput, mayGoQuiet = false }: UnattendedGitOptions): { finished: Promise<void>; closed: Promise<void> } {
   signal.throwIfAborted();
   // stdout 'ignore': git writes its progress and errors to stderr.
   // agentOutput false: git isn't an agent, so the health line leaves it out.
   const proc = spawnProcess('git', args, { cwd, env, stdout: 'ignore', agentOutput: false });
-  const closed = new Promise<void>((resolve) => { proc.once('close', () => resolve()); });
+  let end!: () => void;
+  const closed = new Promise<void>((resolve) => { end = resolve; });
   const output = new GitOutput();
+  /** The tree kill, which can go on after git itself has exited. */
+  let killed: Promise<unknown> = Promise.resolve();
   const kill = () => {
-    proc.killTree().catch((e: unknown) => logger.warn(`Failed to stop git in ${cwd}:`, e));
+    killed = proc.killTree().catch((e: unknown) => logger.warn(`Failed to stop git in ${cwd}:`, e));
   };
   const finished = new Promise<void>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -134,20 +140,29 @@ export function runUnattendedGit(args: string[], { cwd, env, signal, onOutput, m
       }, GIT_IDLE_MS);
     };
     const onAbort = () => {
+      // Done, and only waited for its output to end.
+      if (proc.exitCode === 0) {
+        settle();
+        return;
+      }
       kill();
       settle(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
     };
     signal.addEventListener('abort', onAbort, { once: true });
     if (proc.pid !== undefined) idle();
     else proc.once('spawn', idle);
+    /** Waits for the last of its output, once it has exited. */
+    let quiet: ReturnType<typeof onceQuiet> | undefined;
     proc.stderr.on('data', (chunk: string) => {
+      quiet?.heard();
       output.add(chunk);
       if (!settled) onOutput?.(chunk);
       if (timer !== undefined) idle();
     });
     let startError: Error | undefined;
     proc.on('error', (e: Error) => { startError ??= e; });
-    proc.once('close', (code: number | null, closeSignal: NodeJS.Signals | null) => {
+    const ended = (code: number | null, closeSignal: NodeJS.Signals | null) => {
+      quiet?.stop();
       if (startError) settle(startError);
       else if (code === 0) settle();
       else {
@@ -155,6 +170,19 @@ export function runUnattendedGit(args: string[], { cwd, env, signal, onOutput, m
         const how = code === null ? `git was stopped${closeSignal ? ` (${closeSignal})` : ''}.` : `git exited with code ${code}.`;
         settle(new UnattendedGitError(text || how, code ?? undefined));
       }
+    };
+    proc.once('close', (code: number | null, closeSignal: NodeJS.Signals | null) => {
+      ended(code, closeSignal);
+      end();
+    });
+    proc.once('exit', (code: number | null, closeSignal: NodeJS.Signals | null) => {
+      clearTimeout(timer);
+      timer = undefined;
+      quiet = onceQuiet(() => {
+        throwAway(proc.stderr);
+        ended(code, closeSignal);
+        void killed.then(end);
+      });
     });
   });
   return { finished, closed };

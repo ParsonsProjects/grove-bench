@@ -187,6 +187,44 @@ describe('cloneProject', () => {
     await expect(clone).resolves.toBeNull();
   });
 
+  describe('with a program left running by a hook, which holds its output open', () => {
+    const app = () => path.join(parent, 'app');
+    /** A clone git has just ended with `code`, with what it wrote. */
+    async function ended(code: number) {
+      const proc = silentGit();
+      const onProgress = vi.fn();
+      const clone = cloneProject({ address: 'a/b', parent, name: 'app' }, onProgress);
+      await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+      git(app(), 'init', '-q', '-b', 'main');
+      git(app(), 'commit', '-q', '--allow-empty', '-m', 'first');
+      proc.receive({ type: 'exit', id: 1, code, signal: null });
+      // What it wrote can come in after its exit.
+      proc.receive({ type: 'stderr', id: 1, data: 'Receiving objects: 100% (3/3), done.\nerror: hook failed\n' });
+      return { clone, onProgress };
+    }
+
+    it('ends soon after git does', async () => {
+      const { clone, onProgress } = await ended(0);
+      await expect(clone).resolves.toEqual({ kind: 'git', path: app() });
+      expect(onProgress).toHaveBeenCalledWith({ text: expect.stringMatching(/^Receiving objects: 100%/), percent: 100 });
+    });
+
+    it("gives git's error when it failed", async () => {
+      const startedAt = Date.now();
+      const { clone } = await ended(1);
+      await expect(clone).resolves.toMatchObject({ path: app(), warning: expect.stringMatching(/\nerror: hook failed$/) });
+      // Nor does looking at the folder wait for that program (GIT_END_WAIT_MS).
+      expect(Date.now() - startedAt).toBeLessThan(8_000);
+    }, 15_000);
+
+    it('is kept when Stop comes after git was done', async () => {
+      const { clone } = await ended(0);
+      await stopClone();
+      await expect(clone).resolves.toEqual({ kind: 'git', path: app() });
+      expect(git(app(), 'log', '--format=%s')).toBe('first');
+    });
+  });
+
   it('does not keep one whose git was killed', async () => {
     const proc = silentGit();
     const clone = cloneProject({ address: 'a/b', parent, name: 'app' }, vi.fn());
