@@ -158,6 +158,8 @@ const mockGroveBench = {
   setPrOpen: vi.fn(async () => {}),
   updatePrBranch: vi.fn(async (): Promise<PrUpdateResult> => ({ pulled: true })),
   getPrReviewComments: vi.fn(() => Promise.resolve<import('../../shared/types.js').PrReviewComments>({ list: [], more: false })),
+  replyToPrComment: vi.fn(() => Promise.resolve<import('../../shared/types.js').PrReviewComment | null>(null)),
+  setPrThreadResolved: vi.fn(() => Promise.resolve()),
   submitPrReview: vi.fn((_sessionId: string, _review: import('../../shared/types.js').PrReviewSubmit) =>
     Promise.resolve({ url: null, inline: 0, quoted: 0 } as import('../../shared/types.js').PrReviewSubmitResult)),
   getPrJobLog: vi.fn((_sessionId: string, _repo: string, _jobId: string) =>

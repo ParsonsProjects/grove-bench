@@ -16,7 +16,7 @@ import { notifyOs } from '../lib/os-notify.js';
 import { detectPrEvents, newPrWatchState } from '../lib/pr-watch.js';
 import { isTrustedAssociation } from '../../shared/author-association.js';
 import type { PrWatchState, PrWatchEvent } from '../lib/pr-watch.js';
-import { commentThreads, commentVersion, shownComments, threadMarked, threadsToSend } from '../lib/pr-comments.js';
+import { commentThreads, commentVersion, shownComments, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { isBranchPr, moreWork, shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
@@ -221,6 +221,15 @@ interface PrCommentsState {
   hidden: number | null;
   /** The last read failed: list may be old. */
   failed: boolean;
+}
+
+/** What you are doing with one comment thread in the PR tab. */
+export interface ThreadWork {
+  /** The reply being written; undefined while its box is closed. */
+  draft?: string;
+  busy?: 'reply' | 'resolve';
+  /** Why GitHub didn't take the last one. */
+  error?: string;
 }
 
 /** Changes when there may be other comments to read, or lines they no
@@ -1408,6 +1417,70 @@ class PrStore {
     }
   }
 
+  /** Replies being written and threads being resolved, by checkout and then
+   *  thread. Here, as the tab can close meanwhile. */
+  private threadWorkBySession = $state<Record<string, Record<string, ThreadWork>>>({});
+
+  getThreadWork(id: string, threadId: string): ThreadWork {
+    return this.threadWorkBySession[id]?.[threadId] ?? {};
+  }
+
+  private setThreadWork(id: string, threadId: string, work: ThreadWork): void {
+    this.threadWorkBySession = { ...this.threadWorkBySession, [id]: { ...this.threadWorkBySession[id], [threadId]: work } };
+  }
+
+  /** What is typed in a thread's reply box, or undefined to close it. */
+  setReplyDraft(id: string, threadId: string, draft: string | undefined): void {
+    this.setThreadWork(id, threadId, { ...this.getThreadWork(id, threadId), draft, error: undefined });
+  }
+
+  /** Post the reply written to a thread. Whether GitHub took it. */
+  postReply(id: string, thread: PrCommentThread): Promise<boolean> {
+    const body = this.getThreadWork(id, thread.id).draft?.trim();
+    if (!body) return Promise.resolve(false);
+    return this.changeThread(id, thread, 'reply', async (pr) => {
+      const reply = await window.groveBench.replyToPrComment(id, pr, thread.id, body);
+      // Without what GitHub made of it, the comments are read again.
+      return reply && ((list) => [...list.filter((c) => c.id !== reply.id), { ...reply, ...(thread.resolved ? { resolved: true as const } : {}) }]);
+    });
+  }
+
+  /** Mark a thread resolved on GitHub, or open it again. Whether it did. */
+  setThreadResolved(id: string, thread: PrCommentThread, resolved: boolean): Promise<boolean> {
+    return this.changeThread(id, thread, 'resolve', async (pr) => {
+      if (!thread.github) throw new Error("GitHub didn't say which thread this is");
+      await window.groveBench.setPrThreadResolved(id, pr, thread.github.id, resolved);
+      return (list) => list.map((c) => ((c.replyTo ?? c.id) === thread.id ? { ...c, resolved: resolved ? true as const : undefined } : c));
+    });
+  }
+
+  /** Change a thread on GitHub, then the comments here in the same way, so
+   *  it shows at once. */
+  private async changeThread(
+    id: string, thread: PrCommentThread, busy: 'reply' | 'resolve',
+    change: (pr: PrRef) => Promise<((list: PrReviewComment[]) => PrReviewComment[]) | null>,
+  ): Promise<boolean> {
+    const pr = this.getPr(id);
+    const before = this.getThreadWork(id, thread.id);
+    if (!pr || before.busy) return false;
+    this.setThreadWork(id, thread.id, { ...before, busy, error: undefined });
+    try {
+      const apply = await change({ number: pr.number, url: pr.url });
+      const draft = busy === 'reply' ? undefined : this.getThreadWork(id, thread.id).draft;
+      this.setThreadWork(id, thread.id, { draft });
+      const now = this.getComments(id);
+      if (now?.prNumber !== pr.number) return true;
+      if (apply && now.list) this.commentsBySession = { ...this.commentsBySession, [id]: { ...now, list: apply(now.list) } };
+      // A read under way may have been answered before this.
+      if (!apply || now.loading) void this.loadComments(id, true);
+      return true;
+    } catch (e) {
+      const { draft } = this.getThreadWork(id, thread.id);
+      this.setThreadWork(id, thread.id, { draft, error: prActionError(e, busy === 'reply' ? 'Reply' : 'Resolve') });
+      return false;
+    }
+  }
+
   private marksOf(id: string): CommentMarks {
     const live = this.marksBySession[id];
     if (live) return live;
@@ -1839,6 +1912,8 @@ class PrStore {
     this.dropPending(sessionId);
     const { [sessionId]: _cm, ...restComments } = this.commentsBySession;
     this.commentsBySession = restComments;
+    const { [sessionId]: _tw, ...restWork } = this.threadWorkBySession;
+    this.threadWorkBySession = restWork;
     const { [sessionId]: _m, ...restMarks } = this.marksBySession;
     this.marksBySession = restMarks;
     this.loadedMarks.delete(sessionId);

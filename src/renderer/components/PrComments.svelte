@@ -2,9 +2,10 @@
   /**
    * The PR tab's comments, to read here and hand to the agent: one thread at
    * a time, or all that are left. Those on a line of code show it, with their
-   * replies. Resolved ones wait behind a button, and so do those you dismiss:
-   * GitHub can only resolve a comment on code, so without that a remark on
-   * the PR as a whole would stay for good. Read as the tab opens and
+   * replies, and can be replied to and resolved on GitHub from here. Resolved
+   * ones wait behind a button, and so do those you dismiss: GitHub can only
+   * resolve a comment on code, so without that a remark on the PR as a whole
+   * would stay for good. Read as the tab opens and
    * when the PR gets new ones (prStore.loadComments).
    *
    * Anyone may comment on a public PR: their Markdown is shown with nothing
@@ -21,11 +22,12 @@
   import { commentThreads, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
   import { isTrustedAssociation } from '../../shared/author-association.js';
   import { timeAgo } from '../lib/time-ago.js';
-  import { keepFocus } from '../lib/return-focus.js';
+  import { focusWhenDone, keepFocus, moveFocus } from '../lib/return-focus.js';
   import type { PrInfo } from '../../shared/types.js';
   import { parseCheckoutId } from '../../shared/checkout-id.js';
   import AgentAsk from './AgentAsk.svelte';
   import MarkdownBlock from './MarkdownBlock.svelte';
+  import PrReplyBox from './PrReplyBox.svelte';
   import PrSection from './PrSection.svelte';
 
   let { id, prInfo, offerAll, sending, onsend, onsendall }: {
@@ -93,15 +95,41 @@
    *  goes to the other list: the keyboard goes on to the same button of the
    *  card that takes its place, or the last one, so you can go down the list. */
   function dismiss(thread: PrCommentThread, on: boolean) {
-    const at = (on ? open : settled).findIndex((t) => t.id === thread.id);
-    const buttons = () => [...((on ? openList : settledList)?.children ?? [])].map((card) => card.querySelector('[data-put-away]'));
+    const next = buttonsAfter(thread, on, '[data-put-away]');
     prStore.setDismissed(id, thread.comments.map((c) => c.id), on);
-    void keepFocus(
+    void keepFocus(...next);
+  }
+
+  /** `from`: the thread leaves the open list, rather than the other one. */
+  function buttonsAfter(thread: PrCommentThread, from: boolean, button: string) {
+    const at = (from ? open : settled).findIndex((t) => t.id === thread.id);
+    const buttons = () => [...((from ? openList : settledList)?.children ?? [])].map((card) => card.querySelector(button));
+    return [
       () => buttons().slice(at).find((b) => b !== null),
       () => buttons().findLast((b) => b !== null),
       () => settledToggle,
-      () => openList?.querySelector('[data-put-away]'),
-    );
+      () => openList?.querySelector(button),
+    ];
+  }
+
+  async function resolve(thread: PrCommentThread, on: boolean) {
+    const next = buttonsAfter(thread, on, '[data-resolve]');
+    if (await prStore.setThreadResolved(id, thread, on)) void keepFocus(...next);
+  }
+
+  function openReply(thread: PrCommentThread, card: Element | null) {
+    prStore.setReplyDraft(id, thread.id, '');
+    void moveFocus(() => card?.querySelector('textarea'));
+  }
+
+  async function reply(thread: PrCommentThread, card: Element | null) {
+    const focus = focusWhenDone();
+    if (await prStore.postReply(id, thread)) void focus(() => card?.querySelector('[data-reply]'));
+  }
+
+  function closeReply(thread: PrCommentThread, card: Element | null) {
+    prStore.setReplyDraft(id, thread.id, undefined);
+    void moveFocus(() => card?.querySelector('[data-reply]'));
   }
 
   let section = $state<HTMLElement | null>(null);
@@ -130,6 +158,7 @@
   {@const wasSent = threadMarked(thread, sent)}
   {@const asked = askedOf(thread)}
   {@const first = thread.comments[0]}
+  {@const work = prStore.getThreadWork(id, thread.id)}
   {@const which = `${first.author}'s comment${thread.path ? ` on ${thread.path}` : ''}`}
   <li class="flex flex-col gap-2 border border-border bg-card/40 px-3 py-2" data-testid="pr-comment">
     {#if thread.path}
@@ -158,7 +187,7 @@
           {/if}
           {#if c.createdAt}<span class="shrink-0 text-caption text-muted-foreground" title={new Date(c.createdAt).toLocaleString()}>{timeAgo(c.createdAt)}</span>{/if}
           {#if c.url}
-            <Button variant="external" size="icon-2xs" class="ml-auto shrink-0" onclick={() => window.groveBench.openExternal(c.url!)} title="Open on GitHub, to reply" aria-label="Open {c.author}'s comment on GitHub">
+            <Button variant="external" size="icon-2xs" class="ml-auto shrink-0" onclick={() => window.groveBench.openExternal(c.url!)} title={thread.github?.canReply ? 'Open on GitHub' : 'Open on GitHub, to reply'} aria-label="Open {c.author}'s comment on GitHub">
               <ExternalLink />
             </Button>
           {/if}
@@ -171,9 +200,30 @@
         {/if}
       </div>
     {/each}
-    {#if prOpen && !thread.resolved}
-      <div class="flex items-center gap-2">
+    {#if work.draft !== undefined}
+      <PrReplyBox
+        {which}
+        draft={work.draft}
+        posting={work.busy === 'reply'}
+        oninput={(text: string) => prStore.setReplyDraft(id, thread.id, text)}
+        onpost={(box: HTMLElement) => void reply(thread, box.closest('li'))}
+        oncancel={(box: HTMLElement) => closeReply(thread, box.closest('li'))}
+      />
+    {/if}
+    {#if work.error}<p role="alert" class="break-words text-destructive">{work.error}</p>{/if}
+    {#if prOpen && thread.resolved}
+      {#if thread.github?.canResolve}
+        <Button size="2xs" variant="quiet" class="self-start" busy={work.busy === 'resolve'} onclick={() => void resolve(thread, false)} data-resolve aria-label="Unresolve: {which}" title="Open it again on GitHub">Unresolve</Button>
+      {/if}
+    {:else if prOpen && work.draft === undefined}
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
         <AgentAsk {id} size="2xs" variant="subtle" label={wasSent ? 'Send again' : 'Send to agent'} title="Ask the agent to answer this" name={which} {asked} busy={sending} onclick={() => onsend(thread)} />
+        {#if thread.github?.canReply}
+          <Button size="2xs" variant="quiet" onclick={(e: MouseEvent & { currentTarget: HTMLElement }) => openReply(thread, e.currentTarget.closest('li'))} data-reply aria-label="Reply: {which}" title="Reply on GitHub, as you">Reply</Button>
+        {/if}
+        {#if thread.github?.canResolve}
+          <Button size="2xs" variant="quiet" busy={work.busy === 'resolve'} onclick={() => void resolve(thread, true)} data-resolve aria-label="Resolve: {which}" title="Mark it resolved on GitHub, for everyone">Resolve</Button>
+        {/if}
         {#if isDismissed(thread)}
           <Button size="2xs" variant="quiet" onclick={() => dismiss(thread, false)} data-put-away aria-label="Bring back: {which}">Bring back</Button>
         {:else}

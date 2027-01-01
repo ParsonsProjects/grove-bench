@@ -133,7 +133,7 @@ vi.mock('./gh.js', async (importOriginal) => ({
 vi.mock('./pr-actions.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./pr-actions.js')>()),
   prActionOptions: vi.fn(), prMerge: vi.fn(), deletePrBranch: vi.fn(), prSetAutoMerge: vi.fn(),
-  prSetDraft: vi.fn(), prSetOpen: vi.fn(), prUpdateBranch: vi.fn(),
+  prSetDraft: vi.fn(), prSetOpen: vi.fn(), prUpdateBranch: vi.fn(), prReply: vi.fn(), prSetResolved: vi.fn(),
 }));
 vi.mock('./branch-name.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./branch-name.js')>()),
@@ -3119,6 +3119,16 @@ describe('pull requests', () => {
 
       await expect(invoke(IPC.PR_UPDATE_BRANCH, 's1', PR, false, 'other', [])).rejects.toThrow("That branch isn't one of this thread's");
       expect(prActions.prUpdateBranch).toHaveBeenCalledTimes(1);
+    });
+
+    it('replies to and resolves only what the comments showed', async () => {
+      await invoke(IPC.PR_REPLY, 's1', PR, 'comment-7', ' Done ');
+      expect(prActions.prReply).toHaveBeenCalledWith('/repo', TARGET, { commentId: '7', body: 'Done' });
+      await invoke(IPC.PR_SET_RESOLVED, 's1', PR, 'PRRT_1', true);
+      expect(prActions.prSetResolved).toHaveBeenCalledWith('/repo', TARGET, 'PRRT_1', true);
+      await expect(invoke(IPC.PR_REPLY, 's1', PR, 'review-7', 'Done')).rejects.toThrow('Not a comment');
+      await expect(invoke(IPC.PR_SET_RESOLVED, 's1', PR, { id: 1 }, true)).rejects.toThrow('Not a thread');
+      await expect(invoke(IPC.PR_REPLY, 's1', { ...PR, number: 43 }, 'comment-7', 'Done')).rejects.toThrow('Not a PR the popup showed');
     });
 
     it('takes a PR the popup showed and nothing else for the other actions', async () => {

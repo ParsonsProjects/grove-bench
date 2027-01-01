@@ -896,6 +896,11 @@ const api: Record<string, unknown> = {
       ' }',
     ].join('\n'),
   }),
+  replyToPrComment: async (_id: string, _pr: unknown, commentId: string, body: string) => {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return { id: `comment-${Date.now()}`, author: 'demo', authorAssociation: 'OWNER', mine: true as const, replyTo: commentId, createdAt: new Date().toISOString(), body };
+  },
+  setPrThreadResolved: async () => { await new Promise((resolve) => setTimeout(resolve, 600)); },
   submitPrReview: async (_id: string, review: { comments: unknown[] }) => ({
     url: 'https://github.com/example/api-service/pull/42#pullrequestreview-1',
     inline: review.comments.length,
@@ -936,9 +941,9 @@ const api: Record<string, unknown> = {
     { id: 'discussion-1', author: 'sam', authorAssociation: 'MEMBER', createdAt: new Date(now - 20 * min).toISOString(), url: 'https://github.com/example/grove-bench/pull/17', body: 'Works for me. Could the banner go away by itself once the session is back?' },
   ] : [
     { id: 'review-1', author: 'maya', authorAssociation: 'MEMBER', createdAt: new Date(now - 50 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'Good find. Two things before this goes in, both on the lines below.' },
-    { id: 'comment-2', author: 'maya', authorAssociation: 'MEMBER', path: 'src/auth/refresh.ts', line: 42, hunk: '   const current = await store.read(sessionId);\n-  return rotate(current);\n+  if (current.expiresAt > Date.now()) return current;\n+  return rotate(current);', createdAt: new Date(now - 48 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'This can still rotate twice if two requests land together. Could the second one wait on the first?\n\n```ts\nif (inFlight) return inFlight;\n```' },
+    { id: 'comment-2', author: 'maya', thread: { id: 'T2', canReply: true as const, canResolve: true as const }, authorAssociation: 'MEMBER', path: 'src/auth/refresh.ts', line: 42, hunk: '   const current = await store.read(sessionId);\n-  return rotate(current);\n+  if (current.expiresAt > Date.now()) return current;\n+  return rotate(current);', createdAt: new Date(now - 48 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'This can still rotate twice if two requests land together. Could the second one wait on the first?\n\n```ts\nif (inFlight) return inFlight;\n```' },
     { id: 'comment-3', author: 'demo', authorAssociation: 'OWNER', mine: true as const, replyTo: 'comment-2', path: 'src/auth/refresh.ts', line: 42, createdAt: new Date(now - 30 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'Good point, will do.' },
-    { id: 'comment-4', author: 'maya', authorAssociation: 'MEMBER', path: 'src/auth/session.ts', line: 18, hunk: '+  const expriy = token.expiresAt;', resolved: true as const, createdAt: new Date(now - 47 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'Typo: `expriy`.' },
+    { id: 'comment-4', author: 'maya', thread: { id: 'T4', canReply: true as const, canResolve: true as const }, authorAssociation: 'MEMBER', path: 'src/auth/session.ts', line: 18, hunk: '+  const expriy = token.expiresAt;', resolved: true as const, createdAt: new Date(now - 47 * min).toISOString(), url: 'https://github.com/example/api-service/pull/42', body: 'Typo: `expriy`.' },
   ] }),
   getLinkedStatus: async (id: string) => id !== 's-oauth' ? [] : [{
     repoPath: REPO_A, path: 'C:/Users/demo/.grove-bench/wt/a3/s-oauth', branch: 'claude/fix-oauth-refresh', uncommitted: 1,

@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const m = vi.hoisted(() => ({ gh: vi.fn() }));
 vi.mock('./gh.js', async (importOriginal) => ({ ...(await importOriginal<object>()), gh: m.gh }));
 
-import { deletePrBranch, isCommitSha, isMergeMethod, isPrNumber, parseActionOptions, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prTarget, prUpdateBranch, type PrTarget } from './pr-actions.js';
+import { deletePrBranch, isCommitSha, isMergeMethod, isPrNumber, isReviewThreadId, parseActionOptions, parseReply, prActionOptions, prMerge, prReply, prSetAutoMerge, prSetDraft, prSetOpen, prSetResolved, prTarget, prUpdateBranch, type PrTarget } from './pr-actions.js';
 
 const REPO = 'C:/repo';
 const URL = 'https://github.com/acme/app/pull/42';
@@ -194,5 +194,46 @@ describe('input checks', () => {
     expect([42, 0, -1, 1.5, '42'].map(isPrNumber)).toEqual([true, false, false, false, false]);
     expect(['squash', 'merge', 'rebase', 'fast-forward'].map(isMergeMethod)).toEqual([true, true, true, false]);
     expect(['abc1234', 'ABC1234DEF', 'abc', 'abc123z', '--admin'].map(isCommitSha)).toEqual([true, true, false, false, false]);
+  });
+});
+
+describe('review threads', () => {
+  it('takes a reply to a comment on a line of code, with something in it', () => {
+    expect(parseReply('comment-7', '  Done \n')).toEqual({ commentId: '7', body: 'Done' });
+    for (const id of ['review-7', 'discussion-7', 'comment-7/../8', 7]) expect(() => parseReply(id, 'x')).toThrow('Not a comment');
+    for (const body of [' \n', undefined]) expect(() => parseReply('comment-7', body)).toThrow('Write a reply first');
+    expect(() => parseReply('comment-7', 'x'.repeat(65_537))).toThrow('65,536');
+  });
+
+  it("posts a reply to the PR's own repository, its words over stdin, and gives it back", async () => {
+    m.gh.mockResolvedValueOnce(JSON.stringify({
+      id: 9, body: '@file', path: 'a.ts', line: null, original_line: 3, user: { login: 'me' }, author_association: 'OWNER', created_at: '2026-01-01T00:00:00Z', html_url: 'u',
+    }));
+    expect(await prReply(REPO, T, { commentId: '7', body: '@file' })).toEqual({
+      id: 'comment-9', author: 'me', authorAssociation: 'OWNER', mine: true, body: '@file', replyTo: 'comment-7', path: 'a.ts', line: 3, createdAt: '2026-01-01T00:00:00Z', url: 'u',
+    });
+    expect(m.gh.mock.calls[0].slice(0, 3)).toEqual([
+      ['api', '--hostname', 'github.com', '-X', 'POST', 'repos/acme/app/pulls/42/comments/7/replies', '--input', '-'], REPO, JSON.stringify({ body: '@file' }),
+    ]);
+    m.gh.mockResolvedValueOnce('');
+    expect(await prReply(REPO, T, { commentId: '7', body: 'x' })).toBeNull();
+  });
+
+  it('says why GitHub refused a reply, and to look first when it gave no answer', async () => {
+    m.gh.mockRejectedValueOnce(Object.assign(failWith('gh: HTTP 422'), { stdout: JSON.stringify({ message: 'Validation Failed', errors: ['You have a review you began and did not send'] }) }));
+    await expect(prReply(REPO, T, { commentId: '7', body: 'x' })).rejects.toThrow('You have a review you began');
+    m.gh.mockRejectedValueOnce(Object.assign(new Error('timed out'), { timedOut: true }));
+    await expect(prReply(REPO, T, { commentId: '7', body: 'x' })).rejects.toThrow('may still have been posted');
+  });
+
+  it('resolves a thread and opens it again, on its own host', async () => {
+    const ghe: PrTarget = { ...T, repo: { ...T.repo, host: 'ghe.corp.io' } };
+    await prSetResolved(REPO, ghe, 'PRRT_kw+/=', true);
+    await prSetResolved(REPO, ghe, 'PRRT_kw+/=', false);
+    const [on, off] = calls();
+    expect(on).toEqual(['api', 'graphql', '--hostname', 'ghe.corp.io', '-f', expect.stringContaining(' resolveReviewThread('), '-f', 'thread=PRRT_kw+/=']);
+    expect(off[5]).toContain(' unresolveReviewThread(');
+    expect(isReviewThreadId('PRRT_kw+/=')).toBe(true);
+    for (const id of ['', 'a b', 'x"', 5]) expect(isReviewThreadId(id)).toBe(false);
   });
 });

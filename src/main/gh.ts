@@ -863,7 +863,7 @@ const PAGE_AND_IDS = 'totalCount pageInfo { hasNextPage endCursor } nodes { full
 const COMMENT_STATES_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $threads: String, $reviews: String, $comments: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100, after: $threads) { pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 100) { nodes { fullDatabaseId isMinimized } } } }
+      reviewThreads(first: 100, after: $threads) { pageInfo { hasNextPage endCursor } nodes { id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve comments(first: 100) { nodes { fullDatabaseId isMinimized } } } }
       reviews(first: 100, after: $reviews) { ${PAGE_AND_IDS} }
       comments(first: 100, after: $comments) { ${PAGE_AND_IDS} }
     }
@@ -877,6 +877,7 @@ const nodesOf = (list: unknown): unknown[] => {
 
 interface CommentStates {
   resolved: Set<string>;
+  threads: Map<string, NonNullable<PrReviewComment['thread']>>;
   hidden: Set<string>;
   read: boolean;
   /** How many reviews and comments on the PR as a whole there are. */
@@ -884,12 +885,13 @@ interface CommentStates {
 }
 
 /** What REST doesn't say of a PR's comments: the first one of each review
- *  thread marked resolved, and those hidden on GitHub (as spam, off-topic,
+ *  thread marked resolved, each thread's own id with what this account may do
+ *  to it (also by its first comment), and those hidden on GitHub (as spam, off-topic,
  *  outdated, resolved and so on), by the ids PrReviewComment has. `read` is
  *  false when GitHub didn't answer for all of them: what it left out shows as
  *  open, as losing a comment would be worse. */
 async function commentStates(repoPath: string, prNumber: number): Promise<CommentStates> {
-  const states: CommentStates = { resolved: new Set<string>(), hidden: new Set<string>(), read: false, totals: {} };
+  const states: CommentStates = { resolved: new Set<string>(), threads: new Map(), hidden: new Set<string>(), read: false, totals: {} };
   const noteHidden = (kind: string, nodes: unknown[]) => {
     for (const n of nodes) if (at(n, 'isMinimized') === true) states.hidden.add(`${kind}-${String(at(n, 'fullDatabaseId'))}`);
   };
@@ -904,7 +906,19 @@ async function commentStates(repoPath: string, prNumber: number): Promise<Commen
       if (!isRecord(pr)) break;
       for (const thread of nodesOf(pr.reviewThreads)) {
         const comments = nodesOf(at(thread, 'comments'));
-        if (at(thread, 'isResolved') === true && comments.length > 0) states.resolved.add(`comment-${String(at(comments[0], 'fullDatabaseId'))}`);
+        if (comments.length > 0) {
+          const first = `comment-${String(at(comments[0], 'fullDatabaseId'))}`;
+          const resolved = at(thread, 'isResolved') === true;
+          const id = at(thread, 'id');
+          if (resolved) states.resolved.add(first);
+          if (typeof id === 'string') {
+            states.threads.set(first, {
+              id,
+              ...(at(thread, 'viewerCanReply') === true ? { canReply: true as const } : {}),
+              ...(at(thread, resolved ? 'viewerCanUnresolve' : 'viewerCanResolve') === true ? { canResolve: true as const } : {}),
+            });
+          }
+        }
         noteHidden('comment', comments);
       }
       for (const kind of ['reviews', 'comments'] as const) {
@@ -1032,6 +1046,7 @@ export async function prReviewComments(repoPath: string, prNumber: number, self?
     for (const c of inline as GhApiComment[]) {
       if (!c.body?.trim()) continue;
       const hunk = c.in_reply_to_id ? undefined : hunkOf(c);
+      const thread = states.threads.get(`comment-${c.id}`);
       result.push({
         id: `comment-${c.id}`,
         ...common(c),
@@ -1042,6 +1057,7 @@ export async function prReviewComments(repoPath: string, prNumber: number, self?
         ...(states.resolved.has(`comment-${c.in_reply_to_id ?? c.id}`) ? { resolved: true as const } : {}),
         // GitHub drops the line once the code under it has changed.
         ...(c.line === null && c.original_line ? { outdated: true as const } : {}),
+        ...(thread ? { thread } : {}),
         body: c.body,
       });
     }

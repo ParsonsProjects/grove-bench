@@ -915,6 +915,21 @@ describe('prReviewComments()', () => {
     expect(query[1]).toEqual(expect.arrayContaining(['owner={owner}', 'repo={repo}', 'number=42']));
   });
 
+  it("gives each thread's id with what this account may do to it, on the comment that started it", async () => {
+    const may = { viewerCanReply: true, viewerCanResolve: true, viewerCanUnresolve: false };
+    mockRun.mockImplementation(async (_cmd, args) => printed(
+      args.includes('graphql') ? JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [
+        { id: 'T1', isResolved: false, ...may, comments: { nodes: [{ fullDatabaseId: '1' }, { fullDatabaseId: '2' }] } },
+        { id: 'T3', isResolved: true, ...may, comments: { nodes: [{ fullDatabaseId: '3' }] } },
+      ] } } } } })
+        : args[1].includes('pulls/42/comments') ? JSON.stringify([{ id: 1, body: 'a' }, { id: 2, body: 'b', in_reply_to_id: 1 }, { id: 3, body: 'c' }])
+        : '[]',
+    ));
+    expect((await prReviewComments('/repo', 42)).list.map((c) => c.thread)).toEqual([
+      { id: 'T1', canReply: true, canResolve: true }, undefined, { id: 'T3', canReply: true },
+    ]);
+  });
+
   it('dates a comment on a line by when its review was sent, and a reply by itself', async () => {
     const c = (id: number, review: number | null, created_at: string) => ({ id, body: `c${id}`, path: 'a.ts', created_at, pull_request_review_id: review });
     mockRun.mockImplementation(async (_cmd, args) => printed(

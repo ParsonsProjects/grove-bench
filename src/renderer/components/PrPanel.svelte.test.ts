@@ -452,6 +452,87 @@ describe('The Branch button and tab', () => {
       expect(within(cards()[2]).queryByRole('button', { name: /^Send to agent/ })).toBeNull();
     });
 
+    describe('on GitHub', () => {
+      const on = { id: 'T1', canReply: true, canResolve: true } as const;
+      const button = (name: RegExp) => within(comments()).getByRole('button', { name });
+      beforeEach(async () => {
+        vi.mocked(window.groveBench.replyToPrComment).mockReset();
+        vi.mocked(window.groveBench.setPrThreadResolved).mockReset().mockResolvedValue();
+        vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [
+          comment({ thread: on }),
+          comment({ id: 'comment-4', author: 'bob', path: 'src/b.ts', body: 'Typo', thread: { id: 'T4' } }),
+          comment({ id: 'discussion-3', author: 'cy', path: undefined, line: undefined, body: 'Nice' }),
+        ], more: false });
+        await renderWithPrs(pr());
+        await openBranch();
+        await waitFor(() => expect(cards()).toHaveLength(3));
+      });
+      afterEach(() => prStore.clearCheckout(ACTIVE));
+
+      it('posts a reply, and shows it under the comment', async () => {
+        // Only where GitHub has a thread that this account may reply to.
+        expect(within(comments()).getAllByRole('button', { name: /^(Reply|Resolve):/ })).toHaveLength(2);
+        await fireEvent.click(button(/^Reply: alice/));
+        const box = within(comments()).getByRole('textbox');
+        await waitFor(() => expect(box).toHaveFocus());
+        await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
+        expect(window.groveBench.replyToPrComment).not.toHaveBeenCalled();
+
+        await fireEvent.input(box, { target: { value: ' Done ' } });
+        vi.mocked(window.groveBench.replyToPrComment).mockResolvedValue(comment({ id: 'comment-9', author: 'me', mine: true, replyTo: 'comment-1', body: 'Done' }));
+        await fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
+        await waitFor(() => expect(within(cards()[0]).getByText('Done')).toBeInTheDocument());
+        expect(vi.mocked(window.groveBench.replyToPrComment).mock.calls).toEqual([[ACTIVE, { number: 42, url: expect.any(String) }, 'comment-1', 'Done']]);
+        expect(within(comments()).queryByRole('textbox')).toBeNull();
+        await waitFor(() => expect(button(/^Reply: alice/)).toHaveFocus());
+      });
+
+      it("keeps a reply GitHub didn't take, and one being written while the tab is closed", async () => {
+        await fireEvent.click(button(/^Reply: alice/));
+        await fireEvent.input(within(comments()).getByRole('textbox'), { target: { value: 'Done' } });
+        vi.mocked(window.groveBench.replyToPrComment).mockRejectedValue(new Error("Error invoking remote method 'pr:reply': Error: Conversation is locked"));
+        await fireEvent.click(button(/^Post reply/));
+        expect(await within(comments()).findByRole('alert')).toHaveTextContent(/^Conversation is locked$/);
+        // Esc leaves what is written, and doesn't close the panel.
+        await fireEvent.keyDown(within(comments()).getByRole('textbox'), { key: 'Escape' });
+        await closeBranch();
+        await openBranch();
+        expect(within(comments()).getByRole('textbox')).toHaveValue('Done');
+        await fireEvent.click(button(/^Cancel/));
+        expect(within(comments()).queryByRole('textbox')).toBeNull();
+        expect(within(comments()).queryByRole('alert')).toBeNull();
+      });
+
+      it('resolves a thread, and opens it again', async () => {
+        await fireEvent.click(button(/^Resolve: alice/));
+        await waitFor(() => expect(cards()).toHaveLength(2));
+        expect(window.groveBench.setPrThreadResolved).toHaveBeenLastCalledWith(ACTIVE, { number: 42, url: expect.any(String) }, 'T1', true);
+        await fireEvent.click(button(/^Show 1 resolved/));
+        await fireEvent.click(button(/^Unresolve: alice/));
+        await waitFor(() => expect(within(comments()).getByText('3 unresolved')).toBeInTheDocument());
+        expect(window.groveBench.setPrThreadResolved).toHaveBeenLastCalledWith(ACTIVE, expect.anything(), 'T1', false);
+
+        vi.mocked(window.groveBench.setPrThreadResolved).mockRejectedValue(new Error('GitHub is down'));
+        await fireEvent.click(button(/^Resolve: alice/));
+        expect(await within(comments()).findByRole('alert')).toHaveTextContent('GitHub is down');
+        expect(cards()).toHaveLength(3);
+      });
+
+      it('reads the comments again when a read was under way as it changed', async () => {
+        const old = await window.groveBench.getPrReviewComments(ACTIVE, 42);
+        let answer!: () => void;
+        vi.mocked(window.groveBench.getPrReviewComments).mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve(old); }))
+          .mockResolvedValue({ ...old, list: old.list.map((c) => (c.id === 'comment-1' ? { ...c, resolved: true as const } : c)) });
+        void prStore.loadComments(ACTIVE, true);
+        await fireEvent.click(button(/^Resolve: alice/));
+        await waitFor(() => expect(cards()).toHaveLength(2));
+        answer();
+        await tick();
+        await tick();
+        expect(cards()).toHaveLength(2);
+      });
+    });
+
     it('opens the file a comment is on in Changes', async () => {
       const show = vi.spyOn(changesFocusStore, 'open').mockImplementation(() => {});
       await renderWithPrs(pr());
