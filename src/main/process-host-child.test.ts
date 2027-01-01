@@ -5,7 +5,7 @@
  * execa: real here, its calls recorded.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { HOST_READY, isSpawnEvent, type SpawnEvent } from './process-host-protocol.js';
+import { HOST_ALIVE, HOST_PING, HOST_READY, isSpawnEvent, type SpawnEvent } from './process-host-protocol.js';
 import { isRunning, TREE_SCRIPT } from './__mocks__/process-trees.js';
 
 const execaCalls = vi.hoisted(() => [] as unknown[][]);
@@ -50,6 +50,14 @@ describe('process host (its own process)', () => {
     const { posted } = await startHost();
     expect(posted).toEqual([HOST_READY]);
   });
+
+  it('says it is there when asked, with a command running', async () => {
+    const host = await startHost();
+    host.send({ id: 1, file: process.execPath, args: ['-e', 'setTimeout(() => {}, 300)'], options: { env: { ELECTRON_RUN_AS_NODE: '1' } } });
+    host.send(HOST_PING);
+    expect(host.posted).toContain(HOST_ALIVE);
+    await vi.waitFor(() => expect(host.posted).toContainEqual(expect.objectContaining({ id: 1, ok: true })), { timeout: 10_000 });
+  }, 15_000);
 
   it('finds commands on PATH only, on Windows: one that is not there never starts', async () => {
     const PATH = process.platform === 'win32' ? '' : process.env.PATH;

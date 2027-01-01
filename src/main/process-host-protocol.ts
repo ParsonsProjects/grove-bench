@@ -113,6 +113,11 @@ export interface HostStarted {
   pid: number;
 }
 
+/** Asks the host whether it is still there, while commands wait for it. Its
+ *  event loop answers HOST_ALIVE, whatever its commands are doing. */
+export const HOST_PING = 'grove-process-host-ping';
+export const HOST_ALIVE = 'grove-process-host-alive';
+
 /** The first message the host posts, once it can take requests. */
 export const HOST_READY = 'grove-process-host-ready';
 

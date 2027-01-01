@@ -60,7 +60,9 @@
  * command that found it out fails as timed out, unless it is idempotent. One
  * that has answered other commands since that one was sent is slow, not
  * hung (a busy PC can take seconds to start each process): the command
- * fails the same way, but the host keeps running what it has. A
+ * fails the same way, but the host keeps running what it has. While commands
+ * wait it is also asked whether it is there, as most have no timeout to find
+ * out by; one that says nothing for MAX_UNANSWERED_PINGS is restarted too. A
  * spawned process can't outlive the host either (its pipes were the
  * host's): it is stopped and reported as exited.
  *
@@ -82,7 +84,7 @@ import { freezeLog, launchLabel } from './freeze-log.js';
 import { logger } from './logger.js';
 import { perfLine } from './perf-log.js';
 import {
-  HOST_READY, isHostReply, isHostStarted, isSpawnEvent, reviveError, serializeError,
+  HOST_ALIVE, HOST_PING, HOST_READY, isHostReply, isHostStarted, isSpawnEvent, reviveError, serializeError,
   type HostedOptions, type HostReply, type HostRequest, type ProcessResult, type SerializedError, type SpawnEvent, type SpawnRequest,
 } from './process-host-protocol.js';
 import { findOnPathOnly } from './process-host-launch.js';
@@ -167,6 +169,16 @@ export const DEADLINE_MARGIN_MS = 60_000;
  *  rather than the host being taken for hung. On 9 Oct a `gh pr` deadline
  *  fired the moment the computer woke and the host was restarted. */
 export const LATE_DEADLINE_MS = 30_000;
+/** How often the host is asked whether it is still there (HOST_PING), while
+ *  commands wait for it. Most git commands have no timeout, so no deadline
+ *  would find out that it has stopped. */
+export const PING_EVERY_MS = 15_000;
+/** This many pings in a row with nothing at all from the host mean it has
+ *  stopped, and it is restarted: after five minutes. Well past the longest
+ *  launch seen to hold it (50 s, with an antivirus), and a debugger's short
+ *  stop. Counted in pings, not time: a PC that slept, or a main process that
+ *  froze, has sent none meanwhile. */
+export const MAX_UNANSWERED_PINGS = 20;
 /** A launch in the host this slow is noted in the logs: it would have
  *  frozen the window for that long. */
 export const SLOW_HOSTED_LAUNCH_MS = 1_000;
@@ -314,8 +326,11 @@ export function createProcessHost(deps: ProcessHostDeps) {
   /** Waiting out BACKOFF_RESTART_DELAY_MS: commands run here meanwhile,
    *  rather than wait, as when it has given up. */
   let backingOff = false;
-  /** Answers the host has given (replies, and notices of a start). */
+  /** Answers the host has given (replies, notices of a start, and to pings). */
   let answers = 0;
+  let pingTimer: unknown = null;
+  /** Pings sent since the host was last heard from. */
+  let unansweredPings = 0;
   /** Background commands waiting for a host that is down, never run here. */
   const held: Pending[] = [];
   /** Background commands the host is up for, waiting for one running there
@@ -351,6 +366,11 @@ export function createProcessHost(deps: ProcessHostDeps) {
     startTimer = timer;
     child.on('message', (message) => {
       if (host !== child) return;
+      unansweredPings = 0;
+      if (message === HOST_ALIVE) {
+        answers++;
+        return;
+      }
       if (message === HOST_READY) {
         if (state !== 'starting') return;
         clearTimer(startTimer);
@@ -675,6 +695,40 @@ export function createProcessHost(deps: ProcessHostDeps) {
     if (again.length > 0) wait(again, true);
   }
 
+  /** Ask the host whether it is there every PING_EVERY_MS, for as long as
+   *  commands wait for it. */
+  function keepAsking(): void {
+    if (pingTimer !== null) return;
+    unansweredPings = 0;
+    const ask = () => {
+      pingTimer = null;
+      const child = host;
+      if (!child || state !== 'ready' || pending.size === 0) return;
+      if (unansweredPings >= MAX_UNANSWERED_PINGS) {
+        note(`${name} has said nothing for ${Math.round(MAX_UNANSWERED_PINGS * PING_EVERY_MS / 60_000)} min, with ${countOf(pending.size)} waiting; restarting it`);
+        restart(child);
+        return;
+      }
+      unansweredPings++;
+      try { child.postMessage(HOST_PING); } catch { /* the host is going */ }
+      schedule();
+    };
+    const schedule = () => {
+      const timer = setTimer(ask, PING_EVERY_MS);
+      timer.unref?.();
+      pingTimer = timer;
+    };
+    schedule();
+  }
+
+  /** Kill a host that has stopped answering. Its exit says what becomes of
+   *  its commands (abandonPending), and starts the next. */
+  function restart(child: HostProcess): void {
+    // Before anyone can retry: until the exit, `host` is still this one.
+    state = 'stopping';
+    child.kill();
+  }
+
   /** Fail a command as timed out if it gets no answer long after its timeout. */
   function setDeadline(id: number, waiting: Pending, timeout: number): void {
     const timer = setTimer(() => overdue(id, timeout), timeout + DEADLINE_MARGIN_MS);
@@ -704,9 +758,7 @@ export function createProcessHost(deps: ProcessHostDeps) {
         note(`${waiting.label} got no answer in time, but the ${name} answered others meanwhile; leaving it running`);
       } else {
         note(`${name} stopped answering (${waiting.label}); restarting it`);
-        // Before anyone can retry: until the exit, `host` is still this one.
-        state = 'stopping';
-        child.kill();
+        restart(child);
       }
     }
     if (waiting.idempotent && !waiting.hostOnly) {
@@ -756,6 +808,7 @@ export function createProcessHost(deps: ProcessHostDeps) {
       fallBack(command);
       return;
     }
+    keepAsking();
     const timeout = options?.timeout;
     if (timeout && timeout > 0) setDeadline(id, command, timeout);
   }

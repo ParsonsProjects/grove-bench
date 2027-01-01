@@ -2,10 +2,10 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import {
   createProcessHost, isReadOnly, type ProcessHostDeps, BACKGROUND_LIMIT_MS, BACKGROUND_WAIT_MS, BACKOFF_RESTART_DELAY_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS,
-  HOST_START_TIMEOUT_MS, HOST_STOPPED_MESSAGE, HOST_WAIT_MS, MAX_BACKGROUND_IN_HOST, MAX_BACKGROUND_PER_REPO, MAX_FAILURES, RESTART_DELAY_MS, runProcess, SLOW_HOSTED_LAUNCH_MS,
+  HOST_START_TIMEOUT_MS, HOST_STOPPED_MESSAGE, HOST_WAIT_MS, MAX_BACKGROUND_IN_HOST, MAX_BACKGROUND_PER_REPO, MAX_FAILURES, MAX_UNANSWERED_PINGS, PING_EVERY_MS, RESTART_DELAY_MS, runProcess, SLOW_HOSTED_LAUNCH_MS,
   type HostedOptions, type HostProcess,
 } from './process-host.js';
-import { HOST_READY, type HostReply, type HostRequest, type SpawnEvent, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
+import { HOST_ALIVE, HOST_PING, HOST_READY, type HostReply, type HostRequest, type SpawnEvent, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
 import { createSpawnRunner, type HostedProcess } from './process-host-spawn.js';
 
 /** A stand-in for the utility process: keeps what it was sent. */
@@ -987,6 +987,76 @@ describe('process host: commands safe to repeat, in flight when it dies', () => 
     // Nothing is left waiting.
     fire(HOST_WAIT_MS);
     expect(runHere).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('process host: asked whether it is there while commands wait', () => {
+  const pings = (h: FakeHost) => (h.sent as unknown[]).filter((m) => m === HOST_PING).length;
+
+  it('is restarted once it says nothing for long, and only what is safe to repeat runs again', async () => {
+    const { host, hosts, fire, notes, runHere, latest } = setup();
+    host.start();
+    latest().ready();
+    const commit = host.run('git', ['commit', '-m', 'x']);
+    const head = host.run('git', ['rev-parse', 'HEAD']);
+    for (let i = 0; i < MAX_UNANSWERED_PINGS; i++) fire(PING_EVERY_MS);
+    expect(pings(latest())).toBe(MAX_UNANSWERED_PINGS);
+    expect(latest().killed).toBe(false);
+
+    fire(PING_EVERY_MS);
+    expect(latest().killed).toBe(true);
+    expect(notes).toEqual(['process host has said nothing for 5 min, with 2 commands waiting; restarting it']);
+    latest().exit(1);
+    await expect(commit).rejects.toThrow(`${HOST_STOPPED_MESSAGE}: git commit`);
+
+    fire(RESTART_DELAY_MS);
+    latest().ready();
+    expect(hosts).toHaveLength(2);
+    expect(latest().sent.map((r) => r.args[0])).toEqual(['rev-parse']);
+    latest().reply(ok(latest().sent[0].id, 'abc123'));
+    await expect(head).resolves.toMatchObject({ stdout: 'abc123' });
+    expect(runHere).not.toHaveBeenCalled();
+  });
+
+  it('keeps running, however long its command takes, while it answers or does anything else', () => {
+    const { host, fire, latest } = setup();
+    host.start();
+    latest().ready();
+    void host.run('git', ['commit', '-m', 'x']);
+    for (let i = 0; i < 3 * MAX_UNANSWERED_PINGS; i++) {
+      fire(PING_EVERY_MS);
+      // A launch held it up for a while; then it caught up.
+      if (i % 10 === 9) latest().emit('message', i % 20 === 9 ? HOST_ALIVE : { type: 'started', id: 1, pid: 7 });
+    }
+    expect(latest().killed).toBe(false);
+  });
+
+  it('is not taken for hung when a command goes overdue, since it answered', async () => {
+    const { host, fire, latest } = setup();
+    host.start();
+    latest().ready();
+    const late = host.run('git', ['add', '-A'], { timeout: 1000 });
+    fire(PING_EVERY_MS);
+    latest().emit('message', HOST_ALIVE);
+    fire(1000 + DEADLINE_MARGIN_MS);
+    await expect(late).rejects.toMatchObject({ timedOut: true });
+    expect(latest().killed).toBe(false);
+  });
+
+  it('is left alone while nothing waits', () => {
+    const { host, fire, latest } = setup();
+    host.start();
+    latest().ready();
+    fire(PING_EVERY_MS);
+    expect(pings(latest())).toBe(0);
+    void host.run('git', ['status']);
+    latest().reply(ok(1, 'clean'));
+    for (let i = 0; i < 3; i++) fire(PING_EVERY_MS);
+    expect(pings(latest())).toBe(0);
+    // And asked again from the next command on.
+    void host.run('git', ['status']);
+    fire(PING_EVERY_MS);
+    expect(pings(latest())).toBe(1);
   });
 });
 

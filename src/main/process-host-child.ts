@@ -11,7 +11,7 @@
  */
 import { execa } from 'execa';
 import {
-  HOST_READY, isHostRequest, isSpawnRequest, isStdioRequest, runRequest, serializeError, type HostStarted,
+  HOST_ALIVE, HOST_PING, HOST_READY, isHostRequest, isSpawnRequest, isStdioRequest, runRequest, serializeError, type HostStarted,
 } from './process-host-protocol.js';
 import { findOnPathOnly, timeFinds } from './process-host-launch.js';
 import { createSpawnRunner } from './process-host-spawn.js';
@@ -39,6 +39,10 @@ if (parentPort) {
     } catch { /* the main process is going */ }
   }, killTree);
   port.on('message', ({ data }) => {
+    if (data === HOST_PING) {
+      port.postMessage(HOST_ALIVE);
+      return;
+    }
     if (isSpawnRequest(data) || isStdioRequest(data)) {
       spawns.handle(data);
       return;
