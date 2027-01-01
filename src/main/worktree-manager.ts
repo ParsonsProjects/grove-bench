@@ -1421,11 +1421,12 @@ export class WorktreeManager {
   }
 
   /** The names (else branches) of the threads that work in `repoPath`
-   *  through a linked worktree. */
-  async threadsLinking(repoPath: string): Promise<string[]> {
+   *  through a linked worktree. Not those in the `removed` projects: nobody
+   *  can see or delete them, and their worktrees stay with them. */
+  async threadsLinking(repoPath: string, removed: readonly string[] = []): Promise<string[]> {
     const manifest = await this.loadManifest();
     return Object.values(manifest).flatMap((entry) =>
-      !entry.pendingRemoval && (entry.linked ?? []).some((l) => !l.pendingRemoval && samePath(l.repoPath, repoPath))
+      !entry.pendingRemoval && !removed.includes(entry.repoPath) && (entry.linked ?? []).some((l) => !l.pendingRemoval && samePath(l.repoPath, repoPath))
         ? [entry.displayName || entry.branch]
         : []);
   }

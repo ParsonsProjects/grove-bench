@@ -55,7 +55,7 @@ import {
   saveCollapsedPanels, flushPendingSaves, validateAppState, upgradeAppState, APP_STATE_SCHEMA_VERSION,
   loadPrerequisiteCache, loadAgentSignIn, saveAgentSignIn, forgetAgentSignIn, loadModelCatalog, saveModelCatalog, loadUsageSnapshot, saveUsageSnapshot,
   loadSkillSuggestionCache, saveSkillSuggestionCache,
-  mergeProjects, listProjects, lastAddedProject, rememberProject, forgetProject,
+  mergeProjects, listProjects, lastAddedProject, rememberProject, forgetProject, removedProjects,
   loadConversationGroups, saveConversationGroups,
   loadTodoSessionIds, saveTodoSessionIds, loadPinnedSessionIds, savePinnedSessionIds, loadSnoozedSessions, saveSnoozedSessions,
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
@@ -899,6 +899,21 @@ describe('projects', () => {
     expect(forgetProject('C:\\code\\app')).toBe(true);
     expect(file.get().projects).toEqual(['c:\\code\\app']);
     expect(forgetProject('c:\\code\\app')).toBe(false);
+  });
+
+  it("doesn't bring back a removed project for the threads it still has, until it is added again", async () => {
+    const file = useDisk({ projects: ['c:\\code\\gone', '/b'] });
+    forgetProject('c:\\code\\gone', { threadsStay: true });
+    await appStateSaved();
+    resetAppStateForTests();
+    expect(listProjects(['c:\\code\\gone', '/b'])).toEqual(['/b']);
+    expect(removedProjects()).toEqual(['c:\\code\\gone']);
+    expect(file.get().projects).toEqual(['/b']);
+
+    // Under the path its threads are kept by.
+    expect(rememberProject('C:\\code\\gone')).toBe('c:\\code\\gone');
+    expect(removedProjects()).toEqual([]);
+    expect(listProjects(['c:\\code\\gone', '/b'])).toEqual(['/b', 'c:\\code\\gone']);
   });
 
   it('drops a malformed project list', () => {

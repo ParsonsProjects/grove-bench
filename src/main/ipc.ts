@@ -73,7 +73,7 @@ import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
 import { skillMissing } from './skill-check.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
 import { accountLinkDirs } from './session-skills.js';
-import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
+import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, removedProjects, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
 import { logRendererError } from './crash-handling.js';
 import { freezeLog } from './freeze-log.js';
 import { isThreadId } from './session-event-store.js';
@@ -454,7 +454,7 @@ export function registerHandlers() {
       throw new Error('Cannot remove a project while it has active threads');
     }
     // A thread in another project working in this one through a worktree.
-    const names = await worktreeManager.threadsLinking(repoPath);
+    const names = await worktreeManager.threadsLinking(repoPath, removedProjects());
     if (names.length > 0) {
       throw new Error(`${names.length === 1 ? 'A thread in another project works' : `${names.length} threads in other projects work`} in this project: ${names.join(', ')}. Delete ${names.length === 1 ? 'it' : 'them'} first.`);
     }
@@ -472,7 +472,10 @@ export function registerHandlers() {
     });
     await worktreeManager.forgetDirectThreads(repoPath);
     // Last, so a failed cleanup leaves the project both shown and remembered.
-    const listedStill = forgetProject(repoPath);
+    // Threads with a copy of their own stay when its folder isn't there, as
+    // they can hold work nobody could look at.
+    const threadsStay = (await worktreeManager.listRepos()).includes(repoPath);
+    const listedStill = forgetProject(repoPath, { threadsStay });
     try {
       const left = listedStill ? null : settings.forgetProjectSettings(repoPath);
       if (left) event.sender.send(IPC.SETTINGS_CHANGED, { projectSettings: left });

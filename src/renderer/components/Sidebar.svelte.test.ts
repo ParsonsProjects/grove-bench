@@ -2847,7 +2847,7 @@ describe('Sidebar remove project', () => {
     try {
       const dialog = await openRemoveDialog();
       expect(screen.getByText(/^This project's folder wasn't found\. Its threads are kept/)).toBeInTheDocument();
-      expect(dialog).toHaveTextContent('Those that run in the project folder are deleted too.');
+      expect(dialog).toHaveTextContent('Those with their own copy of the project stay, and come back if you add the project again. Those that run in the project folder are deleted.');
     } finally {
       store.setMissingProject('/repo-a', false);
     }

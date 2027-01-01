@@ -113,6 +113,8 @@ describe('WorktreeManager.createLink, with real git', () => {
     await linkedThread(manager);
     expect(await manager.threadsLinking(repoB)).toEqual(['feat']);
     expect(await manager.threadsLinking(repoA)).toEqual([]);
+    // Out of sight with a removed project.
+    expect(await manager.threadsLinking(repoB, [repoA])).toEqual([]);
   });
 });
 

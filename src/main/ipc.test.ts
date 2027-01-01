@@ -40,7 +40,7 @@ const m = vi.hoisted(() => {
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut', 'forgetProjectSettings'),
     appState: fns(
-      'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
+      'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'removedProjects', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
       'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
       'loadSidebarWidth', 'saveSidebarWidth', 'loadCollapsedPanels', 'saveUnreadSessionIds',
       'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'loadPinnedSessionIds', 'savePinnedSessionIds', 'loadSnoozedSessions', 'saveSnoozedSessions', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache', 'forgetAgentSignIn',
@@ -240,6 +240,8 @@ beforeEach(() => {
   m.worktreeManager.copyConfigFiles.mockResolvedValue(0);
   m.worktreeManager.threadsLinking.mockResolvedValue([]);
   m.appState.rememberProject.mockImplementation((p: string) => p);
+  m.appState.removedProjects.mockReturnValue([]);
+  m.worktreeManager.listRepos.mockResolvedValue([]);
   vi.mocked(detectPackageManager).mockResolvedValue('npm');
 
   vi.mocked(git.validateBranchName).mockResolvedValue(true);
@@ -354,7 +356,17 @@ describe('repos', () => {
     await invoke(IPC.REPO_REMOVE, '/repo');
     expect(m.previewManager.forgetProject).toHaveBeenCalledWith('/repo');
     expect(m.worktreeManager.forgetDirectThreads).toHaveBeenCalledWith('/repo');
-    expect(m.appState.forgetProject).toHaveBeenCalledWith('/repo');
+    expect(m.appState.forgetProject).toHaveBeenCalledWith('/repo', { threadsStay: false });
+  });
+
+  it('REPO_REMOVE notes that a project whose folder is gone still has threads', async () => {
+    m.sessionManager.getSessionsByRepo.mockReturnValue([]);
+    m.projectPath.projectKind.mockResolvedValue('missing');
+    m.worktreeManager.listRepos.mockResolvedValue(['/b', '/repo']);
+    await invoke(IPC.REPO_REMOVE, '/repo');
+    expect(m.appState.forgetProject).toHaveBeenCalledWith('/repo', { threadsStay: true });
+    // What it had before the threads in the folder itself went doesn't count.
+    expect(m.worktreeManager.forgetDirectThreads.mock.invocationCallOrder[0]).toBeLessThan(m.worktreeManager.listRepos.mock.invocationCallOrder[0]);
   });
 
   it("REPO_REMOVE drops the project's own settings, and tells the window", async () => {

@@ -2899,7 +2899,7 @@
             This also deletes its {n} {n === 1 ? 'thread' : 'threads'}{hasWorktrees ? ' and their copies of the project (worktrees)' : ''}.
           {/if}
           {#if store.isMissingProject(confirmRemoveRepo)}
-            Its folder wasn't found when Grove Bench started, so its threads aren't listed. Those that run in the project folder are deleted too. To keep them, connect its drive and restart Grove Bench instead.
+            Its folder wasn't found when Grove Bench started, so its threads aren't listed. Those with their own copy of the project stay, and come back if you add the project again. Those that run in the project folder are deleted. To keep them too, connect its drive and restart Grove Bench instead.
           {/if}
           The project folder itself isn't touched.
         </Dialog.Description>
