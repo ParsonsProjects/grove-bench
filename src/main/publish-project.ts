@@ -98,10 +98,10 @@ async function originUrl(page: string): Promise<string> {
  * fetched from. One added by hand can turn out to have branches: they are
  * fetched, and the base is pushed only when it isn't there by any name.
  */
-export async function pushBase(repoPath: string): Promise<void> {
+export async function pushBase(repoPath: string, signal?: AbortSignal): Promise<void> {
   const ask = { timeout: ASK_ORIGIN_MS };
   const pushFirst = async (base: string) => {
-    await push(repoPath, base);
+    await push(repoPath, base, signal);
     await git(['remote', 'set-head', 'origin', base], repoPath).catch(() => {});
   };
   if (!(await git(['ls-remote', '--heads', 'origin'], repoPath, ask)).trim()) return pushFirst(await baseToPush(repoPath));
@@ -138,10 +138,10 @@ async function noOrigin(repoPath: string): Promise<string | null> {
 
 /** Before a thread's branch is pushed: an origin with nothing on it gets the
  *  base branch first. Throws when there is nowhere to push. */
-export async function readyToPush(repoPath: string): Promise<void> {
+export async function readyToPush(repoPath: string, signal?: AbortSignal): Promise<void> {
   const state = await unpublished(repoPath);
   if (state === 'no-remote') throw new Error(NOT_PUBLISHED);
-  if (state === 'empty') return pushBase(repoPath);
+  if (state === 'empty') return pushBase(repoPath, signal);
   const problem = await noOrigin(repoPath);
   if (problem) throw new Error(problem);
 }

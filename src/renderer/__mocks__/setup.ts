@@ -103,6 +103,7 @@ const mockGroveBench = {
   generateCommitMessage: vi.fn(() => Promise.resolve('feat: mock commit message')),
   push: vi.fn(() => Promise.resolve()),
   pushBaseBranch: vi.fn(() => Promise.resolve()),
+  stopPush: vi.fn(() => Promise.resolve(true)),
   getPublishChoices: vi.fn(() => Promise.resolve({ accounts: ['me'], base: 'main' })),
   publishProject: vi.fn((_id: string, _opts: import('../../shared/publish.js').PublishOpts) => Promise.resolve()),
   getGitSyncStatus: vi.fn(() => Promise.resolve({ upstream: null, ahead: 0, behind: 0 } as import('../../shared/types.js').GitSyncStatus)),

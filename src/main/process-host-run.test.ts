@@ -206,6 +206,35 @@ describe('runInAgentHost', () => {
     expect(await failed).toMatchObject({ message: expect.stringMatching(/^Command timed out after 60000 milliseconds: claude mcp list/), timedOut: true, stdout: 'figma: checking' });
   });
 
+  it('stops the whole tree at its signal, and fails with its reason once that is gone', async () => {
+    const cmd = nextCommand();
+    const sent = sentOnConnect(cmd.proc);
+    const stop = new AbortController();
+    const done = runInAgentHost('git', ['push'], { signal: stop.signal });
+    done.catch(() => {});
+    cmd.started();
+    stop.abort(new Error('stopped'));
+    expect(sent).toContainEqual({ type: 'kill-tree' });
+    cmd.exit(null, 'SIGTERM');
+    await expect(done).rejects.toThrow('stopped');
+
+    // Asked before it started: it never does.
+    hosted.spawnProcess.mockClear();
+    await expect(runInAgentHost('git', ['push'], { signal: stop.signal })).rejects.toThrow('stopped');
+    expect(hosted.spawnProcess).not.toHaveBeenCalled();
+  });
+
+  it('succeeds all the same when it had finished by the time its signal came', async () => {
+    const cmd = nextCommand();
+    const stop = new AbortController();
+    const done = runInAgentHost('git', ['push'], { signal: stop.signal });
+    cmd.started();
+    cmd.exited(0);
+    stop.abort(new Error('stopped'));
+    cmd.exit(0);
+    await expect(done).resolves.toMatchObject({ exitCode: 0 });
+  });
+
   it("doesn't log a command's arguments when it can't be stopped", async () => {
     vi.useFakeTimers();
     const cmd = nextCommand();

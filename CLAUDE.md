@@ -182,7 +182,7 @@ Use the user-facing words in any new UI text, help page or doc. See `docs/projec
   process so launching it never blocks the main process. The agents'
   programs (claude, ACP agents) start in a second one, the agent host
   (`spawnProcess`), and stream their stdio through it. Commands that can
-  hang (gh, the claude CLI's auth, mcp and plugin calls) run there too
+  hang (gh, a push, the claude CLI's auth, mcp and plugin calls) run there too
   (`runInAgentHost`, `process-host-run.ts`), whose timeout kills the whole
   tree, so a hung one can't get the git host restarted
 - Multiple concurrent agent sessions per repository

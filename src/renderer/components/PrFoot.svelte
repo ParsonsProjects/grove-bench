@@ -23,6 +23,7 @@
   import AgentAsk from './AgentAsk.svelte';
   import PrNext from './PrNext.svelte';
   import NextStep from './NextStep.svelte';
+  import PushUnderWay from './PushUnderWay.svelte';
 
   /** Next steps PrNext handles: PR actions the app takes itself. */
   const PR_ACTIONS = new Set<ShipAction>(['merge', 'mark-ready', 'auto-merge', 'disable-auto-merge', 'update-branch', 'tidy']);
@@ -83,6 +84,7 @@
   let humanAlert = $derived(prStore.getAlerts(id).find((a) => a.kind === 'needs_human'));
 
   let uncommitted = $derived(prStore.uncommittedIn(id) ?? 0);
+  let creatingPr = $derived(prStore.isUnderWay(id, 'create'));
   let createState = $derived(prStore.askState(id, 'create-pr'));
 
   function openPr() {
@@ -91,16 +93,16 @@
 </script>
 
 {#snippet createPr(isNext: boolean)}
-  <AgentAsk {id} next={isNext} variant={isNext ? 'default' : 'subtle'} label="Create PR with agent" title="Ask the agent to commit, push and open the PR" asked={createState} busy={preparing} onclick={() => onask('create-pr')} />
+  <AgentAsk {id} next={isNext} variant={isNext ? 'default' : 'subtle'} label="Create PR with agent" title="Ask the agent to commit, push and open the PR" asked={createState} busy={preparing || creatingPr} onclick={() => onask('create-pr')} />
   <!-- Waits for the turn, so the push can't catch the agent part way
        through committing. -->
   <Button
     size="xs"
     variant="quiet"
     onclick={oncreatepr}
-    disabled={isRunning}
+    disabled={isRunning || pushing}
     class="disabled:cursor-not-allowed"
-    title={isRunning ? 'Create a pull request once the agent finishes its turn' : 'Open the PR dialog: title and description prefilled from the branch\'s commits'}
+    title={isRunning ? 'Create a pull request once the agent finishes its turn' : pushing ? 'The branch is being pushed' : 'Open the PR dialog: title and description prefilled from the branch\'s commits'}
   >
     Create PR manually…
   </Button>
@@ -137,7 +139,7 @@
   {/if}
 {/snippet}
 
-{#if next || pushError || humanAlert || notice || fetchFailed || showCreatePr}
+{#if next || pushing || pushError || humanAlert || notice || fetchFailed || showCreatePr}
 <div class="shrink-0 border-t border-border bg-card {prInfo ? '' : 'border-b'}" data-testid="pr-foot">
 <div class="mx-auto flex max-w-3xl flex-col gap-2 px-4 py-3">
   {#if fetchFailed}
@@ -162,6 +164,7 @@
       <Button variant="quiet" size="2xs" onclick={() => { prStore.dismissPushError(id); onlost(); }} disabled={retrying}>Dismiss</Button>
     </div>
   {/if}
+  {#if pushing}<PushUnderWay {id} />{/if}
   {#if notice}<p class="text-amber-500" role="status">{notice}</p>{/if}
 
   <!-- A PR action the app takes itself has its own (PrNext), as does a

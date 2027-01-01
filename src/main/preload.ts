@@ -323,6 +323,7 @@ const api: GroveBenchAPI = {
   push: (sessionId: string) => ipcRenderer.invoke(IPC.GIT_PUSH, sessionId),
   getPublishChoices: (id: string) => ipcRenderer.invoke(IPC.PUBLISH_CHOICES, id),
   publishProject: (id: string, opts: import('../shared/publish.js').PublishOpts) => ipcRenderer.invoke(IPC.PUBLISH_PROJECT, id, opts),
+  stopPush: (id: string) => ipcRenderer.invoke(IPC.GIT_PUSH_STOP, id),
   pushBaseBranch: (id: string) => ipcRenderer.invoke(IPC.GIT_PUSH_BASE, id),
   getGitSyncStatus: (sessionId: string, pr?: import('../shared/types.js').SyncPr) =>
     ipcRenderer.invoke(IPC.GIT_SYNC_STATUS, sessionId, pr),

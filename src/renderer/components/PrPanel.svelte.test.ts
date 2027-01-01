@@ -14,7 +14,7 @@ import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
-import type { PrActionOptions, PrInfo, PrReviewComment } from '../../shared/types.js';
+import { PUSH_STOPPED, type PrActionOptions, type PrInfo, type PrReviewComment } from '../../shared/types.js';
 
 const ACTIVE = 's-active';
 
@@ -896,12 +896,54 @@ describe('The Branch button and tab', () => {
     await fireEvent.input(within(dialog).getByLabelText('Title'), { target: { value: 'My PR' } });
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Create PR' }));
 
-    expect(await within(dialog).findByRole('button', { name: 'Cancel' })).toBeDisabled();
-    await fireEvent.keyDown(dialog, { key: 'Escape' });
+    await within(dialog).findByRole('button', { name: 'Creating…' });
     fail(new Error('No commits between main and feat-a'));
     expect(await within(dialog).findByText('No commits between main and feat-a')).toBeInTheDocument();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Create Pull Request' })).toBeNull());
+  });
+
+  it('closes the Create PR dialog while it runs, goes on in the tab, and keeps what was typed if it fails', async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    let fail!: (e: Error) => void;
+    vi.mocked(window.groveBench.createPr).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    renderButton();
+    const panel = await openBranch();
+    const onclose = vi.fn();
+    const first = render(CreatePrDialog, { props: { id: ACTIVE, onclose } });
+    const dialog = await screen.findByRole('dialog', { name: 'Create Pull Request' });
+    await waitFor(() => expect(within(dialog).getByLabelText('Title')).toHaveValue('Feat a'));
+    await fireEvent.input(within(dialog).getByLabelText('Title'), { target: { value: 'My PR' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create PR' }));
+    expect(await within(dialog).findByText(/You can close this\. It goes on/)).toBeInTheDocument();
+    await fireEvent.click(within(dialog).getByText('Close', { selector: '[data-slot="button"]' }));
+    expect(onclose).toHaveBeenCalledOnce();
+    first.unmount();
+
+    expect(within(panel).getByTestId('push-under-way')).toHaveTextContent('Pushing the branch, then making the pull request.');
+    fail(new Error('2 tests failed'));
+    await waitFor(() => expect(store.error).toBe("The pull request for feat-a wasn't created: 2 tests failed"));
+    expect(within(panel).queryByTestId('push-under-way')).toBeNull();
+    expect(onclose).toHaveBeenCalledOnce();
+    store.clearError();
+
+    render(CreatePrDialog, { props: { id: ACTIVE, onclose } });
+    await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('My PR'));
+    expect(screen.getByText('2 tests failed')).toBeInTheDocument();
+  });
+
+  it('stops the push from the Create PR dialog, and makes no PR', async () => {
+    let fail!: (e: Error) => void;
+    vi.mocked(window.groveBench.createPr).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    vi.mocked(window.groveBench.stopPush).mockResolvedValueOnce(true);
+    render(CreatePrDialog, { props: { id: ACTIVE, onclose: vi.fn() } });
+    await fireEvent.input(await screen.findByLabelText('Title'), { target: { value: 'My PR' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Create PR' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+    expect(window.groveBench.stopPush).toHaveBeenCalledWith(ACTIVE);
+    fail(new Error(`Error invoking remote method 'pr:create': Error: ${PUSH_STOPPED}`));
+    expect(await screen.findByText('The push was stopped, so no pull request was made.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Create PR' })).toBeEnabled();
   });
 
   it("opens the PR on GitHub when the next step can't be taken here", async () => {
@@ -1232,6 +1274,37 @@ describe('The Branch button and tab', () => {
     expect(button().getAttribute('title')).not.toContain('push failed');
   });
 
+  it('stops a push that goes on and on, reads where the branch is, and calls it no failure', async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 2, behind: 0 });
+    let fail!: (e: Error) => void;
+    vi.mocked(window.groveBench.push).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    vi.mocked(window.groveBench.stopPush).mockResolvedValueOnce(true);
+    renderButton();
+    await openBranch();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Push' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+    expect(window.groveBench.stopPush).toHaveBeenCalledWith(ACTIVE);
+    expect(screen.getByTestId('push-under-way')).toHaveTextContent('Stopping the push…');
+    // It had got there.
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    fail(new Error(`Error invoking remote method 'git:push': Error: ${PUSH_STOPPED}`));
+    await waitFor(() => expect(screen.queryByTestId('push-under-way')).toBeNull());
+    expect(screen.queryByTestId('push-error')).toBeNull();
+    expect(prStore.getSync(ACTIVE).ahead).toBe(0);
+  });
+
+  it('offers to catch up after a push refused for commits never fetched', async () => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 1, behind: 0 });
+    renderButton();
+    await openBranch();
+    vi.mocked(window.groveBench.push).mockRejectedValueOnce(new Error('rejected: fetch first'));
+    const push = await screen.findByRole('button', { name: 'Push' });
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 1, behind: 2 });
+    await fireEvent.click(push);
+    expect(await within(nextNotice()).findByRole('button', { name: 'Sort it out with agent' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry push' })).toBeNull();
+  });
+
   it('retries a failed push from the PR tab: the new error on failure, gone on success', async () => {
     vi.mocked(window.groveBench.push).mockRejectedValueOnce(new Error('rejected: non-fast-forward'));
     renderButton();
@@ -1243,7 +1316,7 @@ describe('The Branch button and tab', () => {
     await waitFor(() => expect(screen.getByTestId('push-error').textContent).toContain('could not read Username'));
 
     vi.mocked(window.groveBench.push).mockResolvedValueOnce(undefined);
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry push' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Retry push' }));
     await waitFor(() => expect(screen.queryByTestId('push-error')).toBeNull());
     expect(window.groveBench.push).toHaveBeenCalledTimes(3);
   });

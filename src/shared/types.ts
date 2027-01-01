@@ -1343,6 +1343,9 @@ export interface PrCreateOpts {
   draft?: boolean;
 }
 
+/** What a push fails with when the user stopped it (stopPush). */
+export const PUSH_STOPPED = 'The push was stopped';
+
 /** Where the local branch stands against its copy on GitHub. */
 export interface GitSyncStatus {
   /** That copy, as git names it (`origin/feat`). Null: never pushed, or no
@@ -2488,6 +2491,10 @@ export interface GroveBenchAPI {
    *  is gone (backgroundAgentStore asks). */
   generateCommitMessage(sessionId: string, substituteAgent?: string): Promise<string>;
   push(sessionId: string): Promise<void>;
+  /** Stop the push under way from a checkout (push, pushBaseBranch or
+   *  createPr), which then fails with PUSH_STOPPED. False when there is none
+   *  left to stop. */
+  stopPush(id: string): Promise<boolean>;
   /** Who the project's GitHub repository can belong to, and the branch that
    *  is pushed to it. */
   getPublishChoices(id: string): Promise<PublishChoices>;
@@ -3642,6 +3649,7 @@ export const IPC = {
   GIT_OPERATION_ABORT: 'git:operation-abort',
   GIT_PUSH: 'git:push',
   GIT_PUSH_BASE: 'git:push-base',
+  GIT_PUSH_STOP: 'git:push-stop',
   PUBLISH_CHOICES: 'publish:choices',
   PUBLISH_PROJECT: 'publish:project',
   GIT_SYNC_STATUS: 'git:syncStatus',

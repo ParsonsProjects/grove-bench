@@ -1,7 +1,7 @@
 import { app, ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import { isSkipped } from './process-host.js';
 import { inBackground } from './background-work.js';
-import { IPC, isPermissionMode } from '../shared/types.js';
+import { IPC, isPermissionMode, PUSH_STOPPED } from '../shared/types.js';
 import { commandFor } from '../shared/shell-command.js';
 import { parseCheckoutId } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, PluginPlace, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
@@ -28,7 +28,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
+import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, isPushRefused, fetchAfterStop, remoteTrackingRef, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { bringOver, leftBehind } from './moved-project.js';
 import { projectPickerStart } from './folder-picker.js';
@@ -1292,7 +1292,7 @@ export function registerHandlers() {
     // Renaming the checked-out branch while the agent works could break a git
     // command it is running (a push of the old name, say). The
     // renderer asks again after the next turn ends.
-    if (sessionManager.isWorking(sessionId)) return null;
+    if (sessionManager.isWorking(sessionId) || isPushing(sessionId)) return null;
     const attempts = branchAutoNameAttempts.get(sessionId);
     if (attempts >= MAX_BRANCH_AUTO_NAME_ATTEMPTS) return null;
     // As the chat showed it: attached files as a name label, not their content,
@@ -1322,14 +1322,16 @@ export function registerHandlers() {
       branchAutoNamePending.delete(sessionId);
       // The user may have renamed it while the name was being generated.
       if (sessionManager.getSession(sessionId)?.branch !== tempBranchName(sessionId)) return null;
-      // A queued message may have started a turn meanwhile: try again after
-      // it, without using up an attempt.
-      if (sessionManager.isWorking(sessionId)) {
+      // A queued message may have started a turn meanwhile, or the user a
+      // push: try again after it, without using up an attempt.
+      if (sessionManager.isWorking(sessionId) || isPushing(sessionId)) {
         branchAutoNameAttempts.set(sessionId, attempts);
         branchAutoNamePending.set(sessionId, name);
         return null;
       }
-      const newName = await worktreeManager.renameBranch(sessionId, name);
+      const renaming = worktreeManager.renameBranch(sessionId, name);
+      autoRenames.add(renaming);
+      const newName = await renaming.finally(() => autoRenames.delete(renaming));
       sessionManager.setBranch(sessionId, newName);
       logger.info(`Named branch for ${sessionId}: ${newName}`);
       return newName;
@@ -2259,12 +2261,62 @@ export function registerHandlers() {
       : `No branch is checked out, so nothing was pushed. Commits made like this are on no branch: make a branch to keep them, or switch back to ${checkout.branch}.`);
   }
 
-  ipcMain.handle(IPC.GIT_PUSH, async (_event, id: string) => {
+  /** The pushes under way, each until the PR it is for is made too. `stop`
+   *  while it can still be stopped: making the PR can't be. */
+  const pushes = new Set<{ id: string; path: string; stop?: AbortController }>();
+  /** The automatic branch renames under way, which a push waits for. */
+  const autoRenames = new Set<Promise<unknown>>();
+
+  /** Whether one of the thread's checkouts is being pushed, by it or by
+   *  another thread there. */
+  function isPushing(threadId: string): boolean {
+    const worktree = worktreeManager.getWorktree(threadId);
+    const paths = [worktree?.path, ...(worktree?.linked ?? []).map((l) => l.path)];
+    return [...pushes].some((p) => paths.includes(p.path));
+  }
+
+  /** Run a push from `path` that stopPush can stop, until it says it has
+   *  `pushed`. */
+  async function whilePushing<T>(id: string, path: string, run: (signal: AbortSignal, pushed: () => void) => Promise<T>): Promise<T> {
+    const stop = new AbortController();
+    const entry: { id: string; path: string; stop?: AbortController } = { id, path, stop };
+    pushes.add(entry);
+    try {
+      return await run(stop.signal, () => { delete entry.stop; });
+    } finally {
+      pushes.delete(entry);
+    }
+  }
+
+  /** Push what is checked out, then do what it was pushed for. */
+  async function pushCheckout<T>(id: string, then: (checkout: Checkout, branch: string) => T | Promise<T>): Promise<T> {
     const checkout = checkoutOf(id);
     if (!checkout) throw new Error(`Worktree not found for session ${id}`);
-    const branch = await branchToPush(checkout);
-    await readyToPush(checkout.repoPath);
-    await push(checkout.path, branch);
+    return whilePushing(id, checkout.path, async (signal, pushed) => {
+      await Promise.allSettled(autoRenames);
+      const branch = await branchToPush(checkout);
+      await readyToPush(checkout.repoPath, signal);
+      try {
+        await push(checkout.path, branch, signal);
+        signal.throwIfAborted();
+      } catch (e) {
+        // So where the branch stands can be read again: origin has commits
+        // never fetched here, or may have got these before the stop.
+        if (signal.aborted) await fetchAfterStop(checkout.path, branch);
+        else if (isPushRefused(e)) await worktreeManager.fetchBranch(checkout.repoPath, branch);
+        throw e;
+      }
+      pushed();
+      return then(checkout, branch);
+    });
+  }
+
+  ipcMain.handle(IPC.GIT_PUSH, (_event, id: string) => pushCheckout(id, () => {}));
+
+  ipcMain.handle(IPC.GIT_PUSH_STOP, (_event, id: string): boolean => {
+    const running = [...pushes].filter((p) => p.id === id && p.stop);
+    for (const { stop } of running) stop?.abort(new Error(PUSH_STOPPED));
+    return running.length > 0;
   });
 
   // ─── Publishing a project to GitHub (publish-project.ts) ───
@@ -2276,7 +2328,10 @@ export function registerHandlers() {
     return publishProject(prRepo(id).repoPath, opts);
   });
 
-  ipcMain.handle(IPC.GIT_PUSH_BASE, async (_event, id: string) => pushBase(prRepo(id).repoPath));
+  ipcMain.handle(IPC.GIT_PUSH_BASE, async (_event, id: string) => {
+    const { repoPath } = prRepo(id);
+    return whilePushing(id, repoPath, (signal) => pushBase(repoPath, signal));
+  });
 
   // Polled to keep what's shown current: background work (background-work.ts).
   ipcMain.handle(IPC.GIT_SYNC_STATUS, (_event, sessionId: string, pr?: SyncPr) => inBackground(async () => {
@@ -2636,13 +2691,8 @@ export function registerHandlers() {
   });
 
   ipcMain.handle(IPC.PR_CREATE, async (_event, sessionId: string, opts: PrCreateOpts) => {
-    const worktree = checkoutOf(sessionId);
-    if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     // The branch must exist on origin before gh can open a PR for it.
-    const branch = await branchToPush(worktree);
-    await readyToPush(worktree.repoPath);
-    await push(worktree.path, branch);
-    return prCreate(worktree.repoPath, branch, opts);
+    return pushCheckout(sessionId, (checkout, branch) => prCreate(checkout.repoPath, branch, opts));
   });
 
   // ─── PR actions from the PR tab (pr-actions.ts) ───

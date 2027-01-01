@@ -115,7 +115,7 @@ vi.mock('./git.js', async (importOriginal) => {
   const runsGit = [
     'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'fileDiff',
     'fileDiffBetween', 'imageAt', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
-    'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'commitsSince', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick',
+    'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'commitsSince', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick', 'remoteTrackingRef', 'fetchAfterStop',
     'squashSince', 'currentBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',
     'gitOperation', 'continueGitOperation', 'abortGitOperation',
   ];
@@ -144,7 +144,7 @@ vi.mock('./session-goal.js', async (importOriginal) => ({
 
 import { ipcMain, BrowserWindow, dialog, shell } from 'electron';
 import { shouldAnnounce, showOsNotification } from './notifications.js';
-import { IPC } from '../shared/types.js';
+import { IPC, PUSH_STOPPED } from '../shared/types.js';
 import { checkoutId } from '../shared/checkout-id.js';
 import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionPreview } from '../shared/types.js';
 import { localDay } from '../shared/limits.js';
@@ -2695,7 +2695,7 @@ describe('pull requests', () => {
     await expect(invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' })).rejects.toThrow('not on GitHub');
     expect(git.push).not.toHaveBeenCalled();
     expect(gh.prCreate).not.toHaveBeenCalled();
-    expect(publish.readyToPush).toHaveBeenCalledWith('/repo');
+    expect(publish.readyToPush).toHaveBeenCalledWith('/repo', expect.any(AbortSignal));
   });
 
   it("publishes the thread's project, and nothing for a thread that is gone", async () => {
@@ -2715,7 +2715,7 @@ describe('pull requests', () => {
     // The agent switched since the thread's branch was recorded.
     vi.mocked(git.currentBranch).mockResolvedValue('other');
     await invoke(IPC.GIT_PUSH, 's1');
-    expect(git.push).toHaveBeenCalledWith(wt, 'other');
+    expect(git.push).toHaveBeenCalledWith(wt, 'other', expect.any(AbortSignal));
 
     vi.mocked(git.push).mockClear();
     vi.mocked(git.currentBranch).mockResolvedValue(null);
@@ -2733,8 +2733,122 @@ describe('pull requests', () => {
     vi.mocked(git.currentBranch).mockResolvedValue('feat');
     vi.mocked(gh.prCreate).mockResolvedValue({ number: 7 } as never);
     await invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' });
-    expect(git.push).toHaveBeenCalledWith(wt, 'feat');
+    expect(git.push).toHaveBeenCalledWith(wt, 'feat', expect.any(AbortSignal));
     expect(vi.mocked(git.push).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(gh.prCreate).mock.invocationCallOrder[0]);
+  });
+
+  describe('a push under way', () => {
+    /** git.push until it ends or is stopped, as the real one does. */
+    function slowPush() {
+      let end!: () => void;
+      vi.mocked(git.push).mockImplementationOnce((_cwd, _branch, signal) => new Promise((resolve, reject) => {
+        end = resolve;
+        signal?.addEventListener('abort', () => reject(signal.reason as Error));
+      }));
+      return () => end();
+    }
+    const started = () => vi.waitFor(() => expect(git.push).toHaveBeenCalled());
+
+    beforeEach(() => {
+      vi.mocked(git.push).mockReset();
+      vi.mocked(git.fetchAfterStop).mockClear();
+      vi.mocked(gh.prCreate).mockReset();
+      vi.mocked(publish.pushBase).mockReset();
+      m.worktreeManager.fetchBranch.mockClear();
+      vi.mocked(git.currentBranch).mockResolvedValue('feat');
+    });
+
+    it.each([['push', IPC.GIT_PUSH], ['PR', IPC.PR_CREATE]])('stops for a %s, makes no PR, and asks origin where the branch is', async (_what, channel) => {
+      slowPush();
+      const pushed = invoke(channel, 's1', { title: 't', body: 'b' });
+      const ended = expect(pushed).rejects.toThrow(PUSH_STOPPED);
+      await started();
+      expect(await invoke(IPC.GIT_PUSH_STOP, 'another')).toBe(false);
+      expect(await invoke(IPC.GIT_PUSH_STOP, 's1')).toBe(true);
+      await ended;
+      expect(git.fetchAfterStop).toHaveBeenCalledWith(wt, 'feat');
+      expect(gh.prCreate).not.toHaveBeenCalled();
+      expect(await invoke(IPC.GIT_PUSH_STOP, 's1')).toBe(false);
+    });
+
+    it("stops the base branch's", async () => {
+      vi.mocked(publish.pushBase).mockImplementationOnce((_repo, signal) => new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason as Error));
+      }));
+      const ended = expect(invoke(IPC.GIT_PUSH_BASE, 's1')).rejects.toThrow(PUSH_STOPPED);
+      await vi.waitFor(() => expect(publish.pushBase).toHaveBeenCalled());
+      expect(await invoke(IPC.GIT_PUSH_STOP, 's1')).toBe(true);
+      await ended;
+    });
+
+    it("can't be stopped once the PR is being made", async () => {
+      let made!: (pr: unknown) => void;
+      vi.mocked(git.push).mockResolvedValue();
+      vi.mocked(gh.prCreate).mockImplementationOnce(() => new Promise((resolve) => { made = resolve as typeof made; }));
+      const created = invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' });
+      await vi.waitFor(() => expect(gh.prCreate).toHaveBeenCalled());
+      expect(await invoke(IPC.GIT_PUSH_STOP, 's1')).toBe(false);
+      made({ number: 7 });
+      expect(await created).toEqual({ number: 7 });
+    });
+
+    it('fetches the branch when origin refused it for commits this one lacks, and for nothing else', async () => {
+      vi.mocked(git.push).mockRejectedValueOnce(new Error(' ! [rejected]        feat -> feat (fetch first)'));
+      await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('fetch first');
+      expect(m.worktreeManager.fetchBranch.mock.calls).toEqual([['/repo', 'feat']]);
+
+      vi.mocked(git.push).mockRejectedValueOnce(new Error('1 test failed'));
+      await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('1 test failed');
+      expect(m.worktreeManager.fetchBranch).toHaveBeenCalledTimes(1);
+    });
+
+    /** Another thread in the same worktree, still on its placeholder branch. */
+    function onPlaceholder(id: string) {
+      m.worktreeManager.getWorktree.mockImplementation(() => wtInfo());
+      m.sessionManager.getSession.mockReturnValue({ id, branch: `grove/${id}`, repoPath: '/repo', worktreePath: wt, adapter: { id: 'x' } });
+      m.sessionManager.getEventHistory.mockReturnValue([{ type: 'user_message', text: 'Add a dark mode toggle' }]);
+      m.sessionManager.isWorking.mockReturnValue(false);
+      m.worktreeManager.renameBranch.mockReset().mockImplementation(async (_id: string, name: string) => name);
+      vi.mocked(generateBranchName).mockReset().mockResolvedValue('feat/dark-mode');
+    }
+
+    it('puts off the automatic branch name, without using up an attempt', async () => {
+      const id = 'a00000f1';
+      onPlaceholder(id);
+      let named!: (name: string) => void;
+      vi.mocked(generateBranchName).mockImplementation(() => new Promise((resolve) => { named = resolve; }));
+
+      // Started while the name was being written.
+      const first = invoke(IPC.BRANCH_AUTO_NAME, id);
+      await vi.waitFor(() => expect(generateBranchName).toHaveBeenCalled());
+      const end = slowPush();
+      const pushed = invoke(IPC.GIT_PUSH, 's1');
+      await started();
+      named('feat/dark-mode');
+      expect(await first).toBeNull();
+      expect(await invoke(IPC.BRANCH_AUTO_NAME, id)).toBeNull();
+      expect(m.worktreeManager.renameBranch).not.toHaveBeenCalled();
+
+      end();
+      await pushed;
+      expect(await invoke(IPC.BRANCH_AUTO_NAME, id)).toBe('feat/dark-mode');
+      expect(generateBranchName).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for a rename that came first', async () => {
+      const id = 'a00000f2';
+      onPlaceholder(id);
+      let renamed!: () => void;
+      m.worktreeManager.renameBranch.mockImplementation(() => new Promise((resolve) => { renamed = () => resolve('feat/dark-mode'); }));
+      const naming = invoke(IPC.BRANCH_AUTO_NAME, id);
+      await vi.waitFor(() => expect(m.worktreeManager.renameBranch).toHaveBeenCalled());
+      vi.mocked(git.currentBranch).mockResolvedValue(`grove/${id}`);
+      const pushed = invoke(IPC.GIT_PUSH, 's1');
+      vi.mocked(git.currentBranch).mockResolvedValue('feat/dark-mode');
+      renamed();
+      await Promise.all([naming, pushed]);
+      expect(git.push).toHaveBeenCalledWith(wt, 'feat/dark-mode', expect.any(AbortSignal));
+    });
   });
 
   it('PR_JOB_LOG reads the job log from the project', async () => {

@@ -283,7 +283,7 @@
       if (commitBoxEl?.contains(document.activeElement)) void moveFocus(() => commitBoxEl?.querySelector('textarea'));
       if (andPush) {
         pushing = true;
-        await prStore.push(sessionId);
+        await prStore.runOnce(sessionId, 'push', () => prStore.push(sessionId));
       }
     } catch (e) {
       // A failed push after a good commit is kept by prStore and shown in
@@ -418,9 +418,9 @@
           variant="subtle"
           onclick={() => doCommit(true)}
           busy={committing}
-          disabled={!committing && (!commitMessage.trim() || mergeConflicts || noRemote)}
+          disabled={!committing && (!commitMessage.trim() || mergeConflicts || noRemote || prStore.isUnderWay(sessionId, 'push'))}
           class="disabled:cursor-not-allowed"
-          title={noRemote ? "This project isn't on GitHub. Publish it from the Branch tab to push" : 'Commit staged files, then push the branch to origin'}
+          title={noRemote ? "This project isn't on GitHub. Publish it from the Branch tab to push" : prStore.isUnderWay(sessionId, 'push') ? 'The branch is being pushed. The Branch tab can stop it' : 'Commit staged files, then push the branch to origin'}
         >
           {pushing ? 'Pushing…' : '& Push'}
         </Button>

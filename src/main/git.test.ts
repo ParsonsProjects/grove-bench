@@ -5,7 +5,11 @@ vi.mock('execa', () => ({
   execa: vi.fn(),
 }));
 
+// push runs in the agent host.
+vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
+
 import { execa } from 'execa';
+import { runInAgentHost } from './process-host-run.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,6 +42,7 @@ import {
   unstageFile,
   commit,
   push,
+  isPushRefused,
   syncStatus,
   branchCommits,
   MissingBaseError,
@@ -659,17 +664,55 @@ describe('synthesizeUntrackedDiff()', () => {
 });
 
 describe('push()', () => {
-  it('pushes with --set-upstream to origin', async () => {
-    mockExeca.mockResolvedValue(printed(''));
-    await push('/repo', 'feat/x');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['push', '--set-upstream', 'origin', 'refs/heads/feat/x:refs/heads/feat/x'], { cwd: '/repo' });
+  const failed = (output: { stdout?: string; stderr?: string }) =>
+    vi.mocked(runInAgentHost).mockRejectedValueOnce(Object.assign(new Error('Command failed: git push ...'), output));
+  const message = () => push('/repo', 'feat/x').then(() => '', (e: Error) => e.message);
+
+  it('pushes with --set-upstream to origin, in the agent host, with no time limit and no question in a terminal', async () => {
+    vi.mocked(runInAgentHost).mockResolvedValueOnce(printed('') as never);
+    const { signal } = new AbortController();
+    await push('/repo', 'feat/x', signal);
+    const [file, args, options] = vi.mocked(runInAgentHost).mock.calls.at(-1)!;
+    expect([file, args]).toEqual(['git', ['push', '--set-upstream', 'origin', 'refs/heads/feat/x:refs/heads/feat/x']]);
+    expect(options).toMatchObject({ cwd: '/repo', signal });
+    // Only that is set: ssh and git's credential manager may still show their windows.
+    expect(options?.env).toEqual({ GIT_TERMINAL_PROMPT: '0' });
+    expect(options).not.toHaveProperty('timeout');
   });
 
   it('surfaces stderr on failure', async () => {
-    mockExeca.mockRejectedValue(Object.assign(new Error('Command failed: git push ...'), {
-      stderr: 'remote: Permission denied',
-    }));
-    await expect(push('/repo', 'feat/x')).rejects.toThrow('remote: Permission denied');
+    failed({ stderr: 'remote: Permission denied' });
+    expect(await message()).toBe('remote: Permission denied');
+  });
+
+  it("says what a hook wrote to stdout too, and keeps the end of a long output", async () => {
+    failed({ stdout: '1 test failed: login', stderr: "error: failed to push some refs to 'origin'" });
+    expect(await message()).toBe("1 test failed: login\nerror: failed to push some refs to 'origin'");
+
+    const lines = Array.from({ length: 2000 }, (_, i) => `test ${i} passed`).join('\n');
+    failed({ stdout: `${lines}\ntest 2000 failed`, stderr: 'error: failed to push' });
+    const long = await message();
+    expect(long).toMatch(/^…\ntest \d+ passed\n/);
+    expect(long).toContain('test 2000 failed\nerror: failed to push');
+    expect(long.length).toBeLessThan(5000);
+  });
+
+  it("leaves the sign-in out of an address in either output", async () => {
+    failed({ stdout: 'hook: https://me:secret@example.com/r', stderr: 'fatal: https://me:secret@example.com/r' });
+    expect(await message()).toBe('hook: https://example.com/r\nfatal: https://example.com/r');
+  });
+
+  it('fails as stopped when it was', async () => {
+    const stop = new AbortController();
+    stop.abort(new Error('stopped'));
+    failed({ stderr: 'killed' });
+    await expect(push('/repo', 'feat/x', stop.signal)).rejects.toThrow('stopped');
+  });
+
+  it('tells a push refused for what origin has from any other failure', () => {
+    for (const why of ['fetch first', 'non-fast-forward']) expect(isPushRefused(new Error(`To origin\n ! [rejected]        feat -> feat (${why})\nerror: failed`))).toBe(true);
+    expect(isPushRefused(new Error(' ! [remote rejected] feat -> feat (protected branch hook declined)'))).toBe(false);
+    expect(isPushRefused(new Error('1 test failed'))).toBe(false);
   });
 });
 

@@ -1,4 +1,7 @@
 import { isSkipped, runProcess } from './process-host.js';
+import { logger } from './logger.js';
+import { runInAgentHost } from './process-host-run.js';
+import { runUnattendedGit, unattendedEnv } from './unattended-git.js';
 import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -1006,13 +1009,32 @@ async function keepHookStaging(cwd: string, env: Record<string, string>, tree: s
 /** Push the branch to the one of the same name on origin, and make that its
  *  upstream. The name is given for both sides: with only the local one,
  *  push.default=upstream sends it to the branch it tracks, which for one
- *  started from origin/main is main itself. */
-export async function push(cwd: string, branch: string): Promise<void> {
+ *  started from origin/main is main itself. `signal` stops it. */
+export async function push(cwd: string, branch: string, signal?: AbortSignal): Promise<void> {
   try {
-    await git(['push', '--set-upstream', 'origin', `${localRef(branch)}:${localRef(branch)}`], cwd);
+    // In the agent host: a hook or a sign-in can keep it waiting for ever,
+    // which there holds no other git up. Nobody sees a terminal to answer in,
+    // but the windows git's credential manager and ssh ask in still show.
+    await runInAgentHost('git', ['push', '--set-upstream', 'origin', `${localRef(branch)}:${localRef(branch)}`], {
+      cwd, env: { GIT_TERMINAL_PROMPT: '0' }, signal, keepLastChars: 2 * MAX_PUSH_ERROR_CHARS,
+    }).catch(throwWithoutSignIns);
   } catch (e) {
-    const err = e as GitError | null;
-    throw new Error(err?.stderr?.trim() || err?.message || 'git push failed', { cause: e });
+    if (signal?.aborted) throw signal.reason;
+    throw new Error(pushErrorText(e), { cause: e });
+  }
+}
+
+/** Read from origin where `branch` is after a push that was stopped, which
+ *  may have got there. Asks for no sign-in: the push may have been stopped
+ *  at that question. */
+export async function fetchAfterStop(cwd: string, branch: string): Promise<void> {
+  try {
+    const ownSsh = (await gitExit(['config', '--get', 'core.sshCommand'], cwd)).exitCode === 0;
+    await runUnattendedGit(['fetch', 'origin', localRef(branch)], {
+      cwd, env: { ...unattendedEnv(process.env, ownSsh), GCM_INTERACTIVE: 'never' }, signal: AbortSignal.timeout(AFTER_STOP_MS),
+    }).finished;
+  } catch (e) {
+    logger.info(`Could not read ${branch} from origin after its push was stopped:`, e);
   }
 }
 
@@ -1131,6 +1153,29 @@ async function refName(cwd: string, oid: string): Promise<string> {
     return oid.slice(0, 7);
   }
 }
+
+/** How long fetchAfterStop may take: the user is waiting for the Stop. */
+const AFTER_STOP_MS = 10_000;
+
+/** The most characters a failed push shows of each of its two outputs. */
+const MAX_PUSH_ERROR_CHARS = 4000;
+
+/** What a failed push wrote. A pre-push hook's own words, such as the test
+ *  that failed, are often on stdout, and come last in a long output. */
+function pushErrorText(e: unknown): string {
+  const { stdout, stderr, message } = (e ?? {}) as { stdout?: unknown; stderr?: unknown; message?: string };
+  const end = (text: unknown) => {
+    const said = typeof text === 'string' ? text.trim() : '';
+    if (said.length <= MAX_PUSH_ERROR_CHARS) return said;
+    const kept = said.slice(-MAX_PUSH_ERROR_CHARS);
+    return `…\n${kept.slice(kept.indexOf('\n') + 1)}`;
+  };
+  return [end(stdout), end(stderr)].filter(Boolean).join('\n') || message || 'git push failed';
+}
+
+/** Origin refused the push because its branch has commits this one lacks.
+ *  Git doesn't translate these. */
+export const isPushRefused = (e: unknown): boolean => /^\s*! \[rejected\].*\((?:fetch first|non-fast-forward)\)\s*$/m.test((e as GitError | null)?.message ?? '');
 
 /** git's own words from a failed call. */
 function gitErrorText(e: unknown): string {

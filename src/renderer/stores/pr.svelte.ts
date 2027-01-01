@@ -1,4 +1,5 @@
 import type { FailingJob, FailingRun, MergeMethod, PrActionOptions, PrActionResult, PrInfo, PrRef, PrUpdateResult, GitSyncStatus, SyncPr, PrCreateOpts, PrReviewComment, PrReviewSubmit, PrReviewSubmitResult } from '../../shared/types.js';
+import { PUSH_STOPPED } from '../../shared/types.js';
 import type { PublishOpts } from '../../shared/publish.js';
 import { CI_RERUN_UNANSWERED, type CiLogTail } from '../../shared/ci-log.js';
 import { errorMessage } from '../../shared/error-message.js';
@@ -819,28 +820,47 @@ class PrStore {
   /** The same for its Publish to GitHub dialog. */
   publishingFor = $state<string | null>(null);
 
-  /** What the Branch tab started and is waiting for, by checkout: a push, or
-   *  an ask to the agent whose comments or base branch are being read. Here,
+  /** What the Branch tab started and is waiting for, by checkout: a push, the
+   *  making of a PR (a push too, until the PR is there), or an ask to the
+   *  agent whose comments or base branch are being read. Here,
    *  not in the tab, which can close and open again meanwhile. */
   private underWay = $state<Record<string, true>>({});
 
-  isUnderWay(id: string, what: 'push' | 'ask'): boolean {
+  isUnderWay(id: string, what: 'push' | 'ask' | 'create'): boolean {
     return !!this.underWay[`${what} ${id}`];
   }
 
   /** Run one of those, unless the same one is under way: then undefined. */
-  async runOnce<T>(id: string, what: 'push' | 'ask', run: () => Promise<T>): Promise<T | undefined> {
+  async runOnce<T>(id: string, what: 'push' | 'ask' | 'create', run: () => Promise<T>): Promise<T | undefined> {
     if (this.isUnderWay(id, what)) return undefined;
     this.underWay[`${what} ${id}`] = true;
     try {
       return await run();
     } finally {
       delete this.underWay[`${what} ${id}`];
+      if (what === 'push') delete this.pushStops[id];
     }
   }
 
+  /** The pushes under way asked to stop, by checkout. `late`: the push was
+   *  done by then. */
+  private pushStops = $state<Record<string, 'asked' | 'late'>>({});
+
+  pushStop(id: string): 'asked' | 'late' | undefined {
+    return this.pushStops[id];
+  }
+
+  /** Stop the push under way there, which ends once it has. */
+  async stopPush(id: string): Promise<void> {
+    if (!this.isUnderWay(id, 'push') || this.pushStops[id]) return;
+    this.pushStops[id] = 'asked';
+    const stopped = await window.groveBench.stopPush(id).catch(() => false);
+    if (!stopped && this.pushStops[id]) this.pushStops[id] = 'late';
+  }
+
   /** Push the session branch to origin (sets upstream on first push). A
-   *  failure is kept for the status bar (see getPushError) and rethrown. */
+   *  failure is kept for the status bar (see getPushError) and rethrown. One
+   *  the user stopped is no failure. */
   async push(sessionId: string): Promise<void> {
     await this.pushing(sessionId, () => window.groveBench.push(sessionId));
     await this.refresh(sessionId, true);
@@ -853,10 +873,11 @@ class PrStore {
       await run();
     } catch (e) {
       const message = stripIpcErrorPrefix(e instanceof Error ? e.message : String(e ?? '')) || 'Push failed';
-      // Whether the project itself has yet to be pushed, which it may have
-      // been on the way to this failure, or not have been read.
-      const sync = this.syncBySession[sessionId];
-      if (!sync || sync.unpublished) await this.readPosition(sessionId);
+      // It may have got there first: every caller reads where it stands now.
+      if (message === PUSH_STOPPED) return;
+      // The project itself may have been pushed on the way to this failure,
+      // and a refused push fetched what origin has.
+      await this.readPosition(sessionId);
       const unpublished = !!this.getSync(sessionId).unpublished;
       this.pushErrorBySession = { ...this.pushErrorBySession, [sessionId]: { message, branch, afterFetch: this.syncFetches, unpublished } };
       throw e;
@@ -1039,9 +1060,23 @@ class PrStore {
     return pr;
   }
 
-  /** Push the branch and open a PR via the gh CLI (manual dialog path). */
-  async createPr(sessionId: string, opts: PrCreateOpts): Promise<PrInfo> {
-    const pr = await window.groveBench.createPr(sessionId, opts);
+  /** What was typed for a PR that wasn't made once its dialog was closed, by
+   *  checkout, for the dialog to open with again. */
+  readonly unmadePrs = new Map<string, { branch: string; opts: PrCreateOpts; error: string }>();
+
+  /** Push the branch and open a PR via the gh CLI (manual dialog path). Null
+   *  when the user stopped the push. */
+  async createPr(sessionId: string, opts: PrCreateOpts): Promise<PrInfo | null> {
+    let pr: PrInfo | undefined;
+    try {
+      pr = await this.runOnce(sessionId, 'push', () => this.runOnce(sessionId, 'create', () => window.groveBench.createPr(sessionId, opts)));
+    } catch (e) {
+      // The push may have gone through, and the PR may have been made.
+      void this.refresh(sessionId, true);
+      if (stripIpcErrorPrefix(errorMessage(e, '')) === PUSH_STOPPED) return null;
+      throw e;
+    }
+    if (!pr) throw new Error('This branch is being pushed already. Wait for that to end, or stop it in the Branch tab.');
     // The new PR becomes primary: it goes to the head of the list and any
     // user override is dropped in its favour.
     const rest = this.getPrs(sessionId).filter((p) => p.number !== pr.number);

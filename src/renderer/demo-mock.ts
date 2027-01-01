@@ -951,6 +951,7 @@ const api: Record<string, unknown> = {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     demoPublished = 'empty';
   },
+  stopPush: async () => false,
   pushBaseBranch: async () => {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     demoPublished = undefined;

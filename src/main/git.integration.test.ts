@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
 import * as processHost from './process-host.js';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push, readStaged, commit as commitStaged, hashWorkingFiles, syncStatus } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push, readStaged, commit as commitStaged, hashWorkingFiles, syncStatus, isPushRefused, fetchAfterStop } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // The real one, unless a test makes a file one that can't be deleted.
@@ -112,6 +112,54 @@ describe('a local base behind origin', () => {
   it('branchCommits lists only the branch\'s own commits', async () => {
     staleLocalBase();
     expect((await branchCommits(repo, 'main')).map((c) => c.subject)).toEqual(['mine 2', 'mine 1']);
+  });
+});
+
+describe('a push that fails or is stopped', () => {
+  let remote: string;
+  const hook = (script: string) => fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-push'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+
+  beforeEach(() => {
+    remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-git-remote-'));
+    execFileSync('git', ['init', '-q', '--bare'], { cwd: remote });
+    run('remote', 'add', 'origin', remote);
+    run('checkout', '-q', '-b', 'feat');
+    commit('mine.txt', 'mine');
+  });
+  afterEach(() => fs.rmSync(remote, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+  it('says what the pre-push hook said', async () => {
+    hook('echo "1 test failed: login"; exit 1');
+    await expect(push(repo, 'feat')).rejects.toThrow('1 test failed: login');
+  });
+
+  it('stops with the hook it runs, and reads where origin has the branch then', async () => {
+    const started = path.join(repo, '.git', 'hook-started');
+    hook(`echo $$ > "${started}"; exec sleep 600`);
+    const stop = new AbortController();
+    const pushed = push(repo, 'feat', stop.signal);
+    pushed.catch(() => {});
+    await vi.waitFor(() => expect(fs.readFileSync(started, 'utf8')).toMatch(/\d/), { timeout: 10_000 });
+    stop.abort(new Error('stopped'));
+    await expect(pushed).rejects.toThrow('stopped');
+    const pid = Number(fs.readFileSync(started, 'utf8'));
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
+    expect(run('ls-remote', 'origin')).toBe('');
+
+    // Had it landed, without the copy here having moved.
+    execFileSync('git', ['fetch', '-q', repo, 'refs/heads/feat:refs/heads/feat'], { cwd: remote });
+    expect(await syncStatus(repo)).toMatchObject({ upstream: null });
+    await fetchAfterStop(repo, 'feat');
+    expect(await syncStatus(repo)).toMatchObject({ upstream: 'origin/feat', ahead: 0, behind: 0 });
+  });
+
+  it('is told apart when origin has commits never fetched', async () => {
+    await push(repo, 'feat');
+    const head = run('rev-parse', 'HEAD');
+    run('commit', '-q', '--amend', '-m', 'mine, again');
+    const refused = await push(repo, 'feat').catch((e: unknown) => e);
+    expect(isPushRefused(refused)).toBe(true);
+    expect(run('rev-parse', 'refs/remotes/origin/feat')).toBe(head);
   });
 });
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -11,6 +11,9 @@
   import { resolveBaseBranch } from '../lib/base-branch.js';
   import { keepFocus } from '../lib/return-focus.js';
   import { errorMessage } from '../../shared/error-message.js';
+  import { store } from '../stores/sessions.svelte.js';
+  import type { PrCreateOpts } from '../../shared/types.js';
+  import PushUnderWay from './PushUnderWay.svelte';
 
   let { id, onclose }: {
     /** The checkout (shared/checkout-id.ts). */
@@ -34,8 +37,13 @@
   let creating = $state(false);
   let dialogError = $state('');
   let prefilled = $state(false);
+  let stopped = $state(false);
 
   let branch = $derived(prStore.branchOf(id));
+
+  /** Closed while it goes on: what it comes to is said elsewhere. */
+  let closed = false;
+  onDestroy(() => { closed = true; });
 
   /** "feature/add-user-auth" → "Add user auth" */
   function humanizeBranch(branch: string): string {
@@ -67,6 +75,15 @@
   }
 
   onMount(async () => {
+    const unmade = prStore.unmadePrs.get(id);
+    prStore.unmadePrs.delete(id);
+    if (unmade?.branch === branch) {
+      ({ title, body, base } = unmade.opts);
+      draft = unmade.opts.draft === true;
+      dialogError = unmade.error;
+      resolvedBase = await resolveBaseBranch(prStore.repoOf(id));
+      return;
+    }
     resolvedBase = await resolveBaseBranch(prStore.repoOf(id));
     base = resolvedBase;
     await prefillFromCommits();
@@ -76,25 +93,35 @@
     if (!title.trim() || creating) return;
     creating = true;
     dialogError = '';
+    stopped = false;
+    // Kept as they are now: the dialog may be gone by the time it ends.
+    const checkout = id;
+    const pushed = branch;
+    const opts: PrCreateOpts = { title: title.trim(), body, base: base.trim() || resolvedBase || 'main', draft };
     try {
-      const pr = await prStore.createPr(id, {
-        title: title.trim(),
-        body,
-        base: base.trim() || resolvedBase || 'main',
-        draft,
-      });
+      const pr = await prStore.createPr(checkout, opts);
+      if (!pr) {
+        if (closed) prStore.unmadePrs.set(checkout, { branch: pushed, opts, error: '' });
+        else stopped = true;
+        return;
+      }
+      if (closed) return; // the Branch tab has it
       open = false;
       onclose();
       void window.groveBench.openExternal(pr.url);
     } catch (e) {
-      dialogError = errorMessage(e);
+      const error = errorMessage(e);
+      if (closed) {
+        prStore.unmadePrs.set(checkout, { branch: pushed, opts, error });
+        store.setError(`The pull request for ${pushed} wasn't created: ${error}`);
+      } else dialogError = error;
     } finally {
       creating = false;
     }
   }
 
   function handleOpenChange(isOpen: boolean) {
-    if (!isOpen && !creating) {
+    if (!isOpen) {
       open = false;
       onclose();
     }
@@ -102,14 +129,7 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <!-- Open until GitHub answers: closed before, a failure would go unseen. -->
-  <Dialog.Content
-    class="max-w-lg"
-    showCloseButton={!creating}
-    escapeKeydownBehavior={creating ? 'ignore' : 'close'}
-    interactOutsideBehavior={creating ? 'ignore' : 'close'}
-    onCloseAutoFocus={backToTab}
-  >
+  <Dialog.Content class="max-w-lg" onCloseAutoFocus={backToTab}>
     <Dialog.Header>
       <Dialog.Title>Create Pull Request</Dialog.Title>
       <Dialog.Description>
@@ -154,6 +174,15 @@
         </label>
       </div>
 
+      {#if creating}
+        <div class="text-xs">
+          <PushUnderWay {id} />
+          <p class="text-muted-foreground">You can close this. It goes on, and the Branch tab shows it.</p>
+        </div>
+      {/if}
+      {#if stopped}
+        <Notice tone="neutral"><p>The push was stopped, so no pull request was made.</p></Notice>
+      {/if}
       {#if dialogError}
         <Notice tone="danger">
           <p class="whitespace-pre-wrap">{dialogError}</p>
@@ -161,8 +190,8 @@
       {/if}
 
       <Dialog.Footer>
-        <Button variant="secondary" onclick={() => { open = false; onclose(); }} disabled={creating}>
-          Cancel
+        <Button variant="secondary" onclick={() => { open = false; onclose(); }}>
+          {creating ? 'Close' : 'Cancel'}
         </Button>
         <Button onclick={handleCreate} disabled={!title.trim()} busy={creating}>
           {#if creating}

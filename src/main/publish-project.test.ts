@@ -7,9 +7,9 @@ import { pathToFileURL } from 'node:url';
 
 // Real git against a folder that stands in for GitHub, which gh "makes".
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
-vi.mock('./process-host.js', async () => {
+vi.mock('./process-host.js', async (importOriginal) => {
   const { execa } = await import('execa');
-  return { runProcess: (file: string, args: string[], options: object) => execa(file, args, options), isSkipped: () => false };
+  return { ...(await importOriginal<object>()), runProcess: (file: string, args: string[], options: object) => execa(file, args, options), isSkipped: () => false };
 });
 vi.mock('./settings.js', () => ({ getSettings: vi.fn(() => ({})) }));
 vi.mock('./gh.js', () => ({

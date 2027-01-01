@@ -41,6 +41,9 @@ export type AgentHostRunOptions = Pick<HostedOptions, 'cwd' | 'env' | 'extendEnv
     /** Keep only this many characters from the end of stdout, for output
      *  that can be far longer than the part read (a CI job's log). */
     keepLastChars?: number;
+    /** Stops the command, with everything it started. It then fails with the
+     *  signal's reason, unless it had finished by then. */
+    signal?: AbortSignal;
   };
 
 /** The longest a command with a `timeout` waits to start; the timeout counts
@@ -69,6 +72,7 @@ class HostLostError extends Error {}
  * quit).
  */
 export async function runInAgentHost(file: string, args: string[], options: AgentHostRunOptions = {}): Promise<ProcessResult> {
+  options.signal?.throwIfAborted();
   try {
     return await runOnce(file, args, options);
   } catch (e) {
@@ -79,7 +83,7 @@ export async function runInAgentHost(file: string, args: string[], options: Agen
   }
 }
 
-function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, shell, timeout, input, findCommand, hostOnly, keepLastChars }: AgentHostRunOptions): Promise<ProcessResult> {
+function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, shell, timeout, input, findCommand, hostOnly, keepLastChars, signal: stop }: AgentHostRunOptions): Promise<ProcessResult> {
   const command = [file, ...args].join(' ');
   // Background work (a PR status refresh) never starts in the main process.
   const proc = (hostOnly || isBackground() ? spawnProcessInHost : spawnProcess)(file, args, {
@@ -126,7 +130,7 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
     const started = () => {
       clearTimeout(waitTimer);
       timer = setTimeout(() => {
-        stopTree(proc);
+        void stopTree(proc);
         reject(failure(`Command timed out after ${timeout} milliseconds`, command, output, { timedOut: true }));
       }, timeout);
     };
@@ -139,16 +143,21 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
           proc.off('spawn', started);
           // Still waiting for the host, it never starts; started there, it
           // is killed with its tree.
-          stopTree(proc);
+          void stopTree(proc);
           reject(failure(`Command didn't start within ${START_WAIT_MS / 1000} s`, command, output, {}));
         }, START_WAIT_MS);
       }
     }
+    // Once the tree is gone, as what it left running can hold the pipes.
+    const onStop = () => void stopTree(proc).then(() => { if (proc.exitCode !== 0) reject(stop?.reason as Error); });
+    stop?.addEventListener('abort', onStop, { once: true });
     // Its output, all of it, once it has closed.
     void Promise.all([closed, ...ended]).then(([[code, signal]]) => {
       clearTimeout(waitTimer);
       clearTimeout(timer);
-      if (startError) reject(startError);
+      stop?.removeEventListener('abort', onStop);
+      if (stop?.aborted && code !== 0) reject(stop.reason as Error);
+      else if (startError) reject(startError);
       else if (proc.hostDied) reject(new HostLostError(`${HOST_STOPPED_MESSAGE}: ${command}`));
       else if (code === 0) resolve({ stdout: stripFinalNewline(output.stdout), stderr: stripFinalNewline(output.stderr), exitCode: 0, failed: false, timedOut: false, command });
       else if (code !== null) reject(failure(`Command failed with exit code ${code}`, command, output, { exitCode: code }));
@@ -163,8 +172,8 @@ function runOnce(file: string, args: string[], { cwd, env, extendEnv = true, she
  *  once it has exited: its PID may be another process's by now, so whatever
  *  it left holding the pipes stays. The log gets its label (launchLabel),
  *  not its arguments, which can hold a key (`claude mcp add`). */
-function stopTree(proc: HostedProcess): void {
-  proc.killTree().catch((e: unknown) => logger.warn(`[process-host] couldn't stop ${proc.label}:`, e));
+function stopTree(proc: HostedProcess): Promise<void> {
+  return proc.killTree().then(() => {}, (e: unknown) => logger.warn(`[process-host] couldn't stop ${proc.label}:`, e));
 }
 
 /** An error shaped like execa's: what went wrong, then stderr and stdout. */
