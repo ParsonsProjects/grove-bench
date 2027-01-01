@@ -423,6 +423,57 @@ describe('gitStatusStore — back in the window', () => {
   });
 });
 
+describe('gitStatusStore: files changed while the window is hidden', () => {
+  const hide = (hidden: boolean) => {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden);
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  const reads = () => mockGroveBench.getGitStatus.mock.calls.map(([id]) => id).sort();
+  let focused = () => {};
+  let stop = () => {};
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mockGroveBench.getGitStatus.mockReset().mockResolvedValue({ entries: [] });
+    mockGroveBench.onWindowFocus.mockImplementation(((callback: () => void) => {
+      focused = callback;
+      return () => {};
+    }) as never);
+    sessionStore.sessions = ['here', 'there', 'ended'].map((id) => ({ id, branch: id, repoPath: '/repo', status: 'running' })) as never;
+    stop = gitStatusStore.refreshOnFocus(() => 'here');
+  });
+  afterEach(() => {
+    stop();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    for (const { id } of sessionStore.sessions) gitStatusStore.clear(id);
+    sessionStore.sessions = [];
+  });
+
+  it('are read as the turn ends, or once when it shows again', async () => {
+    hide(true);
+    for (let call = 0; call < 5; call++) {
+      for (const id of ['here', 'there', 'ended']) gitStatusStore.filesChanged(id);
+      await vi.advanceTimersByTimeAsync(2000);
+    }
+    expect(reads()).toEqual([]);
+
+    gitStatusStore.scheduleRefresh('ended', 100); // as a turn's end does
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reads()).toEqual(['ended']);
+
+    hide(false);
+    focused();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reads()).toEqual(['ended', 'here', 'there']);
+
+    // On screen they are read as they change.
+    gitStatusStore.filesChanged('there');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reads()).toEqual(['ended', 'here', 'there', 'there']);
+  });
+});
+
 describe('gitStatusStore: a refresh soon after another', () => {
   afterEach(() => gitStatusStore.clear('soon'));
 

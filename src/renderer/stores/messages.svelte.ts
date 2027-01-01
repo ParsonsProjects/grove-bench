@@ -3743,7 +3743,7 @@ class MessageStore {
     }
     // Refresh git status after file-modifying tool calls
     if (this.sideEffects && matchedCall && changesFiles(toolViewOf(matchedCall), matchedCall.toolCategory)) {
-      gitStatusStore.scheduleRefresh(sessionId, 300);
+      gitStatusStore.filesChanged(sessionId);
     }
   }
 
