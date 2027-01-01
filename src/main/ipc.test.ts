@@ -1299,7 +1299,8 @@ describe('conversation lifecycle', () => {
       await invoke(IPC.SESSION_RESUME, 's1', '/repo');
 
       expect(m.sessionManager.reattachWindow).not.toHaveBeenCalled();
-      expect(m.sessionManager.closeSession).toHaveBeenCalledWith('s1');
+      // Not as the user's close, which cuts a project being added short.
+      expect(m.sessionManager.closeSession).toHaveBeenCalledWith('s1', undefined, { restarting: true });
       expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1', resumeSessionId: 'prov-1' }));
       expect(m.sessionManager.closeSession.mock.invocationCallOrder[0]).toBeLessThan(m.sessionManager.createSession.mock.invocationCallOrder[0]);
     }

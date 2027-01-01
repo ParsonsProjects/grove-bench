@@ -942,7 +942,7 @@ export function registerHandlers() {
       // to start) but the session is still held: reattaching would leave the
       // tab looking live with nothing behind it. Close it and resume below,
       // as after an app restart.
-      if (existing) await sessionManager.closeSession(id);
+      if (existing) await sessionManager.closeSession(id, undefined, { restarting: true });
       // Deleted meanwhile: no agent for a thread that is going.
       refuseIfDeleting(id);
       perfSteps.begin(id, 'resume', startedAt);

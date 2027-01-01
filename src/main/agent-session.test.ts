@@ -1949,6 +1949,33 @@ describe('AgentSessionManager: a project change the agent has not heard of yet',
     expect(kept).toBe('Note: a is gone.\nNote: b is linked.\n');
   });
 
+  it('reaches the agent that took over from one that died while the project was added', async () => {
+    const id = 'test-note-restart';
+    await open(id);
+    await sessionManager.closeSession(id, undefined, { restarting: true });
+    let start!: () => void;
+    const resumed = new Promise<void>((r) => { start = r; }).then(() => open(id, 'mock-session-id'));
+    sessionManager.trackPendingSetup(id, resumed);
+    const web = { repoPath: path.resolve('/code/web'), path: path.resolve('/wt/web1'), branch: 'feat' };
+    const told = sessionManager.setLinked(id, [web], 'Note: web is linked.\n');
+    start();
+    await resumed;
+    await told;
+    await vi.waitFor(() => expect(mockAdapter.lastConfig!.additionalDirectories).toEqual([web.path]));
+    await sessionManager.sendMessage(id, 'Carry on');
+    expect(sent(id).at(-1)).toBe('Note: web is linked.\nCarry on');
+    await sessionManager.destroySession(id);
+  });
+
+  it('is kept for the next start when that agent fails to start', async () => {
+    let fail!: (e: Error) => void;
+    sessionManager.trackPendingSetup('test-note-restart-failed', new Promise((_, reject) => { fail = reject; }));
+    const told = sessionManager.setLinked('test-note-restart-failed', [], 'Note: web is linked.\n');
+    fail(new Error('no agent'));
+    await told;
+    expect(kept).toBe('Note: web is linked.\n');
+  });
+
   it("says once that a crash cut the thread's setup off, to the user and with the agent's next message", async () => {
     vi.mocked(worktreeManager.getSettingUp).mockResolvedValueOnce(['', 'web']);
     await open('test-note-crash');
@@ -2095,6 +2122,29 @@ describe('AgentSessionManager: the agent asks to work in another project', () =>
     await sessionManager.setLinked('test-manual-mid-turn', [b], 'Note: b is linked.\n');
     expect(config).toMatchObject({ protectedEditRoots: [b.repoPath], linkedWorktrees: [b.path] });
     await sessionManager.destroySession('test-manual-mid-turn');
+  });
+
+  it('gives one asked for by an agent that died since to the one in its place', async () => {
+    const id = 'test-ask-restart';
+    let made!: (made: unknown) => void;
+    linkProject.make.mockReset().mockReturnValue(new Promise((r) => { made = r; }));
+    const { config } = await working(id);
+    const asked = config.projectOperations!.link('b').catch(() => {});
+    await answer(id, 'Add it to this thread');
+    await vi.waitFor(() => expect(linkProject.make).toHaveBeenCalled());
+    await sessionManager.closeSession(id, undefined, { restarting: true });
+    await sessionManager.createSession({ id, branch: 'feat', cwd: '/wt/a1', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    const session = sessionManager.getSession(id)!;
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+
+    made({ link: b, links: [b], warning: 'npm install failed in b' });
+    await asked;
+    await vi.waitFor(() => expect(mockAdapter.lastConfig!.additionalDirectories).toEqual([b.path]));
+    expect(session.linked).toEqual([b]);
+    expect(session.linkNote).toContain(`${b.path}, on the same branch`);
+    expect(session.linkNote).toContain('npm install failed in b');
+    expect(session.eventHistory).toContainEqual(expect.objectContaining({ type: 'status', level: 'warning', message: 'npm install failed in b' }));
+    await sessionManager.destroySession(id);
   });
 
   it('waits for a project being added before a deleted thread goes', async () => {
@@ -4589,6 +4639,38 @@ describe('a project being added to a thread', () => {
     await closing;
     const said = window._send.mock.calls.map((call: unknown[]) => call[1] as { message?: string } | undefined).filter((e: { message?: string } | undefined) => e?.message?.includes('closed while'));
     expect(said).toEqual([{ type: 'status', level: 'warning', message: expect.stringMatching(/^This thread was closed while web was being added/) }]);
+  });
+
+  it('goes on when only the agent died and another takes its place', async () => {
+    const id = 'test-restart-link';
+    const window = await open(id);
+    linkProject.close.mockClear();
+    await sessionManager.closeSession(id, undefined, { restarting: true });
+    expect(linkProject.close).not.toHaveBeenCalled();
+    expect(JSON.stringify(window._send.mock.calls)).not.toContain('closed while');
+
+    // Its setup is under way here, so no crash cut it off. Another's was.
+    vi.mocked(worktreeManager.getSettingUp).mockResolvedValueOnce(['web', 'docs']);
+    vi.mocked(worktreeManager.saveSettingUp).mockClear();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    const session = sessionManager.getSession(id)!;
+    expect(session.linkNote).toContain('closed while docs was being added');
+    expect(session.linkNote).not.toContain('web');
+    expect(worktreeManager.saveSettingUp).toHaveBeenCalledWith(id, ['docs'], false);
+    await sessionManager.destroySession(id);
+  });
+
+  it('is cut short by a close while the agent starts again, and after that failed', async () => {
+    linkProject.underway = [];
+    linkProject.close.mockClear();
+    let fail!: (e: Error) => void;
+    sessionManager.trackPendingSetup('test-close-failed-link', new Promise((_, reject) => { fail = reject; }));
+    const closing = sessionManager.closeSession('test-close-failed-link');
+    fail(new Error('no agent'));
+    await closing;
+    expect(linkProject.close).toHaveBeenCalledTimes(1);
+    await sessionManager.closeSession('test-close-failed-link');
+    expect(linkProject.close).toHaveBeenCalledTimes(2);
   });
 });
 

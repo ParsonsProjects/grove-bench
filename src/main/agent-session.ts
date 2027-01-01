@@ -659,11 +659,13 @@ class AgentSessionManager {
       logger.warn(`Couldn't read what ${id}'s agent is to be told of its projects:`, e);
       return undefined;
     });
-    // Setup nothing finished: Grove Bench crashed or was killed during it.
-    const cutOffSetup = opts.adoptSetupEvents ? [] : await worktreeManager.getSettingUp(id).catch((e: unknown) => {
+    // Setup nothing finished: Grove Bench crashed or was killed during it. Not
+    // that of a project still being added, as when only the agent died.
+    const beingAdded = new Set(linksUnderway().filter((l) => l.threadId === id).map((l) => l.project));
+    const cutOffSetup = opts.adoptSetupEvents ? [] : (await worktreeManager.getSettingUp(id).catch((e: unknown) => {
       logger.warn(`Couldn't read whether ${id} was set up:`, e);
       return [];
-    });
+    })).filter((name) => !beingAdded.has(name));
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
       threadId: id,
@@ -2950,6 +2952,9 @@ class AgentSessionManager {
    * agents too.
    */
   async setLinked(id: string, linked: LinkedCheckout[], note: string): Promise<void> {
+    // Its agent died meanwhile and another is starting: that one gets it, as
+    // it may have read the thread's projects before this one was there.
+    while (!this.sessions.has(id) && this.hasPendingSetup(id)) await this.setupSettled(id);
     const session = this.sessions.get(id);
     if (!session) {
       // Closed meanwhile: its agent hears of it once the thread is opened.
@@ -2977,6 +2982,8 @@ class AgentSessionManager {
   private projectLinksHost(session: ManagedSession, emitter: Emit, take: (made: MadeLink, told: boolean) => Promise<void>): ProjectLinksHost {
     // The setup can outlast the thread, whose log is then closed or gone.
     const emit: Emit = (event) => { if (!session.destroying) emitter(event); };
+    // Or only its agent died, and the thread goes on with another.
+    const say: Emit = (event) => (session.destroying ? this.sessions.get(session.id)?.emit : emitter)?.(event);
     return {
       session,
       projects: async () => await otherGitProjects(session.id, { unsure: true }) ?? [],
@@ -2992,16 +2999,16 @@ class AgentSessionManager {
         const thread = await worktreeManager.getWorktreeOrManifest(session.id);
         if (!thread || session.destroying) throw new Error('The thread was closed.');
         const name = path.basename(repoPath);
-        emit({ type: 'status', message: `Making a worktree of ${name}…` });
+        say({ type: 'status', message: `Making a worktree of ${name}…` });
         try {
           const made = await linkProject(thread, repoPath, { anyRepo: true });
           await take(made, told());
           if (!session.window.isDestroyed()) session.window.webContents.send(IPC.SESSION_LINKS_CHANGED, session.id, made.links.map((l) => l.repoPath));
-          emit({ type: 'status', message: `This thread now also works in ${name}, on the branch ${made.link.branch}.` });
-          if (made.warning) emit({ type: 'status', level: 'warning', message: made.warning });
+          say({ type: 'status', message: `This thread now also works in ${name}, on the branch ${made.link.branch}.` });
+          if (made.warning) say({ type: 'status', level: 'warning', message: made.warning });
           return made;
         } catch (e) {
-          emit({ type: 'status', level: 'warning', message: `Couldn't add ${name} to this thread: ${errorMessage(e)}` });
+          say({ type: 'status', level: 'warning', message: `Couldn't add ${name} to this thread: ${errorMessage(e)}` });
           throw e;
         }
       })()),
@@ -3015,6 +3022,11 @@ class AgentSessionManager {
     const running = session.queryHandle === handle && !this.stoppedRuns.has(handle) && !session.destroying;
     // One taken as it runs doesn't have the project's CLAUDE.md loaded.
     const [note] = linkedProjectNotes([link], !running && session.adapter.capabilities.additionalDirectoryInstructions === true);
+    // The agent died, and the thread was opened again with another.
+    if (session.destroying && (this.sessions.has(session.id) || this.hasPendingSetup(session.id))) {
+      await this.setLinked(session.id, links, linkChangeNote({ linked: note, warning }));
+      return;
+    }
     this.applyLinks(session, links, told && running ? '' : linkChangeNote({ linked: note, warning }));
     if (!running) {
       // The run that has taken its place started without it.
@@ -3509,8 +3521,10 @@ class AgentSessionManager {
    * refs and the worktree are kept.
    */
   /** `cutOff`: Grove Bench is quitting, and why: a turn under way is logged
-   *  as cut off (cut-off.ts), so the next start offers to continue it. */
-  closeSession(id: string, cutOff?: CutOffReason): Promise<void> {
+   *  as cut off (cut-off.ts), so the next start offers to continue it.
+   *  `restarting`: its agent has ended and the thread gets another at once, so
+   *  a project being added to it goes on, for that one (setLinked). */
+  closeSession(id: string, cutOff?: CutOffReason, { restarting = false } = {}): Promise<void> {
     // Closed before it was up: say so, rather than leave the run waiting.
     perfSteps.fail(id, 'closed');
     const session = this.sessions.get(id);
@@ -3518,13 +3532,14 @@ class AgentSessionManager {
       // Still being set up (new worktree, dependency install, resume): close
       // it once it exists, or setup would start an agent after the close.
       const setup = this.pendingSetups.get(id);
-      return setup ? this.closeAfterSetup(id, setup, cutOff) : this.closing.get(id) ?? Promise.resolve();
+      // A project can still be being added to one whose agent didn't start again.
+      return setup ? this.closeAfterSetup(id, setup, cutOff) : this.closing.get(id) ?? closeLinking(id);
     }
 
     // A project being added to it stays, set up as far as it got. A quit has
     // said so already (closeAll).
-    const links = closeLinking(id);
-    if (!cutOff) {
+    const links = restarting ? undefined : closeLinking(id);
+    if (!cutOff && !restarting) {
       for (const { threadId, project } of linksUnderway()) {
         if (threadId === id) session.emit?.({ type: 'status', level: 'warning', message: `This thread was closed while ${project} was being added to it, so that was cut short and its worktree may lack copied files, submodules, dependencies or its setup command's work.` });
       }
@@ -3563,7 +3578,7 @@ class AgentSessionManager {
         const next = this.sessions.has(id) ? undefined : this.setupSteps.get(id);
         step = next !== step ? next : undefined;
       }
-      if (this.sessions.has(id)) await this.closeSession(id, cutOff);
+      await (this.sessions.has(id) ? this.closeSession(id, cutOff) : closeLinking(id));
     })().finally(() => {
       if (this.closesWaiting.get(id) === closed) this.closesWaiting.delete(id);
     });
