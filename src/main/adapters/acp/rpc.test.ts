@@ -20,7 +20,7 @@ function connect(handlers: Partial<RpcHandlers> = {}) {
   };
   const rpc = new JsonRpcConnection(fromAgent, toAgent, all);
   const send = (message: unknown) => fromAgent.write(`${typeof message === 'string' ? message : JSON.stringify(message)}\n`);
-  return { rpc, send, sent, handlers: all, toAgent };
+  return { rpc, send, sent, handlers: all, fromAgent, toAgent };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -90,6 +90,32 @@ describe('JsonRpcConnection', () => {
     toAgent.destroy(new Error('write EPIPE'));
     await result;
     expect(rpc.closed).toBe(true);
+  });
+
+  it('puts a line that comes in many chunks together, without reading it again for each', async () => {
+    const { rpc, fromAgent, handlers } = connect();
+    const result = rpc.request('fs/read');
+    const text = 'x'.repeat(1_000_000);
+    const sent = ` ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: text })}\r\n\n not json \n{"jsonrpc":"2.0",`;
+    let searched = 0;
+    const { indexOf } = String.prototype;
+    const spy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (this: string, find: string, from?: number) {
+      if (find === '\n') searched += this.length;
+      return indexOf.call(this, find, from);
+    });
+    try {
+      for (let at = 0; at < sent.length; at += 10_000) fromAgent.write(sent.slice(at, at + 10_000));
+      await settle();
+    } finally {
+      spy.mockRestore();
+    }
+    await expect(result).resolves.toBe(text);
+    expect(handlers.onBadLine).toHaveBeenCalledExactlyOnceWith('not json');
+    expect(searched).toBeLessThan(3 * sent.length);
+    // What came after the last line end starts the next one.
+    fromAgent.write('"method":"done"}\n');
+    await settle();
+    expect(handlers.onNotification).toHaveBeenCalledExactlyOnceWith('done', undefined);
   });
 
   it('reports lines that are not JSON-RPC messages, or have an id that is not a string or number', async () => {
