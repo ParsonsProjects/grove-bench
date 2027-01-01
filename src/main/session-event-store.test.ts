@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import type { AgentEvent } from '../shared/types.js';
@@ -87,6 +88,24 @@ function failAppends(times: number, landed = 0) {
     };
     return handle;
   });
+}
+
+/** failAppends for flushSync, while `run` runs. */
+function withFailingSyncAppends(times: number, landed: number, run: () => void) {
+  const realAppend = fs.appendFileSync;
+  const spy = vi.spyOn(fs, 'appendFileSync').mockImplementation((file, data) => {
+    if (times-- <= 0) { realAppend(file, data); return; }
+    realAppend(file, Buffer.from(data as string).subarray(0, landed));
+    throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+  });
+  // The store's `import * as fs` sees the spy only after this.
+  syncBuiltinESMExports();
+  try {
+    run();
+  } finally {
+    spy.mockRestore();
+    syncBuiltinESMExports();
+  }
 }
 
 /** With fake timers: run the store's retries until `done`. */
@@ -342,6 +361,43 @@ describe('SessionEventStore', () => {
     await store.flush(s);
     spy.mockRestore();
     expect(logLines('no-break')).toEqual([text('one'), text('two')]);
+  });
+
+  it('after a flushSync() that failed part way, the next write has each line once', async () => {
+    const line = JSON.stringify(text('two')).length + 1;
+    const all = ['one', 'two', 'three'].map(text);
+    // Stopped just before a line break, after it, and in the middle of a line.
+    for (const cut of [line - 1, line, line + 9]) {
+      const store = new TestStore();
+      store.ensureDir();
+      for (const next of ['flush', 'flushSync'] as const) {
+        const s = liveSession(`sync-part-${next}-${cut}`);
+        store.append(s, text('one'));
+        await store.flush(s);
+        store.append(s, text('two'));
+        store.append(s, text('three'));
+        withFailingSyncAppends(1, cut, () => store.flushSync(s));
+        expect(store.load(s.id)).toEqual(all);
+        await store[next](s);
+        expect(new TestStore().load(s.id)).toEqual(all);
+      }
+    }
+  });
+
+  it('a flushSync() that fails part way with an append under way has each line once', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('sync-part-under-way');
+    const held = holdFirstAppend();
+    store.append(s, text('one'));
+    void store.flush(s);
+    await held.started;
+    store.append(s, text('two'));
+    store.append(s, text('three'));
+    withFailingSyncAppends(1, JSON.stringify(text('two')).length + 1, () => store.flushSync(s));
+    held.release();
+    await store.flush(s);
+    expect(logLines('sync-part-under-way')).toEqual([text('two'), text('one'), text('three')]);
   });
 
   it('tries again by itself, and tells of it once while it lasts and once it is over', async () => {

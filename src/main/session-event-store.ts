@@ -305,6 +305,10 @@ export class SessionEventStore {
       }
     } catch (e) {
       if (known?.writing) {
+        // Queued again as if never tried, so without what landed.
+        try {
+          if (rest.from !== undefined) dropLanded(rest, readTailSync(file, rest.from));
+        } catch { /* not readable: all of them again */ }
         session.logBuffer = [...rest.lines, ...session.logBuffer];
         session.logBufferBytes += rest.chars;
         logger.warn(`Could not write the event log of ${session.id}:`, e);
@@ -330,7 +334,14 @@ export class SessionEventStore {
     } catch { /* appended as it is */ }
     const data = start + rest.lines.join('');
     rest.from = size;
-    fs.appendFileSync(file, data);
+    try {
+      fs.appendFileSync(file, data);
+    } catch (e) {
+      // As in appendTo: the next write finds what of it landed. One under way
+      // ends before the handle closes.
+      void this.closeHandle(file);
+      throw e;
+    }
     if (open) open.size += Buffer.byteLength(data);
   }
 
