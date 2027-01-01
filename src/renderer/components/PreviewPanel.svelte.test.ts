@@ -145,6 +145,50 @@ describe('PreviewPanel', () => {
       expect(screen.queryByRole('button', { name: 'Go to page' })).toBeNull();
     });
 
+    const leftPage = () => (previewStore as unknown as { handleKey: (id: string, k: unknown) => void }).handleKey('s1', { action: 'left' });
+    const lastViewport = () => mockGroveBench.previewSetViewport.mock.calls.at(-1);
+
+    it('goes back to a page that was hidden, unless you pressed something in Grove since', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      const error = { code: -102, description: 'ERR_CONNECTION_REFUSED', url: 'http://localhost:5173/' };
+      for (const pressed of [false, true]) {
+        await waitFor(() => expect(lastViewport()?.[1]).toMatchObject({ width: 600 }));
+        previewStore.applyState('s1', 'user', page({ error }));
+        await waitFor(() => expect(lastViewport()).toEqual(['s1', null]));
+        if (pressed) await fireEvent.pointerDown(document.body);
+        previewStore.applyState('s1', 'user', page());
+        await waitFor(() => expect(lastViewport()).toEqual(['s1', expect.objectContaining({ width: 600 }), !pressed]));
+      }
+    });
+
+    it('makes room for a notice instead of hiding the page', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      await waitFor(() => expect(lastViewport()?.[1]).toEqual({ x: 0, y: 40, width: 600, height: 400 }));
+      const notice = document.createElement('div');
+      notice.dataset.notice = '';
+      notice.getBoundingClientRect = () => new DOMRect(200, 380, 300, 40);
+      document.body.append(notice);
+      try {
+        await waitFor(() => expect(lastViewport()?.[1]).toEqual({ x: 0, y: 40, width: 600, height: 332 }));
+      } finally {
+        notice.remove();
+      }
+      await waitFor(() => expect(lastViewport()?.[1]).toEqual({ x: 0, y: 40, width: 600, height: 400 }));
+      expect(mockGroveBench.previewSetViewport).not.toHaveBeenCalledWith('s1', null);
+    });
+
+    it('goes on into the page from Try again', async () => {
+      previewStore.applyState('s1', 'user', page({ error: { code: -102, description: 'ERR_CONNECTION_REFUSED', url: 'http://localhost:5173/' } }));
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      leftPage();
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+      await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      previewStore.applyState('s1', 'user', page());
+      await waitFor(() => expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1'));
+    });
+
     it('comes back to the panel as it leaves the page', () => {
       previewStore.applyState('s1', 'user', page());
       render(PreviewPanel, { sessionId: 's1', active: true });

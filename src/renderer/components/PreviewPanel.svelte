@@ -17,11 +17,11 @@
   import FindBar from './FindBar.svelte';
   import GroveEmptyState from './GroveEmptyState.svelte';
   import { conversationAgent } from '$lib/session-sprite-state.js';
-  import { isCovered, sameBounds, toBounds, tooltipCovers } from '$lib/preview-viewport.js';
+  import { aboveNotices, isCovered, popupCovers, sameBounds, toBounds, tooltipCovers } from '$lib/preview-viewport.js';
   import { loadErrorHint } from '$lib/preview-text.js';
   import { ipcErrorText } from '$lib/mcp-errors.js';
   import { findIsFor, matchesKey, modalOpen } from '$lib/keyboard-shortcuts.js';
-  import { keepFocus } from '$lib/return-focus.js';
+  import { keepFocus, notPressedSince } from '$lib/return-focus.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { keepPanelFocus } from '$lib/panel-focus.svelte.js';
   import { formatAge } from '../../shared/format-age.js';
@@ -53,8 +53,9 @@
   let addressEl: HTMLInputElement | undefined = $state();
   let panelEl: HTMLDivElement | undefined = $state();
   let enterEl = $state<HTMLElement | null>(null);
-  /** An address was opened with Enter: the keyboard goes on into the page
-   *  once it is on screen, unless you do something else first. */
+  let retryEl = $state<HTMLElement | null>(null);
+  /** An address was opened with Enter, or tried again: the keyboard goes on
+   *  into the page once it is on screen, unless you do something else first. */
   let enterWhenShown = false;
   let navError = $state('');
   /** Shown for a few seconds after Clear sign-ins. */
@@ -63,6 +64,10 @@
   let hostEl: HTMLDivElement | undefined = $state();
   /** Picture of your page shown in its place while an overlay covers it. */
   let snapshot = $state<string | null>(null);
+  /** As tall as the page was: shorter than its place while it makes room for a notice. */
+  let snapshotHeight = $state(0);
+  /** Whether nothing was pressed in Grove since your page was last hidden. */
+  let untouched: (() => boolean) | null = null;
   let agentFrame = $state<string | null>(null);
   /** Re-render "3s ago" labels. */
   let now = $state(Date.now());
@@ -88,7 +93,8 @@
 
   // As the keyboard leaves your page it lands here: on the way back in.
   $effect(() => previewStore.onLeavePage(sessionId, () => {
-    if (!panelEl?.contains(document.activeElement)) (enterEl ?? addressEl)?.focus();
+    // A dialog that opened by itself keeps it.
+    if (!panelEl?.contains(document.activeElement) && !modalOpen()) (enterEl ?? retryEl ?? addressEl)?.focus();
   }));
 
   keepPanelFocus(
@@ -110,7 +116,9 @@
     let raf = 0;
     /** What the main process is showing: bounds, or null for hidden. */
     let shown: PreviewBounds | null = null;
-    let lastBounds: PreviewBounds | null = null;
+    let lastBox: PreviewBounds | null = null;
+    /** Where the page goes: its box, above any notice. */
+    let bounds: PreviewBounds | null = null;
     let hiding = false;
     let covered = false;
     let coverDirty = true;
@@ -123,8 +131,15 @@
       attributeFilter: ['class', 'style', 'hidden', 'open', 'data-state'],
     });
 
+    const hide = () => {
+      if (shown) untouched = notPressedSince();
+      window.groveBench.previewSetViewport(sessionId, null);
+      shown = null;
+    };
+
     const hideWithSnapshot = async () => {
       hiding = true;
+      snapshotHeight = shown?.height ?? 0;
       const url = await window.groveBench.previewSnapshot(sessionId).catch(() => null);
       if (disposed) return;
       if (url) {
@@ -138,8 +153,7 @@
         await new Promise((r) => requestAnimationFrame(() => r(null)));
         if (disposed) return;
       }
-      window.groveBench.previewSetViewport(sessionId, null);
-      shown = null;
+      hide();
       hiding = false;
     };
 
@@ -148,28 +162,29 @@
       if (hiding) return;
       if (enterWhenShown && shown) {
         enterWhenShown = false;
-        if (document.activeElement === addressEl) enterPage();
+        if (panelEl?.contains(document.activeElement)) enterPage();
       }
-      const bounds = toBounds(host.getBoundingClientRect());
-      const moved = !sameBounds(bounds, lastBounds);
-      lastBounds = bounds;
-      if (bounds && (moved || (coverDirty && time - lastCoverCheck > 60))) {
-        covered = isCovered(bounds, host, (x, y) => document.elementFromPoint(x, y)) || tooltipCovers(bounds, document);
+      const box = toBounds(host.getBoundingClientRect());
+      const moved = !sameBounds(box, lastBox);
+      lastBox = box;
+      if (!box) bounds = null;
+      else if (moved || (coverDirty && time - lastCoverCheck > 60)) {
+        bounds = aboveNotices(box, document);
+        covered = isCovered(bounds, host, (x, y) => document.elementFromPoint(x, y)) || popupCovers(bounds, document) || tooltipCovers(bounds, document);
         coverDirty = false;
         lastCoverCheck = time;
       }
       const want = bounds && !covered ? bounds : null;
       if (sameBounds(want, shown)) return;
       if (want) {
-        window.groveBench.previewSetViewport(sessionId, want);
+        window.groveBench.previewSetViewport(sessionId, want, !shown && !!untouched?.());
         shown = want;
         // Drop the stand-in picture once the page is back on top of it.
         setTimeout(() => { if (!disposed && shown) snapshot = null; }, 150);
       } else if (shown && covered) {
         void hideWithSnapshot();
       } else {
-        window.groveBench.previewSetViewport(sessionId, null);
-        shown = null;
+        hide();
       }
     };
     raf = requestAnimationFrame(frame);
@@ -178,7 +193,7 @@
       disposed = true;
       cancelAnimationFrame(raf);
       observer.disconnect();
-      window.groveBench.previewSetViewport(sessionId, null);
+      hide();
       snapshot = null;
     };
   });
@@ -312,6 +327,11 @@
     } finally {
       clearing = false;
     }
+  }
+
+  function retry() {
+    enterWhenShown = true;
+    cmd('reload');
   }
 
   function cmd(command: PreviewCommand) {
@@ -520,7 +540,7 @@
             <div class="max-w-md">
               <p class="text-sm text-foreground mb-1">The page stopped working.</p>
               <p class="text-xs text-muted-foreground mb-3 break-all">{user.url}</p>
-              <Button size="xs" onclick={() => cmd('reload')}>Reload</Button>
+              <Button bind:ref={retryEl} size="xs" onclick={retry}>Reload</Button>
             </div>
           </div>
         {:else if user.error}
@@ -529,7 +549,7 @@
               <p class="text-sm text-foreground mb-1">Couldn't load the page</p>
               <p class="text-xs text-muted-foreground mb-1 break-all font-mono">{user.error.url}</p>
               <p class="text-xs text-muted-foreground mb-3">{loadErrorHint(user.error)}</p>
-              <Button size="xs" onclick={() => cmd('reload')} disabled={user.loading}>
+              <Button bind:ref={retryEl} size="xs" onclick={retry} disabled={user.loading}>
                 {user.loading ? 'Loading…' : 'Try again'}
               </Button>
             </div>
@@ -542,7 +562,7 @@
           <div class="h-full flex items-center justify-center text-xs text-muted-foreground">Loading…</div>
         {/if}
         {#if snapshot}
-          <img src={snapshot} alt="" class="absolute inset-0 w-full h-full" draggable="false" />
+          <img src={snapshot} alt="" class="absolute top-0 left-0 w-full" style:height="{snapshotHeight}px" draggable="false" />
         {/if}
       </div>
     {:else}

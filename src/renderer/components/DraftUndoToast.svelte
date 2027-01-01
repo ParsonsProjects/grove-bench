@@ -13,7 +13,7 @@
 </script>
 
 {#if draftStore.discarded && !draftStore.draft}
-  <div class="absolute bottom-24 left-1/2 -translate-x-1/2 z-50 animate-in" role="status" data-region="over" {@attach hold(draftStore.discarded)}>
+  <div class="absolute bottom-24 left-1/2 -translate-x-1/2 z-50 animate-in" role="status" data-region="over" data-notice {@attach hold(draftStore.discarded)}>
     <div class="flex items-center gap-3 bg-popover border border-border shadow-xl pl-3 pr-1.5 py-1.5 text-xs text-foreground">
       <span>Draft discarded.</span>
       <Button size="xs" variant="subtle-primary" onclick={() => draftStore.undoDiscard()}>Undo</Button>

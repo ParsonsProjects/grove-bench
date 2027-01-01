@@ -3366,7 +3366,10 @@ describe('renderer input checks', () => {
     invoke(IPC.PREVIEW_SET_VIEWPORT, 's1', { x: 0, y: 0, width: Number.NaN, height: 10 });
     expect(m.previewManager.setViewport).not.toHaveBeenCalled();
     invoke(IPC.PREVIEW_SET_VIEWPORT, 's1', null);
-    expect(m.previewManager.setViewport).toHaveBeenCalledWith('s1', null);
+    expect(m.previewManager.setViewport).toHaveBeenLastCalledWith('s1', null, false);
+    const bounds = { x: 0, y: 0, width: 10, height: 10 };
+    invoke(IPC.PREVIEW_SET_VIEWPORT, 's1', bounds, true);
+    expect(m.previewManager.setViewport).toHaveBeenLastCalledWith('s1', bounds, true);
   });
 
   it('preview: Clear sign-ins clears the thread\'s project, and refuses anything else', async () => {

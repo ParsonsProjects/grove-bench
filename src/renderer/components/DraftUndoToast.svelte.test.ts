@@ -29,6 +29,7 @@ describe('DraftUndoToast', () => {
     draftStore.discardWithUndo();
     render(DraftUndoToast);
     expect(screen.getByRole('status')).toHaveTextContent('Draft discarded.');
+    expect(screen.getByRole('status')).toHaveAttribute('data-notice');
     await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(draftStore.draft?.text).toBe('Fix the crash');
     expect(screen.queryByRole('status')).toBeNull();

@@ -2037,10 +2037,10 @@ export function registerHandlers() {
     previewManager.command(sessionId, page, command as PreviewCommand);
   });
 
-  ipcMain.on(IPC.PREVIEW_SET_VIEWPORT, (_event, sessionId: string, bounds: PreviewBounds | null) => {
+  ipcMain.on(IPC.PREVIEW_SET_VIEWPORT, (_event, sessionId: string, bounds: PreviewBounds | null, giveBack?: unknown) => {
     const valid = bounds === null || (bounds && [bounds.x, bounds.y, bounds.width, bounds.height].every((n) => Number.isFinite(n)));
     if (typeof sessionId !== 'string' || !valid) return;
-    previewManager.setViewport(sessionId, bounds);
+    previewManager.setViewport(sessionId, bounds, giveBack === true);
   });
 
   ipcMain.handle(IPC.PREVIEW_SNAPSHOT, (_event, sessionId: string) => previewManager.snapshot(sessionId));

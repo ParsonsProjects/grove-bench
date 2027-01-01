@@ -28,6 +28,11 @@ describe('Toast', () => {
     expect(ondismiss).toHaveBeenCalledTimes(2);
   });
 
+  it('is marked as a notice, which the page in the Preview makes room for', () => {
+    render(Toast, { text: 'Saved', ondismiss: () => {} });
+    expect(screen.getByRole('status').closest('[data-notice]')).not.toBeNull();
+  });
+
   it('keeps its pointerdowns from what is under it (a dialog that would close)', async () => {
     const onPointerDown = vi.fn();
     const { container } = render(Toast, { text: 'Saved', ondismiss: () => {} });

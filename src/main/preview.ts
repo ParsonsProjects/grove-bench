@@ -162,6 +162,8 @@ interface UserPage {
   view: WebContentsView;
   state: PreviewPageState;
   visible: boolean;
+  /** It had the keyboard as it was hidden. */
+  hadKeyboard: boolean;
   /** What find is looking for: its latest request, whose answer counts, and
    *  whether to look again once the page that came since has loaded. */
   find: { text: string; request: number; again: boolean } | null;
@@ -488,7 +490,7 @@ export class PreviewManager {
     view.setBackgroundColor('#ffffff');
     view.setVisible(false);
     win.contentView.addChildView(view);
-    const page: UserPage = { view, state: blankState(), visible: false, find: null };
+    const page: UserPage = { view, state: blankState(), visible: false, hadKeyboard: false, find: null };
     entry.user = page;
     this.wirePage(entry, 'user', view.webContents);
     this.wireUserExtras(entry, view.webContents);
@@ -880,8 +882,9 @@ export class PreviewManager {
     if (wc) this.runCommand(wc, command);
   }
 
-  /** Show your page at `bounds` (CSS pixels in the window), or hide it. */
-  setViewport(sessionId: string, bounds: PreviewBounds | null): void {
+  /** Show your page at `bounds` (CSS pixels in the window), or hide it.
+   *  `giveBack`: it gets the keyboard again if it had it when hidden. */
+  setViewport(sessionId: string, bounds: PreviewBounds | null, giveBack = false): void {
     const entry = this.entries.get(sessionId);
     // The renderer only places a page it has seen state for.
     if (!entry) return;
@@ -892,10 +895,10 @@ export class PreviewManager {
         if (other !== entry && other.user?.visible) this.applyViewport(other, null);
       }
     }
-    this.applyViewport(entry, bounds);
+    this.applyViewport(entry, bounds, giveBack);
   }
 
-  private applyViewport(entry: Entry, bounds: PreviewBounds | null): void {
+  private applyViewport(entry: Entry, bounds: PreviewBounds | null, giveBack = false): void {
     const page = entry.user;
     if (!page) return;
     if (bounds && bounds.width > 0 && bounds.height > 0) {
@@ -912,11 +915,19 @@ export class PreviewManager {
       if (!page.visible) {
         page.view.setVisible(true);
         page.visible = true;
+        // Not while another app is in front: this could bring Grove over it.
+        if (giveBack && page.hadKeyboard && win?.isFocused()) page.view.webContents.focus();
+        page.hadKeyboard = false;
       }
     } else if (page.visible) {
       // Hand focus back to Grove so typing doesn't go to a hidden page.
       const win = this.window;
-      if (page.view.webContents.isFocused() && win && !win.isDestroyed()) win.webContents.focus();
+      if (page.view.webContents.isFocused() && win && !win.isDestroyed()) {
+        page.hadKeyboard = true;
+        // Into this panel, not the message box it may have been in before.
+        win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, { action: 'left' } satisfies PreviewKeyForward);
+        win.webContents.focus();
+      }
       page.view.setVisible(false);
       page.visible = false;
     }

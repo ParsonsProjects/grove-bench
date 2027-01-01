@@ -174,6 +174,7 @@ class PreviewStore {
     // page (the message box, say). It was in this panel: F6 goes on from
     // here, and a dialog that closes gives it back here.
     this.leavePageHandlers.get(sessionId)?.();
+    if (key.action === 'left') return;
     // A Grove shortcut pressed inside the page: replay it so the usual
     // window keydown handlers (tab switching, bookmarks, ...) run.
     window.dispatchEvent(new KeyboardEvent('keydown', {

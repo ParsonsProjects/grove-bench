@@ -37,6 +37,7 @@
   bind:this={el}
   {@attach toastTimer(timeout, () => ondismiss())}
   data-region
+  data-notice
   class="fixed bottom-24 right-4 z-[100] pointer-events-auto max-w-md animate-in"
   role="presentation"
   onpointerdown={(e) => e.stopPropagation()}

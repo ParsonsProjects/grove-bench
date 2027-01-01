@@ -293,7 +293,8 @@ describe('PreviewManager: the keyboard and your page', () => {
     const view = { webContents: wc, setBounds: vi.fn(), setVisible: vi.fn() };
     const entry = { sessionId: 's1', agent: null, user: { view, visible: false }, viewport: null };
     const internals = m as unknown as { entries: Map<string, unknown>; window: unknown; wireUserExtras: (entry: unknown, wc: unknown) => void };
-    internals.window = { isDestroyed: () => false, webContents: grove };
+    const win = { isDestroyed: () => false, isFocused: vi.fn(() => true), webContents: grove };
+    internals.window = win;
     internals.entries.set('s1', entry);
     internals.wireUserExtras(entry, wc);
     const press = (key: string, over = {}) => {
@@ -301,7 +302,7 @@ describe('PreviewManager: the keyboard and your page', () => {
       wc.emit('before-input-event', event, { type: 'keyDown', key, code: key, control: false, shift: false, alt: false, meta: false, ...over });
       return event;
     };
-    return { m, wc, grove, send, press };
+    return { m, wc, win, grove, send, press };
   }
 
   it('goes into the page only while it is on screen', () => {
@@ -317,6 +318,28 @@ describe('PreviewManager: the keyboard and your page', () => {
     m.setViewport('s1', { x: 0, y: 0, width: 100, height: 100 });
     wc.isDestroyed.mockReturnValue(true);
     expect(m.focusPage('s1')).toBe(false);
+    expect(wc.focus).toHaveBeenCalledOnce();
+  });
+
+  it('goes back into the page shown again after Grove hid it, if it was there and nothing in Grove took it', () => {
+    const { m, wc, win, grove, send } = setUp();
+    const bounds = { x: 0, y: 0, width: 100, height: 100 };
+    const hideAndShow = (giveBack: boolean) => { m.setViewport('s1', null); m.setViewport('s1', bounds, giveBack); };
+    m.setViewport('s1', bounds, true);
+    expect(wc.focus).not.toHaveBeenCalled();
+
+    m.setViewport('s1', null);
+    expect(send).toHaveBeenCalledExactlyOnceWith('preview:key', 's1', { action: 'left' });
+    expect(grove.focus).toHaveBeenCalledOnce();
+    m.setViewport('s1', bounds, true);
+    expect(wc.focus).toHaveBeenCalledOnce();
+
+    hideAndShow(false);
+    win.isFocused.mockReturnValue(false);
+    hideAndShow(true);
+    win.isFocused.mockReturnValue(true);
+    wc.isFocused.mockReturnValue(false);
+    hideAndShow(true);
     expect(wc.focus).toHaveBeenCalledOnce();
   });
 

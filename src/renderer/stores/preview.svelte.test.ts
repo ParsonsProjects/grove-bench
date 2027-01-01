@@ -114,6 +114,17 @@ describe('previewStore', () => {
       expect(seen[0].code).toBe('Digit1');
     });
 
+    it('hands the keyboard to the panel, and nothing else, as the page is hidden under it', () => {
+      const [panel, key] = [vi.fn(), vi.fn()];
+      window.addEventListener('keydown', key);
+      const off = previewStore.onLeavePage('s1', panel);
+      (previewStore as unknown as { handleKey: (id: string, k: unknown) => void }).handleKey('s1', { action: 'left' });
+      off();
+      window.removeEventListener('keydown', key);
+      expect(panel).toHaveBeenCalledOnce();
+      expect(key).not.toHaveBeenCalled();
+    });
+
     it('lets the panel take the keyboard before the shortcut acts, so F6 goes on from there', () => {
       const order: string[] = [];
       const listener = () => order.push('shortcut');

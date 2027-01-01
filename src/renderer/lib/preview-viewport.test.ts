@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { isCovered, overlaps, sameBounds, samplePoints, toBounds, tooltipCovers } from './preview-viewport.js';
+import { describe, it, expect, afterEach } from 'vitest';
+import { aboveNotices, isCovered, overlaps, popupCovers, sameBounds, samplePoints, toBounds, tooltipCovers } from './preview-viewport.js';
 
 describe('toBounds', () => {
   it('rounds to whole pixels', () => {
@@ -63,6 +63,53 @@ describe('overlaps', () => {
     expect(overlaps(box, { left: 290, top: 190, right: 320, bottom: 220 })).toBe(true);
     expect(overlaps(box, { left: 300, top: 100, right: 350, bottom: 200 })).toBe(false);
     expect(overlaps(box, { left: 0, top: 0, right: 50, bottom: 50 })).toBe(false);
+  });
+});
+
+describe('popupCovers and aboveNotices', () => {
+  const page = { x: 700, y: 100, width: 400, height: 700 };
+  const realFromPoint = document.elementFromPoint;
+  afterEach(() => {
+    document.body.innerHTML = '';
+    document.elementFromPoint = realFromPoint;
+  });
+
+  function place(html: string, [x, y, width, height]: [number, number, number, number]) {
+    document.body.innerHTML = html;
+    const el = document.body.firstElementChild!;
+    el.getBoundingClientRect = () => new DOMRect(x, y, width, height);
+    document.elementFromPoint = () => el.firstElementChild ?? el;
+    return el;
+  }
+
+  it('sees a small menu over the page, wherever it is', () => {
+    place('<div class="bg-popover"><button>Copy</button></div>', [620, 240, 120, 40]);
+    expect(popupCovers(page, document)).toBe(true);
+  });
+
+  it('ignores one beside the page, with no size, or under something else', () => {
+    place('<div class="bg-popover"></div>', [500, 240, 190, 40]);
+    expect(popupCovers(page, document)).toBe(false);
+    place('<div class="bg-popover"></div>', [800, 240, 0, 0]);
+    expect(popupCovers(page, document)).toBe(false);
+    place('<div class="bg-popover"></div>', [800, 240, 100, 40]);
+    document.elementFromPoint = () => document.body;
+    expect(popupCovers(page, document)).toBe(false);
+  });
+
+  it('ends the page above a notice, and never hides it for one', () => {
+    place('<div data-notice class="bg-popover">Closed</div>', [736, 666, 348, 38]);
+    expect(popupCovers(page, document)).toBe(false);
+    expect(aboveNotices(page, document)).toEqual({ ...page, height: 558 });
+    place('<div data-notice>Closed</div>', [736, 90, 348, 38]);
+    expect(aboveNotices(page, document)).toEqual({ ...page, height: 1 });
+  });
+
+  it('leaves the page alone for a notice beside it, or an empty stack', () => {
+    place('<div data-notice></div>', [300, 666, 348, 38]);
+    expect(aboveNotices(page, document)).toEqual(page);
+    place('<div data-notice></div>', [736, 790, 348, 0]);
+    expect(aboveNotices(page, document)).toEqual(page);
   });
 });
 

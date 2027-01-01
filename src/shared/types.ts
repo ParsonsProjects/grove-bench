@@ -2121,8 +2121,10 @@ export interface PreviewFound {
   of: number;
 }
 
-/** A key pressed in your page that Grove should handle. */
+/** What your page hands to Grove: a key pressed in it that Grove should
+ *  handle, or the keyboard as the page is hidden under it (`left`). */
 export type PreviewKeyForward =
+  | { action: 'left' }
   | { action: 'focusAddress' }
   | { action: 'find' }
   | { action: 'key'; key: string; code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
@@ -2647,8 +2649,10 @@ export interface GroveBenchAPI {
    *  readable reason when the URL isn't allowed there. */
   previewNavigate(sessionId: string, page: PreviewPageKind, url: string): Promise<void>;
   previewCommand(sessionId: string, page: PreviewPageKind, command: PreviewCommand): Promise<void>;
-  /** Show your page at these bounds, or hide it (null). */
-  previewSetViewport(sessionId: string, bounds: PreviewBounds | null): void;
+  /** Show your page at these bounds, or hide it (null). `giveBack`: nothing
+   *  was pressed in Grove since it was hidden, so it gets the keyboard again
+   *  if it had it. */
+  previewSetViewport(sessionId: string, bounds: PreviewBounds | null, giveBack?: boolean): void;
   /** A picture of your page (JPEG data URL), shown while an overlay covers it. */
   previewSnapshot(sessionId: string): Promise<string | null>;
   /** Put the keyboard in your page. False when it isn't on screen. */
