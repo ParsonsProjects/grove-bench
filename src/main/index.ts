@@ -16,7 +16,7 @@ import { IPC, type CutOffReason } from '../shared/types.js';
 import { followDefaultAgent, initAdapters, refreshAgentModels } from './adapters/index.js';
 import { initAutoUpdater, reopenWithUpdate } from './auto-updater.js';
 import { installProcessErrorHandlers, reloadWhenPageCrashes, tellOfDamagedFiles } from './crash-handling.js';
-import { takeDamagedFiles } from './json-file.js';
+import { removeOldTempFiles, takeDamagedFiles } from './json-file.js';
 import { appMenuTemplate } from './app-menu.js';
 import { installSpellcheckMenu } from './spellcheck.js';
 import { loadOnlyAppFiles, lockToAppPage } from './window-guard.js';
@@ -217,6 +217,7 @@ void app.whenReady().then(() => {
     return worktree && folderHolding(worktree, filePath).path;
   });
   void removeDeletedFolders();
+  void removeOldTempFiles(app.getPath('userData'));
   // Before the window: without one, Electron adds a menu that reloads it.
   Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(app.isPackaged)));
   createWindow();

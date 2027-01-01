@@ -181,6 +181,29 @@ function tempPathFor(filePath: string): string {
   return `${filePath}.${process.pid}.${Date.now()}.${++tempCount}.tmp`;
 }
 
+/** The names tempPathFor and fs-utils' writeFileAtomic give: process, time, and here a count. */
+const TEMP_NAME = /\.\d+\.(\d{13})(\.\d+)?\.tmp$/;
+const OLD_TEMP_MS = 24 * 60 * 60 * 1000;
+
+/** Delete the temp files that writes cut short (a crash, a power cut) left in
+ *  Grove's own folders. Only ones a day old: a younger one may be in use. */
+export async function removeOldTempFiles(dataDir: string): Promise<void> {
+  const folders: [folder: string, recursive: boolean][] = [
+    ['', false], ['worktrees', false], [path.join('worktrees', 'events'), false], ['catalogs', false], ['memory', true],
+  ];
+  for (const [folder, recursive] of folders) {
+    const dir = path.join(dataDir, folder);
+    const names = await fs.promises.readdir(dir, { recursive }).catch(() => [] as string[]);
+    for (const name of names) {
+      const made = TEMP_NAME.exec(name)?.[1];
+      if (!made || Date.now() - Number(made) < OLD_TEMP_MS) continue;
+      // `force` takes one that is gone; a folder of that name is refused.
+      await fs.promises.rm(path.join(dir, name), { force: true })
+        .catch((err: unknown) => logger.warn(`[json-file] could not delete ${name}:`, err));
+    }
+  }
+}
+
 /** Write a temp file beside `filePath`, then rename it over the original.
  *  `flush`: on the disk before the rename is, or a power cut can leave the
  *  file there and empty. */
