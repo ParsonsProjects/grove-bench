@@ -58,12 +58,12 @@ describe('locateInPage', () => {
     expect(document.activeElement?.id).toBe('n');
   });
 
-  it('selects the current value so typing replaces it, unless clear is false', () => {
+  it('selects the current value so typing replaces it, or goes to its end when clear is false', () => {
     document.body.innerHTML = '<input id="q" value="old text">';
     const input = document.getElementById('q') as HTMLInputElement;
     locateInPage({ selector: '#q', purpose: 'type' });
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 8]);
-    input.setSelectionRange(8, 8);
+    input.setSelectionRange(0, 0);
     locateInPage({ selector: '#q', purpose: 'type', clear: false });
     expect([input.selectionStart, input.selectionEnd]).toEqual([8, 8]);
   });
@@ -99,6 +99,82 @@ describe('locateInPage', () => {
     expect(notField.ok || notField.error).toBe('<div> "text" is not a text field.');
     const disabled = locateInPage({ selector: '#x', purpose: 'type' });
     expect(disabled.ok || disabled.error).toContain('is disabled');
+  });
+
+  it.each([
+    ['<input id="x" readonly>', '<input> is read-only.'],
+    ['<fieldset disabled><input id="x"></fieldset>', '<input> is disabled.'],
+    ['<input id="x" type="checkbox">', 'takes no text. Click it instead'],
+    ['<input id="x" type="file">', "can't choose files"],
+    ['<input id="x" type="submit" value="Go">', 'is a button. Click it instead.'],
+    ['<input id="x" type="date">', 'doesn\'t take "hello". Give a date like 2024-05-31.'],
+    ['<input id="x" type="range">', 'Give a number.'],
+    ['<input id="x" type="color">', 'Give a colour like #ff8800.'],
+    ['<select id="x"><option disabled>hello</option></select>', 'The option "hello" in <select> is disabled.'],
+  ])('says why it can\'t type into %s, before it changes anything', (html, why) => {
+    document.body.innerHTML = html;
+    for (const purpose of ['look', 'type'] as const) {
+      const res = locateInPage({ selector: '#x', purpose, option: 'hello' });
+      expect(res.ok || res.error).toContain(why);
+    }
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it.each([
+    ['date', '2024-05-06'], ['time', '10:30'], ['datetime-local', '2024-05-06T10:30'], ['month', '2024-05'], ['week', '2024-W22'], ['color', '#ff8800'], ['range', '80'],
+  ])('sets a %s field, as the browser would for a user', (type, value) => {
+    document.body.innerHTML = `<input id="x" type="${type}">`;
+    const input = document.getElementById('x') as HTMLInputElement;
+    // React hides the field's value behind its own property, to notice changes.
+    const own = vi.fn();
+    Object.defineProperty(input, 'value', { configurable: true, get: () => 'react', set: own });
+    const heard: string[] = [];
+    for (const name of ['input', 'change']) document.body.addEventListener(name, () => heard.push(name), { once: true });
+    expect(locateInPage({ selector: '#x', purpose: 'look', option: value })).toMatchObject({ ok: true, sets: true });
+    expect(heard).toEqual([]);
+    expect(locateInPage({ selector: '#x', purpose: 'type', option: value })).toMatchObject({ ok: true, sets: true });
+    expect(heard).toEqual(['input', 'change']);
+    expect(own).not.toHaveBeenCalled();
+    delete (input as { value?: string }).value;
+    expect(input.value).toBe(value);
+  });
+
+  it('only looks the first time: no focus, no choice, and a password\'s length only', () => {
+    document.body.innerHTML = '<input id="p" type="password" value="hunter2"><select id="s"><option>a</option><option>b</option></select>';
+    const password = locateInPage({ selector: '#p', purpose: 'look', option: 'x' });
+    expect(password).toMatchObject({ ok: true, holds: { length: 7 } });
+    expect(JSON.stringify(password)).not.toContain('hunter2');
+    expect(locateInPage({ selector: '#s', purpose: 'look', option: 'b' })).toMatchObject({ ok: true, sets: true, selected: 'b' });
+    expect((document.getElementById('s') as HTMLSelectElement).value).toBe('a');
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('refuses to click what is disabled, but hovers over it', () => {
+    document.body.innerHTML = '<button id="a" disabled><span id="s">Save</span></button><fieldset disabled><button id="b">Go</button></fieldset>';
+    for (const selector of ['#a', '#b', '#s']) {
+      const res = locateInPage({ selector, purpose: 'click' });
+      expect(res.ok || res.error).toContain('is disabled, so a click does nothing.');
+      expect(locateInPage({ selector, purpose: 'hover' }).ok).toBe(true);
+    }
+  });
+
+  it('refuses a click that would only reach what is around the element, unless that is its label', () => {
+    document.body.innerHTML = '<div id="around"><button id="b">Publish</button></div><label id="l"><input id="c" type="checkbox"> On</label>';
+    topElement = () => document.getElementById('around');
+    const res = locateInPage({ selector: '#b', purpose: 'click' });
+    expect(res.ok || res.error).toContain("doesn't get the mouse");
+    topElement = () => document.getElementById('l');
+    expect(locateInPage({ selector: '#c', purpose: 'click' }).ok).toBe(true);
+  });
+
+  it('clicks a link over two lines on one of them, not on the text in the middle', () => {
+    document.body.innerHTML = '<p id="p">Some text <a id="a" href="#">a long link</a> and more</p>';
+    const link = document.getElementById('a')!;
+    link.getClientRects = () => [
+      { left: 200, top: 20, width: 40, height: 20 }, { left: 10, top: 40, width: 60, height: 20 },
+    ] as unknown as DOMRectList;
+    document.elementFromPoint = (x, y) => (x === 220 && y === 30 ? link : document.getElementById('p'));
+    expect(locateInPage({ selector: '#a', purpose: 'click' })).toMatchObject({ ok: true, x: 220, y: 30 });
   });
 
   it('chooses a <select> option by text or value and fires change', () => {
@@ -155,6 +231,31 @@ describe('readInPage', () => {
       '[button] "Sign in" (disabled)',
       '[link] "Help" → /help',
     ]);
+  });
+
+  it('counts the controls it leaves out', () => {
+    document.body.innerHTML = '<a href="/x">x</a>'.repeat(70);
+    const res = readInPage({ maxChars: 100 });
+    expect(res.controls).toHaveLength(60);
+    expect(res.moreControls).toBe(10);
+  });
+
+  it('reads web components and frames of the page\'s own site, and counts the others', () => {
+    document.body.innerHTML = '<h1>Shop</h1><my-app></my-app><iframe title="Story"></iframe><iframe title="Ad"></iframe>';
+    const app = document.querySelector('my-app')!.attachShadow({ mode: 'open' });
+    app.innerHTML = '<style>p { color: red }</style><p>Cart is empty</p><p data-zero>Not drawn</p><button>Checkout</button><my-inner></my-inner>';
+    app.querySelector('my-inner')!.attachShadow({ mode: 'open' }).innerHTML = '<i>Deep</i>';
+    const [story, ad] = document.querySelectorAll('iframe');
+    story.contentDocument!.body.innerHTML = '<p>Story broke</p><button>Retry</button>';
+    Object.defineProperty(ad, 'contentDocument', { value: null });
+    // The frame has a window, and so an Element, of its own.
+    (story.contentWindow as unknown as typeof globalThis).Element.prototype.getBoundingClientRect = Element.prototype.getBoundingClientRect;
+    const res = readInPage({ maxChars: 1000 });
+    for (const part of ['Shop', 'Cart is empty', 'Deep', '[Frame "Story"]\nStory broke']) expect(res.text).toContain(part);
+    expect(res.text).not.toMatch(/color|Not drawn/);
+    expect(res.controls).toEqual(['[button] "Checkout" (in a web component)', '[button] "Retry" (in a frame)']);
+    expect(res).toMatchObject({ inner: true, otherFrames: 1 });
+    expect(readInPage({ selector: 'h1', maxChars: 100 })).toMatchObject({ text: 'Shop', inner: false, otherFrames: 0 });
   });
 
   it('truncates long text', () => {

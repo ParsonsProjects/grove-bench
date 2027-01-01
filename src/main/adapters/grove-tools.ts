@@ -584,7 +584,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_read',
         description: 'Read the visible text of the page open in your Preview browser, plus a list of its links, buttons and form fields '
           + 'with their labels and current values. Cheaper than a screenshot for checking content or finding what to click. '
-          + 'Pass a CSS selector to read one part of the page.',
+          + 'Pass a CSS selector to read one part of the page. Includes web components and frames of the page\'s own site, and says what it left out.',
         shape: {
           selector: z.string().optional().describe('CSS selector of the element to read. Omit for the whole page.'),
           maxChars: z.number().int().min(500).max(100000).optional().describe('Maximum characters of text to return (default 20000).'),
@@ -609,7 +609,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_click',
         description: 'Click an element in the page open in your Preview browser with a real mouse click. Target it with a CSS selector, '
           + 'or with the visible text of a button, link or other clickable element (exact match preferred, then partial). '
-          + 'Fails if the element is hidden or covered by something else. Returns the page URL afterwards and any new errors. '
+          + 'Fails if the element is hidden, disabled or covered by something else. Returns the page URL afterwards and any new errors. '
           + 'An alert or confirm dialog it opens is answered OK unless dialogs is "dismiss"; the result says what it showed.',
         shape: {
           selector: z.string().optional().describe('CSS selector of the element.'),
@@ -624,12 +624,13 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_type',
         description: 'Type into a form field in the page open in your Preview browser: an input, textarea or editable element, '
           + 'or choose an option in a <select> by its text. Target the field with a CSS selector, or with its label, '
-          + 'placeholder, aria-label or name. Replaces the current value unless clear is false.',
+          + 'placeholder, aria-label or name. Replaces the current value unless clear is false. Dates, times, colours and sliders take their value '
+          + 'as an input holds it (2024-05-31, 14:30, #ff8800, 40). Says what the field holds when that isn\'t what you typed.',
         shape: {
           selector: z.string().optional().describe('CSS selector of the field.'),
           label: z.string().optional().describe('Label, placeholder, aria-label or name of the field, e.g. "Email".'),
           text: z.string().describe('Text to type, or the option to choose in a <select>. Empty clears the field.'),
-          clear: z.boolean().optional().describe('Replace the current value (default true). False appends at the cursor.'),
+          clear: z.boolean().optional().describe('Replace the current value (default true). False adds to the end.'),
           submit: z.boolean().optional().describe('Press Enter afterwards, e.g. to submit a form.'),
           dialogs: z.enum(['accept', 'dismiss']).optional().describe('How to answer an alert or confirm this opens: accept (OK, default) or dismiss (Cancel).'),
         },

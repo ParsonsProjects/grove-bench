@@ -19,8 +19,10 @@ export interface ElementTarget {
 
 export type LocateResult =
   /** `selected` is set when the target was a <select> and the script chose
-   *  the option itself. */
-  | { ok: true; x: number; y: number; description: string; matches: number; selected?: string }
+   *  the option itself. `sets`: the script puts the value in, for a <select>
+   *  and fields that take no typing. `holds` is what the field holds now: a
+   *  password's length only, `loose` for an editor, whose spacing is its own. */
+  | { ok: true; x: number; y: number; description: string; matches: number; selected?: string; sets?: boolean; holds?: { value?: string; length: number; loose?: boolean } }
   | { ok: false; error: string };
 
 export interface PageReadResult {
@@ -31,11 +33,21 @@ export interface PageReadResult {
   text: string;
   truncated: boolean;
   controls: string[];
+  /** Controls past the longest list. */
+  moreControls: number;
+  /** Whether any of it is in a frame or a web component. */
+  inner: boolean;
+  /** Frames whose page scripts here can't see. */
+  otherFrames: number;
 }
+
+/** What finding an element is for. `look` is the first half of `type`: the
+ *  same checks, with nothing changed in the page. */
+type LocatePurpose = 'click' | 'hover' | 'look' | 'type';
 
 /** Runs in the page. Kept as a real function so it is type-checked and can be
  *  unit-tested; toString() ships it. Must not reference anything outside. */
-function locateInPage(spec: ElementTarget & { purpose: 'click' | 'type'; clear?: boolean; option?: string }) {
+function locateInPage(spec: ElementTarget & { purpose: LocatePurpose; clear?: boolean; option?: string }) {
   const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   const norm = (s: string | null | undefined) => clean(s).toLowerCase();
   const describe = (el: Element) => {
@@ -94,87 +106,196 @@ function locateInPage(spec: ElementTarget & { purpose: 'click' | 'type'; clear?:
   if (visible.length === 0) return { ok: false as const, error: `${candidates.length} element(s) match ${what}, but none is visible.` };
   const el = visible[0] as HTMLElement;
 
-  if (spec.purpose === 'type') {
+  const disabled = el.matches(':disabled');
+  const typing = spec.purpose === 'type' || spec.purpose === 'look';
+  const inputType = el instanceof HTMLInputElement ? el.type : '';
+  /** Fields with a picker or slider of their own, which take no typed text,
+   *  and how their values are written. */
+  const SET_FIELDS: Record<string, string> = {
+    date: 'a date like 2024-05-31', time: 'a time like 14:30', 'datetime-local': 'a date and time like 2024-05-31T14:30',
+    month: 'a month like 2024-05', week: 'a week like 2024-W22', color: 'a colour like #ff8800', range: 'a number',
+  };
+  const sets = el instanceof HTMLSelectElement || inputType in SET_FIELDS;
+  if (typing) {
     const editable = el.matches('input, textarea, select') || el.isContentEditable;
     if (!editable) return { ok: false as const, error: `${describe(el)} is not a text field.` };
-    if ((el as HTMLInputElement).disabled) return { ok: false as const, error: `${describe(el)} is disabled.` };
+    if (disabled) return { ok: false as const, error: `${describe(el)} is disabled.` };
+    if (inputType === 'checkbox' || inputType === 'radio') return { ok: false as const, error: `${describe(el)} takes no text. Click it instead; preview_read says whether it's checked.` };
+    if (inputType === 'file') return { ok: false as const, error: `${describe(el)} takes a file, and this browser can't choose files.` };
+    if (/^(?:button|submit|reset|image)$/.test(inputType)) return { ok: false as const, error: `${describe(el)} is a button. Click it instead.` };
+    if (el.matches('input, textarea') && (el as HTMLInputElement).readOnly) return { ok: false as const, error: `${describe(el)} is read-only.` };
+    const text = spec.option ?? '';
+    if (inputType in SET_FIELDS) {
+      // A copy outside the page tells whether the field takes the value.
+      const copy = document.createElement('input');
+      copy.type = inputType;
+      copy.value = text;
+      const takes = inputType === 'range' ? text.trim() !== '' && Number.isFinite(Number(text))
+        : inputType === 'color' ? /^#[0-9a-f]{6}$/i.test(text) : text === '' || copy.value !== '';
+      if (!takes) return { ok: false as const, error: `${describe(el)} doesn't take ${JSON.stringify(text)}. Give ${SET_FIELDS[inputType]}.` };
+    }
+  } else if (spec.purpose === 'click' && (disabled || el.closest('button:disabled'))) {
+    return { ok: false as const, error: `${describe(el)} is disabled, so a click does nothing.` };
   }
 
   // 'instant', not the default: pages with `scroll-behavior: smooth` would
   // still be scrolling when the position is read.
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-  const r = el.getBoundingClientRect();
-  const x = Math.round(r.left + r.width / 2);
-  const y = Math.round(r.top + r.height / 2);
-  if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) {
-    return { ok: false as const, error: `${describe(el)} is outside the visible area even after scrolling (at ${x},${y}).` };
+  // A link over two lines has a box for each, and the middle of the whole
+  // can be on the text around it.
+  const spots = [el.getBoundingClientRect(), ...Array.from(el.getClientRects()).filter((b) => b.width > 0 && b.height > 0)]
+    .map((b) => ({ x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }));
+  const inView = spots.filter((at) => at.x >= 0 && at.y >= 0 && at.x < window.innerWidth && at.y < window.innerHeight);
+  if (inView.length === 0) {
+    return { ok: false as const, error: `${describe(el)} is outside the visible area even after scrolling (at ${spots[0].x},${spots[0].y}).` };
   }
-  const top = document.elementFromPoint(x, y);
-  if (spec.purpose === 'click' && top && top !== el && !el.contains(top) && !top.contains(el)) {
-    return { ok: false as const, error: `${describe(el)} is covered by ${describe(top)} at that point.` };
+  /** What is on top at a point, if the mouse wouldn't reach `el` there. */
+  const inTheWay = (at: { x: number; y: number }) => {
+    const top = document.elementFromPoint(at.x, at.y);
+    if (!top || top === el || el.contains(top)) return null;
+    // Its own label passes the click on, and a web component stands for
+    // what is drawn inside it.
+    if ((top.closest('label')?.control ?? null) === el || (top.shadowRoot && top.contains(el))) return null;
+    return top;
+  };
+  const spot = typing ? inView[0] : inView.find((at) => !inTheWay(at));
+  if (!spot) {
+    const top = inTheWay(inView[0])!;
+    return {
+      ok: false as const,
+      error: top.contains(el)
+        ? `${describe(el)} doesn't get the mouse (pointer-events: none?): at that point it goes to ${describe(top)} around it.`
+        : `${describe(el)} is covered by ${describe(top)} at that point.`,
+    };
   }
+  const { x, y } = spot;
+  const found = { ok: true as const, x, y, description: describe(el), matches: visible.length };
+  const holds = () => {
+    if (inputType === 'password') return { length: (el as HTMLInputElement).value.length };
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return { value: el.value, length: el.value.length };
+    const value = el.innerText ?? el.textContent ?? '';
+    return { value, length: value.length, loose: true };
+  };
 
-  if (spec.purpose === 'type' && el instanceof HTMLSelectElement) {
+  if (typing && el instanceof HTMLSelectElement) {
     // Typing can't pick an option, so choose it here by its text or value.
     const want = norm(spec.option);
     const options = Array.from(el.options);
-    const option = options.find((o) => norm(o.text) === want || norm(o.value) === want)
-      ?? options.find((o) => norm(o.text).includes(want));
+    const same = options.filter((o) => norm(o.text) === want || norm(o.value) === want);
+    const like = same.length > 0 ? same : options.filter((o) => norm(o.text).includes(want));
+    const option = like.find((o) => !o.matches(':disabled')) ?? like[0];
     if (!option) {
       const list = options.map((o) => JSON.stringify(o.text.trim())).slice(0, 20).join(', ');
       return { ok: false as const, error: `${describe(el)} has no option ${JSON.stringify(spec.option ?? '')}. Options: ${list}` };
     }
+    if (option.matches(':disabled')) return { ok: false as const, error: `The option ${JSON.stringify(option.text.trim())} in ${describe(el)} is disabled.` };
+    const selected = option.text.trim();
+    if (spec.purpose === 'look') return { ...found, sets, selected };
     el.focus();
     el.value = option.value;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ok: true as const, x, y, description: describe(el), matches: visible.length, selected: option.text.trim() };
+    return { ...found, sets, selected };
+  }
+
+  if (spec.purpose === 'look') return { ...found, sets, holds: holds() };
+
+  if (spec.purpose === 'type' && sets) {
+    el.focus();
+    // The browser's own setter: React puts one on the field that hides the
+    // change from it.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, spec.option ?? '');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return { ...found, sets, holds: holds() };
   }
 
   if (spec.purpose === 'type') {
     el.focus();
-    if (spec.clear !== false) {
-      // Select the current value so the inserted text replaces it.
-      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    // Select the current value so the inserted text replaces it, or go to its
+    // end to add to it.
+    const all = spec.clear !== false;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      if (all) {
         try { el.select(); } catch { /* some input types can't be selected */ }
-      } else if (el.isContentEditable) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
+      } else {
+        // An email or number field refuses setSelectionRange.
+        try { el.setSelectionRange(el.value.length, el.value.length); } catch { window.getSelection()?.modify('move', 'forward', 'lineboundary'); }
       }
+    } else if (el.isContentEditable) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      if (!all) range.collapse(false);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
     }
   }
 
-  return { ok: true as const, x, y, description: describe(el), matches: visible.length };
+  return found;
 }
 
-/** Runs in the page: visible text plus a list of the controls on it. */
+/** Runs in the page: visible text plus a list of the controls on it, those
+ *  in web components (open shadow roots) and frames of its own site too. */
 function readInPage(spec: { selector?: string; maxChars: number }) {
-  const base = { url: location.href, title: document.title };
+  const base = { url: location.href, title: document.title, text: '', truncated: false, controls: [] as string[], moreControls: 0, inner: false, otherFrames: 0 };
   let root: Element | null = document.body;
   if (spec.selector) {
     try {
       root = document.querySelector(spec.selector);
     } catch (e) {
-      return { ...base, ok: false, error: `Invalid CSS selector: ${(e as Error).message}`, text: '', truncated: false, controls: [] };
+      return { ...base, ok: false, error: `Invalid CSS selector: ${(e as Error).message}` };
     }
-    if (!root) return { ...base, ok: false, error: `No element matches ${JSON.stringify(spec.selector)}.`, text: '', truncated: false, controls: [] };
+    if (!root) return { ...base, ok: false, error: `No element matches ${JSON.stringify(spec.selector)}.` };
   }
-  if (!root) return { ...base, ok: true, text: '', truncated: false, controls: [] };
+  if (!root) return { ...base, ok: true };
 
-  const raw = ((root as HTMLElement).innerText ?? root.textContent ?? '').replace(/\n{3,}/g, '\n\n').trim();
+  const textOf = (el: Element) => ((el as HTMLElement).innerText ?? el.textContent ?? '').trim();
+  const shown = (el: Element) => { const r = el.getBoundingClientRect(); return r.width > 0 || r.height > 0; };
+  const texts = [textOf(root)];
+  const parts: Array<{ scope: Element | ShadowRoot; where: string }> = [{ scope: root, where: '' }];
+  let otherFrames = 0;
+  // innerText leaves out what web components draw and what frames show.
+  const lookInside = (scope: Element | ShadowRoot, where: string) => {
+    const all = Array.from(scope.querySelectorAll('*'));
+    if (scope === root) all.unshift(root);
+    for (const el of all) {
+      if (el.shadowRoot) {
+        const inside = el.shadowRoot;
+        // Of an element that isn't drawn, innerText is all its text.
+        texts.push(...Array.from(inside.children).filter((c) => !c.matches('style, script, template') && (shown(c) || getComputedStyle(c).display === 'contents')).map(textOf));
+        parts.push({ scope: inside, where: where || ' (in a web component)' });
+        lookInside(inside, where || ' (in a web component)');
+      } else if (el.matches('iframe, frame') && shown(el)) {
+        let body: HTMLElement | null = null;
+        try { body = (el as HTMLIFrameElement).contentDocument?.body ?? null; } catch { /* another site's */ }
+        if (!body) {
+          otherFrames++;
+          continue;
+        }
+        const name = (el.getAttribute('title') || el.getAttribute('name') || el.getAttribute('src') || '').slice(0, 80);
+        texts.push(`[Frame${name ? ` ${JSON.stringify(name)}` : ''}]\n${textOf(body)}`);
+        parts.push({ scope: body, where: ' (in a frame)' });
+        lookInside(body, ' (in a frame)');
+      }
+    }
+  };
+  lookInside(root, '');
+  const raw = texts.filter(Boolean).join('\n\n').replace(/\n{3,}/g, '\n\n');
   const truncated = raw.length > spec.maxChars;
   const text = truncated ? raw.slice(0, spec.maxChars) : raw;
 
   const norm = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
   const controls: string[] = [];
-  const els = Array.from(root.querySelectorAll('a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=checkbox]'));
-  for (const el of els) {
-    if (controls.length >= 60) break;
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 && r.height === 0) continue;
+  let moreControls = 0;
+  const els = parts.flatMap(({ scope, where }) =>
+    Array.from(scope.querySelectorAll('a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=tab], [role=checkbox]')).map((el) => ({ el, where })));
+  for (const { el, where } of els) {
+    if (!shown(el)) continue;
+    if (controls.length >= 60) {
+      moreControls++;
+      continue;
+    }
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role');
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
@@ -183,15 +304,15 @@ function readInPage(spec: { selector?: string; maxChars: number }) {
         || norm(el.getAttribute('aria-label')) || norm(el.getAttribute('placeholder')) || norm(el.getAttribute('name'));
       const type = tag === 'input' ? (input.type || 'text') : tag;
       const value = type === 'password' ? (input.value ? '••••' : '') : type === 'checkbox' || type === 'radio' ? (input.checked ? 'checked' : 'unchecked') : norm(input.value).slice(0, 80);
-      controls.push(`[${type}] ${label ? JSON.stringify(label) : '(no label)'}${value ? ` = ${JSON.stringify(value)}` : ''}${input.disabled ? ' (disabled)' : ''}`);
+      controls.push(`[${type}] ${label ? JSON.stringify(label) : '(no label)'}${value ? ` = ${JSON.stringify(value)}` : ''}${input.disabled ? ' (disabled)' : ''}${where}`);
     } else {
       const label = norm((el as HTMLElement).innerText ?? el.textContent).slice(0, 80) || norm(el.getAttribute('aria-label')) || norm(el.getAttribute('title'));
       const kind = role ?? (tag === 'a' ? 'link' : tag);
       const href = tag === 'a' ? ` → ${el.getAttribute('href')}` : '';
-      controls.push(`[${kind}] ${label ? JSON.stringify(label) : '(no text)'}${href}${(el as HTMLButtonElement).disabled ? ' (disabled)' : ''}`);
+      controls.push(`[${kind}] ${label ? JSON.stringify(label) : '(no text)'}${href}${(el as HTMLButtonElement).disabled ? ' (disabled)' : ''}${where}`);
     }
   }
-  return { ...base, ok: true, text, truncated, controls };
+  return { ...base, ok: true, text, truncated, controls, moreControls, inner: parts.length > 1, otherFrames };
 }
 
 /**
@@ -448,8 +569,8 @@ export function keepShutScript(): string {
 }
 
 /** `option` is the text being typed, used to pick an option when the target
- *  turns out to be a <select>. */
-export function locateScript(target: ElementTarget, purpose: 'click' | 'type', clear?: boolean, option?: string): string {
+ *  turns out to be a <select>, or to set a field that takes no typing. */
+export function locateScript(target: ElementTarget, purpose: LocatePurpose, clear?: boolean, option?: string): string {
   const spec = { selector: target.selector, text: target.text, label: target.label, purpose, clear, option };
   return `(${locateInPage.toString()})(${JSON.stringify(spec)})`;
 }
