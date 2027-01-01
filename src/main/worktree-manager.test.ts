@@ -22,9 +22,12 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 // Mock git functions to avoid real git calls
+// (gitToOrigin, for origin, is scripted with git).
+const mockGit = vi.hoisted(() => vi.fn<typeof import('./git.js').git>());
 vi.mock('./git.js', () => ({
   FETCH_TIMEOUT_MS: 30_000,
-  git: vi.fn(),
+  git: mockGit,
+  gitToOrigin: mockGit,
   excludeFromGit: vi.fn(),
   isGitRepo: vi.fn().mockResolvedValue(true),
   gitExit: vi.fn().mockResolvedValue({ exitCode: 0, stderr: '' }),
@@ -67,15 +70,13 @@ const mockRemoveTree = vi.hoisted(() => vi.fn((dir: string) => mockFsUtils.remov
 vi.mock('./remove-tree.js', () => ({ removeTree: mockRemoveTree }));
 
 import {
-  git, excludeFromGit, branchExists, branchHasRemote, getGitIdentity, getDefaultBranch, validateBranchName, currentBranch,
+  excludeFromGit, branchExists, branchHasRemote, getGitIdentity, getDefaultBranch, validateBranchName, currentBranch,
   localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch,
 } from './git.js';
 import * as appState from './app-state.js';
 import { WorktreeManager } from './worktree-manager.js';
 import { checkoutId } from '../shared/checkout-id.js';
 import { adapterRegistry } from './adapters/index.js';
-
-const mockGit = vi.mocked(git);
 
 let manager: WorktreeManager;
 let savedManifest: Record<string, unknown>;

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { chosenBaseBranch } from '../shared/project-settings.js';
 import type { SkillMissing, SkillRunTarget } from '../shared/skill-schedules.js';
 import { matchCopyFiles } from './copy-files.js';
-import { FETCH_TIMEOUT_MS, branchHasRemote, getDefaultBranch, git, isAncestor, localBranchExists, localRef, remoteTrackingRef } from './git.js';
+import { FETCH_TIMEOUT_MS, branchHasRemote, getDefaultBranch, git, gitToOrigin, isAncestor, localBranchExists, localRef, remoteTrackingRef } from './git.js';
 import { sameCase } from './real-folders.js';
 import { getSettings } from './settings.js';
 import { SHARED_SKILLS_DIR, isSkillLink, parseSkillFrontmatter, readSkillFolders, skillsRoot, type SkillDirs, type SkillScope } from './skills.js';
@@ -124,7 +124,7 @@ async function onBase(repoPath: string, base: string, has: (ref: string) => Prom
   if (hasLocal && await has(localRef(base))) return true;
   if (!(await branchHasRemote(repoPath, base))) return !hasLocal && has(base);
   // Merged on GitHub, it may not be here yet: a new thread fetches first.
-  await git(['fetch', 'origin', localRef(base)], repoPath, { timeout: FETCH_TIMEOUT_MS }).catch(() => { /* goes by the last fetch, as the thread does */ });
+  await gitToOrigin(['fetch', 'origin', localRef(base)], repoPath, { timeout: FETCH_TIMEOUT_MS }).catch(() => { /* goes by the last fetch, as the thread does */ });
   const remote = await remoteTrackingRef(repoPath, base);
   if (!remote) return !hasLocal;
   const ref = `refs/remotes/${remote}`;

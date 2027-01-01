@@ -29,7 +29,9 @@ import { killDescendants, listProcesses } from './process-tree.js';
 import { launchEditor } from './editor-launch.js';
 import { installDependencies } from './deps-install.js';
 import { ClaudeCodeAdapter } from './adapters/claude-code.js';
-import { git } from './git.js';
+import { FETCH_TIMEOUT_MS, git, listBranches } from './git.js';
+import { checkNewBranch } from './new-branch.js';
+import { worktreeManager } from './worktree-manager.js';
 import { GH_TIMEOUT_MS, ghAuthenticated, ghVersion, prCreate, prStatus, prSubmitReview, resetGhOfflineCooldownForTests } from './gh.js';
 import { measureProcesses, resetForTests, typeperfArgs, PROCESS_V2, TYPEPERF_TIMEOUT_MS } from './process-memory.js';
 
@@ -53,17 +55,18 @@ class FakeUtilityProcess extends EventEmitter {
   }
 }
 
-/** What the process host's commands print, by command, and whether one
- *  goes unanswered (`hold`) until the test answers it (`heldCommands`). */
-let respond: (request: HostRequest) => Partial<ProcessResult> & { hold?: boolean } = () => ({});
+/** What the process host's commands print, by command, whether one fails
+ *  (`fail`), and whether one goes unanswered (`hold`) until the test answers
+ *  it (`heldCommands`). */
+let respond: (request: HostRequest) => Partial<ProcessResult> & { hold?: boolean; fail?: boolean } = () => ({});
 /** Answers a held command. */
 const heldCommands: (() => void)[] = [];
 
 /** A process host that answers each command with `respond`. */
 const newProcessHost = () => new FakeUtilityProcess(5150, (message, host) => {
   const request = message as HostRequest;
-  const { hold, ...printed } = respond(request);
-  const answer = () => host.emit('message', {
+  const { hold, fail, ...printed } = respond(request);
+  const answer = () => host.emit('message', fail ? { id: request.id, ok: false, launchMs: 1, error: { name: 'ExecaError', message: 'Command failed', exitCode: 1 } } : {
     id: request.id,
     ok: true,
     launchMs: 1,
@@ -439,6 +442,39 @@ describe('npm install starts in the agent host', () => {
     expect(agentHost.sent).toEqual([
       { type: 'spawn', id: expect.any(Number), file: 'npm', args: ['install', '--prefer-offline', '--no-audit', '--no-fund'], cwd: '/wt', findCommand: true, stdout: 'ignore' },
     ]);
+  });
+});
+
+describe('git that asks origin starts in the agent host, never in the process host with the rest of git', () => {
+  it('to fetch a branch or all of them, or to ask whether origin has one', async () => {
+    // login is only where origin had it at the last fetch.
+    respond = ({ args }) => ({ stdout: args[0] === 'remote' ? 'origin\n' : '', fail: args[0] === 'rev-parse' && args.includes('login') });
+    // 2: origin answered, and hasn't the branch.
+    respondSpawn = ({ args }) => (args[0] === 'ls-remote' ? { code: 2 } : {});
+    expect(await worktreeManager.fetchBranch('/repo', 'main')).toBeNull();
+    await listBranches('/repo');
+    await checkNewBranch('/repo', 'login', 'main');
+    expect(spawns().map(({ file, args }) => [file, ...args].join(' '))).toEqual([
+      'git fetch origin refs/heads/main',
+      'git fetch --prune',
+      'git ls-remote --exit-code origin refs/heads/login',
+    ]);
+  });
+
+  it('a fetch that hangs is killed at its time limit with all it started, and says so', async () => {
+    setPlatform('win32');
+    respondSpawn = () => ({ hold: true });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fetched = worktreeManager.fetchBranch('/repo', 'main');
+      await vi.advanceTimersByTimeAsync(FETCH_TIMEOUT_MS);
+      expect(await fetched).toBe('Command timed out after 30000 milliseconds: git fetch origin refs/heads/main');
+      expect(treeKills()).toEqual([{ type: 'kill-tree', id: spawns()[0].id }]);
+      expect(commands()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      for (const finish of held.splice(0)) finish(1);
+    }
   });
 });
 

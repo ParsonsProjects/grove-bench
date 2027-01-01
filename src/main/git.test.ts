@@ -5,7 +5,7 @@ vi.mock('execa', () => ({
   execa: vi.fn(),
 }));
 
-// push runs in the agent host.
+// What goes to origin runs in the agent host.
 vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 
 import { execa } from 'execa';
@@ -265,8 +265,8 @@ describe('getDefaultBranch()', () => {
 describe('listBranches()', () => {
   beforeEach(() => {
     // Default: fetch succeeds, remotes returns "origin", branch -a returns some branches
+    vi.mocked(runInAgentHost).mockReset().mockResolvedValue(printed('') as never);
     mockExeca
-      .mockResolvedValueOnce(printed('')) // fetch --prune (via git())
       .mockResolvedValueOnce(printed('origin')) // remote (via git())
       .mockResolvedValueOnce(printed('refs/heads/main\nrefs/heads/feat/foo\nrefs/remotes/origin/main\nrefs/remotes/origin/feat/bar\nrefs/remotes/origin/HEAD')); // branch -a (via git())
   });
@@ -292,7 +292,7 @@ describe('listBranches()', () => {
 
   it('caps the fetch so a dead network cannot hang it', async () => {
     await listBranches('/repo');
-    expect(mockExeca).toHaveBeenCalledWith('git', ['fetch', '--prune'], { cwd: '/repo', timeout: 30_000 });
+    expect(runInAgentHost).toHaveBeenCalledExactlyOnceWith('git', ['fetch', '--prune'], { cwd: '/repo', env: { GIT_TERMINAL_PROMPT: '0' }, timeout: 30_000 });
   });
 
   it('skips the fetch when asked', async () => {
@@ -302,13 +302,13 @@ describe('listBranches()', () => {
       .mockResolvedValueOnce(printed('refs/heads/main\nrefs/remotes/origin/dev')); // branch -a
     const branches = await listBranches('/repo', { fetch: false });
     expect(branches).toEqual(['main', 'dev']);
-    expect(mockExeca).not.toHaveBeenCalledWith('git', ['fetch', '--prune'], expect.anything());
+    expect(runInAgentHost).not.toHaveBeenCalled();
   });
 
   it('handles fetch failure gracefully', async () => {
     mockExeca.mockReset();
+    vi.mocked(runInAgentHost).mockRejectedValueOnce(new Error('offline')); // fetch fails
     mockExeca
-      .mockRejectedValueOnce(new Error('offline')) // fetch fails
       .mockResolvedValueOnce(printed('')) // remote
       .mockResolvedValueOnce(printed('refs/heads/main\nrefs/heads/dev')); // branch -a
     const branches = await listBranches('/repo');

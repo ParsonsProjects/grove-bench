@@ -224,7 +224,7 @@ export async function knownDefaultBranch(cwd: string): Promise<string | null> {
 export async function listBranches(cwd: string, opts: { fetch?: boolean } = {}): Promise<string[]> {
   // Fetch latest remote refs (non-blocking — proceed with local cache on failure)
   if (opts.fetch !== false) {
-    try { await git(['fetch', '--prune'], cwd, { timeout: FETCH_TIMEOUT_MS }); } catch { /* offline or no remote */ }
+    try { await gitToOrigin(['fetch', '--prune'], cwd, { timeout: FETCH_TIMEOUT_MS }); } catch { /* offline or no remote */ }
   }
 
   // Get remote names so we can strip their prefix from remote-tracking branches
@@ -1054,7 +1054,9 @@ async function keepHookStaging(cwd: string, env: Record<string, string>, tree: s
 
 /** A git command that origin answers and the user can stop (`signal`). In the
  *  agent host: a hook or a sign-in can keep it waiting for ever, which there
- *  holds no other git up. Nobody sees a terminal to answer in, but the windows
+ *  holds no other git up, and at its time limit all of it is killed. In the
+ *  git host only git itself would be, which on Windows is often a wrapper:
+ *  the git it started would go on waiting, and hold the answer up. Nobody sees a terminal to answer in, but the windows
  *  git's credential manager and ssh ask in still show. */
 export async function gitToOrigin(args: string[], cwd: string, opts?: Pick<AgentHostRunOptions, 'timeout' | 'signal' | 'keepLastChars'>): Promise<string> {
   const { stdout } = await runInAgentHost('git', args, { cwd, env: { GIT_TERMINAL_PROMPT: '0' }, ...opts }).catch(throwWithoutSignIns);

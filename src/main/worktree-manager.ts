@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, gitExit, gitEnv, worktreeGitDir, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, isRepoGone, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, gitOperation } from './git.js';
+import { git, gitExit, gitEnv, gitToOrigin, worktreeGitDir, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, isRepoGone, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, gitOperation } from './git.js';
 import { logger } from './logger.js';
 import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
@@ -909,7 +909,7 @@ export class WorktreeManager {
 
   /** Fetch `branch` from origin. What git said when it couldn't, else null. */
   async fetchBranch(repoPath: string, branch: string): Promise<string | null> {
-    const fetch = () => git(['fetch', 'origin', localRef(branch)], repoPath, { timeout: FETCH_TIMEOUT_MS });
+    const fetch = () => gitToOrigin(['fetch', 'origin', localRef(branch)], repoPath, { timeout: FETCH_TIMEOUT_MS });
     const before = this.fetches.get(repoPath);
     const fetched = (async () => {
       await before;
@@ -2123,7 +2123,7 @@ export class WorktreeManager {
     const info = this.checkout(id);
     if (!info) return null;
     try {
-      const out = await git(['ls-remote', 'origin', `refs/heads/${branch}`], info.path, { timeout: FETCH_TIMEOUT_MS });
+      const out = await gitToOrigin(['ls-remote', 'origin', `refs/heads/${branch}`], info.path, { timeout: FETCH_TIMEOUT_MS });
       return /^([0-9a-f]{40,64})\s/i.exec(out)?.[1].toLowerCase() ?? null;
     } catch {
       return null;
@@ -2179,7 +2179,7 @@ export class WorktreeManager {
       try {
         const head = (await git(['rev-parse', 'HEAD'], cwd)).trim().toLowerCase();
         if (!opts.from || head !== opts.from) return { pulled: false, skipped: 'diverged' };
-        await git(['fetch', 'origin', `refs/heads/${opts.branch}`], cwd, { timeout: FETCH_TIMEOUT_MS });
+        await gitToOrigin(['fetch', 'origin', `refs/heads/${opts.branch}`], cwd, { timeout: FETCH_TIMEOUT_MS });
         await git(opts.rebase ? ['reset', '--keep', target] : ['merge', '--ff-only', target], cwd);
         return { pulled: true };
       } catch (e) {

@@ -7,7 +7,8 @@
  * stream their input and output through a second host of their own, the agent host
  * (process-host-spawn.ts), and the commands that can run long or hang
  * (runInAgentHost, process-host-run.ts): the claude CLI's auth, mcp and
- * plugin calls, and gh, which waits on the network. Kept apart because the
+ * plugin calls, and gh and the git that asks origin (gitToOrigin, git.ts),
+ * which wait on the network. Kept apart because the
  * git host is restarted when a command goes unanswered, and a restart stops
  * whatever the host started.
  *
