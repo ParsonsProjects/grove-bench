@@ -449,12 +449,16 @@ describe('openInTab', () => {
 
   it('sends a form\'s fields on, whatever they are called, and leaves no form behind', () => {
     const sent: unknown[] = [];
+    const types: string[] = [];
     const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (this: HTMLFormElement) {
-      sent.push({ action: this.getAttribute('action'), method: this.method, target: this.target, fields: [...new FormData(this)] });
+      sent.push({ action: this.getAttribute('action'), method: this.method, target: this.target, charset: this.acceptCharset, fields: [...new FormData(this)] });
+      types.push(...[...this.querySelectorAll('input')].map((input) => input.type));
     });
-    openInTab({ url: 'https://example.com/a', referrer: true, fields: [['submit', 'x'], ['id', '1'], ['id', '2']] });
+    openInTab({ url: 'https://example.com/a', referrer: true, fields: [['submit', 'x'], ['id', '1'], ['id', '2'], ['_charset_', 'Shift_JIS']] });
     submit.mockRestore();
-    expect(sent).toEqual([{ action: 'https://example.com/a', method: 'post', target: '_top', fields: [['submit', 'x'], ['id', '1'], ['id', '2']] }]);
+    expect(sent).toEqual([{ action: 'https://example.com/a', method: 'post', target: '_top', charset: 'x-user-defined', fields: [['submit', 'x'], ['id', '1'], ['id', '2'], ['_charset_', 'Shift_JIS']] }]);
+    // The browser would put the form's own character set in a hidden one.
+    expect(types).toEqual(['hidden', 'hidden', 'hidden', 'text']);
     expect(document.querySelector('form')).toBeNull();
   });
 

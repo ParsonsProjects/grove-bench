@@ -534,12 +534,14 @@ function openInTab(spec: { url: string; referrer: boolean; fields?: [string, str
       form.action = spec.url;
       form.method = 'post';
       form.target = '_top';
-      form.acceptCharset = 'utf-8';
+      // Sends the bytes as they came, in whatever character set (formFields).
+      form.acceptCharset = 'x-user-defined';
       form.hidden = true;
       if (!spec.referrer) form.rel = 'noreferrer';
       for (const [name, value] of spec.fields) {
         const input = document.createElement('input');
-        input.type = 'hidden';
+        // A hidden field of that name is sent with the form's character set.
+        input.type = name.toLowerCase() === '_charset_' ? 'text' : 'hidden';
         input.name = name;
         input.value = value;
         form.append(input);

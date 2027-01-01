@@ -156,13 +156,25 @@ function popupOpener(wc: Pick<WebContents, 'mainFrame' | 'focusedFrame'>, referr
   return wc.focusedFrame ?? main;
 }
 
-/** The fields of a form sent to a new tab, to send them on with it. Null for
- *  one that posts nothing, or that can't be sent on (files). */
+/**
+ * The fields of a form sent to a new tab, to send them on with it. Null for
+ * one that posts nothing, or that can't be sent on (files). Nothing says
+ * which character set its page uses, so each byte past ASCII is kept as the
+ * character x-user-defined has for it, which openInTab's form turns back into
+ * that byte.
+ */
 function formFields(body: PostBody | null | undefined): [string, string][] | null {
   if (body?.contentType !== 'application/x-www-form-urlencoded') return null;
   const parts = body.data.map((part) => ('bytes' in part ? part.bytes : null));
   if (parts.includes(null)) return null;
-  return [...new URLSearchParams(Buffer.concat(parts as Buffer[]).toString('utf8'))];
+  const keep = (byte: number) => String.fromCharCode(byte < 0x80 ? byte : 0xf700 + byte);
+  const decode = (text: string) => text.replace(/\+/g, ' ')
+    .replace(/%([\da-f]{2})/gi, (_, hex: string) => keep(parseInt(hex, 16)))
+    .replace(/[\x80-\xff]/g, (char) => keep(char.charCodeAt(0)));
+  return Buffer.concat(parts as Buffer[]).toString('latin1').split('&').filter(Boolean).map((field) => {
+    const [name, ...value] = field.split('=');
+    return [decode(name), decode(value.join('='))];
+  });
 }
 
 /** What you typed, if it names a file in the worktree ("dist/index.html"). A

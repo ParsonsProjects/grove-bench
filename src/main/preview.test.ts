@@ -688,7 +688,10 @@ describe('PreviewManager: pop-ups', () => {
     const { main, embedAd, open, settle } = setUp();
     const post = (contentType: string) => ({ contentType, data: [{ type: 'rawData', bytes: Buffer.from('a=1+2&') }, { type: 'rawData', bytes: Buffer.from('b=%C3%A9&a=3') }] });
     open('https://bank.test/send', 'https://app.test/', post('application/x-www-form-urlencoded'));
-    expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith(openInTabScript('https://bank.test/send', true, [['a', '1 2'], ['b', 'é'], ['a', '3']]));
+    expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith(openInTabScript('https://bank.test/send', true, [['a', '1 2'], ['b', '\uf7c3\uf7a9'], ['a', '3']]));
+    // A page in Windows-1252: its é is one byte, and stays one.
+    open('https://bank.test/send', 'https://app.test/', { contentType: 'application/x-www-form-urlencoded', data: [{ type: 'rawData', bytes: Buffer.from('q=caf%E9%2B=') }] });
+    expect(main.executeJavaScript).toHaveBeenLastCalledWith(openInTabScript('https://bank.test/send', true, [['q', 'caf\uf7e9+=']]));
     open('https://bank.test/send', 'https://app.test/', post('multipart/form-data'));
     expect(main.executeJavaScript).toHaveBeenLastCalledWith(openInTabScript('https://bank.test/send', true));
 
