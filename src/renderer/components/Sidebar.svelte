@@ -2473,9 +2473,9 @@
         <Dialog.Title>Clean Up Old Threads</Dialog.Title>
         <Dialog.Description>
           {#if cleanupStore.run}
-            Removing the threads you chose. You can close this: removal carries on, the clean-up button in the sidebar shows it, and you'll be told when it's done.
+            You can close this: removal carries on, and you'll be told when it's done.
           {:else}
-            Remove closed threads you no longer need. Removing a thread kills its shell and deletes its worktree. Threads that have uncommitted changes, are marked To do or are pinned are flagged and left unselected. Tick them only if you're sure. Each thread's pull request state is shown when the GitHub CLI is available; merged ones are the safest to remove. Branches are kept unless you choose otherwise; if you do, threads with commits that aren't on the base branch yet are flagged. Running threads are never listed.
+            Removing a thread kills its shell and deletes its worktree. Branches are kept unless you choose otherwise. Threads that have uncommitted changes, are marked To do or are pinned are flagged and left unselected.
           {/if}
         </Dialog.Description>
       </Dialog.Header>

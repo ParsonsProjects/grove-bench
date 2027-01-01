@@ -96,14 +96,14 @@
             </Select.Content>
           </Select.Root>
           <p class="text-caption text-muted-foreground mt-1">
-            Default is this agent's Background model (Settings, Agents). A model picked here is for this run only.
+            For this run only.
           </p>
         </div>
       </div>
 
       {#if preview.plan}
         <p class="text-xs text-muted-foreground">
-          Reads {preview.fileCount} {preview.fileCount === 1 ? 'file' : 'files'} ({formatFileSize(preview.totalBytes)}): one call to plan, then up to {preview.maxGroups} merges, {preview.parallelMerges} at a time.
+          Reads {preview.fileCount} {preview.fileCount === 1 ? 'file' : 'files'} ({formatFileSize(preview.totalBytes)}): one call to plan, then up to {preview.maxGroups} merges.
           Each call stops after {formatStepDuration(timeoutSeconds * 1000)}.
         </p>
         <details open={changed} class="text-xs">
@@ -113,7 +113,7 @@
           <div class="mt-2">
             <MemoryPromptView systemPrompt={preview.plan.systemPrompt} userMessage={preview.plan.userMessage} />
             <p class="mt-2 text-caption text-muted-foreground">
-              Each merge's prompt is built from the plan's reply. The Memory panel lists the calls as they run, with their prompts and timings.
+              The Memory panel shows each merge's prompt as it runs.
             </p>
           </div>
         </details>

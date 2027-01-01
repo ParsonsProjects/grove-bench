@@ -125,17 +125,19 @@ describe('SettingsPanel background models', () => {
   it('says what Default is for an agent with no cheap model of its own, there and at auto-save', async () => {
     agentsStore.list = [claude, { id: 'gemini-cli', displayName: 'Gemini CLI', capabilities: {}, noCheapModel: true }];
     await openAgentSection();
-    expect(await screen.findByText(/Default is the model Gemini CLI starts on by itself/)).toBeInTheDocument();
-    expect(screen.queryByText(/Default is the model Claude Agent/)).not.toBeInTheDocument();
+    // Once, for Gemini CLI: Claude Agent has a cheap one.
+    const note = await screen.findByText(/Default may be a large one/);
+    expect(note.closest('section')).toHaveTextContent('Gemini CLI');
+    expect(note.closest('section')).not.toHaveTextContent('Claude Agent');
 
     await openSection('Background work');
-    expect(await screen.findByText(/for another agent, pick one under Grovekeepers \(Agents\) first/)).toBeInTheDocument();
+    expect(await screen.findByText(/For agents other than Claude Agent, pick a cheap background model first/)).toBeInTheDocument();
   });
 
   it('says which background jobs a model API can do, and which stay on the agent', async () => {
     await renderPanel();
     await openSection('Background work');
-    expect(await screen.findByText(/Compaction and skill suggestions always stay on the agent/)).toHaveTextContent(/Memory notes and thread goals can go to a model API instead/);
+    expect(await screen.findByText(/Memory notes, compaction, skill suggestions and thread goals run on each thread's own agent/)).toHaveTextContent(/Of these, only memory notes and thread goals can go to a model API instead/);
   });
 });
 
@@ -178,7 +180,7 @@ describe('SettingsPanel default permission mode', () => {
 
     expect(screen.queryByText('Default permission mode')).not.toBeInTheDocument();
     expect(screen.queryByText(/bypass/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/set per agent/)).toBeInTheDocument();
+    expect(screen.getByText(/Each agent's default permission mode is under/)).toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Grovekeepers (Agents)' }));
     expect(await screen.findByText('Default permission mode')).toBeInTheDocument();
@@ -876,7 +878,7 @@ describe('SettingsPanel alpha agents', () => {
     expect(box).not.toBeChecked();
     const group = box.closest('section')!;
     expect(group).toHaveTextContent('Alpha');
-    expect(group).toHaveTextContent('still being tested');
+    expect(group).toHaveTextContent('Still being tested');
     expect(screen.queryByRole('combobox', { name: 'OpenCode default model' })).not.toBeInTheDocument();
     // Other agents are not marked.
     expect(screen.getByRole('combobox', { name: 'Claude Agent default model' }).closest('section')).not.toHaveTextContent('Alpha');
@@ -901,7 +903,7 @@ describe('SettingsPanel alpha agents', () => {
       await openAgentSection();
       expect(await screen.findByText('Tested with OpenCode 1.18.33. You have 1.19.6.')).toBeInTheDocument();
       withVersion('2.7.0');
-      expect(await screen.findByText(/OpenCode 2\.7\.0 is installed\. Grove Bench is tested with 1\.18\.33, not with version 2/)).toBeInTheDocument();
+      expect(await screen.findByText(/OpenCode 2\.7\.0 is installed, but Grove Bench is tested with 1\.18\.33\. Threads may fail, or act without asking you first\. Use version 1 for now/)).toBeInTheDocument();
       withVersion();
       expect(await screen.findByText('Tested with OpenCode 1.18.33.')).toBeInTheDocument();
     } finally {

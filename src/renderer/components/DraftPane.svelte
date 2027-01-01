@@ -700,7 +700,7 @@
           <p class="text-xs text-green-400" role="status">✓ {credentialsNote}</p>
         {/if}
         {#if gitMissing}<GitNotice boxed />{/if}
-        {#if identityMissing}<GitIdentityNotice beforeStart />{/if}
+        {#if identityMissing}<GitIdentityNotice />{/if}
         {#if leftForLater.length > 0 && !draftStore.hasMessage}
           <section class="flex flex-col mb-3" aria-label="Left for later" data-left-for-later>
             <div class="flex items-center gap-2 pb-1">

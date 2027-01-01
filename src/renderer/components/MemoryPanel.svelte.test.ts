@@ -57,7 +57,7 @@ describe('MemoryPanel', () => {
       }));
       await screen.findByText(`text of ${path}`);
     };
-    const note = /A thread that is open gets a change with its next message after a \/clear/;
+    const note = /open ones after a \/clear or once their agent restarts/;
 
     await open('repo/overview.md');
     expect(screen.queryByText(note)).not.toBeInTheDocument();

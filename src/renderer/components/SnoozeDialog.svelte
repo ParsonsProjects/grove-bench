@@ -52,7 +52,7 @@
       <Dialog.Header>
         <Dialog.Title>Snooze Thread</Dialog.Title>
         <Dialog.Description>
-          Takes {threadLabel(session)} off the lists until then. It comes back sooner if its agent finishes a turn or needs you.
+          {threadLabel(session)} comes back sooner if its agent finishes a turn or needs you.
         </Dialog.Description>
       </Dialog.Header>
       <div class="flex flex-col gap-1">

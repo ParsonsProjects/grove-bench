@@ -622,7 +622,7 @@ describe('DraftPane git identity heads-up', () => {
     mockGroveBench.hasGitIdentity.mockResolvedValue(false);
     render(DraftPane);
     expect(await screen.findByText(/Git doesn't have your name and email for this project/)).toBeInTheDocument();
-    expect(screen.getByText(/before or after you start/)).toBeInTheDocument();
+    expect(screen.getByText(/Run these in a terminal with your own details/)).toBeInTheDocument();
     expect(mockGroveBench.hasGitIdentity).toHaveBeenCalledWith('/repo/one');
     mockGroveBench.hasGitIdentity.mockResolvedValue(true);
   });

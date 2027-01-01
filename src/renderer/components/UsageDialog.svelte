@@ -10,7 +10,7 @@
   <Dialog.Content class="sm:max-w-3xl max-h-[85vh] overflow-y-auto" onCloseAutoFocus={usageReportStore.onCloseAutoFocus}>
     <Dialog.Header>
       <Dialog.Title>Usage</Dialog.Title>
-      <Dialog.Description>Cost, tokens and agent time across every thread and model, removed threads included.</Dialog.Description>
+      <Dialog.Description>Every thread and model, removed threads included.</Dialog.Description>
     </Dialog.Header>
     <UsageReport />
   </Dialog.Content>

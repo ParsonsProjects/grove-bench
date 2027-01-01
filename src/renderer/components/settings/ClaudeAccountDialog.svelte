@@ -81,7 +81,7 @@
     <Dialog.Header>
       <Dialog.Title>Add a Claude account</Dialog.Title>
       <Dialog.Description>
-        Use another Claude plan or API key next to your first one, such as work next to personal. It shows up as its own agent for new threads, with its own sign-in, thread history, MCP servers and plugins.
+        Another Claude plan or API key, as an agent of its own for new threads, with its own sign-in, history, MCP servers and plugins.
       </Dialog.Description>
     </Dialog.Header>
 

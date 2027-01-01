@@ -132,7 +132,7 @@
     <Dialog.Header>
       <Dialog.Title>Add skill</Dialog.Title>
       <Dialog.Description>
-        Package instructions any agent can invoke by name. Saved in <span class="font-mono">.agents/skills</span>, which every agent reads (Claude Agent through a link). A thread that's already running may need a restart to see it.
+        Instructions any agent can run by name, saved in <span class="font-mono">.agents/skills</span>. A running thread may need a restart to see it.
       </Dialog.Description>
     </Dialog.Header>
 
@@ -202,7 +202,7 @@
             ? 'User skills apply to every project on this machine.'
             : folderProject
               ? 'Project skills are written into the project folder.'
-              : 'Create skill writes it into this thread\'s worktree, where it shows up in the Changes tab: a new thread has it once it is committed and merged. Ask agent writes it on a new branch.'}
+              : 'Create skill writes it into this thread\'s worktree: new threads have it once it is committed and merged. Ask agent writes it on a new branch.'}
         </p>
       </div>
 

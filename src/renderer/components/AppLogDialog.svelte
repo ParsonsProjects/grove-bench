@@ -91,8 +91,8 @@
     <Dialog.Header>
       <Dialog.Title>App Log</Dialog.Title>
       <Dialog.Description>
-        What Grove Bench did and what went wrong, newest first. It stays on this computer. It can hold file paths, branch names
-        and command output, so look it over before you send any of it to someone.
+        Newest first. It stays on this computer. It can hold file paths, branch names and command output, so look it over
+        before you send any of it to someone.
       </Dialog.Description>
     </Dialog.Header>
 
@@ -127,7 +127,7 @@
       {#if shown.length < matches.length}
         <Button size="xs" variant="quiet" class="m-2" onclick={() => { pages++; }}>Show older ({(matches.length - shown.length).toLocaleString()})</Button>
       {:else if part?.more}
-        <p class="p-2 text-xs text-muted-foreground">Only the newest part of the log is read here. The files in its folder go further back.</p>
+        <p class="p-2 text-xs text-muted-foreground">The files in the log's folder go further back.</p>
       {/if}
     </div>
 

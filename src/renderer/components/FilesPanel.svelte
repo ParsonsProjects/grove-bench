@@ -125,7 +125,7 @@
     <div class="flex h-full items-center justify-center p-6 text-center">
       <div class="max-w-sm">
         <p class="text-sm text-foreground">No files yet</p>
-        <p class="mt-1 text-muted-foreground">Files you attach, files the agent makes (such as reports, charts and screenshots) and images its tools return are listed here. Code it edits is in Changes.</p>
+        <p class="mt-1 text-muted-foreground">Files you attach, and files and images from the agent, are listed here. Code it edits is in Changes.</p>
       </div>
     </div>
   {/if}

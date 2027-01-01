@@ -121,7 +121,7 @@
       <Dialog.Header>
         <Dialog.Title>New follow-up</Dialog.Title>
         <Dialog.Description>
-          Work for a later thread. It waits in Follow-ups until you start a thread from it, and that thread's agent marks it done.
+          Work for a later thread. It waits in Follow-ups until you start one from it.
         </Dialog.Description>
       </Dialog.Header>
       <form id="new-follow-up" class="flex flex-col gap-3" onsubmit={submit} aria-label="New follow-up">

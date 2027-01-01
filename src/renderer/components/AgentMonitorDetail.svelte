@@ -203,7 +203,7 @@
       {/if}
     </div>
     {#if !a.background}
-      <p class="text-caption text-muted-foreground">The turn waits on this subagent, so it stops only with the turn. Interrupting ends the turn and any other subagent it waits on; background ones keep going.</p>
+      <p class="text-caption text-muted-foreground">It stops only with the turn. Interrupting also ends any other subagent the turn waits on, but not background ones.</p>
     {/if}
     {@render errorNotice()}
 
@@ -242,7 +242,7 @@
     {@render errorNotice()}
 
     <p class="text-caption text-muted-foreground">
-      The agent left this {sh.kind === 'monitor' ? 'watch' : 'command'} running in the background. It keeps going after the turn ends, until it finishes, you stop it, or the thread's agent stops.
+      It keeps going after the turn ends, until it finishes, you stop it, or the thread's agent stops.
     </p>
   {/if}
 </div>

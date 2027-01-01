@@ -5,9 +5,6 @@
   import { commandFor } from '../../shared/shell-command.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
 
-  /** Shown on the new conversation screen, before there is a conversation. */
-  let { beforeStart = false }: { beforeStart?: boolean } = $props();
-
   onMount(() => { void commandShell.load(); });
 
   // Placeholders: the user swaps in their own name and email before running.
@@ -20,11 +17,7 @@
 <Notice tone="warning" role="note" class="my-1">
   <p>
     Git doesn't have your name and email for this project, so it will likely refuse the agent's commits.
-    {#if beforeStart}
-      Run these in a terminal with your own details, before or after you start.
-    {:else}
-      Run these in a terminal with your own details. There's no need to restart the thread.
-    {/if}
+    Run these in a terminal with your own details.
   </p>
   <ul class="mt-1.5 space-y-0.5">
     {#each commands as command (command)}

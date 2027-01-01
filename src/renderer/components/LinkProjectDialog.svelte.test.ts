@@ -58,7 +58,7 @@ describe('LinkProjectDialog', () => {
     const options = screen.getAllByRole('option').map((o) => o.textContent?.trim());
     // Not its own, not a folder project, not one it works in already.
     expect(options).toEqual(['billing']);
-    expect(screen.getByTestId('link-restart-note')).toHaveTextContent('The agent restarts on this thread to take the new folder, and keeps the conversation.');
+    expect(screen.getByTestId('link-restart-note')).toHaveTextContent('The agent restarts to take the new folder, and keeps the conversation.');
 
     await fireEvent.click(screen.getByRole('option', { name: 'billing' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Add' }));

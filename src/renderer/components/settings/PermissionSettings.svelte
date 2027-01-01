@@ -16,7 +16,7 @@
 <!-- The default mode depends on the agent and model, so it lives with each
      agent's other defaults. -->
 <p class="text-xs text-muted-foreground leading-relaxed">
-  The permission mode new threads start in is set per agent, under
+  Each agent's default permission mode is under
   <Button variant="link" size="inline" onclick={() => ongoto('agents')}>Grovekeepers (Agents)</Button>.
 </p>
 
@@ -34,9 +34,7 @@
     onremove={(i) => settingsStore.removeToolAllowRule(i)}
   >
     {#snippet help()}
-      Matching actions run without asking. Write a keyword that works for any agent
-      (<code>shell</code>, <code>edit</code>, <code>read</code>, <code>web</code>, <code>mcp</code>, <code>agent</code>, <code>question</code>),
-      or a provider's own tool name such as <code>Bash</code>, with an optional pattern in brackets.
+      Matching actions run without asking. Write <code>shell</code>, <code>edit</code>, <code>read</code>, <code>web</code>, <code>mcp</code>, <code>agent</code>, <code>question</code> or a tool's own name, with an optional pattern in brackets.
       <Button variant="link" size="inline" onclick={onhelp}>How rules match</Button>
     {/snippet}
   </ListSetting>
@@ -54,7 +52,7 @@
     onremove={(i) => settingsStore.removeToolDenyRule(i)}
   >
     {#snippet help()}
-      Matching actions are refused without asking. Deny rules win over allow rules.
+      Matching actions are refused. Deny rules win over allow rules.
     {/snippet}
   </ListSetting>
 </SettingsGroup>

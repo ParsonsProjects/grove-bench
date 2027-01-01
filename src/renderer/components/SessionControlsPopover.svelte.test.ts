@@ -164,9 +164,8 @@ describe('SessionControlsPopover', () => {
     await pickCodex();
     const ask = screen.getByRole('group', { name: 'Switch agent' });
     expect(ask).toHaveTextContent('Switch this thread to Codex?');
-    expect(ask).toHaveTextContent("with your next message that isn't a slash command, to carry on");
+    expect(ask).toHaveTextContent("goes to Codex's provider with your next message");
     expect(ask).toHaveTextContent('where your other attached files are saved, so it can read them');
-    expect(ask).toHaveTextContent("That transcript goes to Codex's provider.");
     expect(mockGroveBench.switchAgent).not.toHaveBeenCalled();
 
     await fireEvent.click(within(ask).getByRole('button', { name: 'Switch and send the transcript' }));
@@ -222,9 +221,9 @@ describe('SessionControlsPopover', () => {
     const ask = screen.getByRole('group', { name: 'Switch agent' });
     await vi.waitFor(() => expect(ask).toHaveTextContent('Switch this thread back to Codex?'));
     expect(mockGroveBench.canReturnToAgent).toHaveBeenCalledWith(SID, 'codex');
-    expect(ask).toHaveTextContent('It can get a transcript of what was said since');
+    expect(ask).toHaveTextContent('Codex still remembers its own part, and the transcript has the rest.');
     expect(ask).toHaveTextContent('where your other attached files are saved, so it can read them');
-    expect(ask).toHaveTextContent("That transcript goes to Codex's provider.");
+    expect(ask).toHaveTextContent("The transcript, if you send it, goes to Codex's provider");
   });
 
   it('says why a switch was refused', async () => {

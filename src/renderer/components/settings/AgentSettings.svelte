@@ -10,7 +10,7 @@
   import { Textarea } from '$lib/components/ui/textarea/index.js';
   import { defaultModelChoices, DEFAULT_MODEL_VALUE } from '$lib/model-choices.js';
   import type { AcpAgentSetting, AgentStage, CavemanMode, ControlDescriptor, ControlOption, RegistryLaunch } from '../../../shared/types.js';
-  import { CONTROL_IDS, controlShortcut } from '../../../shared/types.js';
+  import { CONTROL_IDS } from '../../../shared/types.js';
   import SettingRow from './SettingRow.svelte';
   import CheckboxSetting from './CheckboxSetting.svelte';
   import ListSetting from './ListSetting.svelte';
@@ -167,8 +167,8 @@
   }
 
   // Caveman mode trims the agent's wording, so its replies are shorter.
-  const responseStyles: { value: CavemanMode; label: string; description: string }[] = [
-    { value: 'off', label: 'Normal', description: 'Full, normal wording' },
+  const responseStyles: { value: CavemanMode; label: string; description?: string }[] = [
+    { value: 'off', label: 'Normal' },
     { value: 'lite', label: 'Caveman lite', description: 'Drops filler and hedging, keeps articles' },
     { value: 'full', label: 'Caveman full', description: 'Drops articles; sentence fragments are fine' },
     { value: 'ultra', label: 'Caveman ultra', description: 'Most compressed, with abbreviations' },
@@ -348,7 +348,7 @@
   <SettingsGroup
     title={agent.displayName}
     description={agent.stage === 'alpha'
-      ? `Grove Bench's support for ${agent.displayName} is still being tested, so expect rough edges.`
+      ? 'Still being tested, so expect rough edges.'
       : agent.account ? `Claude Code folder: ${agent.account.configDir}` : undefined}
     card
     collapse={{ key: `agent:${agent.id}`, open: agent.id === agentsStore.defaultId }}
@@ -379,7 +379,6 @@
       <CheckboxSetting
         setting="alpha-agents"
         label="Enable {agent.displayName}"
-        description="Offer {agent.displayName} as an agent for new threads. Threads already on it keep working either way."
         bind:checked={() => settingsStore.isAlphaEnabled(agent.id), (on) => settingsStore.setAlphaEnabled(agent.id, on)}
       />
     {/if}
@@ -391,7 +390,7 @@
       {#if status?.testedVersion}
         {#if status.version && parseInt(status.version) > parseInt(status.testedVersion)}
           <Notice tone="warning">
-            <p>{agent.displayName} {status.version} is installed. Grove Bench is tested with {status.testedVersion}, not with version {parseInt(status.version)}, so threads may fail, or act without asking you first. Version {parseInt(status.testedVersion)} is the one to use for now.</p>
+            <p>{agent.displayName} {status.version} is installed, but Grove Bench is tested with {status.testedVersion}. Threads may fail, or act without asking you first. Use version {parseInt(status.testedVersion)} for now.</p>
           </Notice>
         {:else}
           <p class="text-xs text-muted-foreground">Tested with {agent.displayName} {status.testedVersion}{status.version ? `. You have ${status.version}` : ''}.</p>
@@ -402,7 +401,6 @@
         setting="default-model"
         label="Default model"
         for="settings-{agent.id}-model"
-        description="New threads with this agent start on this model. Each thread can switch from its message box."
       >
         <Select.Root
           type="single"
@@ -424,7 +422,7 @@
         setting="background-model"
         label="Background model"
         for="settings-{agent.id}-background-model"
-        description="Used for this agent's background jobs: memory notes, memory compaction, commit messages, branch names, thread goals and skill suggestions. These run often, so a cheap model is best.{agent.noCheapModel ? ` Default is the model ${agent.displayName} starts on by itself, which may be a large one: pick a small one here.` : ''}"
+        description="For memory, commit messages, branch names, thread goals and skill suggestions. These run often, so a cheap model is best.{agent.noCheapModel ? ' Default may be a large one.' : ''}"
       >
         <Select.Root
           type="single"
@@ -446,17 +444,11 @@
         <p class="text-xs text-muted-foreground">This agent has no thread controls to set.</p>
       {:else}
         <div data-setting="default-controls" class="flex flex-col gap-5">
-          <p class="text-xs text-muted-foreground">Options depend on the default model above. They apply to new threads.</p>
+          <p class="text-xs text-muted-foreground">Options depend on the default model.</p>
           {#each agent.controls as control (control.id)}
             {@const value = controlValue(agent.id, control)}
             {@const selected = control.options.find((o) => o.value === value)}
-            <SettingRow setting="default-{control.id}" label={controlLabel(control)} for="settings-{agent.id}-{control.id}">
-              {#snippet help()}
-                {selected?.description ? selected.description.replace(/[.\s]*$/, '') + '.' : ''}
-                {#if controlShortcut(control)}
-                  Each thread can change it from its message box ({controlShortcut(control)}).
-                {/if}
-              {/snippet}
+            <SettingRow setting="default-{control.id}" label={controlLabel(control)} for="settings-{agent.id}-{control.id}" description={selected?.description ? `${selected.description.replace(/[.\s]*$/, '')}.` : undefined}>
               <Select.Root type="single" {value} onValueChange={(v) => { if (v) settingsStore.setAdapterDefault(agent.id, control.id, v === control.default ? null : v); }}>
                 <Select.Trigger id="settings-{agent.id}-{control.id}" class="w-48" aria-label={`${agent.displayName} default ${control.label.toLowerCase()}`}>
                   {selected?.label ?? value}
@@ -497,7 +489,7 @@
       <Dialog.Header>
         <Dialog.Title>Remove the {account.name} account?</Dialog.Title>
         <Dialog.Description>
-          It won't be offered for new threads. Threads already on it keep working until Grove Bench restarts, then can't start again until you add it back. Its folder stays on this computer with its sign-in and history, so adding an account with the same name and folder brings them back.{#if keySaved(removingAccount.id)}{' '}Its saved API key is deleted.{/if}
+          Threads on it keep working until Grove Bench restarts, then can't start until you add it back. Its folder stays on this computer, so adding it again with the same name and folder brings back its sign-in and history.{#if keySaved(removingAccount.id)}{' '}Its saved API key is deleted.{/if}
         </Dialog.Description>
       </Dialog.Header>
       {#if removeError}
@@ -511,15 +503,15 @@
   </Dialog.Root>
 {/if}
 
-<SettingsGroup title="All agents" description="These apply to every agent's threads." card collapse={{ key: 'all-agents', open: true }}>
+<SettingsGroup title="All agents" card collapse={{ key: 'all-agents', open: true }}>
   {#if defaultAgentChoices.length > 1}
     <SettingRow
       setting="default-agent"
       label="Default agent"
       for="settings-default-agent"
       description={selectedDefaultAgent === SAME_AS_OPEN
-        ? `New threads start on the open thread's agent, or ${builtInDefaultName} when none is open. Each can pick another before it starts.`
-        : 'New threads start on this agent. Each can pick another before it starts.'}
+        ? `${builtInDefaultName} when no thread is open.`
+        : undefined}
     >
       <Select.Root
         type="single"
@@ -614,7 +606,7 @@
     setting="response-style"
     label="Response style"
     for="settings-response-style"
-    description="{responseStyle.description}.{settingsStore.draft.cavemanMode !== 'off' ? ' Applies to the agent\'s replies, not its thinking or tool calls. Code blocks stay normal.' : ''}"
+    description={responseStyle.description ? `${responseStyle.description}. Code blocks stay normal.` : undefined}
   >
     <Select.Root type="single" value={settingsStore.draft.cavemanMode} onValueChange={(v) => { if (v) settingsStore.draft.cavemanMode = v as CavemanMode; }}>
       <Select.Trigger id="settings-response-style" class="w-48">
@@ -632,7 +624,7 @@
     <CheckboxSetting
       setting="thinking-summaries"
       label="Show thinking summaries"
-      description="Show a short summary of the model's thinking in the thread. Doesn't change how much the model thinks or what it costs. Applies to agents started after the change.{summaryAgents.length < agentGroups.length ? ` Only ${summaryAgents.map((a) => a.displayName).join(' and ')} can show these.` : ''}"
+      description="Doesn't change how much the model thinks or costs. Applies to agents started after the change.{summaryAgents.length < agentGroups.length ? ` Only ${summaryAgents.map((a) => a.displayName).join(' and ')} can show these.` : ''}"
       bind:checked={settingsStore.draft.showThinkingSummaries}
     />
   {/if}
@@ -640,14 +632,14 @@
   <CheckboxSetting
     setting="preview-agent-tools"
     label="Let the agent use the Preview browser"
-    description="Gives the agent its own page in the Preview tab to open, screenshot, read, click and type in. Local addresses only. Applies to agents started after the change."
+    description="Its own page in the Preview tab, for local addresses only. Applies to agents started after the change."
     bind:checked={settingsStore.draft.previewAgentTools}
   />
 </SettingsGroup>
 
 <SettingsGroup
   title="Other agents (ACP)"
-  description="Any agent that speaks the Agent Client Protocol over stdio, such as Codex through codex-acp: type its command, or pick one from the public ACP Registry. Gemini CLI, GitHub Copilot CLI, OpenCode, Kiro CLI and Antigravity CLI are built in. Restart Grove Bench after a change."
+  description="Type the command of any agent that speaks the Agent Client Protocol, or pick one from the registry. Restart Grove Bench after a change."
   card
   collapse={{ key: 'acp-agents', open: false }}
 >
