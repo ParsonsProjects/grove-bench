@@ -44,7 +44,7 @@ export interface ShipStage {
  *  auto-merge, update the branch, tidy up after a merge) run gh in the
  *  project (pr-actions.ts); the PR tab offers each only where GitHub says
  *  this account may (PrActionOptions). */
-export type ShipAction = 'retry-push' | 'push' | 'create-pr' | 'fix-ci' | 'address-reviews' | 'open-pr'
+export type ShipAction = 'publish' | 'push-base' | 'retry-push' | 'push' | 'create-pr' | 'fix-ci' | 'address-reviews' | 'open-pr'
   | 'catch-up' | 'resolve-conflicts' | 'merge' | 'mark-ready' | 'auto-merge' | 'disable-auto-merge' | 'update-branch' | 'tidy';
 
 /** The one thing to do now, for the PR tab. act: something
@@ -83,6 +83,8 @@ export interface ShipTrackInput {
   pushFailed: boolean;
   /** A PR can be created from here (gh is available and none exists). */
   canCreatePr: boolean;
+  /** gh is available, so the project can be put on GitHub. */
+  canPublish?: boolean;
   /** The thread's branch, as pushes go to origin's branch of that name. */
   branch?: string;
 }
@@ -125,7 +127,7 @@ export function passedText({ passed, skipped }: PrChecksSummary): string {
 /** "1 commit", "2 commits". */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput): ShipTrack {
+export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: ShipTrackInput): ShipTrack {
   const refused = pushRefused({ sync, branch, pr });
   const open = pr?.state === 'OPEN' || (!!pr && !pr.state);
   const pushed = !!sync.upstream && sync.ahead === 0 && !pushFailed;
@@ -142,7 +144,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
       : sync.unfetched
         ? { id: 'push', label: 'Push', state: 'done', detail: 'GitHub has newer commits' }
       : !sync.upstream && sync.behind === 0
-        ? { id: 'push', label: 'Push', state: pr ? 'done' : 'todo', detail: pr ? '' : 'not pushed yet' }
+        ? { id: 'push', label: 'Push', state: pr ? 'done' : 'todo', detail: pr ? '' : sync.unpublished === 'no-remote' ? 'project not on GitHub' : 'not pushed yet' }
         : { id: 'push', label: 'Push', state: 'done', detail: sync.behind > 0 ? `up to date, ${sync.behind} behind` : 'up to date' };
 
   const prStep: ShipStep = !pr
@@ -196,7 +198,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, branch }: ShipTra
       : !pr?.isDraft && [push, prStep, checksStep, review].every((s) => s.state === 'done') ? 'done'
       : 'todo',
   };
-  const step = nextStep({ sync, pr, pushFailed, canCreatePr, branch }, open, pushed);
+  const step = nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }, open, pushed);
   const next: ShipNext | null = step && open && pr && BEFORE_MERGE.has(step.action) && mergeable(pr) ? { ...step, canMerge: true } : step;
   // The green mark: something to do now, or a PR GitHub says is ready that
   // you merge (Grove doesn't). Not for one someone else opened, such as a PR
@@ -219,7 +221,7 @@ export function prShipTrack(pr: PrInfo): ShipTrack {
   return shipTrack({ sync: { upstream: null, ahead: 0, behind: 0 }, pr, pushFailed: false, canCreatePr: false });
 }
 
-function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput, open: boolean, pushed: boolean): ShipNext | null {
+function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: ShipTrackInput, open: boolean, pushed: boolean): ShipNext | null {
   const base = pr?.baseRefName ?? 'the base branch';
   // Which of the two is right depends on how it got here, so the agent looks
   // first, and asks before a force push (buildCatchUpPrompt).
@@ -231,6 +233,24 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, branch }: ShipTrackInput,
       headline: there,
       detail: `Git refuses a push until ${sync.behind === 1 && !sync.unfetched ? "it's" : "they're"} pulled in. The agent can do that. If the branch was rewritten (a rebase or an amend), it needs a force push instead, and the agent asks you first.`,
       action: 'catch-up',
+      tone: 'act',
+    };
+  }
+  // A project can stay on this computer, so this doesn't call for anything.
+  if (!pr && sync.unpublished === 'no-remote') {
+    return {
+      step: 'push',
+      headline: "This project isn't on GitHub",
+      ...(canPublish ? { detail: 'Publish it to push branches and open pull requests.', action: 'publish' as const } : {}),
+      tone: 'wait',
+    };
+  }
+  if (!pr && sync.unpublished === 'empty') {
+    return {
+      step: 'push',
+      headline: 'Nothing pushed to origin yet',
+      detail: 'The base branch goes first, so this one has something to be merged into.',
+      action: 'push-base',
       tone: 'act',
     };
   }

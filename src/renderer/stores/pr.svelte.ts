@@ -1,4 +1,5 @@
 import type { FailingJob, FailingRun, MergeMethod, PrActionOptions, PrActionResult, PrInfo, PrRef, PrUpdateResult, GitSyncStatus, SyncPr, PrCreateOpts, PrReviewComment, PrReviewSubmit, PrReviewSubmitResult } from '../../shared/types.js';
+import type { PublishOpts } from '../../shared/publish.js';
 import { CI_RERUN_UNANSWERED, type CiLogTail } from '../../shared/ci-log.js';
 import { errorMessage } from '../../shared/error-message.js';
 import { messageStore } from './messages.svelte.js';
@@ -473,13 +474,18 @@ class PrStore {
     };
   }
 
-  /** A PR can be created from here: gh is installed, the thread is on a
-   *  branch, and none of its PRs is open (none yet, or the last one was
+  /** The project has no remote, and gh is there to put it on GitHub. */
+  canPublish(id: string): boolean {
+    return this.getSync(id).unpublished === 'no-remote' && sessionStore.prerequisites?.gh?.available === true;
+  }
+
+  /** A PR can be created from here: gh is installed, the project is on a
+   *  server, the thread is on a branch, and none of its PRs is open (none yet, or the last one was
    *  merged or closed, so more work on the branch needs a new one). */
   canCreatePr(sessionId: string): boolean {
     const branch = this.branchOf(sessionId);
     const noOpenPr = !this.getPrs(sessionId).some((p) => p.state === 'OPEN' || !p.state);
-    return noOpenPr && !!branch && sessionStore.prerequisites?.gh?.available === true;
+    return noOpenPr && !!branch && !this.getSync(sessionId).unpublished && sessionStore.prerequisites?.gh?.available === true;
   }
 
   /** The branch's icon and its words, for the header's PR button
@@ -491,6 +497,7 @@ class PrStore {
       pr,
       pushFailed: !!this.getPushError(sessionId),
       canCreatePr: this.canCreatePr(sessionId),
+      canPublish: this.canPublish(sessionId),
       branch: this.branchOf(sessionId),
     });
     // Before the sync status comes in, getSync's empty default would read
@@ -806,6 +813,9 @@ class PrStore {
    *  thread's pane, so leaving the Branch tab keeps what is typed in it. */
   creatingPrFor = $state<string | null>(null);
 
+  /** The same for its Publish to GitHub dialog. */
+  publishingFor = $state<string | null>(null);
+
   /** What the Branch tab started and is waiting for, by checkout: a push, or
    *  an ask to the agent whose comments or base branch are being read. Here,
    *  not in the tab, which can close and open again meanwhile. */
@@ -829,16 +839,46 @@ class PrStore {
   /** Push the session branch to origin (sets upstream on first push). A
    *  failure is kept for the status bar (see getPushError) and rethrown. */
   async push(sessionId: string): Promise<void> {
+    await this.pushing(sessionId, () => window.groveBench.push(sessionId));
+    await this.refresh(sessionId, true);
+  }
+
+  private async pushing(sessionId: string, run: () => Promise<void>): Promise<void> {
     const branch = this.branchOf(sessionId);
     this.dismissPushError(sessionId);
     try {
-      await window.groveBench.push(sessionId);
+      await run();
     } catch (e) {
-      const message = stripIpcErrorPrefix(e instanceof Error ? e.message : String(e ?? '')) || 'Push failed';
-      this.pushErrorBySession = { ...this.pushErrorBySession, [sessionId]: { message, branch, afterFetch: this.syncFetches } };
+      this.pushFailed(sessionId, branch, stripIpcErrorPrefix(e instanceof Error ? e.message : String(e ?? '')) || 'Push failed');
       throw e;
     }
-    await this.refresh(sessionId, true);
+  }
+
+  private pushFailed(sessionId: string, branch: string, message: string): void {
+    this.pushErrorBySession = { ...this.pushErrorBySession, [sessionId]: { message, branch, afterFetch: this.syncFetches } };
+  }
+
+  /** Push the project's base branch to an origin with nothing on it. */
+  async pushBase(id: string): Promise<void> {
+    await this.pushing(id, () => window.groveBench.pushBaseBranch(id));
+    await this.refreshProject(id);
+  }
+
+  /** Put the project on GitHub. The repository made but not pushed to is no
+   *  failure of this: it is kept as a failed push, and offered again. */
+  async publish(id: string, opts: PublishOpts): Promise<void> {
+    const branch = this.branchOf(id);
+    const { pushError } = await window.groveBench.publishProject(id, opts);
+    await this.refreshProject(id);
+    if (pushError) this.pushFailed(id, branch, pushError);
+  }
+
+  /** Read every thread of the same project again: it has a remote now, or a
+   *  base branch there. */
+  private async refreshProject(id: string): Promise<void> {
+    const repo = this.repoOf(id);
+    const others = Object.keys(this.syncBySession).filter((other) => other !== id && this.repoOf(other) === repo);
+    await Promise.all([this.refresh(id, true), ...others.map((other) => this.readPosition(other))]);
   }
 
   // ─── PR actions (pr-actions.ts in main) ───
@@ -1577,6 +1617,7 @@ class PrStore {
   /** Drop what is kept for one checkout: a project no longer linked. */
   clearCheckout(sessionId: string): void {
     if (this.creatingPrFor === sessionId) this.creatingPrFor = null;
+    if (this.publishingFor === sessionId) this.publishingFor = null;
     this.lastFetch.delete(sessionId);
     this.taken.set(sessionId, { prs: this.syncFetches, sync: this.syncFetches, outcome: this.syncFetches });
     this.lastViewed.delete(sessionId);

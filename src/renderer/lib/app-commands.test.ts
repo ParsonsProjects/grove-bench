@@ -407,6 +407,19 @@ describe('Git', () => {
     for (const method of MUTATING) expect(mockGroveBench[method], method).not.toHaveBeenCalled();
   });
 
+  it('offers to publish a project with no remote, in the dialog', async () => {
+    store.prerequisites = { gh: { available: true } } as typeof store.prerequisites;
+    expect(ids()).not.toContain('git:publish');
+    mockGroveBench.getGitSyncStatus.mockResolvedValueOnce({ upstream: null, ahead: 0, behind: 0, unpublished: 'no-remote' });
+    await prStore.readPosition(ID);
+    command('git:publish').run();
+    expect(prStore.publishingFor).toBe(ID);
+    expect(mockGroveBench.publishProject).not.toHaveBeenCalled();
+    prStore.clear(ID);
+    expect(prStore.publishingFor).toBeNull();
+    store.prerequisites = null;
+  });
+
   it('is asked of a panel once, and not of one you have left since', () => {
     command('git:ops').run();
     expect(messageStore.getActiveTab(ID)).toBe('changes');

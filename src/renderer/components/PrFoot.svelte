@@ -43,6 +43,7 @@
     onretrypush,
     onask,
     oncreatepr,
+    onpublish,
     onlost,
   }: {
     /** The checkout (shared/checkout-id.ts). */
@@ -67,6 +68,8 @@
     onask: (what: AskAction) => void;
     /** Make the PR yourself, in the dialog. */
     oncreatepr: () => void;
+    /** Put the project on GitHub, in the dialog. */
+    onpublish: () => void;
     /** A button here went as it was pressed: find the keyboard a place. */
     onlost: () => void;
   } = $props();
@@ -110,6 +113,10 @@
 {#snippet nextAction(action: ShipAction | undefined)}
   {#if action === 'retry-push'}
     <Button size="xs" onclick={onretrypush} busy={retrying || pushing} data-region-focus class="aria-disabled:cursor-wait">{retrying ? 'Pushing…' : 'Retry push'}</Button>
+  {:else if action === 'publish'}
+    <Button size="xs" onclick={onpublish} data-region-focus title="Make a GitHub repository for this project and push its base branch">Publish to GitHub…</Button>
+  {:else if action === 'push-base'}
+    <Button size="xs" onclick={onpush} busy={pushing} data-region-focus class="aria-disabled:cursor-wait" title="Push the project's base branch to origin">{pushing ? 'Pushing…' : 'Push base branch'}</Button>
   {:else if action === 'push'}
     <Button size="xs" onclick={onpush} busy={pushing} data-region-focus class="aria-disabled:cursor-wait" title="Push this branch's commits to origin">
       {pushing ? 'Pushing…' : `Push ${plural(sync.ahead, 'commit')}`}

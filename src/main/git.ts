@@ -1010,6 +1010,16 @@ export async function push(cwd: string, branch: string): Promise<void> {
   }
 }
 
+/** Whether the project was ever on a server, without asking one: 'no-remote'
+ *  when it has none, 'empty' when nothing was pushed to or fetched from its
+ *  origin yet. Undefined when it was, or its remotes have other names. */
+export async function unpublished(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<GitSyncStatus['unpublished']> {
+  if ((await git(['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes'], cwd, opts)).trim()) return undefined;
+  const remotes = (await git(['remote'], cwd, opts)).split('\n').map((r) => r.trim()).filter(Boolean);
+  if (remotes.length === 0) return 'no-remote';
+  return remotes.includes('origin') ? 'empty' : undefined;
+}
+
 /** The worktree's own git dir, read from `.git` in `cwd`: a folder, or in a
  *  linked worktree a file naming its folder. Null when there's neither. */
 export async function dotGitDir(cwd: string): Promise<string | null> {
@@ -1268,7 +1278,14 @@ export async function syncStatus(cwd: string, { pr, ...opts }: Pick<GitOptions, 
       position = await count(copy);
     }
   }
-  if (!pr) return { upstream, ...position };
+  if (!pr) {
+    // A branch can follow a local one, which is no copy on a server.
+    const never = upstream?.startsWith('origin/') ? undefined : await unpublished(cwd, opts).catch((e: unknown) => {
+      if (isSkipped(e)) throw e;
+      return undefined;
+    });
+    return never ? { upstream: null, ahead: 0, behind: 0, unpublished: never } : { upstream, ...position };
+  }
 
   const { headSha } = pr;
   const fetched = async () => {

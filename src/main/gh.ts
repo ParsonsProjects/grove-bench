@@ -916,6 +916,66 @@ export async function prReviewComments(repoPath: string, prNumber: number, selfL
   return { list, more, hidden: states.read ? result.length - list.length : null };
 }
 
+/** What a failed gh call said, whole: its own words, else the error's. */
+const ghSaid = (e: unknown) => {
+  const err = e as { stderr?: unknown; message?: unknown } | null;
+  return (typeof err?.stderr === 'string' && err.stderr.trim()) || (typeof err?.message === 'string' && err.message) || 'gh failed';
+};
+
+const OWNERS_QUERY = 'query { viewer { login organizations(first: 100) { nodes { login viewerCanCreateRepositories } } } }';
+
+/** Who a new repository can belong to: the gh account first, then the
+ *  organizations it may make one in. */
+export async function ghRepoOwners(): Promise<string[]> {
+  let answer: string;
+  try {
+    answer = await ghOnline(['api', 'graphql', '-f', `query=${OWNERS_QUERY}`], undefined, { bypassCooldown: true });
+  } catch (e) {
+    // An organization this sign-in may not read (single sign-on) fails the
+    // call, though gh prints what it did get.
+    const { stdout } = e as { stdout?: unknown };
+    if (typeof stdout !== 'string' || !stdout.includes('"viewer"')) throw new Error(ghSaid(e), { cause: e });
+    answer = stdout;
+  }
+  const viewer = at(JSON.parse(answer), 'data', 'viewer');
+  const login = at(viewer, 'login');
+  if (typeof login !== 'string' || !login) throw new Error("GitHub didn't say which account this is.");
+  const orgs = nodesOf(at(viewer, 'organizations'))
+    .filter((org) => at(org, 'viewerCanCreateRepositories') === true)
+    .map((org) => at(org, 'login'))
+    .filter((name): name is string => typeof name === 'string');
+  return [login, ...orgs.sort((a, b) => a.localeCompare(b))];
+}
+
+/** Make an empty repository, and return its page's address. */
+export async function ghCreateRepo({ owner, name, private: hidden, description }: { owner: string; name: string; private: boolean; description?: string }): Promise<string> {
+  const full = `${owner}/${name}`;
+  let out: string;
+  try {
+    out = await ghOnline(['repo', 'create', full, hidden ? '--private' : '--public', ...(description ? [`--description=${description}`] : [])], undefined, { bypassCooldown: true });
+  } catch (e) {
+    const said = ghSaid(e);
+    if (/name already exists/i.test(said)) throw new Error(`There is already a repository called ${full}. Pick another name.`, { cause: e });
+    if ((e as { timedOut?: unknown } | null)?.timedOut === true) {
+      throw new Error(`GitHub didn't answer in time, so ${full} may have been made or not. Look on GitHub before you try again.`, { cause: e });
+    }
+    throw new Error(said, { cause: e });
+  }
+  // gh prints the address alone when nobody is at a terminal.
+  const url = /https?:\/\/\S+/.exec(out)?.[0];
+  if (!url) throw new Error(`${full} was made, but gh didn't say where.`);
+  return url;
+}
+
+/** How gh is set up to reach a host's repositories: 'https' or 'ssh'. */
+export async function ghGitProtocol(host: string): Promise<'https' | 'ssh'> {
+  const set = await gh(['config', 'get', 'git_protocol', '--host', host]).catch(() => '');
+  return set.trim() === 'ssh' ? 'ssh' : 'https';
+}
+
+/** gh's "this project has no remote", so it can have no PRs either. */
+export const isNoRemoteError = (e: unknown) => /no git remotes found/i.test(ghSaid(e));
+
 /** Create a PR for an already-pushed branch and return its full status. */
 export async function prCreate(repoPath: string, branch: string, opts: PrCreateOpts): Promise<PrInfo> {
   const args = ['pr', 'create', '--head', branch, '--title', opts.title, '--body', opts.body];

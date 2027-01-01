@@ -31,6 +31,22 @@ describe('shipTrack', () => {
     expect(t.summary).toBe('not pushed yet, no PR yet');
   });
 
+  it('offers to publish a project with no remote, without calling for it', () => {
+    const sync = { upstream: null, ahead: 0, behind: 0, unpublished: 'no-remote' as const };
+    const t = track({ sync, canPublish: true });
+    expect(t.next).toMatchObject({ action: 'publish', tone: 'wait' });
+    expect(t.actionable).toBe(false);
+    expect(t.summary).toBe('project not on GitHub');
+    // Without gh it can't, and says no more than where it stands.
+    expect(track({ sync }).next?.action).toBeUndefined();
+  });
+
+  it('asks for the base branch first when nothing is on origin, a failed push or not', () => {
+    const sync = { upstream: null, ahead: 0, behind: 0, unpublished: 'empty' as const };
+    expect(track({ sync }).next).toMatchObject({ action: 'push-base', tone: 'act' });
+    expect(track({ sync, pushFailed: true }).next?.action).toBe('push-base');
+  });
+
   it('offers a PR once pushed', () => {
     const t = track({ canCreatePr: true });
     expect(t.steps[1]).toMatchObject({ state: 'next', detail: 'none yet' });

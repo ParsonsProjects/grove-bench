@@ -129,6 +129,14 @@ At the foot, always in view, is the one thing to do now, and why, with the tab's
 
 What you send the agent from here works like a message of your own: if it's busy, the turn waits in the queue at the end of the thread, where you can edit it or take it out. The button says **Queued** while it waits, then **The agent is on it**. It's greyed out only when the agent isn't running.
 
+#### Publishing a project to GitHub
+
+A project with no remote, such as one made with **New project**, has nowhere to push to. The foot then has **Publish to GitHub…**, which is in the [command palette](keyboard-shortcuts.md#command-palette) too. Pick who owns the repository (you, or an organization that lets you make one), its name, and whether it's **Private** (the default) or **Public**. Grove Bench makes the repository with your `gh` sign-in, adds it to the project as `origin` and pushes the base branch: the one set for the project, or its default. Commits on that branch go with their whole history, so before you make it public, check that none holds a password or key. Files you haven't committed and your threads' branches stay on this computer. Push those, or open their pull requests, as usual.
+
+If the repository was made but the push failed, git's reason shows at the foot, with **Push base branch** to try again. The same button shows for an `origin` you added yourself that nothing was pushed to yet. The base branch goes first because GitHub may take the first branch it gets as the default one, and a pull request needs it there to merge into. For another git host, add its address as `origin` in a terminal.
+
+#### Pull request actions
+
 The PR actions run on GitHub with your `gh` sign-in, in the PR's own repository, and the tab only offers what GitHub says your account may do there. Where it can't offer the next step, it has **Open on GitHub** instead.
 
 - **Ready to merge**: **Squash and merge**, **Merge** or **Rebase and merge**. The arrow beside it picks the method, greying out any the repository has turned off, and Grove Bench remembers your choice for the project. It asks before it merges, with **Delete the branch after merging**, which deletes it on GitHub; the thread keeps its own copy. That's ticked and locked when the repository deletes merged branches itself, and greyed when another open PR is based on the branch. It merges only the commit it showed: if anyone pushes meanwhile, GitHub refuses and nothing is merged, and if new commits show up while it's asking, it closes the question so you can look at them first. It also says what your branch has that the merge leaves out (files not committed, commits not pushed), read again as it asks, so the button waits a moment for that and it says so if it couldn't be read. It says whether the pull request has commits the thread doesn't.
