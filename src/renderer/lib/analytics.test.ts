@@ -78,6 +78,17 @@ async function optIn(): Promise<void> {
   await vi.waitFor(() => expect(posthog.has_opted_in_capturing()).toBe(true));
 }
 
+// First: PostHog loads once, as the first test to opt in does.
+describe('an event before PostHog has loaded', () => {
+  it('goes once it has, if the user still agrees', async () => {
+    analytics.trackEvent('not_agreed');
+    analytics.setAnalyticsEnabled(true);
+    analytics.trackEvent('app_launched');
+    await vi.waitFor(() => expect(events).toContain('app_launched'), { timeout: QUEUE_WAIT_MS * 2 });
+    expect(events).not.toContain('not_agreed');
+  }, QUEUE_WAIT_MS * 3);
+});
+
 describe('analytics opt-out', () => {
   it('deletes the anonymous IDs PostHog stored', async () => {
     await optIn();
