@@ -380,6 +380,22 @@ describe('CheckpointsPanel rewinds', () => {
     mockGroveBench.getCheckoutSharers.mockImplementation((id: string) => Promise.resolve([id]));
   });
 
+  it("says the linked projects' files stay when files go back, and not for the thread only", async () => {
+    store.sessions = [{ id: SID, branch: 'b', repoPath: '/repo', status: 'running', linkedRepos: ['/api', '/web'] }];
+    const { getByRole, findByRole } = await pick('Initial change');
+    const stay = "Only this project's files go back. Changes in api, web stay as they are.";
+    await fireEvent.click(getByRole('button', { name: 'Rewind all' }));
+    expect(getByRole('alert')).toHaveTextContent(stay);
+    await fireEvent.click(getByRole('button', { name: 'Cancel' }));
+    await fireEvent.click(getByRole('button', { name: 'Thread only' }));
+    expect(getByRole('alert')).not.toHaveTextContent(stay);
+    await fireEvent.click(getByRole('button', { name: 'Cancel' }));
+    checkpointStore.checkpointsBySession = { [SID]: [{ uuid: 'u1', turn: 1, ref: 'r1', text: 'Initial change', inThread: false }] };
+    await fireEvent.click(await findByRole('button', { name: 'Restore files' }));
+    expect(getByRole('alert')).toHaveTextContent(stay);
+    store.sessions = [];
+  });
+
   // Main restores only the files of these (rewindFiles), so the tab offers
   // only that, before a /clear or after an earlier rewind took the message.
   it.each([

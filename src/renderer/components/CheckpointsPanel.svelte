@@ -12,7 +12,7 @@
   import PanelToggle from './PanelToggle.svelte';
   import type { DiffStats, GitStatusEntry, RewindOptions } from '../../shared/types.js';
   import { canRewindThread } from '../lib/agent-commands.js';
-  import { FILES_REPLACED, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
+  import { FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
   import { otherThreadsHere } from '../lib/folder-sharers.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -147,7 +147,8 @@
     if (!confirming || confirming.uuid !== selectedUuid || !selectedCheckpoint) return null;
     const at = `#${selectedCheckpoint.turn}`;
     const thread = 'This turn and later ones leave the thread, and the checkpoints after it are deleted.';
-    const shared = others.length > 0 ? ` ${othersGoToo(others)}` : '';
+    const linked = (sessionStore.sessions.find((s) => s.id === sessionId)?.linkedRepos ?? []).map((r) => sessionStore.repoDisplayName(r));
+    const shared = (linked.length > 0 ? ` ${linkedStay(linked)}` : '') + (others.length > 0 ? ` ${othersGoToo(others)}` : '');
     const afresh = canRewindThread(sessionId) ? '' : ` ${startsAfresh(agentName)}`;
     switch (confirming.mode) {
       case 'files':
