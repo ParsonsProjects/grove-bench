@@ -38,7 +38,7 @@ import { hasPendingPrompt, lastScheduledPrompts, resumedPrompts } from './adapte
 import { lastRunningCost, lastRunningModels, lastRunningTokens } from './adapters/running-cost.js';
 import { getGitIdentity } from './git.js';
 import { capToolResult, findRewindForkPoint, isAuthFailure, lastTurnUuid } from './agent-utils.js';
-import { hasApiKey, isApiKeyRejected, markApiKeyRejected } from './credentials.js';
+import { apiKeyVersion, hasApiKey, isApiKeyRejected, markApiKeyRejected } from './credentials.js';
 import { CheckpointManager } from './checkpoints.js';
 import type { EventSearchHit, EventSearchOptions } from './event-search.js';
 import { noGitCheckpoints } from './no-git-checkpoints.js';
@@ -379,8 +379,9 @@ class AgentSessionManager {
 
       // The provider refused the credentials. A saved key is used instead of
       // any other sign-in, so when one is saved it is the bad one: flag it so
-      // new conversations ask for another.
-      if (event.type === 'error' && event.keyRejected) markApiKeyRejected(session.adapter.id);
+      // new conversations ask for another. Unless it was changed since this
+      // agent started, which still has the old one.
+      if (event.type === 'error' && event.keyRejected && session.keyVersion === apiKeyVersion(session.adapter.id)) markApiKeyRejected(session.adapter.id);
 
       // Streaming deltas and activity ticks are only useful live: the renderer
       // drops them on replay, search ignores them, and memory extraction never
@@ -1012,6 +1013,7 @@ class AgentSessionManager {
       config.projectOperations = { link: (project, reason, signal) => session.projectLinks.link(host, project, reason, signal) };
       config.beforeProjectEdit = (files, call, signal) => session.projectLinks.beforeEdit(host, files, { ...call, signal });
     }
+    session.keyVersion = apiKeyVersion(session.adapter.id);
     handle = await session.adapter.start(config);
 
     } catch (startErr) {
@@ -1773,6 +1775,12 @@ class AgentSessionManager {
     // A Stop is under way. If the agent doesn't stop it is ended, and would
     // take this prompt with it.
     if (session.interruptSettled) await within(session.interruptSettled, QUERY_READY_TIMEOUT_MS);
+    // Its API key was changed in Settings since its agent started, which got
+    // the old one: this message goes with the one saved now.
+    if (session.keyVersion !== undefined && session.keyVersion !== apiKeyVersion(session.adapter.id) && !sleepRefusal(session)) {
+      logger.info(`[sendMessage] session=${id} starts its agent again with the changed API key`);
+      await this.sleepSession(id);
+    }
     // A message for a sleeping conversation wakes it; the send then waits for
     // the restarted agent like a send right after a stop does.
     if (session.status === 'sleeping') this.wake(session);

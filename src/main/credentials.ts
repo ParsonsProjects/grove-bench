@@ -72,6 +72,15 @@ const cache = new Map<string, string | null>();
 const rejected = new Set<string>();
 const unverified = new Set<string>();
 
+/** How often each key was saved or removed in this run. */
+const changes = new Map<string, number>();
+
+/** Changes with the saved key, so a running agent's can be told from the one
+ *  saved now: an agent gets its key when it starts. */
+export function apiKeyVersion(adapterId: string): number {
+  return changes.get(adapterId) ?? 0;
+}
+
 /** False when the OS offers no encryption, in which case nothing is saved. */
 export function canStoreApiKey(): boolean {
   try {
@@ -135,6 +144,7 @@ export function saveApiKey(adapterId: string, rawKey: unknown, opts: { unverifie
   data.apiKeys[adapterId] = safeStorage.encryptString(key).toString('base64');
   writeCredentials(data);
   cache.set(adapterId, key);
+  changes.set(adapterId, apiKeyVersion(adapterId) + 1);
   rejected.delete(adapterId);
   if (opts.unverified) unverified.add(adapterId);
   else unverified.delete(adapterId);
@@ -147,6 +157,7 @@ export function clearApiKey(adapterId: string): void {
     writeCredentials(data);
   }
   cache.set(adapterId, null);
+  changes.set(adapterId, apiKeyVersion(adapterId) + 1);
   rejected.delete(adapterId);
   unverified.delete(adapterId);
 }
