@@ -5706,7 +5706,7 @@ describe('a message the usage limit turned away', () => {
 
   it("isn't shown twice after a restart: the log still has the first try", () => {
     say('fix it');
-    const uuid = calls()[0][4]!.uuid!;
+    const uuid = String(calls()[0][4]!.uuid);
     turnedAway(uuid);
     // The next run: the queue from storage, the thread from main's log.
     messageStore.queuedBySession = loadQueues();
