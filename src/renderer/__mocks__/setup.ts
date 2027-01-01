@@ -170,6 +170,8 @@ const mockGroveBench = {
   dismissTrashedThreads: vi.fn(() => Promise.resolve()),
   openTrashedThreads: vi.fn(() => Promise.resolve()),
   onTrashedThreadsChanged: vi.fn((_callback: () => void) => () => {}),
+  takeKeptBranches: vi.fn(() => Promise.resolve([] as import('../../shared/types.js').KeptBranch[])),
+  onBranchesKept: vi.fn((_callback: () => void) => () => {}),
   continueGitOperation: vi.fn(() => Promise.resolve()),
   abortGitOperation: vi.fn(() => Promise.resolve()),
   getCheckpointDiff: vi.fn(() => Promise.resolve('')),

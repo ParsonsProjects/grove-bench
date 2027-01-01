@@ -2389,6 +2389,13 @@ export interface GroveBenchAPI {
   openTrashedThreads(): Promise<void>;
   onTrashedThreadsChanged(callback: () => void): () => void;
 
+  /** Branches kept though asked to go, by the sweep finishing a delete later
+   *  or as a project left a thread. Each is given once: take them only to
+   *  show them. */
+  takeKeptBranches(): Promise<KeptBranch[]>;
+  /** There are some to take. */
+  onBranchesKept(callback: () => void): () => void;
+
   // Prerequisites
   /** Full check of git + agent CLI (spawns processes; excludes gh). */
   checkPrerequisites(): Promise<PrerequisiteStatus>;
@@ -3880,6 +3887,10 @@ export const IPC = {
   TRASHED_THREADS_OPEN: 'trashedThreads:open',
   /** Main → renderer: the sweep put more there, or removed a thread with none. */
   TRASHED_THREADS_CHANGED: 'trashedThreads:changed',
+  /** Renderer → main: the branches kept since it last asked (KeptBranch). */
+  KEPT_BRANCHES_TAKE: 'keptBranches:take',
+  /** Main → renderer: there are some. */
+  KEPT_BRANCHES_CHANGED: 'keptBranches:changed',
   FIND_EVENT_INDEX_BY_UUID: 'agent:findEventIndexByUuid',
   MEMORY_LIST: 'memory:list',
   MEMORY_READ: 'memory:read',

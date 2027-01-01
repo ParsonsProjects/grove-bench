@@ -3304,6 +3304,13 @@ export function registerHandlers() {
     }
   };
 
+  ipcMain.handle(IPC.KEPT_BRANCHES_TAKE, () => worktreeManager.takeKeptBranches());
+  worktreeManager.onBranchesKept = () => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send(IPC.KEPT_BRANCHES_CHANGED);
+    }
+  };
+
   // ─── Settings ───
 
   ipcMain.handle(IPC.SETTINGS_GET, () => {

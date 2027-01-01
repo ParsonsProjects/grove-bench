@@ -4,8 +4,10 @@
    * went, which couldn't be removed (with why), and which were left alone
    * because they were opened again meanwhile. Shown whether or not its
    * dialog is still open, since the run carries on with it closed. Also names
-   * the branches that were kept though asked to go, after any delete.
+   * the branches that were kept though asked to go, after any delete, one the
+   * sweep finished later among them.
    */
+  import { onMount } from 'svelte';
   import { fly } from 'svelte/transition';
   import { cleanupStore } from '../stores/cleanup.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
@@ -23,6 +25,29 @@
     toastTimer(result?.failed.length || kept.length ? 12_000 : 6_000, () => {
       if (cleanupStore.result === result && cleanupStore.kept === kept) cleanupStore.dismiss();
     });
+
+  /** Those main has nobody else to tell of, once the window can be seen: the
+   *  toast goes by itself. */
+  async function takeKept() {
+    if (document.visibilityState !== 'visible') return;
+    try {
+      const more = await window.groveBench.takeKeptBranches();
+      if (more.length > 0) cleanupStore.kept = [...cleanupStore.kept, ...more];
+    } catch (e) {
+      console.error('Could not read the branches that were kept:', e);
+    }
+  }
+
+  onMount(() => {
+    const again = () => void takeKept();
+    again();
+    document.addEventListener('visibilitychange', again);
+    const stop = window.groveBench.onBranchesKept(again);
+    return () => {
+      document.removeEventListener('visibilitychange', again);
+      stop();
+    };
+  });
 
   /** Why each was kept, for one and for several. */
   const KEPT_WHY: Record<KeptBranch['reason'], [one: string, many: string]> = {

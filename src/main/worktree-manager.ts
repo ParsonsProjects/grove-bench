@@ -1505,7 +1505,7 @@ export class WorktreeManager {
   /**
    * Unlink a project from thread `id` part way through: its worktree is
    * removed as removeLinks does, and its branch deleted when asked (only
-   * when Grove made it, unless merged). Throws, keeping the link, when the
+   * when Grove made it, unless merged; takeKeptBranches says if it was kept). Throws, keeping the link, when the
    * worktree can't be removed now (a file held open). Returns what was
    * unlinked. With the project's own folder gone, nothing could check the
    * worktree for work, so it goes to the trash.
@@ -1513,6 +1513,7 @@ export class WorktreeManager {
   async unlinkProject(id: string, repoPath: string, deleteBranch: boolean): Promise<LinkedCheckout> {
     const link = (await this.loadManifest())[id]?.linked?.find((l) => !l.pendingRemoval && !l.making && samePath(l.repoPath, repoPath));
     if (!link) throw new Error(`This thread doesn't work in ${path.basename(repoPath)}.`);
+    const keptBranches: KeptBranch[] = [];
     // Looked at before anything moves: git forgets the worktree last, and
     // failing there would leave the link with its folder gone.
     if (!(await pathExists(path.join(link.repoPath, '.git'))) && !(await this.linkOutOfReach(link))) {
@@ -1520,7 +1521,7 @@ export class WorktreeManager {
       await this.trashLink(entry?.displayName || entry?.branch || link.branch, link);
     } else if (await git(['rev-parse', '--git-dir'], link.repoPath).then(() => false, () => true)) {
       throw new Error(`Git can't read ${link.repoPath}, so its worktree wasn't removed. Try again once it can.`);
-    } else if (!(await this.removeLink(id, await this.withBranchNow(link), deleteBranch, false))) {
+    } else if (!(await this.removeLink(id, await this.withBranchNow(link), deleteBranch, false, keptBranches))) {
       throw new Error(`The worktree of ${path.basename(repoPath)} is in ${rootOf(link.path)}, which isn't there. Connect its drive and try again.`);
     }
     await this.withManifest((manifest) => {
@@ -1536,6 +1537,7 @@ export class WorktreeManager {
       if (kept.length > 0) live.linked = kept;
       else delete live.linked;
     }
+    this.sayKept(keptBranches);
     return { repoPath: link.repoPath, path: link.path, branch: link.branch };
   }
 
@@ -1624,6 +1626,24 @@ export class WorktreeManager {
     return kept;
   }
 
+  /** Branches kept with nobody waiting to hear of it: by the sweep, or as a
+   *  linked project left a thread. Held until a window asks. */
+  private keptUnsaid: KeptBranch[] = [];
+
+  /** Told when there are some. */
+  onBranchesKept: (() => void) | null = null;
+
+  private sayKept(kept: readonly KeptBranch[]): void {
+    if (kept.length === 0) return;
+    this.keptUnsaid.push(...kept);
+    this.onBranchesKept?.();
+  }
+
+  /** Those branches, to show now: they aren't given twice. */
+  takeKeptBranches(): KeptBranch[] {
+    return this.keptUnsaid.splice(0);
+  }
+
   /** Why the branch was kept, or null once it is gone. */
   private async deleteBranchQuietly(repoPath: string, branch: string, force: boolean, mergedHeads: readonly string[] = []): Promise<KeptBranch['reason'] | null> {
     // A conversation can switch onto the default branch; closing it must not
@@ -1679,6 +1699,7 @@ export class WorktreeManager {
       // A folder remove() moved aside is deleted from where it went.
       const folder = entry.removingPath ?? wtPath;
       let waiting = false;
+      const kept: KeptBranch[] = [];
       try {
         await this.withRepoLock(entry.repoPath, async () => {
           if (!entry.direct && (await pathExists(folder))) {
@@ -1700,11 +1721,11 @@ export class WorktreeManager {
           if (entry.pendingBranchDelete) {
             // With no record it may be another clone by now, whose branch of
             // the same name isn't this thread's: nothing is force-deleted.
-            await this.deleteConversationBranches(entry.repoPath, wtPath, entry.branch, recorded ? entry.createdBranches : [], recorded ? entry.mergedHeads : []);
+            kept.push(...await this.deleteConversationBranches(entry.repoPath, wtPath, entry.branch, recorded ? entry.createdBranches : [], recorded ? entry.mergedHeads : []));
           }
         });
         // Each link carries whether to delete its branch.
-        const linksLeft = await this.removeLinks(id, false);
+        const linksLeft = await this.removeLinks(id, false, kept);
         if (waiting || linksLeft > 0) {
           await this.withManifest((m) => {
             if (!m[id]) return;
@@ -1722,6 +1743,8 @@ export class WorktreeManager {
         logger.info(`Sweep: completed deferred removal of worktree ${id}`);
       } catch (e) {
         logger.warn(`Sweep: worktree ${id} still locked, will retry next sweep: ${e}`);
+      } finally {
+        this.sayKept(kept);
       }
     }
     return cleaned;

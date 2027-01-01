@@ -211,6 +211,16 @@ const api: GroveBenchAPI = {
     };
   },
 
+  // Branches a delete finished later kept
+  takeKeptBranches: () => ipcRenderer.invoke(IPC.KEPT_BRANCHES_TAKE),
+  onBranchesKept: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on(IPC.KEPT_BRANCHES_CHANGED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.KEPT_BRANCHES_CHANGED, handler);
+    };
+  },
+
   // Mode control
   setMode: (sessionId: string, mode: string) =>
     ipcRenderer.invoke(IPC.AGENT_SET_MODE, sessionId, mode),

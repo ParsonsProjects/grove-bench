@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 import { tick } from 'svelte';
+import { mockGroveBench } from '../__mocks__/setup.js';
 import CleanupToast from './CleanupToast.svelte';
 import { cleanupStore } from '../stores/cleanup.svelte.js';
 
@@ -94,6 +95,27 @@ describe('CleanupToast', () => {
     await tick();
     expect(toast).toHaveTextContent("Some branches weren't deleted");
     expect(toast).toHaveTextContent('Kept feat-a in repo-a and feat-a in repo-b: they are checked out somewhere else.');
+  });
+
+  it('names branches a delete finished later kept, once the window can be seen', async () => {
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    mockGroveBench.takeKeptBranches.mockClear().mockResolvedValueOnce([{ branch: 'agent', repoPath: '/repo-a', reason: 'unmerged' }]);
+    mockGroveBench.onBranchesKept.mockClear();
+    try {
+      render(CleanupToast);
+      expect(mockGroveBench.takeKeptBranches).not.toHaveBeenCalled();
+      visible.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      const toast = await screen.findByTestId('cleanup-toast');
+      expect(toast).toHaveTextContent("Kept agent: it has work that isn't merged.");
+
+      // And one that comes while it is open.
+      mockGroveBench.takeKeptBranches.mockResolvedValueOnce([{ branch: 'feat', repoPath: '/repo-a', reason: 'unmerged' }]);
+      mockGroveBench.onBranchesKept.mock.calls[0][0]();
+      await vi.waitFor(() => expect(toast).toHaveTextContent("Kept agent and feat: they have work that isn't merged."));
+    } finally {
+      visible.mockRestore();
+    }
   });
 
   it('can be dismissed', async () => {

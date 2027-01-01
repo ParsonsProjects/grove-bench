@@ -549,6 +549,21 @@ describe('WorktreeManager.remove, with real git', () => {
     expect(readManifest()).toEqual({});
   });
 
+  it('says which branches a delete finished by the sweep kept, once', async () => {
+    fs.renameSync(repo, `${repo}-away`);
+    await removed(new WorktreeManager(), true);
+    fs.renameSync(`${repo}-away`, repo);
+    const manager = new WorktreeManager();
+    const told = vi.fn();
+    manager.onBranchesKept = told;
+
+    await manager.processPendingRemovals();
+
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(manager.takeKeptBranches()).toEqual([{ branch: 'feat-a', repoPath: repo, reason: 'unmerged' }]);
+    expect(manager.takeKeptBranches()).toEqual([]);
+  });
+
   it("doesn't wait for a project folder that is there and no longer a repository", async () => {
     fs.rmSync(path.join(repo, '.git'), { recursive: true });
     await removed(new WorktreeManager(), true);

@@ -861,6 +861,7 @@ const api: Record<string, unknown> = {
   // Read as the window opens, by the notice about threads in the trash.
   getTrashedThreads: async () => [],
   trashedThreadsShown: async () => [],
+  takeKeptBranches: async () => [],
   // Read by the delete dialogs and Create PR; the Proxy's undefined isn't a result.
   getBranchCommits: async () => ({ commits: [] }),
   // The last file is uncommitted, the ones before it committed.

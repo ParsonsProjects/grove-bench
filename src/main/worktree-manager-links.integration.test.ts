@@ -206,6 +206,15 @@ describe('WorktreeManager.unlinkProject', () => {
     await expect(manager.unlinkProject(ID, repoB, false)).rejects.toThrow("doesn't work in b");
   });
 
+  it("says it kept a branch it was asked to delete", async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    fs.rmSync(linked.path, { recursive: true });
+    await manager.unlinkProject(ID, repoB, true);
+    expect(manager.takeKeptBranches()).toEqual([{ branch: 'feat', repoPath: repoB, reason: 'unmerged' }]);
+  });
+
   it("keeps the project's other worktrees whose folders are away, as the sweep does", async () => {
     const mine = path.join(tmp, 'usb', 'mine');
     git(repoB, 'worktree', 'add', '-q', '-b', 'mine', mine);
@@ -341,6 +350,7 @@ describe('a linked worktree that cannot be removed at once', () => {
     expect(fs.existsSync(linked.path)).toBe(false);
     expect(worktreesOf(repoB)).not.toContain(ID);
     expect(git(repoB, 'log', '-1', '--format=%s', 'feat')).toBe('work in b');
+    expect(manager.takeKeptBranches()).toContainEqual({ branch: 'feat', repoPath: repoB, reason: 'unmerged' });
   });
 
   it('keeps the unmerged branch of one whose folder was deleted, and says so', async () => {
