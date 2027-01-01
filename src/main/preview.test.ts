@@ -330,6 +330,25 @@ describe('PreviewManager: your page\'s life', () => {
     return { m, internals, entry, page, wc, grove, send, contentView, ses, shown, login };
   }
 
+  it('Close page ends your page, gives Grove the keyboard and keeps the sign-ins; the next address opens a new one', () => {
+    const { m, internals, entry, page, wc, grove, send, contentView, ses } = setUp();
+    m.closeUserPage('s1');
+    expect(wc.close).toHaveBeenCalledOnce();
+    expect(contentView.removeChildView).toHaveBeenCalledExactlyOnceWith(page.view);
+    expect(grove.focus).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenLastCalledWith('preview:state', 's1', 'user', null);
+    expect(ses.clearStorageData).not.toHaveBeenCalled();
+    m.closeUserPage('s1');
+    m.closeUserPage('unknown');
+    expect(wc.close).toHaveBeenCalledOnce();
+
+    expect(internals.ensureUserPage(entry)).not.toBe(page);
+    send.mockClear();
+    // The closed page's last events aren't the new one's.
+    wc.emit('did-start-loading');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("asks for a name and password for the page's own site, and passes the answer on", () => {
     const { m, shown, login } = setUp();
     const { event, callback } = login('https://staging.test/');
@@ -351,13 +370,13 @@ describe('PreviewManager: your page\'s life', () => {
     expect(wc.mainFrame.executeJavaScript).toHaveBeenCalledExactlyOnceWith('console.warn("https://ads.test asked for a name and password, and went without.")');
   });
 
-  it('drops the question when the page goes elsewhere, is stopped, ends or its thread closes', () => {
+  it('drops the question when the page goes elsewhere, is stopped, ends or is closed', () => {
     const { m, wc, shown, login } = setUp();
     for (const leave of [
       () => wc.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: 'https://staging.test/b' }),
       () => m.command('s1', 'user', 'stop'),
       () => wc.emit('render-process-gone', {}, { reason: 'crashed' }),
-      () => m.close('s1'),
+      () => m.closeUserPage('s1'),
     ]) {
       const { callback } = login('https://staging.test/');
       expect(shown()).not.toBeNull();

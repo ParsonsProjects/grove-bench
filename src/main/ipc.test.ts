@@ -35,7 +35,7 @@ const m = vi.hoisted(() => {
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads', 'threadLabels',
     ),
     terminalManager: fns('killAllForSession', 'spawnPty', 'write', 'resize', 'killPty', 'isAlive', 'openTicket', 'holdsTicket'),
-    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage', 'find', 'answerLogin'),
+    previewManager: fns('close', 'closeAgentPage', 'navigate', 'command', 'setViewport', 'snapshot', 'agentFrame', 'getStates', 'clearSignIns', 'forgetProject', 'focusPage', 'find', 'closeUserPage', 'answerLogin'),
     adapterRegistry: fns('get', 'getDefault', 'getBuiltInDefault', 'list'),
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut', 'forgetProjectSettings'),
@@ -1208,6 +1208,12 @@ describe('conversation lifecycle', () => {
     expect(m.previewManager.focusPage).toHaveBeenCalledWith('s1');
     expect(() => invoke(IPC.PREVIEW_FOCUS, { id: 's1' })).toThrow('Invalid preview request');
     expect(m.previewManager.focusPage).toHaveBeenCalledOnce();
+  });
+
+  it('PREVIEW_CLOSE_PAGE closes the thread\'s page, and takes only a thread id', () => {
+    invoke(IPC.PREVIEW_CLOSE_PAGE, 's1');
+    expect(() => invoke(IPC.PREVIEW_CLOSE_PAGE, null)).toThrow('Invalid preview request');
+    expect(m.previewManager.closeUserPage).toHaveBeenCalledExactlyOnceWith('s1');
   });
 
   it('PREVIEW_ANSWER_LOGIN passes a name and password on, or a Cancel, and takes nothing else', () => {

@@ -329,21 +329,32 @@ export class PreviewManager {
     return entry;
   }
 
+  /** Close your page (Close page): its memory goes and its sound stops. The
+   *  project's sign-ins stay. */
+  closeUserPage(sessionId: string): void {
+    const entry = this.entries.get(sessionId);
+    const page = entry?.user;
+    if (!entry || !page) return;
+    page.logins.drop();
+    entry.user = null;
+    entry.viewport = null;
+    const win = this.window;
+    const wc = page.view.webContents;
+    if (!wc.isDestroyed() && wc.isFocused() && win && !win.isDestroyed()) win.webContents.focus();
+    try { win?.contentView.removeChildView(page.view); } catch { /* window gone */ }
+    if (!wc.isDestroyed()) wc.close();
+    this.sendState(sessionId, 'user', null);
+  }
+
   /** Close both pages. The project's storage (sign-ins) stays for its other
    *  threads and the next start. */
   close(sessionId: string): void {
     this.cancelCalls(sessionId);
     const entry = this.entries.get(sessionId);
     if (!entry) return;
+    this.closeUserPage(sessionId);
     this.entries.delete(sessionId);
     this.queues.delete(sessionId);
-    if (entry.user) {
-      const wc = entry.user.view.webContents;
-      entry.user.logins.drop();
-      try { this.window?.contentView.removeChildView(entry.user.view); } catch { /* window gone */ }
-      if (!wc.isDestroyed()) wc.close();
-      this.sendState(sessionId, 'user', null);
-    }
     if (entry.agent) {
       if (!entry.agent.win.isDestroyed()) entry.agent.win.destroy();
       this.sendState(sessionId, 'agent', null);
@@ -659,7 +670,11 @@ export class PreviewManager {
 
   /** Navigation rules and state tracking shared by both pages. */
   private wirePage(entry: Entry, kind: PreviewPageKind, wc: WebContents): void {
-    const update = (patch: Partial<PreviewPageState>) => this.updateState(entry, kind, patch);
+    const update = (patch: Partial<PreviewPageState>) => {
+      // Your page was closed and another opened: this one's last events aren't its.
+      if (kind === 'user' && entry.user?.view.webContents !== wc) return;
+      this.updateState(entry, kind, patch);
+    };
     const log = (level: 'warning' | 'error', text: string) => {
       if (kind === 'agent') entry.agent?.log.add({ kind: 'page', level, text });
     };

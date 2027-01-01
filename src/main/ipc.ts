@@ -2043,6 +2043,11 @@ export function registerHandlers() {
     previewManager.setViewport(sessionId, bounds, giveBack === true);
   });
 
+  ipcMain.handle(IPC.PREVIEW_CLOSE_PAGE, (_event, sessionId: unknown) => {
+    if (typeof sessionId !== 'string') throw new Error('Invalid preview request');
+    previewManager.closeUserPage(sessionId);
+  });
+
   ipcMain.handle(IPC.PREVIEW_ANSWER_LOGIN, (_event, sessionId: unknown, id: unknown, signIn: unknown) => {
     const { username, password } = (signIn ?? {}) as { username?: unknown; password?: unknown };
     const typed = typeof username === 'string' && typeof password === 'string';

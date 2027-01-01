@@ -10,6 +10,7 @@
   import BotIcon from '@lucide/svelte/icons/bot';
   import GlobeIcon from '@lucide/svelte/icons/globe';
   import LogOutIcon from '@lucide/svelte/icons/log-out';
+  import SquareXIcon from '@lucide/svelte/icons/square-x';
   import KeyboardIcon from '@lucide/svelte/icons/keyboard';
   import { previewStore, type PreviewMode } from '../stores/preview.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
@@ -349,6 +350,13 @@
     }
   }
 
+  /** Close page: the empty tab comes back, with the addresses seen. */
+  function closePage() {
+    findOpen = false;
+    navError = '';
+    window.groveBench.previewClosePage(sessionId).catch((err: unknown) => { navError = ipcErrorText(err); });
+  }
+
   function retry() {
     enterWhenShown = true;
     cmd('reload');
@@ -531,6 +539,11 @@
     <Button size="icon-xs" variant="quiet" onclick={clearSignIns} disabled={clearing} title="Clear sign-ins: sign out of every site in this project's Preview, in every thread" aria-label="Clear sign-ins">
       <LogOutIcon />
     </Button>
+    {#if mode === 'user'}
+      <Button size="icon-xs" variant="quiet" onclick={closePage} disabled={!user} title="Close page: free its memory and stop its sound. Sign-ins stay" aria-label="Close page">
+        <SquareXIcon />
+      </Button>
+    {/if}
   </div>
 
   {#if navError}

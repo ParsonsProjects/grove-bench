@@ -2670,6 +2670,8 @@ export interface GroveBenchAPI {
    *  was pressed in Grove since it was hidden, so it gets the keyboard again
    *  if it had it. */
   previewSetViewport(sessionId: string, bounds: PreviewBounds | null, giveBack?: boolean): void;
+  /** Close your page, which frees its memory. Sign-ins stay. */
+  previewClosePage(sessionId: string): Promise<void>;
   /** Answer your page's `login`; null cancels it. */
   previewAnswerLogin(sessionId: string, id: number, signIn: { username: string; password: string } | null): Promise<void>;
   /** A picture of your page (JPEG data URL), shown while an overlay covers it. */
@@ -3973,6 +3975,7 @@ export const IPC = {
   PREVIEW_NAVIGATE: 'preview:navigate',
   PREVIEW_COMMAND: 'preview:command',
   PREVIEW_SET_VIEWPORT: 'preview:setViewport',
+  PREVIEW_CLOSE_PAGE: 'preview:closePage',
   PREVIEW_ANSWER_LOGIN: 'preview:answerLogin',
   PREVIEW_SNAPSHOT: 'preview:snapshot',
   PREVIEW_FOCUS: 'preview:focus',

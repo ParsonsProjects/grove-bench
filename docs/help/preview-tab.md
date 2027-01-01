@@ -30,7 +30,7 @@ When a site asks for a name and password the browser's own way, the tab asks you
 
 A page can't use your camera, microphone, location, notifications or full screen, lock the mouse, or read your clipboard. The console in **Developer tools** says when one tries. `prompt()` boxes don't open either. Alert and confirm boxes do, but only while the page is on screen. In another thread an alert is skipped and a confirm is answered Cancel.
 
-The toolbar has back, forward, reload, **Go to page**, **Open in system browser**, **Developer tools** and **Clear sign-ins**. Right-click the page for copy, paste, back, reload and **Inspect Element**.
+The toolbar has back, forward, reload, **Go to page**, **Open in system browser**, **Developer tools**, **Clear sign-ins** and **Close page**. **Close page** frees the page's memory and stops its sound. Your sign-ins stay, and the tab lists the addresses seen in the thread again. Right-click the page for copy, paste, back, reload and **Inspect Element**.
 
 When a page can't load, the tab says why. For example, a refused connection usually means the dev server isn't running.
 

@@ -100,6 +100,18 @@ describe('PreviewPanel', () => {
     expect(mockGroveBench.previewAnswerLogin).toHaveBeenCalledExactlyOnceWith('s1', 2, null);
   });
 
+  it('closes your page with Close page, which the agent\'s page doesn\'t have', async () => {
+    previewStore.applyState('s1', 'user', page());
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close page' }));
+    expect(mockGroveBench.previewClosePage).toHaveBeenCalledExactlyOnceWith('s1');
+    previewStore.applyState('s1', 'user', null);
+    await waitFor(() => expect(screen.getByText('Preview your app')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Close page' })).toBeDisabled();
+    previewStore.setMode('s1', 'agent');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Close page' })).toBeNull());
+  });
+
   it('keeps the address you opened in the box until the page is there', async () => {
     previewStore.applyState('s1', 'user', page());
     render(PreviewPanel, { sessionId: 's1', active: true });
