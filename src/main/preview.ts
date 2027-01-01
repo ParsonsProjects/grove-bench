@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BrowserWindow, Menu, WebContentsView, app, clipboard, session as electronSession, shell } from 'electron';
-import type { MenuItemConstructorOptions, NativeImage, Session, WebContents, WebFrameMain } from 'electron';
+import type { MenuItemConstructorOptions, NativeImage, PostBody, Session, WebContents, WebFrameMain } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { PreviewBounds, PreviewCommand, PreviewFound, PreviewKeyForward, PreviewPageKind, PreviewPageState } from '../shared/types.js';
 import { isLocalHostname, isLocalHttpUrl, normalizeTypedUrl } from '../shared/preview-url.js';
@@ -151,6 +151,15 @@ function popupOpener(wc: Pick<WebContents, 'mainFrame' | 'focusedFrame'>, referr
   if (from) return originOf(main.url) === from ? main : main.framesInSubtree.find((f) => originOf(f.url) === from) ?? null;
   if (!justUsed && main.framesInSubtree.some((f) => f.origin !== main.origin)) return null;
   return wc.focusedFrame ?? main;
+}
+
+/** The fields of a form sent to a new tab, to send them on with it. Null for
+ *  one that posts nothing, or that can't be sent on (files). */
+function formFields(body: PostBody | null | undefined): [string, string][] | null {
+  if (body?.contentType !== 'application/x-www-form-urlencoded') return null;
+  const parts = body.data.map((part) => ('bytes' in part ? part.bytes : null));
+  if (parts.includes(null)) return null;
+  return [...new URLSearchParams(Buffer.concat(parts as Buffer[]).toString('utf8'))];
 }
 
 /** Say something in your page's console, for Developer tools: it has no log. */
@@ -668,7 +677,14 @@ export class PreviewManager {
     // The click that opened this page wasn't in it.
     wc.on('did-navigate', () => { lastInput = -Infinity; });
     // Pop-ups and target=_blank open in the same page.
-    wc.setWindowOpenHandler(({ url, referrer }) => {
+    wc.setWindowOpenHandler(({ url, referrer, postBody }) => {
+      // One opened empty, to be filled later, would only blank this page.
+      if (!url || url.startsWith('about:')) {
+        log('warning', 'Blocked an empty pop-up window');
+        if (kind === 'user') noteInConsole(wc, 'Blocked an empty pop-up window. In the Preview pop-ups open in the same page, so one a page opens empty and fills later (a print view, some sign-ins) needs your system browser.');
+        return { action: 'deny' };
+      }
+      const fields = formFields(postBody);
       const blocked = () => {
         log('warning', `Blocked pop-up to ${url}`);
         if (kind === 'user') noteInConsole(wc, `Blocked pop-up to ${url}`);
@@ -676,7 +692,7 @@ export class PreviewManager {
       const opener = checkNavigation(url, kind, entry.worktreePath).ok
         ? popupOpener(wc, referrer.url, Date.now() - lastInput < INPUT_COUNTS_MS)
         : null;
-      if (opener) void this.openPopup(kind, wc, opener, url, !!referrer.url).then((opened) => { if (!opened) blocked(); });
+      if (opener) void this.openPopup(kind, wc, opener, url, !!referrer.url, fields).then((opened) => { if (!opened) blocked(); });
       else blocked();
       return { action: 'deny' };
     });
@@ -702,10 +718,10 @@ export class PreviewManager {
    * page (an email preview), so in your page the page itself goes there for a
    * frame you did click in. False when neither goes.
    */
-  private async openPopup(kind: PreviewPageKind, wc: WebContents, opener: WebFrameMain, url: string, referrer: boolean): Promise<boolean> {
+  private async openPopup(kind: PreviewPageKind, wc: WebContents, opener: WebFrameMain, url: string, referrer: boolean, fields: [string, string][] | null): Promise<boolean> {
     const main = wc.mainFrame;
     if (opener === main) {
-      main.executeJavaScript(openInTabScript(url, referrer)).catch(() => {});
+      main.executeJavaScript(openInTabScript(url, referrer, fields ?? undefined)).catch(() => {});
       return true;
     }
     const frameUrl = opener.url;
@@ -714,7 +730,7 @@ export class PreviewManager {
     wc.on('did-start-navigation', onStart);
     let scripts = true;
     // What Electron says of a frame whose sandbox has no scripts.
-    opener.executeJavaScript(openInTabScript(url, referrer)).catch((e: unknown) => { scripts = errorText(e) !== 'Script not run'; });
+    opener.executeJavaScript(openInTabScript(url, referrer, fields ?? undefined)).catch((e: unknown) => { scripts = errorText(e) !== 'Script not run'; });
     await sleep(FRAME_OPENS_MS);
     if (wc.isDestroyed()) return true;
     wc.off('did-start-navigation', onStart);
@@ -722,6 +738,8 @@ export class PreviewManager {
     // The agent can't click in such a frame, and its page's DevTools
     // connection is taken.
     if (kind === 'agent') return false;
+    // A form sent from the page itself would pass for the page's own.
+    if (fields) return false;
     // One without scripts can't have asked by itself, so any click will do.
     if (!await frameWasUsed(wc.debugger, frameUrl, scripts) || wc.isDestroyed()) return false;
     wc.mainFrame.executeJavaScript(openInTabScript(url, false)).catch(() => {});

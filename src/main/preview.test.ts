@@ -487,7 +487,7 @@ describe('PreviewManager: pop-ups', () => {
     const main = Object.assign(frame('https://app.test/page'), { framesInSubtree: [] as FakeFrame[] });
     main.framesInSubtree.push(main);
     const embed = frame('https://ads.test/ad');
-    let handler!: (details: { url: string; referrer: { url: string } }) => unknown;
+    let handler!: (details: { url: string; referrer: { url: string }; postBody?: unknown }) => unknown;
     const wc = Object.assign(new EventEmitter(), {
       mainFrame: main,
       focusedFrame: null as FakeFrame | null,
@@ -501,7 +501,7 @@ describe('PreviewManager: pop-ups', () => {
     const add = vi.fn();
     const entry = { sessionId: 's1', worktreePath: path.resolve('/wt'), user: null, agent: { log: { add } } };
     (m as unknown as { wirePage: (entry: unknown, kind: string, wc: unknown) => void }).wirePage(entry, kind, wc);
-    const open = (url: string, referrer = '') => { expect(handler({ url, referrer: { url: referrer } })).toEqual({ action: 'deny' }); };
+    const open = (url: string, referrer = '', postBody?: unknown) => { expect(handler({ url, referrer: { url: referrer }, postBody })).toEqual({ action: 'deny' }); };
     const embedAd = () => { main.framesInSubtree.push(embed); };
     const click = () => { wc.emit('before-mouse-event', {}, { type: 'mouseDown' }); wc.emit('before-mouse-event', {}, { type: 'mouseUp' }); };
     /** Long enough for a frame to have started opening the address. */
@@ -518,6 +518,30 @@ describe('PreviewManager: pop-ups', () => {
     // loadURL would send SameSite=Strict cookies.
     await vi.runAllTimersAsync();
     expect(wc.loadURL).not.toHaveBeenCalled();
+  });
+
+  it('never puts one opened empty in place of your page, and says why', () => {
+    const { main, open } = setUp();
+    for (const url of ['', 'about:blank', 'about:blank#x']) {
+      main.executeJavaScript.mockClear();
+      open(url, 'https://app.test/');
+      expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Blocked an empty pop-up window.'));
+    }
+  });
+
+  it('sends a form on with its fields, from the frame it was in only', async () => {
+    const { main, embedAd, open, settle } = setUp();
+    const post = (contentType: string) => ({ contentType, data: [{ type: 'rawData', bytes: Buffer.from('a=1+2&') }, { type: 'rawData', bytes: Buffer.from('b=%C3%A9&a=3') }] });
+    open('https://bank.test/send', 'https://app.test/', post('application/x-www-form-urlencoded'));
+    expect(main.executeJavaScript).toHaveBeenCalledExactlyOnceWith(openInTabScript('https://bank.test/send', true, [['a', '1 2'], ['b', 'é'], ['a', '3']]));
+    open('https://bank.test/send', 'https://app.test/', post('multipart/form-data'));
+    expect(main.executeJavaScript).toHaveBeenLastCalledWith(openInTabScript('https://bank.test/send', true));
+
+    embedAd();
+    vi.mocked(frameWasUsed).mockResolvedValue(true);
+    open('https://bank.test/send', 'https://ads.test/', post('application/x-www-form-urlencoded'));
+    await settle();
+    expect(main.executeJavaScript).toHaveBeenLastCalledWith('console.warn("Blocked pop-up to https://bank.test/send")');
   });
 
   it("opens an embedded frame's from that frame, so Chromium's rule for frames applies", () => {

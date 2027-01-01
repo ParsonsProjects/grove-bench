@@ -527,8 +527,29 @@ export function focusedScript(): string {
  *  link there would. A link, not location.href, which can't leave out the
  *  referrer. Never throws, so a page can't pass for one without scripts
  *  (openPopup in preview.ts). */
-function openInTab(spec: { url: string; referrer: boolean }): void {
+function openInTab(spec: { url: string; referrer: boolean; fields?: [string, string][] }): void {
   try {
+    if (spec.fields) {
+      const form = document.createElement('form');
+      form.action = spec.url;
+      form.method = 'post';
+      form.target = '_top';
+      form.acceptCharset = 'utf-8';
+      form.hidden = true;
+      if (!spec.referrer) form.rel = 'noreferrer';
+      for (const [name, value] of spec.fields) {
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = name;
+        input.value = value;
+        form.append(input);
+      }
+      document.documentElement.append(form);
+      // Not form.submit: a field of that name takes its place.
+      HTMLFormElement.prototype.submit.call(form);
+      form.remove();
+      return;
+    }
     const link = document.createElement('a');
     link.href = spec.url;
     link.target = '_top';
@@ -537,8 +558,8 @@ function openInTab(spec: { url: string; referrer: boolean }): void {
   } catch { /* the page changed one of these */ }
 }
 
-export function openInTabScript(url: string, referrer: boolean): string {
-  return `(${openInTab.toString()})(${JSON.stringify({ url, referrer })})`;
+export function openInTabScript(url: string, referrer: boolean, fields?: [string, string][]): string {
+  return `(${openInTab.toString()})(${JSON.stringify({ url, referrer, fields })})`;
 }
 
 /** What the agent's page's log says when the page tries to use something of

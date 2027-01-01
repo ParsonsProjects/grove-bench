@@ -447,6 +447,17 @@ describe('openInTab', () => {
     ]);
   });
 
+  it('sends a form\'s fields on, whatever they are called, and leaves no form behind', () => {
+    const sent: unknown[] = [];
+    const submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(function (this: HTMLFormElement) {
+      sent.push({ action: this.getAttribute('action'), method: this.method, target: this.target, fields: [...new FormData(this)] });
+    });
+    openInTab({ url: 'https://example.com/a', referrer: true, fields: [['submit', 'x'], ['id', '1'], ['id', '2']] });
+    submit.mockRestore();
+    expect(sent).toEqual([{ action: 'https://example.com/a', method: 'post', target: '_top', fields: [['submit', 'x'], ['id', '1'], ['id', '2']] }]);
+    expect(document.querySelector('form')).toBeNull();
+  });
+
   it('never throws, whatever the page did to links', () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => { throw new Error('Script not run'); });
     expect(() => openInTab({ url: 'https://example.com/a', referrer: true })).not.toThrow();
