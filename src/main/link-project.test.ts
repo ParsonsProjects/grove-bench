@@ -9,6 +9,8 @@ const manager = vi.hoisted(() => ({
 }));
 const install = vi.hoisted(() => vi.fn());
 vi.mock('./deps-install.js', () => ({ detectPackageManager: async () => 'npm', installDependencies: install }));
+const setup = vi.hoisted(() => vi.fn());
+vi.mock('./setup-command.js', async (original) => ({ ...await original<typeof import('./setup-command.js')>(), runSetupCommand: setup }));
 /** Branches checked out in the other project. */
 const held = vi.hoisted(() => new Map<string, string>());
 vi.mock('./project-path.js', () => ({ projectKind: async () => 'git' }));
@@ -16,9 +18,10 @@ vi.mock('./git.js', () => ({ branchExistsAnywhere: async (_repo: string, branch:
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('./worktree-manager.js', () => ({ worktreeManager: manager, ThreadBranchMovedError: class extends Error {} }));
 vi.mock('./app-state.js', () => ({ listProjects: (repos: string[]) => repos }));
-vi.mock('./settings.js', () => ({ getSettings: () => ({ autoInstallDeps: true }) }));
+const own = vi.hoisted((): { projectSettings: Record<string, { setupCommand?: string }> } => ({ projectSettings: {} }));
+vi.mock('./settings.js', () => ({ getSettings: () => ({ autoInstallDeps: true, ...own }) }));
 
-const { isLinking, linkProject, otherGitProjects, stopLinking } = await import('./link-project.js');
+const { isLinking, linkProject, linksUnderway, otherGitProjects, stopAllLinking, stopLinking } = await import('./link-project.js');
 
 let root: string;
 beforeEach(async () => {
@@ -72,6 +75,20 @@ describe('linkProject', () => {
     manager.createLink.mockReset().mockResolvedValue({ repoPath: api, path: api, branch: 'feat' });
     manager.getWorktree.mockReturnValue({ linked: [{ repoPath: api, path: api, branch: 'feat' }] });
     install.mockReset().mockResolvedValue(undefined);
+    setup.mockReset().mockResolvedValue({ leftRunning: false });
+    own.projectSettings = {};
+  });
+
+  it("runs the project's setup command after its install, also one that failed, and says all that didn't work", async () => {
+    await linkProject(open(), api);
+    expect(setup).not.toHaveBeenCalled();
+
+    own.projectSettings = { [api]: { setupCommand: 'make' } };
+    install.mockRejectedValue(new Error('no network'));
+    setup.mockRejectedValue(new Error('failed with exit code 2.'));
+    const { warning } = await linkProject(open(), api);
+    expect(setup).toHaveBeenCalledWith('make', api, expect.any(AbortSignal));
+    expect(warning).toMatch(/npm install failed in api.*no network\n\napi's setup command failed with exit code 2\.$/s);
   });
 
   it('makes one link for two that ask at once', async () => {
@@ -96,6 +113,21 @@ describe('linkProject', () => {
     manager.listRepos.mockResolvedValue([path.join(root, 'app')]);
     await expect(linkProject(open(), api)).rejects.toThrow("isn't one of your projects");
     expect((await linkProject(open(), api, { anyRepo: true })).link.repoPath).toBe(api);
+  });
+
+  it('stops every link being made as Grove Bench quits, and waits for their setup commands', async () => {
+    own.projectSettings = { [api]: { setupCommand: 'make' } };
+    let ended = false;
+    setup.mockImplementation((_command: string, _dir: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => setTimeout(() => { ended = true; reject(signal.reason as Error); }, 5));
+    }));
+    const made = expect(linkProject(open(), api)).rejects.toThrow('Grove Bench closed');
+    await vi.waitFor(() => expect(setup).toHaveBeenCalled());
+    expect(linksUnderway()).toEqual([{ threadId: 't', project: 'api' }]);
+    await stopAllLinking();
+    expect(ended).toBe(true);
+    await made;
+    expect(linksUnderway()).toEqual([]);
   });
 
   it('stops the setup when the thread is deleted, and waits for it', async () => {

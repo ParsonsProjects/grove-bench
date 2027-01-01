@@ -55,6 +55,15 @@ describe('Settings > Projects', () => {
     await waitFor(() => expect(input).toHaveAttribute('placeholder', 'develop'));
   });
 
+  it("sets a project's setup command, and an empty field runs none", async () => {
+    render(ProjectSettings, { ongoto });
+    const input = screen.getByLabelText('Setup command');
+    await fireEvent.input(input, { target: { value: 'npm run build' } });
+    expect(saved()).toEqual({ '/api': { setupCommand: 'npm run build' } });
+    await fireEvent.input(input, { target: { value: '' } });
+    expect(saved()).toEqual({});
+  });
+
   it('keeps each project to its own', async () => {
     settingsStore.draft.projectSettings = { '/web': { baseBranch: 'next' } };
     render(ProjectSettings, { ongoto });

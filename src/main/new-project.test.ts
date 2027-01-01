@@ -32,6 +32,10 @@ vi.mock('./process-host.js', async () => {
 
 import { cloneProject, cloneRunning, createProject, stopClone } from './new-project.js';
 
+// Real git: slow on Windows CI. One over the limit leaves its clone running,
+// and that fails the tests after it too.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 let tmp: string;
 let parent: string;
 let config: string;

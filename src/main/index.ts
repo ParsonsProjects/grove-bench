@@ -21,6 +21,7 @@ import { appMenuTemplate } from './app-menu.js';
 import { installSpellcheckMenu } from './spellcheck.js';
 import { loadOnlyAppFiles, lockToAppPage } from './window-guard.js';
 import { runQuitCleanup } from './quit-cleanup.js';
+import { linksUnderway } from './link-project.js';
 import { cloneRunning, stopClone } from './new-project.js';
 import { handleAttachmentProtocol, registerAttachmentScheme, removeDeletedFolders } from './attachments.js';
 import { freezeLog, startStallWatch } from './freeze-log.js';
@@ -330,9 +331,10 @@ app.on('will-quit', () => {
 });
 
 /** Nothing running: no live conversation, none being set up, none still
- *  closing (one closed just before quitting), no terminal, no clone. */
+ *  closing (one closed just before quitting), no project being added to one,
+ *  no terminal, no clone. */
 function nothingRunning(): boolean {
-  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && terminalManager.count === 0 && !cloneRunning();
+  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && linksUnderway().length === 0 && terminalManager.count === 0 && !cloneRunning();
 }
 
 let shutdownDone: Promise<void> | null = null;

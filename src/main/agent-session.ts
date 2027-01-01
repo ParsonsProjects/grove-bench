@@ -70,7 +70,7 @@ import {
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
 import { gitRepoOf, hasCommits, inOtherCheckout, inTempFolder } from './git-repo-of.js';
-import { folderKey, isLinking, linkProject, otherGitProjects, stopLinking, type MadeLink } from './link-project.js';
+import { folderKey, isLinking, linkProject, linksUnderway, otherGitProjects, stopAllLinking, stopLinking, type MadeLink } from './link-project.js';
 import { SessionProjectLinks, type ProjectLinksHost } from './session-project-links.js';
 
 // SDK teardown rejections (a query closed with control responses in flight)
@@ -325,6 +325,9 @@ class AgentSessionManager {
   /** Cancels a setup in setupSteps, for setups that can stop part-way: a new
    *  thread's (a resume is only a moment). */
   private pendingSetupAborts = new Map<string, AbortController>();
+  /** Tells such a setup that its thread was closed: it still goes on to its
+   *  end, but without what can take long (the setup command). */
+  private pendingSetupCloses = new Map<string, AbortController>();
   /** closeAll() is running: no agent starts. */
   private quitting = false;
   /** Sessions closeSession() is still shutting down, keyed by id. They are
@@ -1727,9 +1730,10 @@ class AgentSessionManager {
    * Register an in-flight session setup so prompts sent for `id` before
    * createSession() has run are held until it settles. The entry clears
    * itself once the setup resolves or rejects. `abort`, when given, is how
-   * deleting the conversation stops the setup.
+   * deleting the conversation stops the setup, and `close` how closing it
+   * cuts the setup short.
    */
-  trackPendingSetup(id: string, setup: Promise<unknown>, abort?: AbortController): void {
+  trackPendingSetup(id: string, setup: Promise<unknown>, abort?: AbortController, close?: AbortController): void {
     const settled = setup.then(() => undefined, () => undefined);
     // Opened again during the step before this one: that stays what prompts,
     // a close and a delete wait for, as it ends last.
@@ -1738,11 +1742,16 @@ class AgentSessionManager {
     if (!reopened) this.pendingSetups.set(id, settled);
     if (abort) this.pendingSetupAborts.set(id, abort);
     else this.pendingSetupAborts.delete(id);
+    if (close) this.pendingSetupCloses.set(id, close);
+    else this.pendingSetupCloses.delete(id);
+    // Closed during the step before this one.
+    if (this.closesWaiting.has(id)) close?.abort();
     void settled.then(() => {
       if (this.pendingSetups.get(id) === settled) this.pendingSetups.delete(id);
       if (this.setupSteps.get(id) !== settled) return;
       this.setupSteps.delete(id);
       this.pendingSetupAborts.delete(id);
+      this.pendingSetupCloses.delete(id);
     });
   }
 
@@ -3472,6 +3481,7 @@ class AgentSessionManager {
   /** Close a thread once `setup`, and any step that follows it, has ended.
    *  Not one that opens the thread again: that waits for this close. */
   private closeAfterSetup(id: string, setup: Promise<void>, cutOff?: CutOffReason): Promise<void> {
+    this.pendingSetupCloses.get(id)?.abort();
     const closed = (async () => {
       for (let step: Promise<void> | undefined = setup; step;) {
         await step;
@@ -3641,6 +3651,15 @@ class AgentSessionManager {
   async closeAll(cutOff: CutOffReason = 'quit'): Promise<void> {
     this.quitting = true;
     try {
+      // Projects being added to open threads: said in those before they
+      // close, as nothing picks the setup up again.
+      for (const { threadId, project } of linksUnderway()) {
+        this.sessions.get(threadId)?.emit?.({
+          type: 'status', level: 'warning',
+          message: `Grove Bench closed while ${project} was being added to this thread, so its worktree may lack copied files, dependencies or its setup command's work.`,
+        });
+      }
+      const links = stopAllLinking();
       const closeSessions = () => { for (const id of [...this.sessions.keys()]) void this.closeSession(id, cutOff); };
       closeSessions();
       // New threads still being set up stop where they can, once their
@@ -3652,6 +3671,7 @@ class AgentSessionManager {
       }
       // One whose agent was already starting.
       closeSessions();
+      await links;
       await this.waitForCloses();
     } finally {
       this.quitting = false;
@@ -3665,7 +3685,7 @@ class AgentSessionManager {
     const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
     this.events.append(log, {
       type: 'status', level: 'warning',
-      message: 'Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules or dependencies.'
+      message: 'Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules, dependencies or what its setup command does.'
         + (unlinked.length > 0 ? ` It doesn't work in ${unlinked.join(', ')} yet: to add ${unlinked.length > 1 ? 'them' : 'it'}, open the thread, click the project's name beside its title and pick Add a project…` : ''),
     });
     this.events.flushSync(log);

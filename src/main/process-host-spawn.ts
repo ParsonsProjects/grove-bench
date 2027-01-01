@@ -304,7 +304,7 @@ export function createSpawnRunner(
       });
   }
 
-  function start({ id, file, args, cwd, env, findCommand, stdout, shell }: SpawnRequest): void {
+  function start({ id, file, args, cwd, env, findCommand, stdout, shell, verbatimArgs }: SpawnRequest): void {
     const startedAt = now();
     let child: ChildProcess;
     // The part of the launch that was finding the command (process-host-launch.ts):
@@ -313,7 +313,7 @@ export function createSpawnRunner(
     try {
       // stdout 'ignore': the process's output goes nowhere, so none is posted.
       const stdio: SpawnOptions['stdio'] = stdout === 'ignore' ? ['pipe', 'ignore', 'pipe'] : 'pipe';
-      const options: SpawnOptions = { cwd, env: launchEnv(env), stdio, windowsHide: true, ...(shell ? { shell: true } : {}) };
+      const options: SpawnOptions = { cwd, env: launchEnv(env), stdio, windowsHide: true, ...(shell ? { shell: true } : {}), ...(verbatimArgs ? { windowsVerbatimArguments: true } : {}) };
       // A shell gets one command line, joined here as execa joins it (Node
       // would join it too, warning that it does from Node 24). Otherwise
       // cross-spawn's parse finds the command and wraps a .cmd shim in

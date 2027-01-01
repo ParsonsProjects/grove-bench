@@ -231,13 +231,15 @@ vi.mock('./app-state.js', async (importOriginal) => {
 
 // ─── Mock Adapter ───
 
-const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}) }));
+const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}), underway: [] as { threadId: string; project: string }[], stopAll: vi.fn(async () => {}) }));
 vi.mock('./link-project.js', () => ({
   folderKey: (p: string) => path.resolve(p),
   otherGitProjects: async () => linkProject.others,
   linkProject: linkProject.make,
   isLinking: () => false,
   stopLinking: linkProject.stop,
+  linksUnderway: () => linkProject.underway,
+  stopAllLinking: linkProject.stopAll,
 }));
 
 interface MockQueryControl {
@@ -4251,6 +4253,21 @@ describe('AgentSessionManager close/destroy during setup', () => {
     expect(mockAdapter.lastHandle?.close).toHaveBeenCalled();
   });
 
+  it('tells a setup that its thread was closed, also in the step before it', async () => {
+    const id = 'test-close-setup-skip';
+    let checked!: () => void;
+    let made!: () => void;
+    const closes = [new AbortController(), new AbortController()];
+    sessionManager.trackPendingSetup(id, new Promise<void>((r) => { checked = r; }), new AbortController(), closes[0]);
+    const closing = sessionManager.closeSession(id);
+    expect(closes[0].signal.aborted).toBe(true);
+    sessionManager.trackPendingSetup(id, new Promise<void>((r) => { made = r; }), new AbortController(), closes[1]);
+    expect(closes[1].signal.aborted).toBe(true);
+    checked();
+    made();
+    await closing;
+  });
+
   /** Open the thread again after closing it, as SESSION_RESUME does. */
   function reopen(id: string) {
     const closing = sessionManager.waitingClose(id);
@@ -4445,6 +4462,27 @@ describe('AgentSessionManager close/destroy during setup', () => {
 });
 
 describe('AgentSessionManager.closeAll()', () => {
+  it('stops a project being added to a thread, waits for it, and says so in the thread', async () => {
+    const window = makeMockWindow();
+    await sessionManager.createSession({
+      id: 'test-quit-link', branch: 'main', cwd: '/repo', repoPath: '/repo', window, adapterType: 'mock',
+    });
+    linkProject.underway = [{ threadId: 'test-quit-link', project: 'web' }];
+    let stopped!: () => void;
+    linkProject.stopAll.mockImplementationOnce(() => new Promise<void>((r) => { stopped = r; }));
+    let closed = false;
+    try {
+      const closing = sessionManager.closeAll().then(() => { closed = true; });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(closed).toBe(false);
+      stopped();
+      await closing;
+    } finally {
+      linkProject.underway = [];
+    }
+    expect(window._send.mock.calls.map((call: unknown[]) => call[1])).toContainEqual({ type: 'status', level: 'warning', message: expect.stringMatching(/^Grove Bench closed while web was being added/) });
+  });
+
   it('stops new threads being set up and starts no agent, however many steps are left', async () => {
     const checks = new AbortController();
     const setup = new AbortController();

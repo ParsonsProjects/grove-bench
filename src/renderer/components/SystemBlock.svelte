@@ -7,7 +7,7 @@
     {text}
   </div>
 {:else if variant === 'warning'}
-  <div role="note" class="py-1 pl-3 break-words border-l-4 border-amber-500 text-xs text-amber-500">
+  <div role="note" class="py-1 pl-3 whitespace-pre-line break-words border-l-4 border-amber-500 text-xs text-amber-500">
     {text}
   </div>
 {:else}

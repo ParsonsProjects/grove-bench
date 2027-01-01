@@ -83,6 +83,7 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: 'project-branch-rule', section: 'projects', label: "A project's branch naming rule", keywords: 'ticket prefix per project' },
   { id: 'project-permission-mode', section: 'projects', label: "A project's permission mode", keywords: 'ask plan edit auto read-safe default per project message box' },
   { id: 'project-copy-files', section: 'projects', label: 'Files to copy into new worktrees', keywords: '.env environment npmrc untracked ignored config secrets git wildcard' },
+  { id: 'project-setup-command', section: 'projects', label: 'Setup command for new worktrees', keywords: 'script build bootstrap init prepare run before agent starts codegen migrate docker' },
 
   { id: 'plan-usage-alert', section: 'limits', label: 'Plan usage alert', keywords: 'rate limit 5-hour weekly percent warning runway window claude' },
   { id: 'thread-spend-limit', section: 'limits', label: 'Spend limit per thread', keywords: 'cost budget dollars money cap pause continue stop list price' },

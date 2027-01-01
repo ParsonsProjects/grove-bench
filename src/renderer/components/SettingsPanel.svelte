@@ -131,6 +131,7 @@
     'project-base-branch': projectHasGit,
     'project-branch-rule': projectHasGit,
     'project-copy-files': projectHasGit,
+    'project-setup-command': projectHasGit,
   };
   const results = $derived(
     searchSettings(query, visibleSections.map((s) => s.id)).filter((e) => SHOWN_WHEN[e.id]?.() ?? true),

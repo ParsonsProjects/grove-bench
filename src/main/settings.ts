@@ -346,6 +346,7 @@ const settingsSchema = z.object({
     branchNamingRule: z.string().optional(),
     permissionModes: z.record(z.string(), z.string()).optional(),
     copyFiles: z.array(z.string()).optional(),
+    setupCommand: z.string().optional(),
   }), 'settings of the project', "all projects' own settings"),
   theme: z.enum(['system', 'dark', 'light']).catch(DEFAULT_SETTINGS.theme),
   logLevel: z.enum(LOG_LEVELS).catch(DEFAULT_SETTINGS.logLevel),

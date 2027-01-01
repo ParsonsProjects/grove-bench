@@ -237,7 +237,7 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [ ] Customizable keybindings (`~/.grove-bench/keybindings.json`)
 - [x] Command palette (`Ctrl+K`) that runs actions by name: the open thread's panels and menu, the agent's mode, model and other settings, git (it only opens the place where you do it), pages, parts of Settings, and new threads. Recent commands come first, and a destructive one never runs on `Enter` unless its name was typed or it was picked (`CommandPalette.svelte`, `lib/command-search.ts`; the list is `lib/app-commands.ts`). `Ctrl+R` stays as thread search
 - [x] Keyboard navigation: `Ctrl+1` to `Ctrl+9` open the first nine threads in the sidebar as it is listed now, and holding `Ctrl` shows their numbers (`Sidebar.svelte`); `Alt+Left` and `Alt+Right` go back and forward between threads (`stores/threadHistory.svelte.ts`); `F2` renames a thread in the list. `F6` between areas, and the arrow keys, `Delete` and `Shift+F10` in the sidebar, were done before
-- [ ] Project scripts (user-defined scripts bound to keyboard shortcuts, and optionally run when a worktree is created or a thread is closed)
+- [ ] Project scripts: saved commands to run from a thread, bound to a shortcut. A command run in each new worktree is done (**Setup command** in Settings > Projects, `setup-command.ts`). One to run when a thread is closed waits for someone to need it: closing keeps the worktree
 - [x] Settings per project (Settings > Projects): base branch, branch naming, default permission mode per agent, and the files copied to new worktrees, with wildcards (`projectSettings` in `settings.ts`, `shared/project-settings.ts`, `copy-files.ts`)
 
 ### Dev & Preview

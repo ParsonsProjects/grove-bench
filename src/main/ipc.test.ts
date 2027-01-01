@@ -94,6 +94,7 @@ vi.mock('./plain-model.js', () => plainModel);
 vi.mock('./background-tasks.js', () => ({ agentForProject: vi.fn(), recordedAgent: vi.fn(), backgroundModelFor: vi.fn(), namedBackgroundModel: vi.fn() }));
 vi.mock('./editor-launch.js', () => ({ launchEditor: vi.fn() }));
 vi.mock('./deps-install.js', () => ({ detectPackageManager: vi.fn(), installDependencies: vi.fn() }));
+vi.mock('./setup-command.js', async (original) => ({ ...await original<typeof import('./setup-command.js')>(), runSetupCommand: vi.fn(async () => ({ leftRunning: false })) }));
 // hasSubmodules reads the worktree for real; reading git's config and the
 // setup itself are stand-ins.
 vi.mock('./worktree-submodules.js', async (importOriginal) => ({
@@ -157,6 +158,7 @@ import { generateBranchName } from './branch-name.js';
 import { generateGoal } from './session-goal.js';
 import { launchEditor } from './editor-launch.js';
 import { detectPackageManager, installDependencies } from './deps-install.js';
+import { runSetupCommand } from './setup-command.js';
 import { ignoredFiles } from './disk-usage.js';
 import { initSubmodules, readSubmoduleConfig, submoduleCommits } from './worktree-submodules.js';
 import { logRendererError } from './crash-handling.js';
@@ -185,8 +187,8 @@ const flush = () => new Promise((r) => setImmediate(r));
 
 /** The setup SESSION_CREATE/SESSION_RESUME handed to trackPendingSetup. */
 function lastSetup() {
-  const [id, promise, abort] = m.sessionManager.trackPendingSetup.mock.calls.at(-1)!;
-  return { id: id as string, promise: promise as Promise<unknown>, abort: abort as AbortController | undefined };
+  const [id, promise, abort, close] = m.sessionManager.trackPendingSetup.mock.calls.at(-1)!;
+  return { id: id as string, promise: promise as Promise<unknown>, abort: abort as AbortController | undefined, close: close as AbortController | undefined };
 }
 
 /** Events a new conversation's tab was sent. */
@@ -862,7 +864,7 @@ describe('SESSION_CREATE', () => {
     await setup.promise;
 
     expect(installDependencies).toHaveBeenCalledWith(withPkg, 'pnpm', setup.abort!.signal);
-    expect(tabEvents(id)).toContainEqual({ type: 'error', message: 'pnpm install failed:\nERR_PNPM_FETCH_404' });
+    expect(tabEvents(id)).toContainEqual({ type: 'status', level: 'warning', message: 'pnpm install failed:\nERR_PNPM_FETCH_404' });
   });
 
   /** New worktrees made in a folder of their own, holding `files`. */
@@ -897,6 +899,55 @@ describe('SESSION_CREATE', () => {
     );
     expect(order).toEqual(['submodules', 'copy', 'install']);
     expect(tabEvents(id).map((e) => (e as { message?: string }).message)).toContain('Setting up submodules…');
+  });
+
+  it("runs each project's setup command once its dependencies are in, and starts the thread when one fails", async () => {
+    m.settings.getSettings.mockReturnValue({
+      autoInstallDeps: true,
+      projectSettings: { '/repo': { setupCommand: 'npm run build' }, '/b': { setupCommand: 'make' } },
+    });
+    const dir = worktreeWith({ 'package.json': '{}' });
+    m.appState.listProjects.mockReturnValue(['/repo', '/b']);
+    m.worktreeManager.listRepos.mockResolvedValue([]);
+    m.worktreeManager.createLink.mockResolvedValue({ repoPath: '/b', path: '/wt/b', branch: 'feat' });
+    vi.mocked(git.branchExistsAnywhere).mockResolvedValue(false);
+    const order: string[] = [];
+    vi.mocked(detectPackageManager).mockResolvedValue('npm');
+    vi.mocked(installDependencies).mockImplementation(async () => { order.push('install'); });
+    vi.mocked(runSetupCommand).mockImplementation(async (command) => {
+      order.push(command);
+      if (command === 'make') throw new Error('failed with exit code 2, so it is not set up.');
+      return { leftRunning: true };
+    });
+
+    const { id } = await create({ linkedRepos: ['/b'] });
+    const setup = lastSetup();
+    await setup.promise;
+
+    expect(order).toEqual(['install', 'npm run build', 'make']);
+    expect(runSetupCommand).toHaveBeenCalledWith('npm run build', dir, setup.abort!.signal, setup.close!.signal);
+    expect(win.webContents.send).toHaveBeenCalledWith(IPC.SESSION_STATUS, id, 'installing');
+    const messages = tabEvents(id).map((e) => (e as { message?: string }).message);
+    expect(messages).toEqual(expect.arrayContaining(['Running the setup command…', "Running b's setup command…"]));
+    // Warnings: an error would end the setup for the window, with the rest still to run.
+    expect(tabEvents(id).filter((e) => e.type !== 'status' || e.level)).toEqual([
+      { type: 'status', level: 'warning', message: expect.stringMatching(/^The setup command left a program running/) },
+      { type: 'status', level: 'warning', message: "b's setup command failed with exit code 2, so it is not set up." },
+    ]);
+    expect(m.sessionManager.createSession).toHaveBeenCalled();
+  });
+
+  it('starts no agent when the thread is deleted during the setup command', async () => {
+    m.settings.getSettings.mockReturnValue({ projectSettings: { '/repo': { setupCommand: 'make' } } });
+    vi.mocked(runSetupCommand).mockImplementationOnce((_command, _dir, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason as Error));
+    }));
+    await create();
+    const setup = lastSetup();
+    await vi.waitFor(() => expect(runSetupCommand).toHaveBeenCalled());
+    setup.abort!.abort();
+    await setup.promise;
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
   });
 
   it("leaves submodules alone for a project without them, when turned off, and by default", async () => {
@@ -938,7 +989,8 @@ describe('SESSION_CREATE', () => {
     await lastSetup().promise;
 
     expect(tabEvents(id)).toContainEqual({
-      type: 'error',
+      type: 'status',
+      level: 'warning',
       message: "Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\nfatal: repository 'https://example.com/lib.git/' not found\n\nOnce that's sorted, run this in the Terminal tab:\ngit -c submodule.active=. submodule update --progress --recursive",
     });
     expect(m.sessionManager.createSession).toHaveBeenCalled();
@@ -953,7 +1005,8 @@ describe('SESSION_CREATE', () => {
     await lastSetup().promise;
 
     expect(tabEvents(id)).toContainEqual({
-      type: 'error',
+      type: 'status',
+      level: 'warning',
       message: "The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\ngit-lfs was not found",
     });
     expect(m.sessionManager.createSession).toHaveBeenCalled();
@@ -971,7 +1024,7 @@ describe('SESSION_CREATE', () => {
     const { id } = await create();
     await lastSetup().promise;
 
-    expect(tabEvents(id)).toContainEqual({ type: 'error', message: 'npm install failed:\nnpm ERR! 404' });
+    expect(tabEvents(id)).toContainEqual({ type: 'status', level: 'warning', message: 'npm install failed:\nnpm ERR! 404' });
     expect(m.sessionManager.createSession).toHaveBeenCalled();
   });
 
@@ -1007,7 +1060,8 @@ describe('SESSION_CREATE', () => {
     await lastSetup().promise;
 
     expect(tabEvents(id)).toContainEqual({
-      type: 'error',
+      type: 'status',
+      level: 'warning',
       message: "This project uses pnpm, which isn't installed or isn't on PATH, so the worktree's dependencies weren't installed.",
     });
     expect(m.sessionManager.createSession).toHaveBeenCalled();

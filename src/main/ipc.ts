@@ -8,6 +8,7 @@ import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, Br
 import { errorMessage } from '../shared/error-message.js';
 import { NOT_ON_GITHUB } from '../shared/github-links.js';
 import { linkedProjectNotes } from './linked-projects.js';
+import { leftRunningNote, runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
 import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
 import { linkChangeNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
@@ -665,6 +666,12 @@ export function registerHandlers() {
     // Deleting the conversation meanwhile aborts it (see destroySession).
     const setupAbort = new AbortController();
     const { signal } = setupAbort;
+    // Closing it only skips its setup command (trackPendingSetup).
+    const setupClose = new AbortController();
+    /** A problem that doesn't stop the thread from starting. Not an error:
+     *  before the agent is up, the window takes one for the end of the
+     *  setup, and the thread would look idle while the rest of it runs. */
+    const warn = (message: string) => emitPrelaunch({ type: 'status', level: 'warning', message });
     const setupPromise = (async () => {
       try {
         emitPrelaunch({ type: 'status', message: 'Creating worktree…' });
@@ -681,7 +688,7 @@ export function registerHandlers() {
         signal.throwIfAborted();
         if (worktree.notice) emitPrelaunch({ type: 'status', level: 'warning', message: worktree.notice });
         if (worktree.hookError) {
-          emitPrelaunch({ type: 'error', message: `The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\n${worktree.hookError}` });
+          warn(`The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\n${worktree.hookError}`);
         }
 
         // Submodules: git worktree add leaves them as empty folders
@@ -703,7 +710,8 @@ export function registerHandlers() {
             logger.warn(`Submodule setup failed for worktree ${worktree.id}:`, e);
             const detail = (e as Error | null)?.message || String(e);
             emitPrelaunch({
-              type: 'error',
+              type: 'status',
+              level: 'warning',
               message: `Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`,
             });
           }
@@ -744,17 +752,37 @@ export function registerHandlers() {
               const err = e as { stderr?: string; message?: string };
               const stderr = err.stderr || err.message || String(e);
               logger.warn(`${manager} install failed in ${dir}:`, e);
-              emitPrelaunch({ type: 'error', message: `${manager} install failed${where}:\n${stderr}` });
+              warn(`${manager} install failed${where}:\n${stderr}`);
             } else if (manager !== 'npm') {
               // The project asks for this tool, and npm used to run in its
               // place. No package.json, or no npm at all, stays quiet as before.
               logger.warn(`${manager} isn't installed; no dependencies installed in ${dir}`);
-              emitPrelaunch({ type: 'error', message: `${project ?? 'This project'} uses ${manager}, which isn't installed or isn't on PATH, so the worktree's dependencies weren't installed.` });
+              warn(`${project ?? 'This project'} uses ${manager}, which isn't installed or isn't on PATH, so the worktree's dependencies weren't installed.`);
             }
           }
         };
         const autoInstall = settings.getSettings().autoInstallDeps;
         if (autoInstall) await installDeps(worktree.path, null);
+
+        // The project's own setup command, once what it may need is there.
+        // One that fails is said, and the thread still starts.
+        const runSetup = async (dir: string, repoPath: string, project?: string) => {
+          const command = setupCommand(repoPath);
+          if (!command) return;
+          if (!project && !win.isDestroyed()) win.webContents.send(IPC.SESSION_STATUS, worktree.id, 'installing');
+          emitPrelaunch({ type: 'status', message: `Running ${project ? `${project}'s` : 'the'} setup command…` });
+          try {
+            const { leftRunning } = await runSetupCommand(command, dir, signal, setupClose.signal);
+            if (leftRunning) warn(leftRunningNote(project));
+            perfSteps.step(id, project ? `${project} setup command` : 'setup command');
+          } catch (e) {
+            if (signal.aborted) throw e;
+            perfSteps.step(id, project ? `${project} setup command (failed)` : 'setup command (failed)');
+            logger.warn(`The setup command of ${repoPath} didn't work in ${dir}:`, e);
+            warn(setupCommandFailed(e, project));
+          }
+        };
+        await runSetup(worktree.path, opts.repoPath);
 
         // Linked projects' worktrees, on the same branch name. One that
         // fails is said and left out: the thread still starts.
@@ -767,10 +795,10 @@ export function registerHandlers() {
             unlinked.delete(plan.repoPath);
             perfSteps.step(id, `link ${project}`);
             if (notice) emitPrelaunch({ type: 'status', level: 'warning', message: `${project}: ${notice}` });
-            if (hookError) emitPrelaunch({ type: 'error', message: linkHookFailed(project, hookError) });
+            if (hookError) warn(linkHookFailed(project, hookError));
             const submoduleError = await linkSubmodules(link.path, project, signal,
               () => emitPrelaunch({ type: 'status', message: `Setting up ${project}'s submodules…` }));
-            if (submoduleError) emitPrelaunch({ type: 'error', message: submoduleError });
+            if (submoduleError) warn(submoduleError);
             signal.throwIfAborted();
             try {
               await worktreeManager.copyConfigFiles(plan.repoPath, link.path);
@@ -778,10 +806,11 @@ export function registerHandlers() {
               logger.warn(`Failed to copy untracked files to ${link.path}:`, e);
             }
             if (autoInstall) await installDeps(link.path, project);
+            await runSetup(link.path, plan.repoPath, project);
           } catch (e) {
             if (signal.aborted) throw e;
             logger.warn(`Could not link ${plan.repoPath} to ${id}:`, e);
-            emitPrelaunch({ type: 'error', message: `Couldn't make a worktree of ${project}, so this thread works without it: ${(e as Error | null)?.message || String(e)}` });
+            warn(`Couldn't make a worktree of ${project}, so this thread works without it: ${(e as Error | null)?.message || String(e)}`);
           }
         }
 
@@ -836,7 +865,7 @@ export function registerHandlers() {
     // Don't await — let it run in the background
     setupPromise.catch(() => {}); // prevent unhandled rejection
     // Prompts sent to the new tab while setup runs wait for it to finish.
-    sessionManager.trackPendingSetup(id, setupPromise, setupAbort);
+    sessionManager.trackPendingSetup(id, setupPromise, setupAbort, setupClose);
 
     // The agent the session will run on, resolved as sessionManager.createSession
     // does. The session doesn't exist yet, and without this the renderer files
