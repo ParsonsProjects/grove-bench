@@ -80,6 +80,12 @@ describe('usageCsv', () => {
     expect(rowsOf(records, at(9)).map((r) => r[0])).toEqual(['2026-06-09']);
   });
 
+  it('leaves out of a range what the dialog does: a turn dated later than now', () => {
+    const records = [rec({ at: at(9), usd: 1 }), rec({ at: at(20), usd: 2 })];
+    expect(usageCsv(records, at(8), labels, at(10)).rows).toBe(1);
+    expect(usageCsv(records, null, labels, at(10)).rows).toBe(2);
+  });
+
   it('names a removed thread by its latest title on every row', () => {
     const rows = rowsOf([
       rec({ thread: 'gone', at: at(9), title: 'Latest', repoPath: '/new' }),

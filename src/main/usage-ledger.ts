@@ -75,10 +75,12 @@ export function modelShares(r: UsageRecord): ModelTurnUsage[] {
   return r.models;
 }
 
-/** Whether a record counts from `since` (epoch ms; null for all time). One
- *  with no date counts only toward all time. */
-export function inRange(r: UsageRecord, since: number | null): boolean {
-  return since === null || (r.at !== undefined && r.at >= since);
+/** Whether a record counts from `since` (epoch ms; null for all time) up to
+ *  `now`. One with no date counts only toward all time, and so does one dated
+ *  later than now: the PC's clock was ahead when it ended, and it would be in
+ *  every range until that day comes. */
+export function inRange(r: UsageRecord, since: number | null, now: number): boolean {
+  return since === null || (r.at !== undefined && r.at >= since && r.at <= now);
 }
 
 /** Gives the local day of each time asked for, as localDay does. Records
@@ -101,14 +103,15 @@ function dayFinder(): (at: number) => string {
 }
 
 /**
- * Add up `records` from `since` (epoch ms; null for all time). Records with
- * no date count only toward all time. `labels`: each thread that still
+ * Add up `records` from `since` (epoch ms; null for all time), as inRange
+ * counts them. `labels`: each thread that still
  * exists; the rest show as removed, under the title they last had.
  */
 export function summarize(
   records: readonly UsageRecord[],
   since: number | null,
   labels: ReadonlyMap<string, ThreadLabel>,
+  now = Date.now(),
 ): Omit<UsageSummary, 'backfilling'> {
   const total = emptyTotals();
   const undated = emptyTotals();
@@ -122,7 +125,7 @@ export function summarize(
 
   for (const r of records) {
     if (!r.backfilled && r.at !== undefined && (recordingSince === null || r.at < recordingSince)) recordingSince = r.at;
-    if (!inRange(r, since)) continue;
+    if (!inRange(r, since, now)) continue;
     add(total, r);
     if (r.at === undefined) {
       add(undated, r);

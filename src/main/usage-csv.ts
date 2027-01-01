@@ -51,9 +51,10 @@ export function usageCsv(
   records: readonly UsageRecord[],
   since: number | null,
   labels: ReadonlyMap<string, ThreadLabel>,
+  now = Date.now(),
 ): { text: string; rows: number } {
-  const threads = new Map(summarize(records, since, labels).byThread.map((t) => [t.thread, t]));
-  const turns = records.filter((r) => inRange(r, since))
+  const threads = new Map(summarize(records, since, labels, now).byThread.map((t) => [t.thread, t]));
+  const turns = records.filter((r) => inRange(r, since, now))
     .sort((a, b) => (a.at === undefined || b.at === undefined ? Number(a.at === undefined) - Number(b.at === undefined) : a.at - b.at));
 
   const lines = [COLUMNS.join(',')];
