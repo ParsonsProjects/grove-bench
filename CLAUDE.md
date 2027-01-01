@@ -74,6 +74,7 @@ src/
     git-status-parser.ts
     pr-actions.ts      # PR actions from the Branch tab: merge (or bypass), auto-merge, ready/draft, close/reopen, update branch, delete branch
     preview.ts         # Preview tab: your page (WebContentsView) + the agent's (offscreen)
+    preview-preload.ts # Your Preview page's preload (2nd entry of the preload Vite config): keeps its alerts shut while it's hidden, and exposes nothing
     preview-*.ts       # Preview URL rules, console log, network log, in-page scripts, keys, sign-in questions (HTTP Basic), DevTools calls (eval, emulation), one tool call and what it may still send
     attachments.ts     # Attached files and images tools return, served over grove-attachment://
     worktree-files.ts  # Worktree files the thread shows or opens (agent's images, links, files made)
@@ -124,7 +125,7 @@ TODO.md                # Gap analysis vs competitors
 - `electron-builder.yml` — electron-builder config (NSIS installer, update feed)
 - `vite.main.config.mjs` — Vite config for main process
 - `vite.renderer.config.mjs` — Vite config for renderer
-- `vite.preload.config.mjs` — Vite config for preload script
+- `vite.preload.config.mjs` — Vite config for the preload scripts (Grove's window, your Preview page)
 - `vitest.config.mts` — Test config (projects: main, renderer)
 - `svelte.config.mjs` — Svelte compiler config
 - `eslint.config.mjs`: ESLint flat config (typescript-eslint with type-aware rules, eslint-plugin-svelte). `eslint-suppressions.json` lists the errors the code had when it was added; only new ones fail. `scripts/check-lint-suppressions.mjs` fails CI if the list grows or names a file that is gone

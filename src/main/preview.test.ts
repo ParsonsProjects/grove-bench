@@ -388,7 +388,10 @@ describe('PreviewManager: your page\'s life', () => {
 
   it('lets you stop a page that keeps opening boxes, and keeps its alerts shut while it is hidden', () => {
     const { wc } = setUp();
-    expect(vi.mocked(WebContentsView).mock.calls[0][0]?.webPreferences).toMatchObject({ safeDialogs: true });
+    expect(vi.mocked(WebContentsView).mock.calls[0][0]?.webPreferences).toMatchObject({
+      safeDialogs: true, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      preload: expect.stringMatching(/preload[\\/]preview-preload\.js$/), nodeIntegrationInSubFrames: true,
+    });
     const frame = Object.assign(new EventEmitter(), { executeJavaScript: vi.fn(() => Promise.resolve()) });
     wc.emit('frame-created', {}, { frame });
     expect(frame.executeJavaScript).not.toHaveBeenCalled();
@@ -463,12 +466,12 @@ describe('PreviewManager: the keyboard and your page', () => {
     expect(m.focusPage('s1')).toBe(false);
     expect(m.focusPage('unknown')).toBe(false);
     m.setViewport('s1', { x: 0, y: 0, width: 100, height: 100 });
-    wc.isDestroyed.mockReturnValue(true);
-    expect(m.focusPage('s1')).toBe(false);
-    expect(wc.focus).toHaveBeenCalledOnce();
     // That would bring Grove over the app you went to.
     win.isFocused.mockReturnValueOnce(false);
     expect(m.focusPage('s1')).toBe(false);
+    wc.isDestroyed.mockReturnValue(true);
+    expect(m.focusPage('s1')).toBe(false);
+    expect(wc.focus).toHaveBeenCalledOnce();
   });
 
   it('goes back into the page shown again after Grove hid it, if it was there and nothing in Grove took it', () => {

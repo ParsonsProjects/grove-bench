@@ -16,7 +16,8 @@
  *   WebContentsView stops painting and can't be captured reliably. The agent's
  *   page only opens local URLs (see preview-policy.ts).
  *
- * Both pages run sandboxed with no preload and no Node, deny permission
+ * Both pages run sandboxed with no Node, and no preload but the one that keeps
+ * your page's boxes shut while it's hidden (preview-preload.ts), deny permission
  * requests (except writing to the clipboard in your page) and are closed with the
  * conversation. The project's storage stays until Clear sign-ins or Remove
  * project.
@@ -538,6 +539,9 @@ export class PreviewManager {
         // An alert in a loop can be stopped, as in Chrome.
         safeDialogs: true,
         safeDialogsMessage: "Don't let this page show more boxes",
+        preload: path.join(__dirname, '../preload/preview-preload.js'),
+        // Runs the preload in frames too. None gets Node: nodeIntegration is off.
+        nodeIntegrationInSubFrames: true,
       },
     });
     view.setBackgroundColor('#ffffff');
@@ -820,6 +824,8 @@ export class PreviewManager {
       const win = this.window;
       if (mouse.type === 'mouseDown' && win && !win.isDestroyed()) win.webContents.send(IPC.PREVIEW_KEY, entry.sessionId, { action: 'clicked' } satisfies PreviewKeyForward);
     });
+    // For a frame the preload didn't run in: later than the page's own
+    // scripts, but before most clicks and timers.
     wc.on('frame-created', (_event, { frame }) => {
       frame?.on('dom-ready', () => { frame.executeJavaScript(quietWhileHiddenScript()).catch(() => {}); });
     });

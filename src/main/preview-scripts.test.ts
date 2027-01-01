@@ -474,14 +474,37 @@ describe('openInTab', () => {
 });
 
 describe('quietWhileHidden', () => {
-  it("opens the page's boxes only while it is on screen, and says so in the console", () => {
+  /** As the browser's own shows itself. */
+  const browserBox = <T extends object>(name: string, box: T): T => Object.assign(box, { toString: () => `function ${name}() { [native code] }` });
+
+  it("leaves a page's own boxes alone", () => {
     const { alert, confirm } = window;
-    const real = { alert: vi.fn(), confirm: vi.fn(() => true) };
+    const own = { alert: () => {}, confirm: () => Promise.resolve(true) };
+    Object.assign(window, own);
+    try {
+      quietWhileHidden();
+      expect(window.alert).toBe(own.alert);
+      expect(window.confirm).toBe(own.confirm);
+    } finally {
+      Object.assign(window, { alert, confirm });
+    }
+  });
+
+  it("opens the page's boxes only while it is on screen, and says so in the console", async () => {
+    const { alert, confirm } = window;
+    const real = { alert: browserBox('alert', vi.fn()), confirm: browserBox('confirm', vi.fn(() => true)) };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     Object.assign(window, real);
     try {
+      const executeInMainWorld = vi.fn(({ func }: { func: () => void }) => func());
+      vi.doMock('electron', () => ({ contextBridge: { executeInMainWorld } }));
+      await import('./preview-preload.js');
+      expect(executeInMainWorld).toHaveBeenCalledOnce();
+      const { confirm: quiet } = window;
+      // Again once the page is there: nothing left to do.
       quietWhileHidden();
+      expect(window.confirm).toBe(quiet);
       window.alert('hi');
       expect(window.confirm('sure?')).toBe(true);
       hidden.mockReturnValue(true);

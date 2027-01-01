@@ -566,17 +566,20 @@ export function openInTabScript(url: string, referrer: boolean, fields?: [string
 
 /** Runs in your page: its alert and confirm boxes open over the whole Grove
  *  window, so while the page is out of sight (another thread is open) they
- *  are answered Cancel and said in its console instead. */
-function quietWhileHidden(): void {
+ *  are answered Cancel and said in its console instead. Only the browser's
+ *  own boxes: one the page draws itself opens nothing over Grove, and may
+ *  answer with a promise. So running it twice changes nothing either. */
+export function quietWhileHidden(): void {
+  const isBrowsers = (name: 'alert' | 'confirm') => /^function (?:alert|confirm)\(\)\s*\{\s*\[native code/.test(String(Reflect.get(window, name)));
   const alert = window.alert.bind(window);
   const confirm = window.confirm.bind(window);
   const say = (kind: string, message: unknown) =>
     console.warn(`The page isn't on screen in Grove Bench, so this ${kind} box didn't open: ${String(message)}`);
-  window.alert = (...args: [unknown?]) => {
+  if (isBrowsers('alert')) window.alert = (...args: [unknown?]) => {
     if (document.hidden) say('alert', args[0] ?? '');
     else alert(...args);
   };
-  window.confirm = (...args: [string?]) => {
+  if (isBrowsers('confirm')) window.confirm = (...args: [string?]) => {
     if (!document.hidden) return confirm(...args);
     say('confirm', args[0] ?? '');
     return false;
