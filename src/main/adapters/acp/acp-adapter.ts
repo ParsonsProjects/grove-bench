@@ -656,7 +656,8 @@ export class AcpAdapter implements AgentAdapter {
       rpc.close();
       await endAgent(proc, this.id);
       try {
-        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+        // Not rmSync, which deletes what a junction leads to (remove-tree-walk.ts).
+        await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
       } catch (e) {
         // A folder still in use mustn't turn the answer into an error.
         logger.debug(`[${this.id}] could not remove ${dir}:`, e);
