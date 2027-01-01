@@ -306,6 +306,8 @@ export interface JumpRequest {
 // ─── Store ───
 
 let msgCounter = 0;
+/** How many events a jump far back reads at a time. */
+const JUMP_PAGE_EVENTS = 1000;
 /** What the message boxes held when Grove Bench last closed. */
 const SAVED_UNSENT = unsentStore.loadThreads();
 const NO_FILES: AttachedFile[] = [];
@@ -843,12 +845,13 @@ class MessageStore {
    * answers from newer events whose calls are in this page are applied to it.
    * Called while a page loads, it waits for that one: a caller paging on
    * (loadOlderUntil, for a jump) would otherwise see nothing load and stop.
+   * `until`: read on to the event with this index.
    */
-  async loadOlderEvents(sessionId: string, pageSize = 200): Promise<void> {
+  async loadOlderEvents(sessionId: string, pageSize = 200, until?: number): Promise<void> {
     const p = this.paginationBySession[sessionId];
     if (p?.loading) return this.olderLoads.get(sessionId);
     if (!p || p.loadedFromIndex <= 0) return;
-    const load = this.loadOlderPage(sessionId, p, pageSize);
+    const load = this.loadOlderPage(sessionId, p, pageSize, until);
     this.olderLoads.set(sessionId, load);
     try {
       await load;
@@ -873,60 +876,68 @@ class MessageStore {
     }
   }
 
-  private async loadOlderPage(sessionId: string, p: { totalCount: number; loadedFromIndex: number; loading: boolean }, pageSize: number) {
+  /** Pages on until the event at `until` is loaded (one page, without it).
+   *  Its messages join the thread together: each page that joined alone
+   *  would draw the thread anew, seconds of it over a long history. */
+  private async loadOlderPage(sessionId: string, p: { totalCount: number; loadedFromIndex: number; loading: boolean }, pageSize: number, until = Infinity) {
     this.paginationBySession[sessionId] = { ...p, loading: true };
+    let older: ChatMessage[] = [];
+    let from = p.loadedFromIndex;
+    // Cleared (/clear, delete, a fresh replay) while this loaded: the page
+    // no longer fits. (State reads come back as proxies, so compare fields.)
+    const fits = () => {
+      const now = this.paginationBySession[sessionId];
+      return !!now?.loading && now.loadedFromIndex === p.loadedFromIndex;
+    };
     try {
       const skipDuringReplay = new Set([
         'partial_text', 'activity', 'tool_progress', 'usage',
       ]);
-      const page = await window.groveBench.getEventHistoryPage(sessionId, pageSize, p.loadedFromIndex);
-      // Cleared (/clear, delete, a fresh replay) while this loaded: the page
-      // no longer fits. (State reads come back as proxies, so compare fields.)
-      const now = this.paginationBySession[sessionId];
-      if (!now?.loading || now.loadedFromIndex !== p.loadedFromIndex) return;
+      do {
+        const page = await window.groveBench.getEventHistoryPage(sessionId, Math.max(pageSize, Math.min(from - until, JUMP_PAGE_EVENTS)), from);
+        if (!fits()) return;
 
-      const scratch = new MessageStore(false);
-      scratch._replayBuffer = [];
-      scratch._replaySessionId = sessionId;
-      for (let i = 0; i < page.events.length; i++) {
-        const event = page.events[i];
-        if (skipDuringReplay.has(event.type)) continue;
-        scratch._currentEventIndex = page.startIndex + i;
-        scratch.ingestEvent(sessionId, event);
-      }
-      scratch._currentEventIndex = null;
-      // Newer results and answers, in order, after this page's own events.
-      for (const event of this.orphanReplayEvents.get(sessionId) ?? []) {
-        scratch.ingestEvent(sessionId, event);
-      }
-      const older = scratch._replayBuffer;
-      backgroundTaskStore.addOlder(sessionId, page.events);
+        const scratch = new MessageStore(false);
+        scratch._replayBuffer = [];
+        scratch._replaySessionId = sessionId;
+        for (let i = 0; i < page.events.length; i++) {
+          const event = page.events[i];
+          if (skipDuringReplay.has(event.type)) continue;
+          scratch._currentEventIndex = page.startIndex + i;
+          scratch.ingestEvent(sessionId, event);
+        }
+        scratch._currentEventIndex = null;
+        // Newer results and answers, in order, after this page's own events.
+        for (const event of this.orphanReplayEvents.get(sessionId) ?? []) {
+          scratch.ingestEvent(sessionId, event);
+        }
+        backgroundTaskStore.addOlder(sessionId, page.events);
 
-      // What still has no match waits for the next page.
-      const stillOrphaned = page.startIndex > 0 ? scratch.orphanReplayEvents.get(sessionId) : undefined;
-      if (stillOrphaned?.length) this.orphanReplayEvents.set(sessionId, stillOrphaned);
-      else this.orphanReplayEvents.delete(sessionId);
+        // What still has no match waits for the next page.
+        const stillOrphaned = page.startIndex > 0 ? scratch.orphanReplayEvents.get(sessionId) : undefined;
+        if (stillOrphaned?.length) this.orphanReplayEvents.set(sessionId, stillOrphaned);
+        else this.orphanReplayEvents.delete(sessionId);
 
-      const stamps = scratch.sourceIndexBySession.get(sessionId);
-      if (stamps) {
-        let own = this.sourceIndexBySession.get(sessionId);
-        if (!own) { own = new Map(); this.sourceIndexBySession.set(sessionId, own); }
-        for (const [id, index] of stamps) own.set(id, index);
-      }
+        const stamps = scratch.sourceIndexBySession.get(sessionId);
+        if (stamps) {
+          let own = this.sourceIndexBySession.get(sessionId);
+          if (!own) { own = new Map(); this.sourceIndexBySession.set(sessionId, own); }
+          for (const [id, index] of stamps) own.set(id, index);
+        }
 
-      const existing = this.messagesBySession[sessionId] ?? [];
-      if (older.length > 0) {
         // Main's prompts still waiting, as of this page (none from a main
         // that doesn't say: then all of them are settled, as before).
         const pending = new Set(page.turn?.pendingPromptIds ?? []);
-        this.messagesBySession[sessionId] = [...this.settleOlderPage(sessionId, older, existing, pending), ...existing];
-      }
-      this.paginationBySession[sessionId] = { totalCount: p.totalCount, loadedFromIndex: page.startIndex, loading: false };
+        older = [...this.settleOlderPage(sessionId, scratch._replayBuffer, [...older, ...this.getMessages(sessionId)], pending), ...older];
+        if (page.startIndex >= from) break; // no progress: stop
+        from = page.startIndex;
+      } while (from > until);
     } finally {
-      // Ensure loading is cleared even on error
-      const cur = this.paginationBySession[sessionId];
-      if (cur?.loading) {
-        this.paginationBySession[sessionId] = { ...cur, loading: false };
+      // Ensure loading is cleared even on error, keeping the pages read
+      // before it.
+      if (fits()) {
+        if (older.length > 0) this.messagesBySession[sessionId] = [...older, ...this.getMessages(sessionId)];
+        this.paginationBySession[sessionId] = { totalCount: p.totalCount, loadedFromIndex: from, loading: false };
       }
     }
   }
@@ -980,7 +991,7 @@ class MessageStore {
     // olderEventCount() === loadedFromIndex; load until it's at/below the target.
     while (this.olderEventCount(sessionId) > eventIndex && guard < 1000) {
       const before = this.olderEventCount(sessionId);
-      await this.loadOlderEvents(sessionId);
+      await this.loadOlderEvents(sessionId, undefined, eventIndex);
       if (this.olderEventCount(sessionId) >= before) break; // no progress — stop
       guard++;
     }

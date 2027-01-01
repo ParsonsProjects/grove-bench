@@ -162,6 +162,35 @@
   // new history draws as a load. Scrolled up, it all joins below the reader
   // at once.
   let held = $state<{ from: number; to: number } | null>(null);
+  // ─── A jump far back leaves the messages between out ───
+  // Drawn to the end, a jump to the start of a long thread would freeze the
+  // window for seconds. So Detailed and Focus draw the messages around where
+  // it goes and the newest ones, and a row stands in for those between until
+  // the reader scrolls near it (drawIntoGap). Summary draws whole turns,
+  // their steps folded, which is quick enough.
+  /** The ids of the messages drawn on either side of the gap. */
+  let gap = $state.raw<{ above: string; below: string } | null>(null);
+  /** The messages left out, by index in filteredMessages. */
+  let gapRange = $derived.by(() => {
+    if (!gap || turnView) return null;
+    const { above, below } = gap;
+    const from = filteredMessages.findIndex((m) => m.id === above) + 1;
+    const to = filteredMessages.findLastIndex((m) => m.id === below);
+    return from > 0 && to > from ? { from, to } : null;
+  });
+
+  /** Leave out the messages from index `from` up to `to`, or none. */
+  function setGap(from: number, to: number) {
+    gap = !turnView && to > from ? { above: filteredMessages[from - 1].id, below: filteredMessages[to].id } : null;
+  }
+
+  /** Draw from the message at `index` on, but for a gap after the page it's
+   *  in when it's far above the ones drawn from `to` on. */
+  function drawFrom(index: number, to: number) {
+    visibleCount = Math.max(PAGE_SIZE, filteredMessages.length - index);
+    setGap(index + PAGE_SIZE, to);
+  }
+
   // The newest message drawn while hidden. Not state: only this effect reads it.
   let lastDrawnWhileHidden: { id: string | undefined } | null = null;
   $effect.pre(() => {
@@ -177,6 +206,7 @@
     const came = msgs.length - seen - 1;
     if (msgs.slice(seen + 1).some((m) => m.kind === 'user')) untrack(followLatest);
     if (came <= RENDER_BATCH || !untrack(() => shouldAutoScroll)) return;
+    if (untrack(() => gap)) untrack(followLatest);
     if (seen < 0) renderCap = RENDER_BATCH;
     else held = { from: seen + 1, to: msgs.length - RENDER_BATCH };
   });
@@ -266,14 +296,19 @@
   let drawn = $derived.by(() => {
     const all = filteredMessages;
     const start = windowStart(renderedCount);
-    if (held && held.to > start && held.to <= all.length) {
-      const before = all.slice(start, Math.max(start, held.from));
-      return { msgs: [...before, ...all.slice(held.to)], gapAt: before.length };
+    const out = held ?? gapRange;
+    if (out && out.to > start && out.to <= all.length) {
+      const before = all.slice(start, Math.max(start, out.from));
+      return { msgs: [...before, ...all.slice(out.to)], gapAt: before.length };
     }
     return { msgs: start > 0 ? all.slice(start) : all, gapAt: -1 };
   });
   let messages = $derived(drawn.msgs);
-  let rows = $derived(turnView ? [] : foldNarration(messages, notes));
+  let rows = $derived.by((): (ThreadRow | { kind: 'gap' })[] => {
+    if (turnView) return [];
+    if (!gapRange || held || drawn.gapAt < 0) return foldNarration(messages, notes);
+    return [...foldNarration(messages.slice(0, drawn.gapAt), notes), { kind: 'gap' }, ...foldNarration(messages.slice(drawn.gapAt), notes)];
+  });
 
   // ─── Summary: the drawn messages as turns ───
   /** A run of drawn messages starting at `first` comes after a prompt that
@@ -436,6 +471,7 @@
   $effect(() => {
     sessionId; // track
     visibleCount = PAGE_SIZE;
+    gap = null;
     filledCount = 0;
     foldedByReader = {};
     stepsByReader = {};
@@ -505,6 +541,36 @@
     const drawn = filteredMessages.length - olderCount;
     visibleCount = Math.min(drawn + PAGE_SIZE, filteredMessages.length);
     renderCap = drawn + RENDER_BATCH;
+  }
+
+  /** Scrolling near the gap a jump left draws on into it, a batch per frame:
+   *  below the reader coming down to it, above the one coming up. */
+  let drawingIntoGap = false;
+  async function drawIntoGap() {
+    if (drawingIntoGap) return;
+    drawingIntoGap = true;
+    try {
+      while (gapRange && paneShown && !jumpScrolling && renderCap === Infinity && !held) {
+        const el = scrollContainer;
+        const row = el?.querySelector('[data-gap]')?.getBoundingClientRect();
+        if (!el || el.clientHeight === 0 || !row) return;
+        const view = el.getBoundingClientRect();
+        if (row.top > view.bottom + el.clientHeight || row.bottom < view.top - el.clientHeight) return;
+        const { from, to } = gapRange;
+        if (row.top >= view.top) setGap(from + RENDER_BATCH, to);
+        else await keepingPlace(() => setGap(from, to - RENDER_BATCH));
+        await new Promise(requestAnimationFrame);
+      }
+    } finally {
+      drawingIntoGap = false;
+    }
+  }
+
+  /** The gap's buttons: the next `count` messages below the ones above it. */
+  function drawMoreOfGap(count: number) {
+    if (!gapRange) return;
+    setGap(gapRange.from + count, gapRange.to);
+    void keepFocus(() => scrollContainer?.querySelector('[data-gap] button'), () => scrollContainer);
   }
 
   /** Read the next page of history into the store. False if none loaded
@@ -853,11 +919,9 @@
       await tick();
     }
     // If the target is older than the rendered window, expand to include it.
-    if (hasOlderMessages && !messages.some((m) => m.id === id)) {
+    if (!messages.some((m) => m.id === id)) {
       const matchIdx = filteredMessages.findIndex((m) => m.id === id);
-      if (matchIdx >= 0) {
-        visibleCount = Math.max(visibleCount, filteredMessages.length - matchIdx);
-      }
+      if (matchIdx >= 0) drawFrom(matchIdx, gapRange?.to ?? olderCount);
       await tick();
     }
     // In Summary, the turn it's in may be folded, or its steps hidden.
@@ -1276,6 +1340,11 @@
     const msgs = filteredMessages;
     const prev = prevMessages;
     prevMessages = msgs;
+    // A message beside the gap went (a rewind, another view): the newest page.
+    if (untrack(() => gap && !gapRange)) {
+      gap = null;
+      visibleCount = PAGE_SIZE;
+    }
     if (msgs.length <= prev.length) return;
     const last = msgs.at(-1);
     // A prompt sent, not one already last when an older page joined above.
@@ -1285,8 +1354,9 @@
     }
     untrack(() => {
       // Following, the window slides. Not off the turns the fill drew above a
-      // short one in Summary, or it would draw them again, over and over.
-      if (!hasOlderMessages || (shouldAutoScroll && !(turnView && filledCount > 0))) return;
+      // short one in Summary, or it would draw them again, over and over, nor
+      // off the messages above a gap.
+      if (!hasOlderMessages || (shouldAutoScroll && !gap && !(turnView && filledCount > 0))) return;
       // Scrolled up to read: the window runs from the oldest message drawn
       // (maybe the one being read) to the end, so new output grows it
       // instead of sliding it, and an older page joining above stays out.
@@ -1330,7 +1400,7 @@
     const upTo = new Set(thread.slice(0, at + 1).map((m) => m.id));
     const nearest = Math.max(0, filteredMessages.findLastIndex((m) => upTo.has(m.id)));
     drawAll();
-    visibleCount = Math.max(PAGE_SIZE, filteredMessages.length - nearest);
+    drawFrom(nearest, filteredMessages.length - PAGE_SIZE);
     await tick();
     // Nor is all of it drawn: a turn's steps are folded.
     const rows = new Map([...el.querySelectorAll<HTMLElement>('[data-msg-id]')].map((m) => [m.dataset.msgId, m]));
@@ -1471,6 +1541,7 @@
     } else if (moved <= -1 && (sameThread || dragging)) shouldAutoScroll = false;
     else if (moved >= 1 && (sameThread || dragging)) readerScrollsDown(scrollContainer);
     if (!shouldAutoScroll && scrollTop < clientHeight) void loadOlderOnScroll();
+    if (gap) void drawIntoGap();
   }
 
   function scrollToBottom() {
@@ -1492,6 +1563,7 @@
     endJumpScroll();
     shouldAutoScroll = true;
     movedUpTo = null;
+    gap = null;
     visibleCount = Math.max(PAGE_SIZE, filledCount);
   }
 </script>
@@ -1624,10 +1696,32 @@
     </div>
   {/snippet}
 
-  {#snippet threadRows(list: ThreadRow[])}
-    {#each list as row (row.kind === 'message' ? row.msg.id : `notes-${row.msgs[0].id}`)}
+  {#snippet threadRows(list: (ThreadRow | { kind: 'gap' })[])}
+    {#each list as row (row.kind === 'message' ? row.msg.id : row.kind === 'gap' ? 'gap' : `notes-${row.msgs[0].id}`)}
       {#if row.kind === 'message'}
         {@render messageRow(row.msg, true)}
+      {:else if row.kind === 'gap'}
+        {@const count = gapRange ? gapRange.to - gapRange.from : 0}
+        <div data-gap class="flex items-center justify-center gap-2 py-2 relative z-10 [overflow-anchor:none]">
+          <Button
+            variant="subtle"
+            size="xs"
+            onclick={() => drawMoreOfGap(PAGE_SIZE)}
+            class="bg-card/80"
+          >
+            &darr; Load {Math.min(PAGE_SIZE, count)} newer messages
+          </Button>
+          {#if count > PAGE_SIZE}
+            <Button
+              variant="subtle"
+              size="xs"
+              onclick={() => drawMoreOfGap(count)}
+              class="bg-card/80"
+            >
+              Show all ({count})
+            </Button>
+          {/if}
+        </div>
       {:else}
         <!-- Keyed by its first note, so it stays open as more notes join. -->
         <details data-notes class="py-1 text-xs" use:watchRow>

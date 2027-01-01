@@ -3168,6 +3168,30 @@ describe('pagination — loadOlderUntil', () => {
     expect(mockGroveBench.getEventHistoryPage).toHaveBeenCalledTimes(2);
   });
 
+  it('adds the pages of a jump to the thread together, and those read before one failed', async () => {
+    const page = (startIndex: number, text: string): import('../../shared/types.js').EventHistoryPage => ({
+      events: [{ type: 'assistant_text', text, uuid: text }], totalCount: 5000, startIndex, turn: IDLE_TURN,
+    });
+    const texts = () => messageStore.getMessages(SID).map((m) => (m as { text?: string }).text);
+    messageStore.messagesBySession[SID] = [{ kind: 'text', id: 'm1', text: 'newest', uuid: 'a1' }];
+    messageStore.setPagination(SID, 5000, 4000);
+    let answer!: (p: import('../../shared/types.js').EventHistoryPage) => void;
+    mockGroveBench.getEventHistoryPage
+      .mockResolvedValueOnce(page(3000, 'later'))
+      .mockImplementationOnce(() => new Promise((r) => { answer = r; }))
+      .mockRejectedValueOnce(new Error('disk error'));
+
+    const jump = messageStore.loadOlderUntil(SID, 1500);
+    await vi.waitFor(() => expect(mockGroveBench.getEventHistoryPage).toHaveBeenCalledTimes(2));
+    expect(texts()).toEqual(['newest']);
+    answer(page(2000, 'earlier'));
+    await expect(jump).rejects.toThrow('disk error');
+
+    expect(texts()).toEqual(['earlier', 'later', 'newest']);
+    expect(messageStore.olderEventCount(SID)).toBe(2000);
+    expect(messageStore.isLoadingOlder(SID)).toBe(false);
+  });
+
   it('does nothing when the target is already loaded', async () => {
     messageStore.setPagination(SID, 500, 100);
     await messageStore.loadOlderUntil(SID, 100);

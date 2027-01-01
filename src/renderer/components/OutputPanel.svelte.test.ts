@@ -494,6 +494,37 @@ describe('OutputPanel — bookmark jumps', () => {
     messageStore.destroySession(session);
   });
 
+  it('draws only around a message far back and the newest ones, and the rest when asked', async () => {
+    const scrolledTo: (string | undefined)[] = [];
+    Element.prototype.scrollIntoView = function (this: HTMLElement) { scrolledTo.push(this.dataset.msgId); };
+    store.activeSessionId = SID;
+    messageStore.setViewMode(SID, 'detailed');
+    messageStore.messagesBySession = { [SID]: Array.from({ length: 400 }, (_, i) => ({ kind: 'text', id: `m${i}`, text: `reply ${i}`, uuid: `a${i}` })) };
+    vi.spyOn(messageStore, 'loadOlderUntil').mockResolvedValue();
+    vi.spyOn(messageStore, 'findMessageForEvent').mockImplementation(async (_sid, at) => `m${at}`);
+    const { container } = render(OutputPanel, { sessionId: SID });
+    const drawn = () => [...container.querySelectorAll<HTMLElement>('[data-msg-id]')].map((el) => Number(el.dataset.msgId!.slice(1)));
+    const range = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => from + i);
+
+    messageStore.requestJump(SID, { eventIndex: 100, uuid: null, bookmarkId: '' });
+    await vi.waitFor(() => expect(scrolledTo).toEqual(['m100']));
+    expect(drawn()).toEqual([...range(100, 150), ...range(350, 400)]);
+
+    await fireEvent.click(screen.getByRole('button', { name: /Load 50 newer messages/ }));
+    expect(drawn()).toEqual([...range(100, 200), ...range(350, 400)]);
+
+    // One left out of it, then back to the newest.
+    messageStore.requestJump(SID, { eventIndex: 250, uuid: null, bookmarkId: '' });
+    await vi.waitFor(() => expect(scrolledTo).toEqual(['m100', 'm250']));
+    expect(drawn()).toEqual([...range(250, 300), ...range(350, 400)]);
+    await fireEvent.click(screen.getByRole('button', { name: /Load 50 newer messages/ }));
+    expect(drawn()).toEqual(range(250, 400));
+    messageStore.requestJump(SID, { eventIndex: 10, uuid: null, bookmarkId: '' });
+    await vi.waitFor(() => expect(scrolledTo).toHaveLength(3));
+    await fireEvent.click(screen.getByRole('button', { name: /Bottom/ }));
+    expect(drawn()).toEqual(range(350, 400));
+  });
+
   it('waits for the thread to be open again when the user switches away mid-jump', async () => {
     Element.prototype.scrollIntoView = vi.fn();
     store.activeSessionId = SID;
