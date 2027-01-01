@@ -1709,11 +1709,14 @@ class AcpQuery {
     const { sessionId } = this;
     if (!this.rpc || !sessionId) return;
     if (!this.models) throw new Error(`${this.def.displayName} has no models to choose from`);
+    const { current } = this.models;
     const options = await requestModel(this.rpc, sessionId, this.models, model);
     // Cleared since: that was the old session's.
     if (this.sessionId !== sessionId) return;
     if (options) this.takeConfigOptions(options);
     else this.models = { ...this.models, current: model };
+    // It was the last model's: the agent gives the new one's with its next usage.
+    if (this.models.current !== current) this.contextSize = undefined;
   }
 
   private async setControl(controlId: string, value: string): Promise<void> {

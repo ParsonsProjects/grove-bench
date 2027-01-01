@@ -362,6 +362,26 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it("doesn't give the last model's context size for the one picked after it", async () => {
+    const adapter = new AcpAdapter(def());
+    const handle = await adapter.start(config({ permissionMode: 'acceptEdits' }));
+    await until(handle, 'system_init');
+    handle.sendMessage({ text: 'write a file' });
+    expect((await until(handle, 'result')).at(-1)).toMatchObject({ contextWindow: 100_000 });
+    handle.sendMessage({ text: 'You write commit messages. go' });
+    expect((await until(handle, 'result')).at(-1)).toMatchObject({ contextWindow: 100_000 });
+
+    // Picked again, it is the same one.
+    await handle.setModel!('m1');
+    handle.sendMessage({ text: 'You write commit messages. go' });
+    expect((await until(handle, 'result')).at(-1)).toMatchObject({ contextWindow: 100_000 });
+
+    await handle.setModel!('m2');
+    handle.sendMessage({ text: 'You write commit messages. go' });
+    expect((await until(handle, 'result')).at(-1)).not.toHaveProperty('contextWindow');
+    handle.close();
+  });
+
   it('approves edits inside the worktree in Edit mode without asking', async () => {
     const adapter = new AcpAdapter(def());
     const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'deny', message: 'no' }));
