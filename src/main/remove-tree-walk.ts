@@ -75,6 +75,9 @@ function remove(entry: string, isFolder: boolean, io: RemoveFs): unknown {
   if (!isFolder) {
     const error = tryOn(io.unlinkSync, entry, io);
     if (!error || codeOf(error) === 'ENOENT') return null;
+    // A folder some program works in (a terminal's) can't go, but what is in
+    // it can, and gives its disk space back.
+    if (codeOf(error) === 'EBUSY' && isOwnFolder(entry, io)) return empty(entry, io);
     if (!MAYBE_FOLDER.has(codeOf(error))) return error;
     // A folder, or a link unlink doesn't take (a drive mounted in a folder).
     // rmdir removes any link as itself, so "not empty" means a real folder.
@@ -97,6 +100,13 @@ function identity(dir: string, io: RemoveFs): string | null {
   } catch {
     return null;
   }
+}
+
+/** Whether `entry` is a real folder. lstat takes a drive mounted in a folder
+ *  for one too, but it has another device number than the folder it's in. */
+function isOwnFolder(entry: string, io: RemoveFs): boolean {
+  const here = identity(entry, io);
+  return here !== null && here.split(':')[0] === identity(path.dirname(entry), io)?.split(':')[0];
 }
 
 /** Delete all in a folder, then the folder. */

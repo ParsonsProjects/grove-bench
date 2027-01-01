@@ -161,6 +161,31 @@ describe('removeFolder', () => {
     expect(fs.existsSync(wt)).toBe(false);
   });
 
+  it('empties a folder that a program works in, which Windows keeps', () => {
+    write(wt, 'node_modules', 'a', 'index.js');
+    fs.symlinkSync(path.join(outside, 'src'), path.join(wt, 'linked'), 'junction');
+    const inUse = (p: string) => { if (p === wt) throw failing('EBUSY'); };
+    expect(() => removeFolder(wt, RETRIES, io({
+      unlinkSync: (p: string) => { inUse(p); fs.unlinkSync(p); },
+      rmdirSync: (p: string) => { inUse(p); fs.rmdirSync(p); },
+    }), wait)).toThrow('EBUSY');
+    expect(fs.readdirSync(wt)).toEqual([]);
+    expect(kept()).toBe(true);
+  });
+
+  it('leaves what is on a drive mounted there alone, when that is in use', () => {
+    write(wt, 'photos', 'a.png');
+    expect(() => removeFolder(wt, RETRIES, io({
+      unlinkSync: () => { throw failing('EBUSY'); },
+      lstatSync: ((p: string, options: fs.StatSyncOptions) => {
+        const stat = fs.lstatSync(p, options)!;
+        if (p === wt) Object.defineProperty(stat, 'dev', { value: 99n });
+        return stat;
+      }),
+    }), wait)).toThrow('EBUSY');
+    expect(fs.readdirSync(wt)).toEqual(['photos']);
+  });
+
   it('says what is in the way once it gives up, with the rest deleted', () => {
     const held = write(wt, 'a', 'held.node');
     write(wt, 'a', 'z.js');
