@@ -225,6 +225,35 @@ describe('WorktreeManager.unlinkProject', () => {
     expect(git(mine, 'symbolic-ref', '--short', 'HEAD')).toBe('mine');
   });
 
+  it("puts the worktree in the trash when the project's own folder is gone, as nothing could check it", async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    fs.writeFileSync(path.join(linked.path, 'mine.txt'), 'mine');
+    fs.renameSync(repoB, `${repoB}-moved`);
+
+    expect(await manager.unlinkProject(ID, repoB, true)).toEqual(linked);
+
+    expect(manager.getWorktree(ID)?.linked).toBeUndefined();
+    expect(readManifest()[ID]).not.toHaveProperty('linked');
+    const [trashed] = manager.trashedThreads();
+    expect(fs.readFileSync(path.join(trashed.path, 'mine.txt'), 'utf8')).toBe('mine');
+  });
+
+  it("moves nothing when git can't read the project", async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    fs.writeFileSync(path.join(linked.path, 'mine.txt'), 'mine');
+    fs.renameSync(path.join(repoB, '.git', 'HEAD'), path.join(tmp, 'HEAD'));
+
+    await expect(manager.unlinkProject(ID, repoB, true)).rejects.toThrow("Git can't read");
+    expect(fs.readFileSync(path.join(linked.path, 'mine.txt'), 'utf8')).toBe('mine');
+    expect(manager.getWorktree(ID)?.linked).toEqual([linked]);
+
+    fs.renameSync(path.join(tmp, 'HEAD'), path.join(repoB, '.git', 'HEAD'));
+    await manager.unlinkProject(ID, repoB, true);
+    expect(fs.existsSync(linked.path)).toBe(false);
+  });
+
   // Git on Windows is reported to delete what a junction points to.
   it('deletes no files a junction in the worktrees leads to, when they are deleted in place', async () => {
     const shared = path.join(tmp, 'shared');

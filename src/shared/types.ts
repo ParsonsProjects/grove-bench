@@ -1379,6 +1379,8 @@ export interface LinkedProjectStatus {
   path: string;
   /** The worktree's folder is gone. */
   missing?: boolean;
+  /** The project's own folder is gone, so git can't read the worktree. */
+  projectMissing?: boolean;
   /** The branch checked out there now (null: none, or detached). */
   branch: string | null;
   /** Files changed there and not committed. */

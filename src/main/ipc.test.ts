@@ -2617,7 +2617,12 @@ describe('git handlers', () => {
 
       const [b] = await invoke(IPC.GIT_LINKED_STATUS, 's1');
 
-      expect(b).toMatchObject({ branch: 'feat', uncommitted: null, sync: null, unmerged: null, loose: null });
+      expect(b).toMatchObject({ branch: 'feat', uncommitted: null, sync: null, unmerged: null, loose: null, projectMissing: true });
+      // The project's folder is there: git couldn't read it this time.
+      fs.mkdirSync(path.join(tmp, 'b', '.git'), { recursive: true });
+      const there = [{ repoPath: path.join(tmp, 'b'), path: wt, branch: 'feat' }];
+      m.worktreeManager.getWorktree.mockImplementation((id: string) => (id === 's1' ? { ...wtInfo(), linked: there } : undefined));
+      expect((await invoke(IPC.GIT_LINKED_STATUS, 's1'))[0]).not.toHaveProperty('projectMissing');
       expect(await invoke(IPC.GIT_LINKED_STATUS, 'unknown')).toEqual([]);
     });
   });

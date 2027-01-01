@@ -38,7 +38,7 @@
     const { repoPath } = status;
     void window.groveBench.getLinkedStatus(sessionId, { timeout: CHECK_TIMEOUT_MS, loose: true })
       .then((all) => { checked = all.find((l) => l.repoPath === repoPath) ?? null; })
-      .catch(() => { checked = { ...status, uncommitted: null }; })
+      .catch(() => { checked = { ...status, uncommitted: null, unmerged: status.unmerged || null }; })
       .finally(() => { checking = false; });
   });
 
@@ -69,7 +69,13 @@
       </Dialog.Description>
     </Dialog.Header>
     {#if !checking}
-      {#if !s.missing && (s.uncommitted === null || s.loose === null || s.submoduleCommits === null)}
+      {#if s.projectMissing && !s.missing}
+        <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-project-missing">
+          {name}'s own folder isn't at {s.repoPath}, so the worktree couldn't be checked for uncommitted changes or commits.
+          If you moved that folder, or its drive isn't connected, put that right first. If you remove it now, the worktree's
+          files go to the trash, and a notice says where they are and until when.
+        </p>
+      {:else if !s.missing && (s.uncommitted === null || s.loose === null || s.submoduleCommits === null)}
         <p class="text-xs text-amber-500 mt-1" role="alert">
           Couldn't check the worktree for uncommitted changes. Any it has will be lost.
         </p>
@@ -89,11 +95,18 @@
         </p>
       {/if}
     {/if}
-    <label class="flex items-center gap-2 text-sm text-muted-foreground mt-2 cursor-pointer">
-      <Checkbox bind:checked={deleteBranch} disabled={removing} />
-      Also delete the branch in {name}, if this thread made it
-    </label>
-    {#if deleteBranch && !checking && s.unmerged && s.base}
+    {#if !s.projectMissing}
+      <label class="flex items-center gap-2 text-sm text-muted-foreground mt-2 cursor-pointer">
+        <Checkbox bind:checked={deleteBranch} disabled={removing} />
+        Also delete the branch in {name}, if this thread made it
+      </label>
+    {/if}
+    {#if deleteBranch && !checking && !s.missing && !s.projectMissing && s.unmerged === null}
+      <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-unmerged-failed">
+        Couldn't check whether its branch has commits that aren't on the default branch. Unless you've pushed them,
+        deleting the branch can lose them.
+      </p>
+    {:else if deleteBranch && !checking && s.unmerged && s.base}
       <p class="text-xs text-amber-500 mt-1" role="alert">
         {s.unmerged} {s.unmerged === 1 ? 'commit' : 'commits'} on {s.branch ?? 'its branch'}
         {s.unmerged === 1 ? "isn't" : "aren't"} on {s.base} yet. Unless you've pushed {s.unmerged === 1 ? 'it' : 'them'},

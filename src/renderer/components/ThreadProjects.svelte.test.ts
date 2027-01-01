@@ -213,6 +213,28 @@ describe('Removing a project from a thread', () => {
     expect(await screen.findByText(/Couldn't check the worktree for uncommitted changes/)).toBeInTheDocument();
   });
 
+  it("says when the project's own folder is gone, and offers nothing that needs it", async () => {
+    groveBench().getLinkedStatus.mockImplementation(async (_id, opts) => [
+      status(opts?.loose ? { projectMissing: true, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null } : {}),
+    ]);
+    await openProjects();
+    await askRemove();
+    expect(await screen.findByTestId('remove-project-missing')).toHaveTextContent(/isn't at \/code\/billing, so the worktree couldn't be checked .* go to the trash/);
+    expect(screen.queryByText(/Any it has will be lost/)).toBeNull();
+    expect(screen.queryByLabelText(/Also delete the branch/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeEnabled();
+  });
+
+  it("says so when it can't check the branch to delete", async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status({ unmerged: null })]);
+    await openProjects();
+    await askRemove();
+    await screen.findByTestId('remove-uncommitted');
+    expect(screen.queryByTestId('remove-unmerged-failed')).toBeNull();
+    await fireEvent.click(screen.getByLabelText(/Also delete the branch/));
+    expect(screen.getByTestId('remove-unmerged-failed')).toHaveTextContent("Couldn't check whether its branch has commits that aren't on the default branch.");
+  });
+
   it('checks again, warns about uncommitted files and unmerged commits, then removes it', async () => {
     groveBench().getLinkedStatus.mockResolvedValue([status()]);
     groveBench().unlinkProject.mockClear();

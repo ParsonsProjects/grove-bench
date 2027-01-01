@@ -1456,12 +1456,20 @@ export class WorktreeManager {
    * removed as removeLinks does, and its branch deleted when asked (only
    * when Grove made it, unless merged). Throws, keeping the link, when the
    * worktree can't be removed now (a file held open). Returns what was
-   * unlinked.
+   * unlinked. With the project's own folder gone, nothing could check the
+   * worktree for work, so it goes to the trash.
    */
   async unlinkProject(id: string, repoPath: string, deleteBranch: boolean): Promise<LinkedCheckout> {
     const link = (await this.loadManifest())[id]?.linked?.find((l) => !l.pendingRemoval && !l.making && samePath(l.repoPath, repoPath));
     if (!link) throw new Error(`This thread doesn't work in ${path.basename(repoPath)}.`);
-    if (!(await this.removeLink(id, link, deleteBranch, false))) {
+    // Looked at before anything moves: git forgets the worktree last, and
+    // failing there would leave the link with its folder gone.
+    if (!(await pathExists(path.join(link.repoPath, '.git'))) && !(await this.linkOutOfReach(link))) {
+      const entry = (await this.loadManifest())[id];
+      await this.trashLink(entry?.displayName || entry?.branch || link.branch, link);
+    } else if (await git(['rev-parse', '--git-dir'], link.repoPath).then(() => false, () => true)) {
+      throw new Error(`Git can't read ${link.repoPath}, so its worktree wasn't removed. Try again once it can.`);
+    } else if (!(await this.removeLink(id, link, deleteBranch, false))) {
       throw new Error(`The worktree of ${path.basename(repoPath)} is in ${rootOf(link.path)}, which isn't there. Connect its drive and try again.`);
     }
     await this.withManifest((manifest) => {

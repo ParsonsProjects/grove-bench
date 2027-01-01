@@ -2324,6 +2324,7 @@ export function registerHandlers() {
         unmerged,
         loose,
         ...(inSubmodules === undefined ? {} : { submoduleCommits: inSubmodules }),
+        ...(porcelain === null && !(await pathExists(path.join(link.repoPath, '.git'))) ? { projectMissing: true } : {}),
       };
     }));
   }));
