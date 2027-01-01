@@ -630,6 +630,7 @@ export function registerHandlers() {
 
     // Other projects it also works in, checked now so the draft gets the reason.
     const links = await planLinks(opts.repoPath, opts.linkedRepos, branch);
+    const unlinked = new Set(links.map((l) => l.repoPath));
 
     stopIfDeleted();
     logger.info(`Creating session: branch=${branch}, repo=${opts.repoPath}, useExisting=${useExisting}${links.length > 0 ? `, linked=${links.map((l) => l.repoPath).join(', ')}` : ''}`);
@@ -752,6 +753,7 @@ export function registerHandlers() {
           emitPrelaunch({ type: 'status', message: `Making a worktree of ${project}…` });
           try {
             const { hookError, notice, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
+            unlinked.delete(plan.repoPath);
             perfSteps.step(id, `link ${project}`);
             if (notice) emitPrelaunch({ type: 'status', level: 'warning', message: `${project}: ${notice}` });
             if (hookError) emitPrelaunch({ type: 'error', message: linkHookFailed(project, hookError) });
@@ -798,7 +800,7 @@ export function registerHandlers() {
         if (signal.reason === SETUP_QUIT) {
           perfSteps.fail(id, 'quit');
           logger.info(`Session setup stopped for ${id}: Grove Bench is closing`);
-          sessionManager.noteSetupCutOff(id);
+          sessionManager.noteSetupCutOff(id, [...unlinked].map((p) => path.basename(p)));
           return;
         }
         if (signal.aborted) {

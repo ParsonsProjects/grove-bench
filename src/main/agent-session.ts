@@ -3637,12 +3637,14 @@ class AgentSessionManager {
   }
 
   /** Say in a new thread's history that a quit stopped its setup: nothing
-   *  picks it up again, and its worktree may lack what was still to come. */
-  noteSetupCutOff(id: string): void {
+   *  picks it up again, and its worktree may lack what was still to come.
+   *  `unlinked`: the other projects it was to work in and doesn't yet. */
+  noteSetupCutOff(id: string, unlinked: string[] = []): void {
     const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
     this.events.append(log, {
       type: 'status', level: 'warning',
-      message: "Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules or dependencies.",
+      message: 'Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules or dependencies.'
+        + (unlinked.length > 0 ? ` It doesn't work in ${unlinked.join(', ')} yet: to add ${unlinked.length > 1 ? 'them' : 'it'}, open the thread, click the project's name beside its title and pick Add a project…` : ''),
     });
     this.events.flushSync(log);
   }

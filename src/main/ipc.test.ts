@@ -737,6 +737,20 @@ describe('SESSION_CREATE', () => {
       expect(m.worktreeManager.registerDirect).not.toHaveBeenCalled();
     });
 
+    it('names the projects a quit left it without', async () => {
+      vi.mocked(git.branchExistsAnywhere).mockResolvedValue(false);
+      m.appState.listProjects.mockReturnValue(['/repo', '/b', '/c']);
+      const make = m.worktreeManager.createLink.getMockImplementation()!;
+      m.worktreeManager.createLink.mockImplementationOnce(async (...args: unknown[]) => {
+        lastSetup().abort!.abort(SETUP_QUIT);
+        return make(...args);
+      });
+      await create({ id: 'abc12345', branchName: 'feat', linkedRepos: ['/b', '/c'] });
+      await lastSetup().promise;
+      expect(m.worktreeManager.createLink).toHaveBeenCalledTimes(1);
+      expect(m.sessionManager.noteSetupCutOff).toHaveBeenCalledWith('abc12345', ['c']);
+    });
+
     it('starts the thread without a project it could not link, and says why', async () => {
       vi.mocked(git.branchExistsAnywhere).mockResolvedValue(false);
       m.worktreeManager.createLink.mockRejectedValueOnce(new Error('disk full'));
@@ -1046,7 +1060,7 @@ describe('SESSION_CREATE', () => {
       expect(m.worktreeManager.create).toHaveBeenCalledWith(expect.objectContaining({ id: 'abc12345' }));
       expect(installDependencies).not.toHaveBeenCalled();
       expect(m.sessionManager.createSession).not.toHaveBeenCalled();
-      expect(m.sessionManager.noteSetupCutOff).toHaveBeenCalledWith('abc12345');
+      expect(m.sessionManager.noteSetupCutOff).toHaveBeenCalledWith('abc12345', []);
       expect(tabEvents('abc12345').some((e) => e.type === 'error')).toBe(false);
     });
 

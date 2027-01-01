@@ -4481,6 +4481,10 @@ describe('AgentSessionManager.closeAll()', () => {
     const [file, line] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
     expect(String(file)).toContain('test-quit-note');
     expect(JSON.parse(String(line))).toMatchObject({ type: 'status', level: 'warning', message: expect.stringContaining('was being set up') });
+
+    sessionManager.noteSetupCutOff('test-quit-note', ['web', 'docs']);
+    const [, named] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
+    expect(JSON.parse(String(named)).message).toMatch(/doesn't work in web, docs yet: to add them, .* Add a project…$/);
   });
 
   it('stops every live agent on quit and keeps their checkpoints', async () => {

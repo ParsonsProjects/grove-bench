@@ -141,7 +141,7 @@ If Grove Bench closes while an agent is working (you quit, it restarts to instal
 
 Either way, the notice becomes a line in the thread saying when the turn was cut off. Sending any message answers it too. When more than one thread was cut off, or the one cut off isn't the thread that's open, a notice at the bottom right lists them, with **Continue all** and **Show them**; closing it leaves each thread's own notice in place. Nothing continues by itself.
 
-A new thread that was still being set up (its worktree made, its dependencies installed) when Grove Bench closed keeps its first message: it waits in the thread's queue, and **Resume** sends it. Until then the thread shows as waiting for you. The rest of the setup isn't done again, so if something is missing from the worktree, run it in the Terminal tab first.
+A new thread that was still being set up (its worktree made, its dependencies installed) when Grove Bench closed keeps its first message: it waits in the thread's queue, and **Resume** sends it. Until then the thread shows as waiting for you. The rest of the setup isn't done again, so if something is missing from the worktree, run it in the Terminal tab first. If it was to work in other projects too, a notice in the thread names those it doesn't have yet: add them with **Add a project…** in the menu under the project's name.
 
 ### Turns in Summary
 
