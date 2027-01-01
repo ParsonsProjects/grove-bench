@@ -12,6 +12,7 @@
   import { keepFocus } from '../lib/return-focus.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { plural } from '../lib/ship-track.js';
   import type { PrCreateOpts } from '../../shared/types.js';
   import PushUnderWay from './PushUnderWay.svelte';
 
@@ -40,6 +41,7 @@
   let stopped = $state(false);
 
   let branch = $derived(prStore.branchOf(id));
+  let uncommitted = $derived(prStore.uncommittedIn(id) ?? 0);
 
   /** Closed while it goes on: what it comes to is said elsewhere. */
   let closed = false;
@@ -75,6 +77,8 @@
   }
 
   onMount(async () => {
+    // Files may have changed since the last read, in a terminal say.
+    void prStore.readHere(id).catch(() => {});
     const unmade = prStore.unmadePrs.get(id);
     prStore.unmadePrs.delete(id);
     if (unmade?.branch === branch) {
@@ -174,6 +178,9 @@
         </label>
       </div>
 
+      {#if uncommitted > 0 && !creating}
+        <p class="text-xs text-status-attention" data-testid="left-out">Not in it: {plural(uncommitted, 'file')} not committed.</p>
+      {/if}
       {#if creating}
         <div class="text-xs">
           <PushUnderWay {id} />

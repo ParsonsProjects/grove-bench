@@ -946,6 +946,14 @@ describe('The Branch button and tab', () => {
     expect(screen.getByRole('button', { name: 'Create PR' })).toBeEnabled();
   });
 
+  it('says what a pull request leaves out', async () => {
+    gitStatusStore.statusBySession = { ...gitStatusStore.statusBySession, [ACTIVE]: { entries: [], uncommitted: 2 } };
+    vi.spyOn(gitStatusStore, 'reload').mockResolvedValue(null);
+    render(CreatePrDialog, { props: { id: ACTIVE, onclose: vi.fn() } });
+    expect(await screen.findByTestId('left-out')).toHaveTextContent('Not in it: 2 files not committed.');
+    gitStatusStore.clear(ACTIVE);
+  });
+
   it('keeps why a merge was refused when the next step is another by then', async () => {
     await renderWithPrs(pr({ mergeState: 'clean', headSha: 'abc1234' }));
     await openBranch();
