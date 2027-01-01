@@ -77,6 +77,17 @@ describe('BookmarksDrawer', () => {
     expect(screen.getByText('kept')).toBeInTheDocument();
   });
 
+  it("says so when one can't be deleted, and keeps it", async () => {
+    bookmarkStore.list = [bm({ id: 'a', selectedText: 'stays' })];
+    store.error = null;
+    mockGroveBench.removeBookmark.mockRejectedValueOnce(new Error("Couldn't save your bookmarks"));
+    render(BookmarksDrawer);
+    await fireEvent.click(screen.getByTitle('Delete bookmark'));
+    await waitFor(() => expect(store.error).toBe("Couldn't save your bookmarks"));
+    expect(screen.getByText('stays')).toBeInTheDocument();
+    store.error = null;
+  });
+
   describe('from the keyboard', () => {
     const card = (id: string) => document.querySelector<HTMLElement>(`[data-bookmark="${id}"]`)!;
     async function editNote(id: string, text: string): Promise<HTMLElement> {

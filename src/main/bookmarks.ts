@@ -21,12 +21,16 @@ function getBookmarksPath(): string {
   return path.join(app.getPath('userData'), 'bookmarks.json');
 }
 
-function persist(): void {
+/** Save `next` as the list. Throws, with the list as it was, when it can't:
+ *  a bookmark that only looks saved is gone at the next start. */
+function save(next: Bookmark[]): void {
   try {
-    writeFileAtomicSync(getBookmarksPath(), JSON.stringify(cached ?? [], null, 2));
+    writeFileAtomicSync(getBookmarksPath(), JSON.stringify(next, null, 2));
   } catch (err) {
     logger.warn('[bookmarks] could not save bookmarks:', err);
+    throw new Error("Couldn't save your bookmarks, so nothing was changed. Check that there is free disk space, then try again.", { cause: err });
   }
+  cached = next;
 }
 
 /** The saved list (empty when missing or damaged), or null when the file
@@ -109,15 +113,13 @@ export function addBookmark(input: Omit<Bookmark, 'id' | 'createdAt'>): Bookmark
     id: randomUUID(),
     createdAt: Date.now(),
   };
-  cached = [bookmark, ...list];
-  persist();
+  save([bookmark, ...list]);
   return bookmark;
 }
 
 export function removeBookmark(id: string): void {
   const list = bookmarksForUpdate();
-  cached = list.filter((b) => b.id !== id);
-  persist();
+  save(list.filter((b) => b.id !== id));
 }
 
 export function updateBookmark(
@@ -125,14 +127,16 @@ export function updateBookmark(
   patch: Partial<Pick<Bookmark, 'note' | 'eventIndex'>>,
 ): void {
   const list = bookmarksForUpdate();
-  cached = list.map((b) => (b.id === id ? { ...b, ...patch } : b));
-  persist();
+  save(list.map((b) => (b.id === id ? { ...b, ...patch } : b)));
 }
 
 export function removeBookmarksForSession(sessionId: string): void {
   const list = bookmarksForUpdate();
-  cached = list.filter((b) => b.sessionId !== sessionId);
-  persist();
+  const rest = list.filter((b) => b.sessionId !== sessionId);
+  // Their thread is gone either way: one that can't be saved now goes out
+  // with the next change.
+  cached = rest;
+  save(rest);
 }
 
 /** Test hook: forget the cached list, as at app start. */

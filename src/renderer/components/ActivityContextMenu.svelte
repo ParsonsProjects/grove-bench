@@ -1,6 +1,8 @@
 <script lang="ts">
   import ContextMenu from './ContextMenu.svelte';
   import { messageStore } from '../stores/messages.svelte.js';
+  import { store } from '../stores/sessions.svelte.js';
+  import { errorMessage } from '../../shared/error-message.js';
   import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
   import { activityMenuEntries, readActivityTarget, wholeMessageTarget, type ActivityMenuAction, type ActivityMenuEntry } from '$lib/activity-menu.js';
   import { bookmarkSelection } from '$lib/bookmark-selection.js';
@@ -73,7 +75,8 @@
         writeRichText(action.text, action.html).catch(() => {});
         break;
       case 'bookmark':
-        bookmarkSelection(sessionId, action.text, action.msgId, action.links, action.range).catch(() => {});
+        bookmarkSelection(sessionId, action.text, action.msgId, action.links, action.range)
+          .catch((e: unknown) => store.setError(errorMessage(e)));
         window.getSelection()?.removeAllRanges();
         break;
       case 'comment': {

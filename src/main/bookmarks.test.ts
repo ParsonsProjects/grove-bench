@@ -218,6 +218,24 @@ describe('persistence round-trip', () => {
   });
 });
 
+describe("when the file can't be written", () => {
+  it('says so and leaves the list as it was, but forgets a deleted thread at the next save', () => {
+    const b = addBookmark(base);
+    const saved = disk;
+    mockWriteFileSync.mockImplementation(() => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); });
+    expect(() => addBookmark({ ...base, messageUuid: 'u2' })).toThrow(/Couldn't save your bookmarks/);
+    expect(() => updateBookmark(b.id, { note: 'n' })).toThrow(/Couldn't save your bookmarks/);
+    expect(() => removeBookmark(b.id)).toThrow(/Couldn't save your bookmarks/);
+    expect(getBookmarks()).toEqual([b]);
+    expect(() => removeBookmarksForSession('s1')).toThrow(/Couldn't save your bookmarks/);
+    expect(disk).toBe(saved);
+
+    wireDisk();
+    const other = addBookmark({ ...base, sessionId: 's2' });
+    expect(loadBookmarks()).toEqual([other]);
+  });
+});
+
 describe('when the file exists but can\'t be read', () => {
   const lock = () => mockReadFileSync.mockImplementation(() => {
     throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
