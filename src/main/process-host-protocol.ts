@@ -5,6 +5,7 @@
  * Node; nothing here may touch Electron's `app`, which a utility process
  * doesn't have.
  */
+import { settledAfterExit } from './process-host-leftover.js';
 
 /** The execa options a hosted command may use. Each is plain data, so it
  *  survives being posted to another process. */
@@ -226,7 +227,9 @@ export type Exec = (file: string, args: string[], options?: HostedOptions) => Pr
  * long the call held this process before it started waiting: execa's PATH
  * search plus the OS creating the process. `takeFindMs` (timeFinds(),
  * process-host-launch.ts) gives the part that was the search, sent as
- * `findMs`. `onStarted` gets the process id as soon as there is one.
+ * `findMs`. `onStarted` gets the process id as soon as there is one. A
+ * command that has exited isn't held up by what it left running
+ * (settledAfterExit).
  */
 export async function runRequest(
   request: HostRequest,
@@ -247,7 +250,7 @@ export async function runRequest(
     launchMs = now() - start;
     findMs = takeFindMs?.();
     if (typeof running.pid === 'number') onStarted?.(running.pid);
-    return { id: request.id, ok: true, result: serializeResult(await running), launchMs, ...found(findMs) };
+    return { id: request.id, ok: true, result: serializeResult(await settledAfterExit(running, request.file, request.args, request.options)), launchMs, ...found(findMs) };
   } catch (e) {
     findMs ??= takeFindMs?.();
     return { id: request.id, ok: false, error: serializeError(e), launchMs: launchMs ?? now() - start, ...found(findMs) };

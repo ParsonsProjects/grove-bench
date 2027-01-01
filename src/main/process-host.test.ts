@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import {
   createProcessHost, isReadOnly, type ProcessHostDeps, BACKGROUND_WAIT_MS, BACKOFF_RESTART_DELAY_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS,
-  HOST_START_TIMEOUT_MS, HOST_STOPPED_MESSAGE, HOST_WAIT_MS, MAX_BACKGROUND_IN_HOST, MAX_FAILURES, RESTART_DELAY_MS, SLOW_HOSTED_LAUNCH_MS,
+  HOST_START_TIMEOUT_MS, HOST_STOPPED_MESSAGE, HOST_WAIT_MS, MAX_BACKGROUND_IN_HOST, MAX_FAILURES, RESTART_DELAY_MS, runProcess, SLOW_HOSTED_LAUNCH_MS,
   type HostedOptions, type HostProcess,
 } from './process-host.js';
 import { HOST_READY, type HostReply, type HostRequest, type SpawnEvent, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
@@ -1684,6 +1684,18 @@ describe('process host: background commands', () => {
     latest().reply(ok(latest().sent[0].id, 'clean'));
     expect(latest().sent.at(-1)?.options?.cwd).toBe(`/${MAX_BACKGROUND_IN_HOST}`);
   });
+});
+
+describe('runProcess in the main process', () => {
+  it("isn't held up by a program the command left running with its output open", async () => {
+    const script = `
+      const left = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+      left.unref();
+      process.stdout.write(left.pid + '\\n', () => process.exit(0));`;
+    const { stdout, exitCode } = await runProcess(process.execPath, ['-e', script]);
+    process.kill(Number(stdout));
+    expect(exitCode).toBe(0);
+  }, 15_000);
 });
 
 describe('isReadOnly', () => {

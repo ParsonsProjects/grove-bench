@@ -1,9 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { execa } from 'execa';
 import {
   isHostReply, isHostRequest, isHostStarted, isSpawnEvent, isSpawnRequest, isStdioRequest, reviveError, runRequest,
   serializeError, serializeResult, type HostReply, type SerializedError,
 } from './process-host-protocol.js';
+import { LEFTOVER_LIMIT_MS } from './process-host-leftover.js';
 
 /** A clock the fake exec moves by hand. */
 function clock() {
@@ -110,6 +111,56 @@ describe('runRequest', () => {
     if (process.platform === 'win32') expect(missing).toMatchObject({ error: { exitCode: 1, stderr: expect.stringContaining('not recognized') } });
     else expect(missing).toMatchObject({ error: { code: 'ENOENT' } });
   });
+});
+
+describe('a command that leaves a program running with its output open', () => {
+  const execaRun = (file: string, args: string[], options?: object) => execa(file, args, options);
+  /** A command that writes, starts a program that holds its output for 20 s,
+   *  prints that program's pid and exits. */
+  const leaves = (then: string) => `
+    const left = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true });
+    left.unref();
+    process.stderr.write('hook ran\\n');
+    process.stdout.write(left.pid + '\\n', () => { ${then} });`;
+  const left: number[] = [];
+  afterEach(() => { for (const pid of left.splice(0)) { try { process.kill(pid); } catch { /* it has gone */ } } });
+
+  it('is answered with its exit code and output soon after it exits, and the program runs on', async () => {
+    const startedAt = Date.now();
+    const reply = await runRequest({ id: 1, file: process.execPath, args: ['-e', leaves('process.exit(0)')], options: { timeout: 15_000 } }, execaRun);
+    if (!reply.ok) throw new Error(reply.error.message);
+    left.push(Number(reply.result.stdout));
+    expect(reply.result).toMatchObject({ stdout: expect.stringMatching(/^\d+$/), stderr: 'hook ran', exitCode: 0, failed: false, timedOut: false });
+    expect(Date.now() - startedAt).toBeLessThan(LEFTOVER_LIMIT_MS);
+    expect(() => process.kill(left[0], 0)).not.toThrow();
+  }, 20_000);
+
+  it('fails as execa fails it, or resolves as failed when it is not to reject', async () => {
+    const args = ['-e', leaves('process.exit(3)')];
+    const [thrown, returned] = await Promise.all([
+      runRequest({ id: 1, file: process.execPath, args }, execaRun),
+      runRequest({ id: 2, file: process.execPath, args, options: { reject: false } }, execaRun),
+    ]);
+    if (thrown.ok || !returned.ok) throw new Error('expected the first to fail only');
+    left.push(Number(thrown.error.stdout), Number(returned.result.stdout));
+    expect(thrown.error).toMatchObject({ exitCode: 3, failed: true, timedOut: false, stderr: 'hook ran' });
+    expect(thrown.error.message).toContain('hook ran');
+    expect(returned.result).toMatchObject({ exitCode: 3, failed: true, stderr: 'hook ran' });
+  }, 20_000);
+
+  it('is timed out when that is why it ended', async () => {
+    const reply = await runRequest({ id: 1, file: process.execPath, args: ['-e', leaves('setInterval(() => {}, 1000)')], options: { timeout: 2_000 } }, execaRun);
+    if (reply.ok) throw new Error('expected it to time out');
+    left.push(Number(reply.error.stdout));
+    expect(reply.error).toMatchObject({ timedOut: true, stderr: 'hook ran' });
+  }, 20_000);
+
+  it('gives bytes as bytes', async () => {
+    const reply = await runRequest({ id: 1, file: process.execPath, args: ['-e', leaves('process.exit(0)')], options: { encoding: 'buffer', stripFinalNewline: false } }, execaRun);
+    if (!reply.ok) throw new Error(reply.error.message);
+    left.push(Number(Buffer.from(reply.result.stdout as Uint8Array).toString()));
+    expect(Array.from(reply.result.stderr as Uint8Array)).toEqual([...Buffer.from('hook ran\n')]);
+  }, 20_000);
 });
 
 describe('serializing', () => {

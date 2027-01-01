@@ -81,6 +81,7 @@ import {
   type HostedOptions, type HostReply, type HostRequest, type ProcessResult, type SpawnEvent, type SpawnRequest,
 } from './process-host-protocol.js';
 import { findOnPathOnly } from './process-host-launch.js';
+import { settledAfterExit } from './process-host-leftover.js';
 import { createSpawnRunner, HostedProcess, type KillTree, type SpawnRunner } from './process-host-spawn.js';
 import { killTreeWith, type RunCommand } from './process-tree-kill.js';
 
@@ -913,8 +914,9 @@ findOnPathOnly();
 /** Run a command in the main process. The whole call is timed for the freeze
  *  log: execa's PATH search runs before the launch it already times. */
 function runInMain(file: string, args: string[], options?: HostedOptions): Promise<unknown> {
-  return freezeLog.timeWork(`${launchLabel(file, [file, ...args])} setup and start`, () =>
+  const running = freezeLog.timeWork(`${launchLabel(file, [file, ...args])} setup and start`, () =>
     options === undefined ? execa(file, args) : execa(file, args, options));
+  return settledAfterExit(running, file, args, options);
 }
 
 const processHost = createProcessHost({
