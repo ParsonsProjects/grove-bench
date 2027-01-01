@@ -55,6 +55,10 @@ beforeEach(() => {
 describe('a program installed while the app is open', () => {
   it.each([['git', checkGit, mockGitVersion, { version: '2.50.0' }], ['gh', checkGh, mockGhVersion, '2.65.0']] as const)('finds %s in a folder added to PATH since the last check', async (_name, check, version, found) => {
     mockGhAuthenticated.mockResolvedValue(true);
+    // Found at the last look, whatever the test before this one did.
+    version.mockResolvedValue(found as never);
+    await check();
+    refreshPath.mockClear();
     version.mockResolvedValue(null);
     expect((await check()).available).toBe(false);
     expect(refreshPath).not.toHaveBeenCalled();
