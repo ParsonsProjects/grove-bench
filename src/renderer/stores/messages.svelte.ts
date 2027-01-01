@@ -26,6 +26,7 @@ import { finishesReply, liveEventsMissingFrom } from '../../shared/live-events.j
 import { CONTINUE_PROMPT } from '../../shared/cut-off.js';
 import { isSlashCommand } from '../../shared/slash-command.js';
 import { agentCallInput, isAgentCall, isMessageVisible, subagentOf, threadMessages, type MessageViewMode } from '../lib/message-view.js';
+import { rawRecord } from '../lib/raw-record.svelte.js';
 import { limitName, type LimitKind } from '../../shared/limits.js';
 import { formatResetTime } from '../lib/reset-time.js';
 import { usageWindowLabel } from '../../shared/usage.js';
@@ -590,8 +591,11 @@ class MessageStore {
     if (sideEffects) globalThis.addEventListener?.('pagehide', () => this.saveEdits());
   }
 
-  /** All finalized messages per session */
-  messagesBySession = $state<Record<string, ChatMessage[]>>({});
+  /** All finalized messages per session. A list and its messages are
+   *  replaced to change them, never edited in place: that draws nothing. */
+  private messageLists = $state.raw(rawRecord<ChatMessage[]>());
+  get messagesBySession(): Record<string, ChatMessage[]> { return this.messageLists; }
+  set messagesBySession(lists: Record<string, ChatMessage[]>) { this.messageLists = rawRecord(lists); }
 
   /** Streaming text that hasn't been finalized yet */
   streamingText = $state<Record<string, string>>({});

@@ -201,6 +201,15 @@ describe('ingestEvent — system_init', () => {
 });
 
 describe('ingestEvent — text streaming', () => {
+  it('keeps the messages before a new one as they are, not behind a proxy each', () => {
+    const first = { kind: 'user' as const, id: 'u1', text: 'hi' };
+    messageStore.messagesBySession = { [SID]: [first] };
+    messageStore.ingestEvent(SID, { type: 'assistant_tool_use', toolName: 'Read', toolInput: {}, toolUseId: 't1', uuid: 'c1' });
+    messageStore.ingestEvent(SID, { type: 'tool_result', toolUseId: 't1', content: 'ok', isError: false });
+    expect(messageStore.getMessages(SID)).toHaveLength(2);
+    expect(messageStore.getMessages(SID)[0]).toBe(first);
+  });
+
   it('accumulates partial_text into streaming buffer', () => {
     messageStore.ingestEvent(SID, { type: 'partial_text', text: 'Hello ' });
     messageStore.ingestEvent(SID, { type: 'partial_text', text: 'world' });
