@@ -1199,6 +1199,20 @@ describe('ChangesReviewPanel — reviewing the PR', () => {
     expect(await findByText(/Approved PR #7/)).toBeInTheDocument();
   });
 
+  it('keeps the dialog, and what is written in it, when the PR is merged meanwhile', async () => {
+    const { getByRole, findByText, getByLabelText, queryByText, queryByRole } = render(ChangesReviewPanel, { sessionId: SID });
+    await fireEvent.click(getByRole('button', { name: /Review changes…/ }));
+    await findByText('Review PR #7');
+    await fireEvent.input(getByLabelText(/Summary/), { target: { value: 'Half a page of notes' } });
+    prStore.prsBySession = { [SID]: [{ number: 7, url: 'u', state: 'MERGED' }] };
+    await tick();
+    expect(queryByText('Review PR #7')).not.toBeNull();
+    expect(getByLabelText(/Summary/)).toHaveValue('Half a page of notes');
+    await fireEvent.click(getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(queryByText('Review PR #7')).toBeNull());
+    expect(queryByRole('button', { name: /Review changes…/ })).toBeNull();
+  });
+
   it('offers no review in Uncommitted or for a PR that is no longer open', async () => {
     const { queryByRole, unmount } = render(ChangesReviewPanel, { sessionId: SID });
     expect(queryByRole('button', { name: /Review changes…/ })).not.toBeNull();
