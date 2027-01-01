@@ -2867,7 +2867,7 @@ export interface RegistryAgentSummary {
   description?: string;
   website?: string;
   /** A command to copy (npm or uv), or a download for this computer. */
-  install: { command: string } | { download: string } | null;
+  install: { command: ShellCommand } | { download: string } | null;
   /** How Grove would start it, or null when there is nothing for this
    *  computer. */
   launch: RegistryLaunch | null;

@@ -21,6 +21,7 @@ import path from 'node:path';
 import { app, net } from 'electron';
 import { z } from 'zod';
 import type { RegistryLaunch } from '../shared/types.js';
+import { npmCommand, type ShellCommand } from '../shared/shell-command.js';
 import { logger } from './logger.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
 
@@ -106,9 +107,9 @@ export function registryPlatform(platform: NodeJS.Platform = process.platform, a
 
 /** How to get an agent onto this computer: a command to copy (npm or uv), or
  *  a download to fetch, or null when the registry has neither for it. */
-export function installFor(agent: RegistryAgent, platform = registryPlatform()): { command: string } | { download: string } | null {
+export function installFor(agent: RegistryAgent, platform = registryPlatform()): { command: ShellCommand } | { download: string } | null {
   const { npx, uvx, binary } = agent.distribution;
-  if (npx) return { command: `npm install -g ${npx.package}` };
+  if (npx) return { command: npmCommand(`install -g ${npx.package}`) };
   if (uvx) return { command: `uv tool install ${uvx.package}` };
   const build = binary?.[platform];
   return build ? { download: build.archive } : null;

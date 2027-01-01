@@ -6,9 +6,10 @@
    */
   import { onMount } from 'svelte';
   import CopyButton from './CopyButton.svelte';
+  import { Button } from '$lib/components/ui/button/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
   import { commandShell } from '../stores/command-shell.svelte.js';
-  import { commandFor, type ShellCommand } from '../../shared/shell-command.js';
+  import { commandFor, needsNode, type ShellCommand } from '../../shared/shell-command.js';
   import { TERMINAL_SHELL_LABELS, type TerminalShell } from '../../shared/types.js';
 
   let { command: forShells, label }: { command: ShellCommand; label?: string } = $props();
@@ -39,4 +40,10 @@
     <code class="flex-1 min-w-0 truncate font-mono text-xs text-foreground" title={command}>{command}</code>
     <CopyButton text={command} />
   </div>
+  {#if needsNode(forShells)}
+    <p class="text-xs text-muted-foreground">
+      Needs Node.js, which has npm.
+      <Button variant="external" size="inline" class="text-xs" onclick={() => window.groveBench.openExternal('https://nodejs.org/en/download')}>Get Node.js</Button>
+    </p>
+  {/if}
 </div>

@@ -22,7 +22,7 @@
  * example) are added as custom agents.
  */
 import type { AcpAgentSetting } from '../../../shared/types.js';
-import { powershellCommand } from '../../../shared/shell-command.js';
+import { installedCommand, npmCommand, powershellCommand } from '../../../shared/shell-command.js';
 import path from 'node:path';
 import type { AcpAgentDefinition } from './acp-adapter.js';
 import { CUSTOM_ACP_PREFIX, unquoted } from '../../../shared/acp-agents.js';
@@ -44,7 +44,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
       // Personal accounts stopped working on 18 June 2026 (gemini.ts).
       accountDetail: 'Gemini Code Assist Standard or Enterprise, or Vertex AI',
       cliName: 'Gemini CLI',
-      command: 'gemini',
+      command: installedCommand('gemini'),
       setupUrl: 'https://github.com/google-gemini/gemini-cli',
     },
     apiKey: {
@@ -71,7 +71,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     readCall: readGeminiCall,
     promptFile: geminiPromptFile,
     titleShowsArguments: geminiTitleShows,
-    installCommand: 'npm install -g @google/gemini-cli',
+    installCommand: npmCommand('install -g @google/gemini-cli'),
     // https://geminicli.com/docs/cli/skills/. Google's docs don't say which
     // of the two wins on a name clash; guides say the .agents alias does
     // (https://dev.to/skillgild/how-to-add-skills-to-gemini-cli-12o0).
@@ -90,10 +90,10 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     cliSignIn: {
       accountLabel: 'GitHub Copilot plan',
       cliName: 'GitHub Copilot CLI',
-      command: 'copilot login',
+      command: installedCommand('copilot login'),
       setupUrl: 'https://github.com/github/copilot-cli',
     },
-    installCommand: 'npm install -g @github/copilot',
+    installCommand: npmCommand('install -g @github/copilot'),
     // https://docs.github.com/en/copilot/reference/customization-cheat-sheet
     skillDirs: {
       project: [path.join('.github', 'skills'), path.join('.claude', 'skills'), path.join('.agents', 'skills')],
@@ -135,7 +135,7 @@ export const ACP_PRESETS: AcpAgentDefinition[] = [
     keepsUnfinishedPrompts: true,
     // The npm package stays on version 1; version 2 is a package of its own,
     // @opencode/cli, with the same command (docs/open-model-harnesses-plan.md).
-    installCommand: 'npm install -g opencode-ai',
+    installCommand: npmCommand('install -g opencode-ai'),
     testedVersion: '1.18.33',
     // https://opencode.ai/docs/skills/: its own folders win over the
     // Claude- and agent-compatible ones.

@@ -43,7 +43,7 @@ describe('parseRegistry', () => {
 
   it('gives an install command for npm and Python packages, and a download for builds', () => {
     const [gemini, , opencode] = parseRegistry({ agents: [GEMINI, COPILOT, OPENCODE] });
-    expect(installFor(gemini)).toEqual({ command: 'npm install -g @google/gemini-cli@0.62.0' });
+    expect(installFor(gemini)).toEqual({ command: expect.objectContaining({ cmd: 'npm install -g @google/gemini-cli@0.62.0', powershell: 'npm.cmd install -g @google/gemini-cli@0.62.0' }) });
     expect(installFor(opencode, 'windows-x86_64')).toEqual({ download: OPENCODE.distribution.binary['windows-x86_64'].archive });
     expect(installFor(opencode, 'windows-aarch64')).toBeNull();
     const uv = parseRegistry({ agents: [{ id: 'py', name: 'Py', version: '1', distribution: { uvx: { package: 'py-agent@1' } } }] })[0];
