@@ -2180,8 +2180,10 @@ export interface GroveBenchAPI {
   stopBackgroundTask(sessionId: string, taskId: string): Promise<void>;
   /** Delete a thread and its worktree. Resolves with the branches it was
    *  asked to delete and kept. `deleteConversation`: its saved conversation
-   *  goes too, once its usage is in the ledger. */
-  destroySession(id: string, deleteBranch?: boolean, deleteConversation?: boolean): Promise<KeptBranch[]>;
+   *  goes too, once its usage is in the ledger. `mergedHeads`: the heads of
+   *  its merged pull requests, as the checks before found them: a branch with
+   *  nothing since goes, though git can't tell a squash merge. */
+  destroySession(id: string, deleteBranch?: boolean, deleteConversation?: boolean, mergedHeads?: string[]): Promise<KeptBranch[]>;
   /** Have the thread also work in `repoPath` from now on, through a new
    *  worktree on its branch name (docs/linked-projects-plan.md). Refused
    *  mid-turn: its agent restarts to take the folder. `warning`: something

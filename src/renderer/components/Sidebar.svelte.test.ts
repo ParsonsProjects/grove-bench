@@ -2203,6 +2203,18 @@ describe('Sidebar clean-up dialog', () => {
       expect(destroySession.mock.calls).toEqual([['a', true, true], ['b', true, true]]);
     });
 
+    it('hands on the merged pull request a branch is in, so a squash merged one goes', async () => {
+      const headSha = 'a'.repeat(40);
+      store.prerequisites = { ...store.prerequisites, gh: { available: true } } as any;
+      mockGroveBench.getPrs.mockImplementation((async (id: string) => (id === 'a' ? [{ number: 12, url: 'u', state: 'MERGED', baseRefName: 'main', headSha }] : [])) as never);
+      getBranchCommits.mockImplementation(async (id, _base, opts) => ({ commits: id === 'a' && !opts?.merged ? commits(2) : [] }));
+      const dialog = await openChecked();
+      await fireEvent.click(deleteBranchesBox(dialog));
+      await confirmRemove(dialog);
+      await removalDone();
+      expect(destroySession.mock.calls).toEqual([['a', true, true, [headSha]], ['b', true, true]]);
+    });
+
     it('leaves a thread with commits only in submodules unticked', async () => {
       const status = mockGroveBench.getGitStatus.getMockImplementation()!;
       mockGroveBench.getGitStatus.mockImplementation(async (id: string) => ({ ...(await status(id)), ...(id === 'a' ? { submoduleCommits: 2 } : {}) }));
@@ -2661,6 +2673,10 @@ describe('Sidebar delete conversation', () => {
       await fireEvent.click(screen.getByRole('checkbox'));
       expect(await screen.findByText('Everything on fix-parser was merged into main in #12.')).toBeInTheDocument();
       expect(screen.queryByText(/on main yet/)).toBeNull();
+      // Main checks the branch against it, as git can't tell it was merged.
+      mockGroveBench.destroySession.mockClear();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+      await waitFor(() => expect(mockGroveBench.destroySession).toHaveBeenCalledWith('s2', true, true, [merged.headSha]));
     });
 
     it('still warns about commits made since', async () => {
@@ -3031,6 +3047,24 @@ describe('Sidebar remove project', () => {
 
     await fireEvent.click(screen.getByRole('checkbox'));
     expect(await screen.findByText(/1 branch has commits that aren't on main yet/)).toBeInTheDocument();
+  });
+
+  it('hands on the merged pull request a branch is in, so a squash merged one goes', async () => {
+    const headSha = 'a'.repeat(40);
+    store.prerequisites = { gh: { available: true } } as any;
+    mockGroveBench.getPrs.mockResolvedValue([{ number: 12, url: 'u', state: 'MERGED', baseRefName: 'main', headSha }] as never);
+    mockGroveBench.getBranchCommits.mockImplementation(async (id, _base, opts) => ({ commits: id === 'w1' && !opts?.merged ? [{ subject: 'x', body: '' }] : [] }));
+    try {
+      await openRemoveDialog();
+      await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete their branches' }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
+      await waitFor(() => expect(removeRepo).toHaveBeenCalled());
+      expect(destroySession.mock.calls).toEqual([['w1', true, false, [headSha]], ['w2', true], ['d1', true]]);
+    } finally {
+      store.prerequisites = null;
+      mockGroveBench.getPrs.mockReset();
+      mockGroveBench.getPrs.mockResolvedValue([]);
+    }
   });
 
   it('waits for its checks before Remove can be pressed', async () => {

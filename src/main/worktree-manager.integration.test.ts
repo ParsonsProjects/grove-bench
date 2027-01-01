@@ -494,6 +494,44 @@ describe('WorktreeManager.remove, with real git', () => {
     expect(branches()).toEqual(['feat-a', 'main']);
   });
 
+  describe('a branch Grove did not make, squash merged', () => {
+    let head: string;
+    beforeEach(() => {
+      git(wtPath, 'checkout', '-q', '-b', 'agent');
+      git(wtPath, 'commit', '-q', '--allow-empty', '-m', 'work');
+      head = git(wtPath, 'rev-parse', 'HEAD');
+    });
+    const remove = async (...heads: string[]) => {
+      const manager = new WorktreeManager();
+      const kept = await manager.remove(ID, true, heads);
+      await manager.backgroundRemovalsDone();
+      return kept.filter((k) => k.branch === 'agent');
+    };
+
+    it('goes when all it has is in the merged pull request, as the dialog said', async () => {
+      expect(await remove(head)).toEqual([]);
+      expect(branches()).not.toContain('agent');
+    });
+
+    it.each([
+      ['has a commit since', () => { git(wtPath, 'commit', '-q', '--allow-empty', '-m', 'more'); return head; }],
+      ["git doesn't know the commit", () => 'a'.repeat(40)],
+    ])('is kept when it %s', async (_name, given) => {
+      expect(await remove(given())).toEqual([{ branch: 'agent', repoPath: repo, reason: 'unmerged' }]);
+      expect(branches()).toContain('agent');
+    });
+
+    it('goes with the sweep too, when git could not let go of the worktree at once', async () => {
+      const manager = new WorktreeManager();
+      vi.spyOn(manager as unknown as { forgetWorktree(): Promise<boolean> }, 'forgetWorktree').mockRejectedValueOnce(new Error('locked'));
+      await manager.remove(ID, true, [head]);
+      await manager.backgroundRemovalsDone();
+      expect(branches()).toContain('agent');
+      await manager.processPendingRemovals();
+      expect(branches()).not.toContain('agent');
+    });
+  });
+
   it.each([[true, ['main']], [false, ['feat-a', 'main']]])("waits for a project folder that isn't there, then does the rest (branch too: %s)", async (deleteBranch, left) => {
     fs.renameSync(repo, `${repo}-away`);
     expect(await removed(new WorktreeManager(), deleteBranch)).toEqual([]);

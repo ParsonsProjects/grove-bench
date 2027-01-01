@@ -147,6 +147,8 @@ interface ManifestEntry {
   pendingRemoval?: boolean;
   /** Whether the deferred removal should also delete the branch. */
   pendingBranchDelete?: boolean;
+  /** Then, the commits remove() was told pull requests merged. */
+  mergedHeads?: string[];
   /** Where remove() moved the worktree folder to be deleted in the
    *  background (under REMOVING_DIR). Set with pendingRemoval: git has
    *  already forgotten the worktree, and the entry goes once this is deleted. */
@@ -1311,8 +1313,10 @@ export class WorktreeManager {
 
   /** Remove a thread and its worktree. Returns the branches it was asked to
    *  delete and kept, with why. What can't be removed now (a file held open,
-   *  a drive not connected) stays in the manifest, hidden, for the sweep. */
-  async remove(id: string, deleteBranch = false): Promise<KeptBranch[]> {
+   *  a drive not connected) stays in the manifest, hidden, for the sweep.
+   *  `mergedHeads`: the heads of its pull requests merged into the base
+   *  branch, maybe as new commits, which `git branch -d` can't tell. */
+  async remove(id: string, deleteBranch = false, mergedHeads: readonly string[] = []): Promise<KeptBranch[]> {
     await this.assertRemovable(id);
     const kept: KeptBranch[] = [];
     // Linked projects' worktrees first. Any left (a file held open) keep the
@@ -1349,6 +1353,7 @@ export class WorktreeManager {
       if (!deleteBranch) return;
       entry.pendingBranchDelete = true;
       entry.branch = branch;
+      if (mergedHeads.length > 0) entry.mergedHeads = [...mergedHeads];
       if (createdBranches) entry.createdBranches = createdBranches;
     });
 
@@ -1390,7 +1395,7 @@ export class WorktreeManager {
           }
           this.worktrees.delete(id);
           if (deleteBranch && forgotten) {
-            kept.push(...await this.deleteConversationBranches(repoPath, wtPath, branch, createdBranches));
+            kept.push(...await this.deleteConversationBranches(repoPath, wtPath, branch, createdBranches, mergedHeads));
           }
           // Kept (hidden) until the files are deleted, so a quit before then
           // leaves the sweep a known folder to finish.
@@ -1432,7 +1437,7 @@ export class WorktreeManager {
 
       // Optionally delete branch (skip for direct sessions — it's the checked-out branch)
       if (deleteBranch && !info.direct) {
-        kept.push(...await this.deleteConversationBranches(repoPath, wtPath, branch, createdBranches));
+        kept.push(...await this.deleteConversationBranches(repoPath, wtPath, branch, createdBranches, mergedHeads));
       }
 
       // Remove entry from manifest
@@ -1594,9 +1599,10 @@ export class WorktreeManager {
    * destroy dialog names) and any others Grove created for it. Only branches
    * Grove created are force-deleted; the rest get `git branch -d`, which
    * refuses to drop unmerged work. Branches checked out elsewhere are kept.
-   * Returns the ones kept.
+   * One with nothing that isn't in `mergedHeads` is merged, whatever git
+   * says. Returns the ones kept.
    */
-  private async deleteConversationBranches(repoPath: string, removedPath: string, current: string, created: readonly string[] | undefined): Promise<KeptBranch[]> {
+  private async deleteConversationBranches(repoPath: string, removedPath: string, current: string, created: readonly string[] | undefined, mergedHeads: readonly string[] = []): Promise<KeptBranch[]> {
     const kept: KeptBranch[] = [];
     const createdSet = new Set(created ?? []);
     let inUse = new Map<string, string>();
@@ -1612,14 +1618,14 @@ export class WorktreeManager {
       }
       // Grove's own branches the user asked to delete go even if unmerged;
       // a created branch the conversation later left only goes if merged.
-      const reason = await this.deleteBranchQuietly(repoPath, branch, branch === current && createdSet.has(branch));
+      const reason = await this.deleteBranchQuietly(repoPath, branch, branch === current && createdSet.has(branch), mergedHeads);
       if (reason) kept.push({ branch, repoPath, reason });
     }
     return kept;
   }
 
   /** Why the branch was kept, or null once it is gone. */
-  private async deleteBranchQuietly(repoPath: string, branch: string, force: boolean): Promise<KeptBranch['reason'] | null> {
+  private async deleteBranchQuietly(repoPath: string, branch: string, force: boolean, mergedHeads: readonly string[] = []): Promise<KeptBranch['reason'] | null> {
     // A conversation can switch onto the default branch; closing it must not
     // take that branch with it.
     if (branch === chosenBaseBranch(getSettings(), repoPath) || branch === (await getDefaultBranch(repoPath).catch(() => null))) {
@@ -1632,7 +1638,11 @@ export class WorktreeManager {
     } catch (e) {
       // One deleted or renamed since.
       if ((await gitExit(['rev-parse', '--verify', '--quiet', localRef(branch)], repoPath).catch(() => null))?.exitCode === 1) return null;
+      let merged = false;
       if (!force) {
+        for (const head of mergedHeads) merged ||= await this.isAncestor(repoPath, localRef(branch), head);
+      }
+      if (!force && !merged) {
         logger.info(`Keeping branch ${branch}: it has unmerged work, and Grove didn't create it or the thread had left it (${e})`);
         return 'unmerged';
       }
@@ -1690,7 +1700,7 @@ export class WorktreeManager {
           if (entry.pendingBranchDelete) {
             // With no record it may be another clone by now, whose branch of
             // the same name isn't this thread's: nothing is force-deleted.
-            await this.deleteConversationBranches(entry.repoPath, wtPath, entry.branch, recorded ? entry.createdBranches : []);
+            await this.deleteConversationBranches(entry.repoPath, wtPath, entry.branch, recorded ? entry.createdBranches : [], recorded ? entry.mergedHeads : []);
           }
         });
         // Each link carries whether to delete its branch.

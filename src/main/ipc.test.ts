@@ -1319,6 +1319,10 @@ describe('conversation lifecycle', () => {
     expect(order(m.worktreeManager.remove)).toBeLessThan(order(m.bookmarks.removeBookmarksForSession));
     // Not asked to: removing a project keeps what its threads said.
     expect(m.sessionManager.deleteConversation).not.toHaveBeenCalled();
+
+    // With the commits found merged, and nothing that isn't one.
+    await invoke(IPC.SESSION_DESTROY, 's1', true, false, ['a'.repeat(40), '--all', 1]);
+    expect(m.worktreeManager.remove).toHaveBeenLastCalledWith('s1', true, ['a'.repeat(40)]);
   });
 
   it('SESSION_DESTROY deletes the conversation when asked, once the thread is gone', async () => {

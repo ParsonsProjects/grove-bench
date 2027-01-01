@@ -375,7 +375,7 @@
    *  Delete dialog warns the same). Absent = not checked, or still checking. */
   /** `linked`: commits on its linked projects' branches that their default
    *  branches don't have, which go too when Grove made those branches. */
-  let cleanupUnmerged = $state<Record<string, { count: number; base: string; linked: number } | null>>({});
+  let cleanupUnmerged = $state<Record<string, { count: number; base: string; linked: number; mergedHeads: string[] } | null>>({});
   /** Candidates whose checks have started this dialog session (not reactive:
    *  read inside the effect without becoming a dependency). */
   const cleanupCheckedIds = new Set<string>();
@@ -587,14 +587,14 @@
     untrack(() => {
       for (const s of fresh) {
         cleanupCommitsQueue.add(async () => {
-          let answer: { count: number; base: string; linked: number } | null;
+          let answer: { count: number; base: string; linked: number; mergedHeads: string[] } | null;
           try {
             const base = await baseFor(s.repoPath);
-            const { count } = await withTimeout(unmergedCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS);
+            const { count, mergedHeads } = await withTimeout(unmergedCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS);
             // Its linked projects' branches go too: one that can't be
             // checked makes the whole answer unknown.
             const linked = await linkedUnmerged(s);
-            answer = linked === null ? null : { count, base, linked };
+            answer = linked === null ? null : { count, base, linked, mergedHeads };
           } catch {
             answer = null;
           }
@@ -657,7 +657,7 @@
         continue;
       }
       item.state = 'removing';
-      const removed = await destroySessionById(item.id, deleteBranches, { onError: (message) => { item.error = message; }, conversation: true });
+      const removed = await destroySessionById(item.id, deleteBranches, { onError: (message) => { item.error = message; }, conversation: true, mergedHeads: cleanupUnmerged[item.id]?.mergedHeads });
       item.state = removed ? 'done' : 'failed';
     }
     cleanupStore.finish();
@@ -998,8 +998,9 @@
    *  by the per-row destroy flow and the bulk clean-up dialog. A failure is
    *  shown as the app's error unless `onError` takes it instead.
    *  `conversation`: the user deleted the thread itself, so what was said in
-   *  it goes from the disk too. */
-  async function destroySessionById(id: string, deleteBranch: boolean, { onError = (m) => store.setError(m), conversation = false }: { onError?: (message: string) => void; conversation?: boolean } = {}): Promise<boolean> {
+   *  it goes from the disk too. `mergedHeads`: what its commits check found
+   *  merged (UnmergedCommits), or the branch would be kept as unmerged. */
+  async function destroySessionById(id: string, deleteBranch: boolean, { onError = (m) => store.setError(m), conversation = false, mergedHeads = [] }: { onError?: (message: string) => void; conversation?: boolean; mergedHeads?: string[] } = {}): Promise<boolean> {
     store.deleting = new Set([...store.deleting, id]);
 
     // Mark stopped immediately so the tab closes right away, and not as one
@@ -1011,7 +1012,8 @@
     if (store.activeSessionId === id) store.activeSessionId = null;
 
     try {
-      const kept = await window.groveBench.destroySession(id, deleteBranch, ...(conversation ? [true] : []));
+      const merged = deleteBranch && mergedHeads.length > 0 ? [$state.snapshot(mergedHeads)] : [];
+      const kept = await window.groveBench.destroySession(id, deleteBranch, ...(conversation || merged.length > 0 ? [conversation] : []), ...merged);
       // CleanupToast says which, and why.
       if (kept?.length) cleanupStore.kept = [...cleanupStore.kept, ...kept];
       trackEvent('session_destroyed');
@@ -1031,8 +1033,9 @@
     if (!confirmDestroyId) return;
     const id = confirmDestroyId;
     const deleteBranch = deleteBranchOnDestroy;
+    const mergedHeads = destroyUnmerged?.mergedHeads;
     confirmDestroyId = null;
-    await destroySessionById(id, deleteBranch, { conversation: true });
+    await destroySessionById(id, deleteBranch, { conversation: true, mergedHeads });
   }
 
   /** The conversations the remove-project dialog checked and will delete.
@@ -1048,6 +1051,8 @@
   /** How many of its threads have commits on a linked project's branch that
    *  its default branch doesn't, which go with the thread's branches. */
   let removeRepoLinkedUnmerged = $state(0);
+  /** By branch, what the commits check found merged (UnmergedCommits). */
+  let removeRepoMergedHeads = new Map<string, string[]>();
   /** Remove waits for both checks, as Delete does for one conversation. */
   let removeRepoChecking = $state(false);
   let removeRepoDeleteBranches = $state(false);
@@ -1086,6 +1091,7 @@
     removeRepoLoose = 0;
     removeRepoUnmerged = null;
     removeRepoLinkedUnmerged = 0;
+    removeRepoMergedHeads = new Map();
     removeRepoCheckFailed = { uncommitted: 0, unmerged: 0 };
     removeRepoMissingBase = null;
     removeRepoAnyway = false;
@@ -1122,18 +1128,19 @@
       removeRepoCheckFailed = { ...removeRepoCheckFailed, uncommitted: atRisk.filter((r) => r === null).length };
       const base = await withTimeout(resolveBaseBranch(repo), DELETE_CHECK_GIVE_UP_MS).catch(() => null);
       const oneSessionPerBranch = [...new Map(worktreeSessions.map((s) => [s.branch, s])).values()];
-      const unknown = { count: null, missingBase: false };
+      const unknown = { count: null, missingBase: false, mergedHeads: [] as string[] };
       const answers = await mapLimit(oneSessionPerBranch, REMOVE_CHECK_CONCURRENCY, (s) =>
         base === null
           ? Promise.resolve(unknown)
           : withTimeout(unmergedCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS)
-            .then(({ count }) => ({ count, missingBase: false }))
+            .then(({ count, mergedHeads }) => ({ count, missingBase: false, mergedHeads }))
             .catch((e: unknown) => ({ ...unknown, missingBase: e instanceof NoBaseBranch })),
       );
       // Their linked projects' branches go with theirs (when Grove made them).
       const linked = await mapLimit(worktreeSessions.filter((s) => s.linkedRepos?.length), REMOVE_CHECK_CONCURRENCY, (s) => linkedUnmerged(s));
       if (!current()) return;
       if (base !== null) removeRepoUnmerged = { count: answers.filter((a) => a.count !== null && a.count > 0).length, base };
+      removeRepoMergedHeads = new Map(oneSessionPerBranch.map((s, i) => [s.branch, answers[i].mergedHeads]));
       removeRepoLinkedUnmerged = linked.filter((n) => n !== null && n > 0).length;
       removeRepoMissingBase = base !== null && answers.some((a) => a.missingBase) ? base : null;
       removeRepoCheckFailed = { ...removeRepoCheckFailed, unmerged: answers.filter((a) => a.count === null).length + linked.filter((n) => n === null).length };
@@ -1161,8 +1168,9 @@
     // One at a time, as the clean-up does. Stop at the first failure (its
     // error is shown) so the project stays listed with what is left.
     for (const id of removeRepoIds) {
-      if (!store.sessions.some((s) => s.id === id)) continue; // already gone
-      if (!(await destroySessionById(id, deleteBranches))) {
+      const session = store.sessions.find((s) => s.id === id);
+      if (!session) continue; // already gone
+      if (!(await destroySessionById(id, deleteBranches, { mergedHeads: removeRepoMergedHeads.get(session.branch) }))) {
         removingRepo = false;
         confirmRemoveRepo = null;
         return;

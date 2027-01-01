@@ -1010,7 +1010,7 @@ export function registerHandlers() {
     });
   });
 
-  ipcMain.handle(IPC.SESSION_DESTROY, async (_event, id: string, deleteBranch: boolean = false, deleteConversation?: boolean) => {
+  ipcMain.handle(IPC.SESSION_DESTROY, async (_event, id: string, deleteBranch: boolean = false, deleteConversation?: boolean, mergedHeads?: unknown) => {
     logger.info(`Destroying session: id=${id}, deleteBranch=${deleteBranch}`);
     // Refuse before stopping anything if other conversations share its worktree.
     await worktreeManager.assertRemovable(id);
@@ -1023,7 +1023,7 @@ export function registerHandlers() {
       await endPushes((p) => threadOf(p) === id);
       await terminalManager.killAllForSession(id);
       await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
-      kept = await worktreeManager.remove(id, deleteBranch);
+      kept = await worktreeManager.remove(id, deleteBranch, ...(Array.isArray(mergedHeads) ? [mergedHeads.filter((sha) => typeof sha === 'string' && COMMIT_ID.test(sha))] : []));
     } finally {
       deletingThreads.delete(id);
     }
