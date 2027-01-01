@@ -4,13 +4,54 @@
  * it was started with, so an agent installed from the command Grove shows
  * would stay "not installed" until a restart.
  */
+import path from 'node:path';
 import { runInAgentHost } from './process-host-run.js';
 import { logger } from './logger.js';
 
-/** The saved PATHs, the computer's and then the user's, with the variables in
- *  them filled in. PowerShell rather than reg.exe, which writes a folder
- *  under a user name such as José in the console's own code page. */
-const READ_SAVED_PATH = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariable('Path', 'Machine'); [Environment]::GetEnvironmentVariable('Path', 'User')";
+/**
+ * The command that reads the saved PATHs, the computer's and then the
+ * user's, for cmd.exe: reg.exe, from System32 as chcp.com is, so nothing on
+ * PATH can stand in for them. reg.exe writes in its console's code page,
+ * which has no é on many PCs and no Ł on most, so that is set to UTF-8 first;
+ * the console is this command's own, and hidden. With no PATH of the user's
+ * own reg.exe exits 1, which is no failure.
+ *
+ * Never PowerShell, which would print them filled in: AVG and Avast take a
+ * hidden PowerShell started by the app for malware, and quarantine the app
+ * (process-tree-kill.ts).
+ */
+function readSavedPathCommand(): string[] {
+  const program = (name: string) => `"${path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', name)}"`;
+  const query = (registryKey: string) => `${program('reg.exe')} query "${registryKey}" /v Path`;
+  return [
+    program('chcp.com'), '65001', '>nul', '&&',
+    `(${query('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment')} & ${query('HKCU\\Environment')} & exit 0)`,
+  ];
+}
+
+/** Values a folder can't hold: what a character that didn't survive the
+ *  console's code page was replaced with. */
+const GARBLED = /[\uFFFD?]/;
+
+/**
+ * The folders in what reg.exe printed, each on PATH's own separator. Those
+ * in a REG_EXPAND_SZ value get their variables (%USERPROFILE%) from `env`, as
+ * Windows fills them in. One that came back garbled, or with a variable this
+ * process doesn't have, is left out: it would name a folder that isn't there.
+ */
+export function savedPathIn(printed: string, env: Record<string, string | undefined> = process.env): string {
+  const variables = new Map(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]));
+  return [...printed.matchAll(/^ +Path +REG_(EXPAND_)?SZ +(.*)$/gim)].flatMap(([, expand, value]) => folders(value).flatMap((folder) => {
+    let whole = !GARBLED.test(folder);
+    const filled = expand === undefined ? folder : folder.replace(/%([^%]+)%/g, (_, name: string) => {
+      const variable = variables.get(name.toUpperCase());
+      if (variable === undefined) whole = false;
+      return variable ?? '';
+    });
+    // A variable can hold several folders.
+    return whole ? folders(filled) : [];
+  })).join(';');
+}
 
 const folders = (value: string) => value.split(/[;\r\n]+/).map((f) => f.trim()).filter(Boolean);
 const key = (folder: string) => folder.replace(/^"|"$/g, '').replace(/[\\/]+$/, '').toLowerCase();
@@ -50,9 +91,10 @@ export function refreshWindowsPath(): Promise<boolean> {
 
 async function readSavedPath(): Promise<boolean> {
   try {
-    const { stdout } = await runInAgentHost('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', READ_SAVED_PATH], { timeout: 10_000, idempotent: true });
+    const [file, ...args] = readSavedPathCommand();
+    const { stdout } = await runInAgentHost(file, args, { shell: true, timeout: 10_000, idempotent: true });
     const current = process.env.PATH ?? '';
-    const next = withSavedPath(current, String(stdout));
+    const next = withSavedPath(current, savedPathIn(String(stdout)));
     if (next === current) return false;
     process.env.PATH = next;
     return true;
