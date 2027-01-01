@@ -107,7 +107,8 @@ class PreviewStore {
     window.groveBench.previewCommand(sessionId, page, command).catch(() => { /* page may be gone */ });
   }
 
-  /** Remember local URLs in a piece of tool output. */
+  /** Remember local URLs in a piece of tool output or a reply: one for each
+   *  server, its front page if that was printed. */
   noteText(sessionId: string, text: string): void {
     if (!text || !/localhost|127\.0\.0\.1|0\.0\.0\.0|\[::/.test(text)) return;
     this.addDetected(sessionId, findLocalUrls(text));
@@ -132,9 +133,18 @@ class PreviewStore {
   private addDetected(sessionId: string, urls: string[]): void {
     if (urls.length === 0) return;
     const current = this.detectedBySession[sessionId] ?? [];
-    const fresh = urls.filter((u) => !current.includes(u));
-    if (fresh.length === 0) return;
-    this.detectedBySession[sessionId] = [...current, ...fresh].slice(-MAX_DETECTED);
+    let next = current;
+    for (const url of urls) {
+      const { origin, pathname, search, hash } = new URL(url);
+      const at = next.findIndex((u) => new URL(u).origin === origin);
+      const front = `${pathname}${search}${hash}` === '/';
+      // A server printing its address is the newest. One in a log, with a
+      // path, stays where it is, and doesn't take the place of the address.
+      if (at < 0) next = [...next, url];
+      else if (front) next = [...next.filter((_, i) => i !== at), url];
+      else if (next[at] !== `${origin}/`) next = next.map((u, i) => (i === at ? url : u));
+    }
+    if (next.join(' ') !== current.join(' ')) this.detectedBySession[sessionId] = next.slice(-MAX_DETECTED);
   }
 
   /** The panel registers how to focus its address bar (Ctrl+L in the page). */

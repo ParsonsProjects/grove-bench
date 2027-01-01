@@ -3042,6 +3042,8 @@ class MessageStore {
         // assistant_text is the finalized version of what partial_text was streaming.
         // Clear streaming text (it was a preview) and show the finalized message.
         this.showReply(sessionId, event);
+        // The agent often says where the server it started is.
+        if (this.sideEffects) previewStore.noteText(sessionId, event.text);
         break;
 
       case 'partial_text':

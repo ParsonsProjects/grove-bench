@@ -77,7 +77,7 @@ export function normalizeTypedUrl(input: string): string | null {
 // eslint-disable-next-line no-control-regex
 const ANSI_PATTERN = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
-const LOCAL_URL_PATTERN = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[a-z0-9-]+\.localhost)(?::\d{1,5})?(?:[/?#][^\s)>\]'"`]*)?/gi;
+const LOCAL_URL_PATTERN = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[a-z0-9-]+\.localhost)(?::\d{1,5})?(?:[/?#][^\s)<>\]'"`\\]*)?/gi;
 
 /**
  * Local http(s) URLs in terminal or tool output, in order of appearance,
@@ -88,7 +88,7 @@ export function findLocalUrls(text: string): string[] {
   const clean = text.replace(ANSI_PATTERN, '');
   const found: string[] = [];
   for (const match of clean.matchAll(LOCAL_URL_PATTERN)) {
-    const trimmed = match[0].replace(/[.,;:!?]+$/, '');
+    const trimmed = match[0].replace(/[.,;:!?*]+$/, '');
     let url: string;
     try { url = new URL(toBrowsableUrl(trimmed)).href; } catch { continue; }
     if (!found.includes(url)) found.push(url);

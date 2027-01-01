@@ -61,6 +61,23 @@ describe('previewStore', () => {
       expect(previewStore.getDetected('s1')).toEqual(['http://localhost:5173/', 'http://127.0.0.1:8080/api']);
     });
 
+    it("keeps one for each server: its own address once printed, else the newest path", () => {
+      previewStore.noteText('s1', 'GET http://localhost:3000/api/a');
+      previewStore.noteText('s1', 'GET http://localhost:3000/api/b');
+      expect(previewStore.getDetected('s1')).toEqual(['http://localhost:3000/api/b']);
+      previewStore.noteText('s1', 'Local: http://localhost:3000/');
+      for (let i = 0; i < 8; i++) previewStore.noteText('s1', `GET http://localhost:3000/api/${i}`);
+      expect(previewStore.getDetected('s1')).toEqual(['http://localhost:3000/']);
+    });
+
+    it('puts a server that prints its address again last, as the newest', () => {
+      previewStore.noteText('s1', 'http://localhost:3000/ http://localhost:4000/');
+      previewStore.noteText('s1', 'GET http://localhost:3000/a');
+      expect(previewStore.getDetected('s1').at(-1)).toBe('http://localhost:4000/');
+      previewStore.noteText('s1', 'Local: http://localhost:3000/');
+      expect(previewStore.getDetected('s1')).toEqual(['http://localhost:4000/', 'http://localhost:3000/']);
+    });
+
     it('ignores output without local URLs', () => {
       previewStore.noteText('s1', 'see https://example.com');
       expect(previewStore.getDetected('s1')).toEqual([]);

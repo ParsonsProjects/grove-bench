@@ -396,17 +396,21 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
+{#snippet seenAddresses(urls: string[])}
+  <SectionLabel class="mb-2">Seen in this thread</SectionLabel>
+  <div class="flex flex-col gap-1 items-stretch">
+    {#each [...urls].reverse() as url (url)}
+      <button onclick={() => go('user', url)} class="px-3 py-1 text-xs font-mono border border-border bg-card hover:border-primary/60 hover:text-foreground truncate">
+        {url}
+      </button>
+    {/each}
+  </div>
+{/snippet}
+
 {#snippet userEmptyText()}
   <p class="text-xs mb-4">Open a local dev server, any web address, or an HTML file in this worktree.</p>
   {#if detected.length > 0}
-    <SectionLabel class="mb-2">Seen in this thread</SectionLabel>
-    <div class="flex flex-col gap-1 items-stretch">
-      {#each [...detected].reverse() as url (url)}
-        <button onclick={() => go('user', url)} class="px-3 py-1 text-xs font-mono border border-border bg-card hover:border-primary/60 hover:text-foreground truncate">
-          {url}
-        </button>
-      {/each}
-    </div>
+    {@render seenAddresses(detected)}
   {:else}
     <p class="text-xs">Start a dev server, or ask the agent to, and its address will show up here.</p>
   {/if}
@@ -592,14 +596,20 @@
             </div>
           </div>
         {:else if user.error}
-          <div class="h-full flex items-center justify-center p-6 text-center">
-            <div class="max-w-md">
+          {@const failed = URL.parse(user.error.url)?.origin}
+          {@const others = detected.filter((url) => URL.parse(url)?.origin !== failed)}
+          <div class="h-full flex p-6 text-center overflow-auto">
+            <div class="m-auto max-w-md">
               <p class="text-sm text-foreground mb-1">Couldn't load the page</p>
               <p class="text-xs text-muted-foreground mb-1 break-all font-mono">{user.error.url}</p>
               <p class="text-xs text-muted-foreground mb-3">{loadErrorHint(user.error)}</p>
               <Button bind:ref={retryEl} size="xs" onclick={retry} disabled={user.loading}>
                 {user.loading ? 'Loading…' : 'Try again'}
               </Button>
+              {#if others.length > 0}
+                <!-- A server started again often takes another port. -->
+                <div class="mt-5 text-muted-foreground">{@render seenAddresses(others)}</div>
+              {/if}
             </div>
           </div>
         {:else if user.loading}

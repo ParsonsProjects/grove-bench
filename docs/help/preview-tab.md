@@ -22,7 +22,7 @@ Every page in a project shares one set of cookies and site storage: both pages o
 
 - Type in the address bar (`Ctrl+L`). `3000` opens `http://localhost:3000/`, `localhost:5173/login` works without `http://`, and a Windows path like `C:\repo\index.html` opens the file
 - Click a localhost link in the thread (in agent output, markdown or the Terminal tab). `Ctrl+click` opens it in your system browser instead
-- When a dev server prints its address in the Terminal tab or in the agent's output, the address shows up in the empty Preview tab. Click it to open it
+- When a dev server prints its address in the Terminal tab or in the agent's output, or the agent writes it in a reply, the address shows up in the empty Preview tab, one for each server. Click it to open it. When a page can't load, the others are listed there too
 
 Pop-ups, and links that ask for a new tab, open in the same page. One from an embedded frame is blocked when Grove Bench can tell you didn't click in that frame, as is an address the page can't open. So is one a page opens empty to fill in later, such as a print view. The console in **Developer tools** says so. For those, use **Open in system browser**.
 

@@ -73,6 +73,15 @@ describe('PreviewPanel', () => {
     expect(mockGroveBench.previewCommand).toHaveBeenCalledWith('s1', 'user', 'reload');
   });
 
+  it('offers the other addresses seen when one fails to load', async () => {
+    previewStore.noteText('s1', 'http://localhost:5173/ http://localhost:5174/');
+    previewStore.applyState('s1', 'user', page({ error: { code: -102, description: 'ERR_CONNECTION_REFUSED', url: 'http://localhost:5173/' } }));
+    render(PreviewPanel, { sessionId: 's1', active: true });
+    expect(screen.queryByRole('button', { name: 'http://localhost:5173/' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'http://localhost:5174/' }));
+    expect(mockGroveBench.previewNavigate).toHaveBeenCalledWith('s1', 'user', 'http://localhost:5174/');
+  });
+
   it('asks for a name and password, says what to watch for, and forgets the password for the next question', async () => {
     const login = { id: 1, site: 'staging.test', realm: 'Team', encrypted: false, failed: false };
     previewStore.applyState('s1', 'user', page({ login }));
