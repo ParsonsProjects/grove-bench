@@ -386,6 +386,7 @@ describe('The Branch button and tab', () => {
   });
 
   it('makes answering requested changes the next step, naming who asked, with the new comments counted over them', async () => {
+    vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValueOnce({ list: [{ id: 'comment-1', author: 'alice', authorAssociation: 'MEMBER', body: 'Rename this' }], more: false });
     await renderWithPrs(pr({ reviewDecision: 'CHANGES_REQUESTED', reviewers: [{ login: 'alice', state: 'changes_requested' }, { login: 'bob', state: 'approved' }] }));
     prStore.alertsBySession = { [ACTIVE]: [{ kind: 'new_comments', count: 2, id: 2, prNumber: 42 }] };
     await openBranch();
@@ -569,6 +570,40 @@ describe('The Branch button and tab', () => {
         await fireEvent.click(button(/^Resolve: alice/));
         expect(await within(comments()).findByRole('alert')).toHaveTextContent('GitHub is down');
         expect(cards()).toHaveLength(3);
+      });
+
+      it('has nothing left to send once the last one is resolved or dismissed', async () => {
+        const changes = { reviewDecision: 'CHANGES_REQUESTED' as const, commentSignature: ['1'] };
+        const show = (shown: PrInfo) => { prStore.prsBySession = { ...prStore.prsBySession, [ACTIVE]: [shown] }; };
+        vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment({ thread: on })], more: false });
+        show(pr(changes));
+        await prStore.loadComments(ACTIVE, true);
+        await waitFor(() => expect(nextNotice()).toHaveTextContent('Send comments to agent'));
+        await fireEvent.click(button(/^Resolve: alice/));
+        await waitFor(() => expect(nextNotice()).toHaveTextContent('Waiting for another review'));
+        expect(screen.queryByRole('button', { name: 'Send comments to agent' })).toBeNull();
+        // There may be new ones, which aren't read yet.
+        vi.mocked(window.groveBench.getPrReviewComments).mockImplementation(() => new Promise(() => {}));
+        show(pr({ ...changes, commentSignature: ['1', '2'] }));
+        expect(prStore.branchShip(ACTIVE).track.next?.action).toBe('address-reviews');
+      });
+
+      it('takes what was queued about a comment out as you resolve it, but not a message about others too', async () => {
+        vi.mocked(window.groveBench.sendMessage).mockClear();
+        messageStore.setIsRunning(ACTIVE, true);
+        try {
+          const [alice, bob] = prStore.getComments(ACTIVE)!.list!;
+          expect(prStore.sendComments(ACTIVE, [alice])).toBe('queued');
+          expect(prStore.sendComments(ACTIVE, [alice, bob])).toBe('queued');
+          const [, both] = messageStore.getQueue(ACTIVE);
+          await fireEvent.click(button(/^Resolve: alice/));
+          await waitFor(() => expect(messageStore.getQueue(ACTIVE)).toEqual([both]));
+          messageStore.undoQueueChange(ACTIVE);
+          expect(messageStore.getQueue(ACTIVE)).toHaveLength(2);
+        } finally {
+          messageStore.clearQueue(ACTIVE);
+          messageStore.setIsRunning(ACTIVE, false);
+        }
       });
 
       it('asks again whether the PR can merge, which can wait for resolved threads', async () => {

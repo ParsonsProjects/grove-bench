@@ -88,6 +88,8 @@ export interface ShipTrackInput {
   canPublish?: boolean;
   /** The thread's branch, as pushes go to origin's branch of that name. */
   branch?: string;
+  /** How many of the PR's comments are left to answer, when that is known. */
+  openComments?: number;
 }
 
 /** Both sides have commits the other lacks, so git refuses a push. Only
@@ -139,7 +141,7 @@ export function passedText({ passed, skipped }: PrChecksSummary): string {
 /** "1 commit", "2 commits". */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: ShipTrackInput): ShipTrack {
+export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branch, openComments }: ShipTrackInput): ShipTrack {
   const refused = pushRefused({ sync, branch, pr });
   const open = pr?.state === 'OPEN' || (!!pr && !pr.state);
   const pushed = !!sync.upstream && sync.ahead === 0 && !pushFailed;
@@ -212,7 +214,7 @@ export function shipTrack({ sync, pr, pushFailed, canCreatePr, canPublish, branc
       : !pr?.isDraft && !(pr && unseenBlock(pr)) && [push, prStep, checksStep, review].every((s) => s.state === 'done') ? 'done'
       : 'todo',
   };
-  const step = nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }, open, pushed);
+  const step = nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch, openComments }, open, pushed);
   const next: ShipNext | null = step && open && pr && BEFORE_MERGE.has(step.action) && mergeable(pr) ? { ...step, canMerge: true } : step;
   // The green mark: something to do now, or a PR GitHub says is ready that
   // you merge (Grove doesn't). Not for one someone else opened, such as a PR
@@ -235,7 +237,7 @@ export function prShipTrack(pr: PrInfo): ShipTrack {
   return shipTrack({ sync: { upstream: null, ahead: 0, behind: 0 }, pr, pushFailed: false, canCreatePr: false });
 }
 
-function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: ShipTrackInput, open: boolean, pushed: boolean): ShipNext | null {
+function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch, openComments }: ShipTrackInput, open: boolean, pushed: boolean): ShipNext | null {
   const base = pr?.baseRefName ?? 'the base branch';
   // Which of the two is right depends on how it got here, so the agent looks
   // first, and asks before a force push (buildCatchUpPrompt).
@@ -309,8 +311,9 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
   if (checks && checks.failed > 0) {
     return { step: 'checks', headline: `${checks.failed} of ${plural(checksRun(checks), 'check')} failed`, action: 'fix-ci', tone: 'act' };
   }
-  if (pr!.reviewDecision === 'CHANGES_REQUESTED') {
-    const from = (pr!.reviewers ?? []).filter((r) => r.state === 'changes_requested').map((r) => r.login);
+  const changesAsked = pr!.reviewDecision === 'CHANGES_REQUESTED';
+  const from = (pr!.reviewers ?? []).filter((r) => r.state === 'changes_requested').map((r) => r.login);
+  if (changesAsked && openComments !== 0) {
     return { step: 'review', headline: 'Changes requested', ...(from.length ? { detail: `From ${from.join(', ')}.` } : {}), action: 'address-reviews', tone: 'act' };
   }
   if (pr!.mergeState === 'dirty') {
@@ -319,6 +322,9 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
   if (pr!.isDraft) return { step: 'pr', headline: 'Draft PR', detail: 'Mark it ready when the work is done. GitHub then asks its reviewers, and it can be merged.', action: 'mark-ready', tone: 'wait' };
   if (pr!.mergeState === 'behind') {
     return { step: 'merge', headline: `Behind ${base}`, detail: `${base} has commits this branch doesn't, and it needs them before it merges.`, action: 'update-branch', tone: 'act' };
+  }
+  if (changesAsked) {
+    return { step: 'review', headline: 'Waiting for another review', detail: `No comments are left to answer. ${from.join(', ') || 'The reviewer'} asked for changes and has to look again.`, action: 'open-pr', tone: 'wait' };
   }
   if (pr!.autoMerge) return { step: 'merge', headline: 'Auto-merge is on', detail: 'GitHub merges it as soon as nothing stops it.', action: 'disable-auto-merge', tone: 'wait' };
   // Waiting on the base branch's rules: auto-merge merges it once they're
@@ -340,7 +346,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
   if (mergeable(pr!)) {
     return { step: 'merge', headline: 'Ready to merge', action: 'merge', tone: 'done' };
   }
-  if (pr!.mergeState === 'blocked') return { step: 'merge', headline: 'Blocked', detail: `A rule on ${base} isn't met, and GitHub doesn't say which here: a required check that hasn't started, say, or an open conversation. Open the pull request on GitHub to see it.`, action: 'auto-merge', tone: 'wait', skips: [`A rule on ${base} that blocks it`] };
+  if (pr!.mergeState === 'blocked') return { step: 'merge', headline: 'Blocked', detail: `A rule on ${base} isn't met, and GitHub doesn't say which here: a required check that hasn't started, say, or an open conversation, which you can resolve under Comments. Open the pull request on GitHub to see which.`, action: 'auto-merge', tone: 'wait', skips: [`A rule on ${base} that blocks it`] };
   // GitHub hasn't given a verdict yet (unknown, or none).
   return { step: 'merge', headline: 'Waiting for GitHub', detail: 'It hasn\'t said yet whether the PR can merge.', action: 'open-pr', tone: 'wait' };
 }

@@ -3458,6 +3458,21 @@ describe('outgoing message queue', () => {
   });
 
   describe('a message the app wrote (submitAbout)', () => {
+    it('goes once all it is about was dealt with, unless the user has changed it', () => {
+      messageStore.setIsRunning(SID, true);
+      messageStore.submitAbout(SID, 'one', ['a']);
+      messageStore.submitAbout(SID, 'two', ['a']);
+      messageStore.submitAbout(SID, 'both', ['a', 'b']);
+      messageStore.submitMessage(SID, { displayText: 'mine', outgoing: 'mine' });
+      const two = messageStore.getQueue(SID)[1].id;
+      messageStore.editQueuedMessage(SID, two);
+      messageStore.removeQueuedAbout(SID, new Set(['a']));
+      expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['two', 'both', 'mine']);
+      messageStore.submitMessage(SID, { displayText: 'two, and the tests', outgoing: 'two, and the tests', typed: { text: 'two, and the tests', attachments: [] } });
+      messageStore.removeQueuedAbout(SID, new Set(['a']));
+      expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['two, and the tests', 'both', 'mine']);
+    });
+
     const told: string[][] = [];
     beforeEach(() => { told.length = 0; messageStore.setAboutListener((about) => told.push([...about])); });
     afterEach(() => messageStore.setAboutListener(() => {}));

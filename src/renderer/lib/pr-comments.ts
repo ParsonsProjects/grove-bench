@@ -72,10 +72,15 @@ export function threadMarked(thread: PrCommentThread, sent: ReadonlySet<string>)
   return (theirs.length > 0 ? theirs : thread.comments).every((c) => sent.has(c.id));
 }
 
+/** The threads left to answer: neither resolved nor dismissed. */
+export function openThreads(comments: readonly PrReviewComment[], dismissed: ReadonlySet<string>): PrCommentThread[] {
+  return commentThreads(comments).filter((t) => !t.resolved && !threadMarked(t, dismissed));
+}
+
 /** The threads to send for "all": neither resolved nor dismissed, and not
  *  sent yet, or every one when they all have been. */
 export function threadsToSend(comments: readonly PrReviewComment[], sent: ReadonlySet<string>, dismissed: ReadonlySet<string>): PrCommentThread[] {
-  const open = commentThreads(comments).filter((t) => !t.resolved && !threadMarked(t, dismissed));
+  const open = openThreads(comments, dismissed);
   const left = open.filter((t) => !threadMarked(t, sent));
   return left.length > 0 ? left : open;
 }

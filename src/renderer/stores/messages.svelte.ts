@@ -1680,6 +1680,19 @@ class MessageStore {
     return this.getIsRunning(sessionId) && this.workingOnBySession[sessionId]?.includes(about) ? 'working' : null;
   }
 
+  /** All of `done` was dealt with another way: take the messages the app
+   *  queued about nothing else out, with Undo. One edited since, or open in
+   *  the box, holds the user's own words and stays. */
+  removeQueuedAbout(sessionId: string, done: ReadonlySet<string>) {
+    const queue = this.getQueue(sessionId);
+    const open = this.queuedEditBySession[sessionId]?.id;
+    const left = queue.filter((m) => !m.about?.length || !!m.typed || m.id === open || !m.about.every((a) => done.has(a)));
+    if (left.length === queue.length) return;
+    this.offerQueueUndo(sessionId, 'Message about the resolved comment removed.');
+    this.setQueue(sessionId, left);
+    this.flushQueue(sessionId);
+  }
+
   /** Submit a slash command. /rewind is client-side and always immediate;
    *  everything else follows the same send-or-queue rule as prompts. */
   submitCommand(sessionId: string, command: string): 'sent' | 'queued' {
