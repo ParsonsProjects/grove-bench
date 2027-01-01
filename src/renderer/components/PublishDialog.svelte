@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
    * Publish a project that is only on this computer to GitHub: whose it is,
-   * its name, and who can see it. Main makes the repository and pushes the
-   * base branch (publish-project.ts). A push that fails is said in the Branch
-   * tab, which offers it again.
+   * its name, and who can see it. It closes once the repository is made
+   * (publish-project.ts): the push of the base branch goes on in the Branch
+   * tab, as it can take long or wait for a sign-in.
    */
   import { onMount } from 'svelte';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
@@ -144,7 +144,6 @@
           {#snippet actions()}<Button size="xs" variant="subtle" onclick={load}>Try again</Button>{/snippet}
         </Notice>
       {/if}
-      {#if publishing}<p class="text-xs text-muted-foreground" role="status">A large project can take a while. Git may open a window to sign in.</p>{/if}
       {#if failed}<Notice tone="danger"><p class="whitespace-pre-line">{failed}</p></Notice>{/if}
 
       <Dialog.Footer>

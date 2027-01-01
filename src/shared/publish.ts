@@ -19,13 +19,6 @@ export interface PublishOpts {
   description?: string;
 }
 
-/** The repository was made. `pushError` is why its first branch isn't there
- *  yet, which can be tried again. */
-export interface PublishResult {
-  url: string;
-  pushError?: string;
-}
-
 /** What GitHub allows in a repository's name, and its longest. */
 const MAX_REPO_NAME = 100;
 const REPO_NAME = /^[A-Za-z0-9._-]+$/;

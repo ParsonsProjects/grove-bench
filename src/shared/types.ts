@@ -1,5 +1,5 @@
 import type { CloneProgress } from './new-project.js';
-import type { PublishChoices, PublishOpts, PublishResult } from './publish.js';
+import type { PublishChoices, PublishOpts } from './publish.js';
 import type { ToolView } from './tool-view.js';
 import type { GitConflictCode } from './git-conflicts.js';
 import type { LimitKind } from './limits.js';
@@ -2479,8 +2479,9 @@ export interface GroveBenchAPI {
   /** Who the project's GitHub repository can belong to, and the branch that
    *  is pushed to it. */
   getPublishChoices(id: string): Promise<PublishChoices>;
-  /** Make a GitHub repository for the project and push its base branch. */
-  publishProject(id: string, opts: PublishOpts): Promise<PublishResult>;
+  /** Make a GitHub repository for the project and add it as origin.
+   *  pushBaseBranch then puts the first branch there. */
+  publishProject(id: string, opts: PublishOpts): Promise<void>;
   /** Push the base branch to an origin with nothing on it. */
   pushBaseBranch(id: string): Promise<void>;
   getGitSyncStatus(sessionId: string, pr?: SyncPr): Promise<GitSyncStatus>;

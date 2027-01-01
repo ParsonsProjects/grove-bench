@@ -167,6 +167,8 @@ interface PushError {
   /** The last sync fetch started before it failed (see syncFetches), so
    *  that fetch landing late can't clear it with a count from before. */
   afterFetch: number;
+  /** The project itself had yet to be pushed, so it's over once it was. */
+  unpublished: boolean;
 }
 
 type PrActionFrom = 'next' | 'menu';
@@ -661,7 +663,8 @@ class PrStore {
     // was never pushed also reports ahead 0. Only a failure from before
     // this fetch started: one that landed during it is newer than the count.
     const pushErr = this.pushErrorBySession[id];
-    if (pushErr && pushErr.afterFetch < fetchNo && sync.upstream && sync.ahead === 0) this.dismissPushError(id);
+    const over = pushErr?.unpublished ? !sync.unpublished : sync.upstream && sync.ahead === 0;
+    if (pushErr && pushErr.afterFetch < fetchNo && over) this.dismissPushError(id);
   }
 
   /** Read again where the branch stands: git here only, not GitHub. False
@@ -849,13 +852,15 @@ class PrStore {
     try {
       await run();
     } catch (e) {
-      this.pushFailed(sessionId, branch, stripIpcErrorPrefix(e instanceof Error ? e.message : String(e ?? '')) || 'Push failed');
+      const message = stripIpcErrorPrefix(e instanceof Error ? e.message : String(e ?? '')) || 'Push failed';
+      // Whether the project itself has yet to be pushed, which it may have
+      // been on the way to this failure, or not have been read.
+      const sync = this.syncBySession[sessionId];
+      if (!sync || sync.unpublished) await this.readPosition(sessionId);
+      const unpublished = !!this.getSync(sessionId).unpublished;
+      this.pushErrorBySession = { ...this.pushErrorBySession, [sessionId]: { message, branch, afterFetch: this.syncFetches, unpublished } };
       throw e;
     }
-  }
-
-  private pushFailed(sessionId: string, branch: string, message: string): void {
-    this.pushErrorBySession = { ...this.pushErrorBySession, [sessionId]: { message, branch, afterFetch: this.syncFetches } };
   }
 
   /** Push the project's base branch to an origin with nothing on it. */
@@ -864,13 +869,14 @@ class PrStore {
     await this.refreshProject(id);
   }
 
-  /** Put the project on GitHub. The repository made but not pushed to is no
-   *  failure of this: it is kept as a failed push, and offered again. */
+  /** Put the project on GitHub. Done once it has its repository: the base
+   *  branch goes on being pushed as any push does, and one that fails is
+   *  kept as a failed push. */
   async publish(id: string, opts: PublishOpts): Promise<void> {
-    const branch = this.branchOf(id);
-    const { pushError } = await window.groveBench.publishProject(id, opts);
-    await this.refreshProject(id);
-    if (pushError) this.pushFailed(id, branch, pushError);
+    await window.groveBench.publishProject(id, opts);
+    this.dismissPushError(id);
+    await this.readPosition(id);
+    void this.runOnce(id, 'push', () => this.pushBase(id)).catch(() => {});
   }
 
   /** Read every thread of the same project again: it has a remote now, or a

@@ -187,6 +187,12 @@ export async function branchExistsAnywhere(cwd: string, branch: string): Promise
  *  repositories, then to the branch checked out. Offline-safe: never touches
  *  the network. */
 export async function getDefaultBranch(cwd: string): Promise<string> {
+  return await knownDefaultBranch(cwd) ?? await currentBranch(cwd).catch(() => null) ?? 'main';
+}
+
+/** The default branch by what the repository or the user's settings say, or
+ *  null: the one checked out is only a guess, and can be a thread's. */
+export async function knownDefaultBranch(cwd: string): Promise<string | null> {
   try {
     const ref = (await git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], cwd)).trim();
     // "origin/main" → "main"
@@ -201,7 +207,7 @@ export async function getDefaultBranch(cwd: string): Promise<string> {
     const own = (await git(['config', 'init.defaultBranch'], cwd)).trim();
     if (own && await branchExistsAnywhere(cwd, own)) return own;
   } catch { /* not set */ }
-  return await currentBranch(cwd).catch(() => null) ?? 'main';
+  return null;
 }
 
 export async function listBranches(cwd: string, opts: { fetch?: boolean } = {}): Promise<string[]> {
@@ -1012,12 +1018,19 @@ export async function push(cwd: string, branch: string): Promise<void> {
 
 /** Whether the project was ever on a server, without asking one: 'no-remote'
  *  when it has none, 'empty' when nothing was pushed to or fetched from its
- *  origin yet. Undefined when it was, or its remotes have other names. */
+ *  origin yet. Undefined when it was, its remotes have other names, or
+ *  there's no telling: a bare or mirror clone keeps no copies of origin's
+ *  branches. */
 export async function unpublished(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<GitSyncStatus['unpublished']> {
   if ((await git(['for-each-ref', '--count=1', '--format=%(refname)', 'refs/remotes'], cwd, opts)).trim()) return undefined;
-  const remotes = (await git(['remote'], cwd, opts)).split('\n').map((r) => r.trim()).filter(Boolean);
-  if (remotes.length === 0) return 'no-remote';
-  return remotes.includes('origin') ? 'empty' : undefined;
+  // Not `git remote`, which also lists one the user's own git settings only
+  // say how to fetch from: one with no address is no remote.
+  const set = await git(['config', '--get-regexp', '^remote\\.'], cwd, opts).catch((e: unknown) => {
+    if ((e as { exitCode?: unknown } | null)?.exitCode === 1) return ''; // none
+    throw e;
+  });
+  if (!/^remote\..+\.(?:push)?url /m.test(set)) return 'no-remote';
+  return /^remote\.origin\.url /m.test(set) && /^remote\.origin\.fetch \+?refs\/heads\/.*:refs\/remotes\//m.test(set) ? 'empty' : undefined;
 }
 
 /** The worktree's own git dir, read from `.git` in `cwd`: a folder, or in a

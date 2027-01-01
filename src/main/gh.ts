@@ -947,6 +947,20 @@ export async function ghRepoOwners(): Promise<string[]> {
   return [login, ...orgs.sort((a, b) => a.localeCompare(b))];
 }
 
+/** The name is taken, maybe by a repository made here before. */
+export class RepoNameTaken extends Error {}
+/** GitHub couldn't be heard, so the repository may have been made. */
+export class RepoMaybeMade extends Error {}
+
+/** The address of a repository with nothing in it that is as private as
+ *  asked, or null when it has commits or isn't. */
+export async function ghEmptyRepo(full: string, hidden: boolean): Promise<string | null> {
+  const repo: unknown = JSON.parse(await ghOnline(['repo', 'view', full, '--json', 'url,isEmpty,visibility'], undefined, { bypassCooldown: true }));
+  const url = at(repo, 'url');
+  const same = at(repo, 'visibility') === (hidden ? 'PRIVATE' : 'PUBLIC');
+  return same && at(repo, 'isEmpty') === true && typeof url === 'string' ? url : null;
+}
+
 /** Make an empty repository, and return its page's address. */
 export async function ghCreateRepo({ owner, name, private: hidden, description }: { owner: string; name: string; private: boolean; description?: string }): Promise<string> {
   const full = `${owner}/${name}`;
@@ -955,10 +969,8 @@ export async function ghCreateRepo({ owner, name, private: hidden, description }
     out = await ghOnline(['repo', 'create', full, hidden ? '--private' : '--public', ...(description ? [`--description=${description}`] : [])], undefined, { bypassCooldown: true });
   } catch (e) {
     const said = ghSaid(e);
-    if (/name already exists/i.test(said)) throw new Error(`There is already a repository called ${full}. Pick another name.`, { cause: e });
-    if ((e as { timedOut?: unknown } | null)?.timedOut === true) {
-      throw new Error(`GitHub didn't answer in time, so ${full} may have been made or not. Look on GitHub before you try again.`, { cause: e });
-    }
+    if (/name already exists/i.test(said)) throw new RepoNameTaken(`There is already a repository called ${full}. Pick another name.`, { cause: e });
+    if (isNetworkError(e)) throw new RepoMaybeMade(`GitHub couldn't be reached, so ${full} may have been made or not. Try again with the same name: if it was, it's used.`, { cause: e });
     throw new Error(said, { cause: e });
   }
   // gh prints the address alone when nobody is at a terminal.

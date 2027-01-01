@@ -8,7 +8,7 @@ vi.mock('./process-host-run.js', () => ({ runInAgentHost: vi.fn() }));
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
 import type { ProcessResult } from './process-host-protocol.js';
-import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, ghCreateRepo, ghGitProtocol, ghRepoOwners, prReviewComments, prDetails, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
+import { gh, ghVersion, ghAuthenticated, ghLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, ghCreateRepo, ghEmptyRepo, ghGitProtocol, ghRepoOwners, prReviewComments, prDetails, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
 
 const mockRun = vi.mocked(runInAgentHost);
 /** What runInAgentHost resolves with when gh prints `stdout` and exits 0. */
@@ -916,6 +916,17 @@ describe('making a repository', () => {
     await expect(ghCreateRepo({ owner: 'me', name: 'app', private: true })).rejects.toThrow('There is already a repository called me/app. Pick another name.');
     mockRun.mockRejectedValueOnce(Object.assign(new Error('timed out'), { timedOut: true }));
     await expect(ghCreateRepo({ owner: 'me', name: 'app', private: true })).rejects.toThrow('may have been made or not');
+  });
+
+  it('is found again only while it is empty and as private as asked', async () => {
+    const view = (over = {}) => mockRun.mockResolvedValueOnce(printed(JSON.stringify({ url: 'https://github.com/me/app', isEmpty: true, visibility: 'PRIVATE', ...over })));
+    view();
+    expect(await ghEmptyRepo('me/app', true)).toBe('https://github.com/me/app');
+    expect(mockRun).toHaveBeenLastCalledWith('gh', ['repo', 'view', 'me/app', '--json', 'url,isEmpty,visibility'], WRITES);
+    for (const [over, hidden] of [[{ isEmpty: false }, true], [{ visibility: 'PUBLIC' }, true], [{}, false], [{ visibility: 'INTERNAL' }, false]] as const) {
+      view(over);
+      expect(await ghEmptyRepo('me/app', hidden), JSON.stringify(over)).toBeNull();
+    }
   });
 
   it('uses ssh only when gh is set up for it', async () => {

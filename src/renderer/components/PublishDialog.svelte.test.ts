@@ -27,6 +27,7 @@ beforeEach(async () => {
   await Promise.all([prStore.readPosition(ID), prStore.readPosition(OTHER)]);
   onclose.mockClear();
   mockGroveBench.publishProject.mockClear();
+  mockGroveBench.pushBaseBranch.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -46,9 +47,10 @@ describe('PublishDialog', () => {
     mockGroveBench.getGitSyncStatus.mockResolvedValue(PUBLISHED);
     await fireEvent.click(button('Publish'));
     await waitFor(() => expect(onclose).toHaveBeenCalled());
+    await waitFor(() => expect(mockGroveBench.pushBaseBranch).toHaveBeenCalledWith(ID));
     expect(mockGroveBench.publishProject).toHaveBeenCalledWith(ID, { owner: 'me', name: 'My-app', private: true, description: '' });
+    await waitFor(() => expect(prStore.getSync(OTHER).unpublished).toBeUndefined());
     expect(prStore.getSync(ID).unpublished).toBeUndefined();
-    expect(prStore.getSync(OTHER).unpublished).toBeUndefined();
   });
 
   it('warns what public means, and sends it', async () => {
@@ -94,17 +96,53 @@ describe('the Branch tab of a project with no remote', () => {
     expect(screen.queryByRole('button', { name: /^Push|Create PR/ })).toBeNull();
   });
 
-  it('keeps a push that failed after the repository was made, and offers the base branch again', async () => {
-    mockGroveBench.publishProject.mockResolvedValueOnce({ url: 'https://github.com/me/app', pushError: 'could not read Username' });
-    mockGroveBench.getGitSyncStatus.mockResolvedValue({ ...PUBLISHED, unpublished: 'empty' });
-    await prStore.publish(ID, { owner: 'me', name: 'app', private: true });
+  const EMPTY: GitSyncStatus = { ...LOCAL, unpublished: 'empty' };
+  const publishIt = (id = ID) => prStore.publish(id, { owner: 'me', name: 'app', private: true });
+
+  it('closes the dialog while the push goes on, as it can wait for a sign-in', async () => {
+    let pushed!: () => void;
+    mockGroveBench.pushBaseBranch.mockReturnValueOnce(new Promise<void>((resolve) => { pushed = resolve; }));
+    mockGroveBench.getGitSyncStatus.mockResolvedValue(EMPTY);
+    await open();
+    await fireEvent.click(button('Publish'));
+    await waitFor(() => expect(onclose).toHaveBeenCalled());
+    cleanup();
     render(PrPanel, { props: { sessionId: ID } });
-    expect(screen.getByTestId('push-error')).toHaveTextContent('could not read Username');
+    expect(button('Pushing…')).toBeInTheDocument();
+    mockGroveBench.getGitSyncStatus.mockResolvedValue(PUBLISHED);
+    pushed();
+    expect(await screen.findByRole('button', { name: /Create PR with agent/ })).toBeInTheDocument();
+  });
+
+  it('keeps a push that failed after the repository was made, and offers the base branch again', async () => {
+    mockGroveBench.pushBaseBranch.mockRejectedValueOnce(new Error('could not read Username'));
+    mockGroveBench.getGitSyncStatus.mockResolvedValue(EMPTY);
+    await publishIt();
+    render(PrPanel, { props: { sessionId: ID } });
+    await waitFor(() => expect(screen.getByTestId('push-error')).toHaveTextContent('could not read Username'));
 
     mockGroveBench.getGitSyncStatus.mockResolvedValue(PUBLISHED);
     await fireEvent.click(button('Push base branch'));
     await waitFor(() => expect(screen.queryByTestId('push-error')).toBeNull());
-    expect(mockGroveBench.pushBaseBranch).toHaveBeenCalledWith(ID);
     expect(await screen.findByRole('button', { name: /Create PR with agent/ })).toBeInTheDocument();
+  });
+
+  it('drops a failed push from before the project was published, whoever published it', async () => {
+    mockGroveBench.push.mockRejectedValueOnce(new Error("This project isn't on GitHub yet"));
+    await expect(prStore.push(ID)).rejects.toThrow();
+    expect(prStore.getPushError(ID)).toContain("isn't on GitHub yet");
+    mockGroveBench.getGitSyncStatus.mockResolvedValue(PUBLISHED);
+    await publishIt(OTHER);
+    await waitFor(() => expect(prStore.getPushError(ID)).toBe(''));
+  });
+
+  it("keeps a thread's own failed push though the base branch went through", async () => {
+    mockGroveBench.getGitSyncStatus.mockResolvedValue(EMPTY);
+    await prStore.readPosition(ID);
+    mockGroveBench.getGitSyncStatus.mockResolvedValue(PUBLISHED);
+    mockGroveBench.push.mockRejectedValueOnce(new Error('pre-push hook failed'));
+    await expect(prStore.push(ID)).rejects.toThrow();
+    await prStore.readPosition(ID);
+    expect(prStore.getPushError(ID)).toBe('pre-push hook failed');
   });
 });

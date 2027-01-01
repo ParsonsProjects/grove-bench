@@ -12,9 +12,12 @@ vi.mock('./process-host.js', async () => {
   return { runProcess: (file: string, args: string[], options: object) => execa(file, args, options), isSkipped: () => false };
 });
 vi.mock('./settings.js', () => ({ getSettings: vi.fn(() => ({})) }));
-vi.mock('./gh.js', () => ({ ghCreateRepo: vi.fn(), ghGitProtocol: vi.fn(), ghRepoOwners: vi.fn() }));
+vi.mock('./gh.js', () => ({
+  ghCreateRepo: vi.fn(), ghEmptyRepo: vi.fn(), ghGitProtocol: vi.fn(), ghRepoOwners: vi.fn(),
+  RepoNameTaken: class extends Error {}, RepoMaybeMade: class extends Error {},
+}));
 
-import { ghCreateRepo, ghGitProtocol, ghRepoOwners } from './gh.js';
+import { ghCreateRepo, ghEmptyRepo, ghGitProtocol, ghRepoOwners, RepoMaybeMade, RepoNameTaken } from './gh.js';
 import { getSettings } from './settings.js';
 import { getDefaultBranch, syncStatus, unpublished } from './git.js';
 import { publishChoices, publishProject, pushBase, readyToPush } from './publish-project.js';
@@ -46,6 +49,7 @@ beforeEach(() => {
   commit('a.txt');
   reachGithub();
   vi.mocked(getSettings).mockReturnValue({} as never);
+  vi.mocked(ghEmptyRepo).mockReset();
   vi.mocked(ghGitProtocol).mockResolvedValue('https');
   vi.mocked(ghCreateRepo).mockReset().mockImplementation(async () => {
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', github]);
@@ -60,7 +64,9 @@ describe('publishProject', () => {
     commit('b.txt');
     expect(await syncStatus(repo)).toEqual({ upstream: null, ahead: 0, behind: 0, unpublished: 'no-remote' });
 
-    expect(await publishProject(repo, { ...OPTS, name: ' app ', description: ' An\napp ' })).toEqual({ url: PAGE });
+    await publishProject(repo, { ...OPTS, name: ' app ', description: ' An\napp ' });
+    expect((await syncStatus(repo)).unpublished).toBe('empty');
+    await pushBase(repo);
     expect(ghCreateRepo).toHaveBeenCalledWith({ owner: 'me', name: 'app', private: true, description: 'An app' });
     expect(git(repo, 'config', 'remote.origin.url')).toBe(`${PAGE}.git`);
     expect(branchesOnGithub()).toEqual(['main']);
@@ -72,6 +78,7 @@ describe('publishProject', () => {
     git(repo, 'branch', 'develop');
     vi.mocked(getSettings).mockReturnValue({ defaultBaseBranch: 'develop' } as never);
     await publishProject(repo, OPTS);
+    await pushBase(repo);
     expect(branchesOnGithub()).toEqual(['develop']);
     expect(await getDefaultBranch(repo)).toBe('develop');
 
@@ -82,22 +89,56 @@ describe('publishProject', () => {
 
   it('uses the ssh address when gh is set up for ssh', async () => {
     vi.mocked(ghGitProtocol).mockResolvedValue('ssh');
-    git(repo, 'config', `url.${pathToFileURL(github).href}.insteadOf`, 'git@github.com:me/app.git');
-    expect(await publishProject(repo, OPTS)).toEqual({ url: PAGE });
+    await publishProject(repo, OPTS);
     expect(git(repo, 'config', 'remote.origin.url')).toBe('git@github.com:me/app.git');
   });
 
-  it('keeps the repository when the push fails, and pushes the base branch when tried again', async () => {
-    vi.mocked(ghCreateRepo).mockResolvedValue(PAGE); // not there to push to
-    const { url, pushError } = await publishProject(repo, OPTS);
-    expect(url).toBe(PAGE);
-    expect(pushError).toBeTruthy();
-    expect((await syncStatus(repo)).unpublished).toBe('empty');
+  it("asks for the base branch rather than push a thread's as the default", async () => {
+    git(repo, 'branch', '-m', 'main', 'develop');
+    git(repo, 'checkout', '-q', '-b', 'feat/x');
+    await expect(publishProject(repo, OPTS)).rejects.toThrow("can't tell which branch");
+    expect(ghCreateRepo).not.toHaveBeenCalled();
 
-    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', github]);
+    vi.mocked(getSettings).mockReturnValue({ defaultBaseBranch: 'develop' } as never);
+    await publishProject(repo, OPTS);
     await pushBase(repo);
-    expect(branchesOnGithub()).toEqual(['main']);
-    expect((await syncStatus(repo)).unpublished).toBeUndefined();
+    expect(branchesOnGithub()).toEqual(['develop']);
+  });
+
+  it('takes the only branch there is for the base, whatever its name', async () => {
+    git(repo, 'branch', '-m', 'main', 'develop');
+    await publishProject(repo, OPTS);
+    await pushBase(repo);
+    expect(branchesOnGithub()).toEqual(['develop']);
+  });
+
+  it("uses the repository it made when it couldn't be added as origin, if it is as private as asked", async () => {
+    const lock = path.join(repo, '.git', 'config.lock');
+    fs.writeFileSync(lock, '');
+    await expect(publishProject(repo, OPTS)).rejects.toThrow('me/app was made');
+    fs.rmSync(lock);
+
+    vi.mocked(ghCreateRepo).mockRejectedValue(new RepoNameTaken('taken'));
+    vi.mocked(ghEmptyRepo).mockResolvedValueOnce(null);
+    await expect(publishProject(repo, { ...OPTS, private: false })).rejects.toThrow("isn't public");
+    expect(ghEmptyRepo).toHaveBeenLastCalledWith('me/app', false);
+    expect(git(repo, 'remote')).toBe('');
+
+    vi.mocked(ghEmptyRepo).mockResolvedValueOnce(PAGE);
+    await publishProject(repo, OPTS);
+    expect(git(repo, 'config', 'remote.origin.url')).toBe(`${PAGE}.git`);
+  });
+
+  it('uses one GitHub made without saying so, but never one it had no part in', async () => {
+    vi.mocked(ghCreateRepo).mockRejectedValue(new RepoNameTaken('taken'));
+    await expect(publishProject(repo, OPTS)).rejects.toThrow('taken');
+    expect(ghEmptyRepo).not.toHaveBeenCalled();
+
+    vi.mocked(ghCreateRepo).mockRejectedValueOnce(new RepoMaybeMade('no answer'));
+    await expect(publishProject(repo, OPTS)).rejects.toThrow('no answer');
+    vi.mocked(ghEmptyRepo).mockResolvedValue(PAGE);
+    await publishProject(repo, OPTS);
+    expect(git(repo, 'remote')).toBe('origin');
   });
 
   it('makes nothing for a project with a remote, no commits, or a name or owner that is not one', async () => {
@@ -124,7 +165,8 @@ describe('publishProject', () => {
     vi.mocked(ghCreateRepo).mockRejectedValueOnce(new Error('taken'));
     await expect(publishProject(repo, OPTS)).rejects.toThrow('taken');
     expect(git(repo, 'remote')).toBe('');
-    expect(await publishProject(repo, OPTS)).toEqual({ url: PAGE });
+    await publishProject(repo, OPTS);
+    expect(git(repo, 'remote')).toBe('origin');
   });
 });
 
@@ -145,18 +187,62 @@ describe('readyToPush', () => {
     expect(git(github, 'rev-parse', 'main')).not.toBe(git(repo, 'rev-parse', 'main'));
   });
 
-  it('pushes nothing of its own to an origin that has branches, and reads them', async () => {
-    const other = path.join(tmp, 'other');
-    fs.mkdirSync(other);
-    git(other, 'init', '-q', '-b', 'trunk');
-    git(other, '-c', 'user.name=o', '-c', 'user.email=o@o', 'commit', '-q', '--allow-empty', '-m', 'theirs');
-    execFileSync('git', ['clone', '-q', '--bare', other, github], { stdio: 'ignore' });
+  /** What GitHub has: `branch`, from this project or with a history of its own. */
+  function onGithub(branch: string, from: 'here' | 'elsewhere') {
+    execFileSync('git', ['init', '-q', '--bare', '-b', branch, github]);
+    const url = pathToFileURL(github).href;
+    if (from === 'here') git(repo, 'push', '-q', url, `main:${branch}`);
+    else {
+      const other = path.join(tmp, 'other');
+      fs.mkdirSync(other);
+      git(other, 'init', '-q', '-b', branch);
+      git(other, '-c', 'user.name=o', '-c', 'user.email=o@o', 'commit', '-q', '--allow-empty', '-m', 'theirs');
+      git(other, 'push', '-q', url, branch);
+    }
     git(repo, 'remote', 'add', 'origin', `${PAGE}.git`);
+  }
+
+  it('pushes no base to an origin that has it, by that name or another', async () => {
+    onGithub('trunk', 'here');
     expect(await unpublished(repo)).toBe('empty');
     await readyToPush(repo);
     expect(branchesOnGithub()).toEqual(['trunk']);
     expect(await unpublished(repo)).toBeUndefined();
     expect(await getDefaultBranch(repo)).toBe('trunk');
+  });
+
+  it('pushes the base beside a branch that has nothing to do with it', async () => {
+    onGithub('gh-pages', 'elsewhere');
+    await readyToPush(repo);
+    expect(branchesOnGithub()).toEqual(['gh-pages', 'main']);
+    expect(await getDefaultBranch(repo)).toBe('main');
+  });
+
+  it("says when origin's base has a history of its own, as with a README made on GitHub", async () => {
+    onGithub('main', 'elsewhere');
+    await expect(readyToPush(repo)).rejects.toThrow('shares no commits');
+  });
+
+  it("goes by origin's default when this project's base can't be told", async () => {
+    onGithub('trunk', 'here');
+    git(repo, 'branch', '-m', 'main', 'develop');
+    git(repo, 'branch', 'feat');
+    await expect(readyToPush(repo)).resolves.toBeUndefined();
+    expect(branchesOnGithub()).toEqual(['trunk']);
+  });
+
+  it("takes a bare or mirror clone for published, as it keeps no copies of origin's branches", async () => {
+    for (const kind of ['--bare', '--mirror']) {
+      const clone = path.join(tmp, `clone${kind}`);
+      execFileSync('git', ['clone', '-q', kind, repo, clone], { stdio: 'ignore' });
+      expect(await unpublished(clone), kind).toBeUndefined();
+    }
+  });
+
+  it("takes an origin the user's own git settings only say how to fetch from for none", async () => {
+    git(repo, 'config', 'remote.origin.fetch', '+refs/pull/*/head:refs/remotes/origin/pr/*');
+    expect(git(repo, 'remote')).toBe('origin');
+    expect(await unpublished(repo)).toBe('no-remote');
   });
 
   it('leaves a project whose only remote has another name to git', async () => {

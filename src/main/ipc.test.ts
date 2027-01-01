@@ -2597,8 +2597,7 @@ describe('pull requests', () => {
 
   it("publishes the thread's project, and nothing for a thread that is gone", async () => {
     const opts = { owner: 'me', name: 'app', private: true };
-    vi.mocked(publish.publishProject).mockResolvedValue({ url: 'https://github.com/me/app' });
-    expect(await invoke(IPC.PUBLISH_PROJECT, 's1', opts)).toEqual({ url: 'https://github.com/me/app' });
+    await invoke(IPC.PUBLISH_PROJECT, 's1', opts);
     expect(publish.publishProject).toHaveBeenCalledWith('/repo', opts);
     vi.mocked(publish.publishProject).mockClear();
     await expect(invoke(IPC.PUBLISH_PROJECT, 'nope', opts)).rejects.toThrow();
