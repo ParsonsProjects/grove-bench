@@ -46,7 +46,7 @@ const m = vi.hoisted(() => {
       'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'loadPinnedSessionIds', 'savePinnedSessionIds', 'loadSnoozedSessions', 'saveSnoozedSessions', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache', 'forgetAgentSignIn',
     ),
     prerequisites: fns('apiKeyState', 'checkCorePrerequisites', 'checkGh'),
-    credentials: fns('canStoreApiKey', 'clearApiKey', 'hasApiKey', 'parseApiKey', 'saveApiKey', 'sealSecret'),
+    credentials: fns('canStoreApiKey', 'clearApiKey', 'deleteSavedApiKey', 'hasApiKey', 'parseApiKey', 'saveApiKey', 'sealSecret'),
     bookmarks: fns('getBookmarks', 'addBookmark', 'removeBookmark', 'updateBookmark', 'removeBookmarksForSession'),
     memoryCompact: fns('compactMemory', 'cancelCompaction', 'onCompactionEvent', 'listBackups', 'restoreBackup', 'undoCompaction', 'getCompactionInfo', 'previewBackup', 'readBackupFile'),
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -315,6 +315,19 @@ describe('repos', () => {
     await invoke(IPC.REPO_BRING_OVER, '/old/api', '/new/api');
     await expect(invoke(IPC.REPO_BRING_OVER, undefined, '/new/api')).rejects.toThrow('two project folders');
     expect(movedProject.bringOver.mock.calls).toEqual([['/old/api', '/new/api']]);
+  });
+
+  it("REPO_BRING_OVER tells the window of settings that moved, also when the rest didn't", async () => {
+    m.settings.getSettings.mockReturnValue({ projectSettings: { '/old/api': {} } });
+    movedProject.bringOver.mockImplementationOnce(async () => {
+      m.settings.getSettings.mockReturnValue({ projectSettings: { '/new/api': {} } });
+      throw new Error('disk full');
+    });
+    await expect(invoke(IPC.REPO_BRING_OVER, '/old/api', '/new/api')).rejects.toThrow('disk full');
+    expect(sender.send).toHaveBeenCalledWith(IPC.SETTINGS_CHANGED, { projectSettings: { '/new/api': {} } });
+    sender.send.mockClear();
+    await invoke(IPC.REPO_BRING_OVER, '/old/api', '/new/api');
+    expect(sender.send).not.toHaveBeenCalled();
   });
 
   it('REPO_REMOVE refuses while a thread in another project works in it, naming the thread', async () => {
@@ -2875,7 +2888,11 @@ describe('prerequisites and API keys', () => {
     const turnedDown = { available: true, authenticated: false, authMessage: 'API key not valid', authErrorMessage: 'Sign in' };
 
     m.appState.loadPrerequisiteCache.mockReturnValue({ status: { git: {}, agents: { claude: signedIn } } });
+    await invoke(IPC.CREDENTIALS_CLEAR_API_KEY, 'claude', true);
+    expect(m.credentials.deleteSavedApiKey).toHaveBeenCalledWith('claude');
+    expect(m.credentials.clearApiKey).not.toHaveBeenCalled();
     const removed = await invoke(IPC.CREDENTIALS_CLEAR_API_KEY, 'claude');
+    expect(m.credentials.clearApiKey).toHaveBeenCalledWith('claude');
     expect(m.appState.forgetAgentSignIn).toHaveBeenCalledWith('claude');
     expect(removed.agents.claude).toEqual({ available: true, authenticated: true, authUnchecked: true, apiKey: 'state' });
 

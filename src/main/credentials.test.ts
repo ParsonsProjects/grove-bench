@@ -12,6 +12,7 @@ import {
   apiKeyVersion,
   canStoreApiKey,
   clearApiKey,
+  deleteSavedApiKey,
   getApiKey,
   hasApiKey,
   isApiKeyRejected,
@@ -113,6 +114,18 @@ describe('credentials', () => {
     resetCredentialsCache();
     expect(getApiKey('claude-code')).toBeNull();
     expect(getApiKey('other')).toBe('sk-b');
+  });
+
+  it("deletes a removed account's key from the disk, and keeps it for the threads running on it", () => {
+    saveApiKey('claude-account-work', 'sk-a');
+    resetCredentialsCache();
+    const version = apiKeyVersion('claude-account-work');
+    deleteSavedApiKey('claude-account-work');
+    expect(getApiKey('claude-account-work')).toBe('sk-a');
+    expect(apiKeyVersion('claude-account-work')).toBe(version);
+
+    resetCredentialsCache();
+    expect(getApiKey('claude-account-work')).toBeNull();
   });
 
   it('treats a key that fails to decrypt as missing', () => {

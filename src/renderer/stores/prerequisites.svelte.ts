@@ -65,9 +65,9 @@ class PrerequisitesStore {
     }
   }
 
-  async clearApiKey(adapterId: string): Promise<void> {
+  async clearApiKey(adapterId: string, accountRemoved = false): Promise<void> {
     try {
-      this.applyChange(await window.groveBench.clearApiKey(adapterId));
+      this.applyChange(await window.groveBench.clearApiKey(adapterId, accountRemoved));
     } catch (err) {
       throw new Error(errorMessage(err), { cause: err });
     }

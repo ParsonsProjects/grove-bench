@@ -22,7 +22,7 @@ import { cleanUserGoal, generateGoal, goalInputFromEvents, type GoalInput } from
 import { launchEditor } from './editor-launch.js';
 import { worktreeManager } from './worktree-manager.js';
 import { apiKeyState, checkCorePrerequisites, checkGh } from './prerequisites.js';
-import { canStoreApiKey, clearApiKey, hasApiKey, parseApiKey, saveApiKey, sealSecret } from './credentials.js';
+import { canStoreApiKey, clearApiKey, deleteSavedApiKey, hasApiKey, parseApiKey, saveApiKey, sealSecret } from './credentials.js';
 import { checkNewBranch } from './new-branch.js';
 import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
@@ -434,8 +434,15 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.REPO_BRING_OVER, async (event, from: string, repoPath: string) => {
     if (![from, repoPath].every((p) => typeof p === 'string' && path.isAbsolute(p))) throw new Error('Needs two project folders');
-    const projectSettings = await bringOver(from, repoPath);
-    if (projectSettings) event.sender.send(IPC.SETTINGS_CHANGED, { projectSettings });
+    const before = settings.getSettings().projectSettings;
+    try {
+      await bringOver(from, repoPath);
+    } finally {
+      // Also when it failed after moving these, or the window's next save
+      // would put the old ones back.
+      const { projectSettings } = settings.getSettings();
+      if (projectSettings !== before) event.sender.send(IPC.SETTINGS_CHANGED, { projectSettings });
+    }
   });
 
   ipcMain.handle(IPC.GIT_HAS_IDENTITY, async (_event, dir: string) => {
@@ -1478,9 +1485,10 @@ export function registerHandlers() {
     return withFreshApiKeyState(adapter);
   });
 
-  ipcMain.handle(IPC.CREDENTIALS_CLEAR_API_KEY, async (_event, adapterId: unknown): Promise<PrerequisiteStatus> => {
+  ipcMain.handle(IPC.CREDENTIALS_CLEAR_API_KEY, async (_event, adapterId: unknown, accountRemoved?: unknown): Promise<PrerequisiteStatus> => {
     const adapter = adapterForKey(adapterId);
-    clearApiKey(adapter.id);
+    if (accountRemoved === true) deleteSavedApiKey(adapter.id);
+    else clearApiKey(adapter.id);
     return withFreshApiKeyState(adapter);
   });
 

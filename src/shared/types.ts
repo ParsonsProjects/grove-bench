@@ -2343,8 +2343,10 @@ export interface GroveBenchAPI {
    *  message when the key is malformed or can't be stored. Resolves with the
    *  updated status. */
   setApiKey(adapterId: string, key: string): Promise<PrerequisiteStatus>;
-  /** Remove an agent's saved API key. Resolves with the updated status. */
-  clearApiKey(adapterId: string): Promise<PrerequisiteStatus>;
+  /** Remove an agent's saved API key. `accountRemoved`: its account was, and
+   *  its threads keep the key until Grove Bench closes. Resolves with the
+   *  updated status. */
+  clearApiKey(adapterId: string, accountRemoved?: boolean): Promise<PrerequisiteStatus>;
   /** Encrypt a value to keep in the settings (AcpAgentSetting.env). Rejects
    *  with a user-facing message when it can't be. */
   sealSecret(value: string): Promise<string>;
