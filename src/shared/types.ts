@@ -2482,6 +2482,8 @@ export interface GroveBenchAPI {
   /** Make a GitHub repository for the project and add it as origin.
    *  pushBaseBranch then puts the first branch there. */
   publishProject(id: string, opts: PublishOpts): Promise<void>;
+  /** How the last round of keepBaseCurrent went. Null before the first. */
+  baseUpdates(): Promise<BaseUpdates | null>;
   /** Push the base branch to an origin with nothing on it. */
   pushBaseBranch(id: string): Promise<void>;
   getGitSyncStatus(sessionId: string, pr?: SyncPr): Promise<GitSyncStatus>;
@@ -2944,6 +2946,13 @@ export interface PlainModelKeyState {
   canStore: boolean;
 }
 
+/** When the base branches were last checked (keepBaseCurrent), and the
+ *  projects whose branch isn't up to date, with why. */
+export interface BaseUpdates {
+  at: number;
+  behind: { repoPath: string; why: string }[];
+}
+
 /** What in settings.json couldn't be read, which the settings go on without
  *  (main's settings.ts). */
 export interface SettingsLeftOut {
@@ -3043,6 +3052,10 @@ export interface GroveBenchSettings {
   plainModel: PlainModelSettings;
 
   // Worktree
+  /** Bring each project's base branch up to date with origin every 15
+   *  minutes (main's base-updates.ts). Default false: it uses the network
+   *  and can change files in a project folder. */
+  keepBaseCurrent: boolean;
   /** Install dependencies in new worktrees, with the package manager the
    *  project's lockfile names. Default false. */
   autoInstallDeps: boolean;
@@ -3618,6 +3631,7 @@ export const IPC = {
   GIT_OPERATION_ABORT: 'git:operation-abort',
   GIT_PUSH: 'git:push',
   GIT_PUSH_BASE: 'git:push-base',
+  BASE_UPDATES: 'git:base-updates',
   PUBLISH_CHOICES: 'publish:choices',
   PUBLISH_PROJECT: 'publish:project',
   GIT_SYNC_STATUS: 'git:syncStatus',

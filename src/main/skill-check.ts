@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { chosenBaseBranch } from '../shared/project-settings.js';
 import type { SkillMissing, SkillRunTarget } from '../shared/skill-schedules.js';
+import { withBaseToItself } from './base-updates.js';
 import { matchCopyFiles } from './copy-files.js';
 import { FETCH_TIMEOUT_MS, branchHasRemote, getDefaultBranch, git, isAncestor, localBranchExists, localRef, remoteTrackingRef } from './git.js';
 import { sameCase } from './real-folders.js';
@@ -124,7 +125,7 @@ async function onBase(repoPath: string, base: string, has: (ref: string) => Prom
   if (hasLocal && await has(localRef(base))) return true;
   if (!(await branchHasRemote(repoPath, base))) return !hasLocal && has(base);
   // Merged on GitHub, it may not be here yet: a new thread fetches first.
-  const fetched = await git(['fetch', 'origin', localRef(base)], repoPath, { timeout: FETCH_TIMEOUT_MS }).then(() => true, () => false);
+  const fetched = await withBaseToItself(repoPath, () => git(['fetch', 'origin', localRef(base)], repoPath, { timeout: FETCH_TIMEOUT_MS })).then(() => true, () => false);
   const remote = await remoteTrackingRef(repoPath, base);
   if (!remote) return !hasLocal;
   const ref = `refs/remotes/${remote}`;

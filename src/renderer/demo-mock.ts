@@ -145,6 +145,7 @@ const SETTINGS = {
   memoryCompactTimeoutSeconds: 300,
   backgroundModels: {},
   plainModel: { provider: '', baseUrl: '', model: '', jobs: [] },
+  keepBaseCurrent: false,
   autoInstallDeps: false,
   worktreeFolder: '',
   previewAgentTools: true,
@@ -951,6 +952,7 @@ const api: Record<string, unknown> = {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     demoPublished = 'empty';
   },
+  baseUpdates: async () => ({ at: Date.now() - 4 * 60_000, behind: [{ repoPath: 'C:\\Projects\\acme-web', why: 'main is checked out in the project folder, which has uncommitted changes' }] }),
   pushBaseBranch: async () => {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     demoPublished = undefined;

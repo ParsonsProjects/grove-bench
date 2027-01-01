@@ -65,6 +65,7 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
 
   { id: 'default-base-branch', section: 'git', label: 'Default base branch', keywords: 'main master' },
   { id: 'branch-naming-rule', section: 'git', label: 'Branch naming rule', keywords: 'branch name ticket' },
+  { id: 'keep-base-current', section: 'git', label: 'Keep base branches up to date', keywords: 'fetch pull fast-forward main master origin auto sync behind' },
   { id: 'worktree-folder', section: 'git', label: 'Worktree folder', keywords: 'dev drive location path disk' },
   { id: 'auto-install-deps', section: 'git', label: 'Auto-install dependencies', keywords: 'npm pnpm yarn bun install' },
   { id: 'submodules', section: 'git', label: 'Submodules in new worktrees', keywords: 'submodule gitmodules recursive nested worktree empty folder' },

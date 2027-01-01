@@ -41,6 +41,7 @@ const DEFAULT_SETTINGS: GroveBenchSettings = {
   plainModel: { provider: '', baseUrl: '', model: '', jobs: [] },
 
   // Worktree
+  keepBaseCurrent: false,
   autoInstallDeps: false,
   submoduleSetup: 'off',
   worktreeFolder: '', // empty = the app's data folder
@@ -329,6 +330,7 @@ const settingsSchema = z.object({
     jobs: listOf(z.enum(PLAIN_MODEL_JOBS), 'job for the model API'),
   }).catch(DEFAULT_SETTINGS.plainModel),
 
+  keepBaseCurrent: z.boolean().catch(DEFAULT_SETTINGS.keepBaseCurrent),
   autoInstallDeps: z.boolean().catch(DEFAULT_SETTINGS.autoInstallDeps),
   submoduleSetup: z.enum(SUBMODULE_SETUPS).catch(DEFAULT_SETTINGS.submoduleSetup),
   worktreeFolder: z.string().trim().catch(DEFAULT_SETTINGS.worktreeFolder),
@@ -401,6 +403,7 @@ const SINGLE_SETTINGS: Record<SingleSetting, string> = {
   memoryAutoSave: 'Auto-save project memory',
   memoryCompactTimeoutSeconds: 'Compaction timeout',
   plainModel: 'Model API',
+  keepBaseCurrent: 'Keep base branches up to date',
   autoInstallDeps: 'Auto-install dependencies',
   submoduleSetup: 'Submodules in new worktrees',
   worktreeFolder: 'Worktree folder',

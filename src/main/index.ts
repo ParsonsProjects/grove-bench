@@ -4,7 +4,7 @@ import { registerHandlers, appEvents } from './ipc.js';
 import { sessionManager } from './agent-session.js';
 import { worktreeManager } from './worktree-manager.js';
 import { keepOnScreen, loadWindowState, trackWindowState } from './window-state.js';
-import { flushPendingSaves, loadTrayIntroduced, saveTrayIntroduced } from './app-state.js';
+import { flushPendingSaves, listProjects, loadTrayIntroduced, saveTrayIntroduced } from './app-state.js';
 import { closeToTray } from './close-to-tray.js';
 import * as settings from './settings.js';
 import { catalogs } from './catalogs.js';
@@ -28,6 +28,8 @@ import { measureSystem } from './perf-system.js';
 import { agentHostPid, startProcessHost, stopProcessHost } from './process-host.js';
 import { measureProcesses, windowsExeName } from './process-memory.js';
 import { startSkillScheduler, stopSkillScheduler } from './skill-schedules.js';
+import { isMovingFolder, startBaseUpdates, stopBaseUpdates } from './base-updates.js';
+import { samePath } from './memory.js';
 import { ChildProcess } from 'node:child_process';
 
 // Time every process launch from the start: on Windows each one blocks the
@@ -243,6 +245,15 @@ void app.whenReady().then(() => {
   appEvents.once('restore-complete', () => setTimeout(() => {
     refreshAgentModels().catch((e) => logger.warn('Reading the agents\' model lists failed:', e));
   }, 5_000));
+  // Each project's base branch, kept up to date with origin while the
+  // setting is on (base-updates.ts). After the restore, when it is known
+  // which threads work in a project folder, with a fallback as below.
+  const keepBases = () => startBaseUpdates({
+    projects: async () => listProjects(await worktreeManager.listRepos()),
+    folderInUse: (repoPath) => sessionManager.listSessions().some((s) => samePath(s.worktreePath, repoPath)),
+  });
+  appEvents.once('restore-complete', () => setTimeout(keepBases, 15_000));
+  setTimeout(keepBases, 75_000);
   const scheduleSweep = () => setTimeout(() => { runSweep(); scheduleSweep(); }, 15 * 60_000);
   scheduleSweep();
 
@@ -312,9 +323,9 @@ app.on('will-quit', () => {
 });
 
 /** Nothing running: no live conversation, none being set up, none still
- *  closing (one closed just before quitting), no terminal, no clone. */
+ *  closing (one closed just before quitting), no terminal, no clone, no project folder being brought up to date. */
 function nothingRunning(): boolean {
-  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && terminalManager.count === 0 && !cloneRunning();
+  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && terminalManager.count === 0 && !cloneRunning() && !isMovingFolder();
 }
 
 let shutdownDone: Promise<void> | null = null;
@@ -333,13 +344,14 @@ function shutdown(reason: CutOffReason = quitReason): Promise<void> {
     // Restart to update comes here before before-quit: no schedule may
     // start a thread while the others are closing.
     stopSkillScheduler();
+    const basesStopped = stopBaseUpdates();
     if (nothingRunning()) return;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC.APP_CLOSING);
     }
     logger.info(`Closing ${sessionManager.count} sessions...`);
     // closeAll() also waits for conversations already closing or being set up.
-    await runQuitCleanup(() => Promise.all([terminalManager.killAll(), sessionManager.closeAll(reason), stopClone()]));
+    await runQuitCleanup(() => Promise.all([terminalManager.killAll(), sessionManager.closeAll(reason), stopClone(), basesStopped]));
   })();
   return shutdownDone;
 }
@@ -351,8 +363,10 @@ app.on('before-quit', (event) => {
   // be saved or on their way in the background: written synchronously, since
   // a background save might not finish before the process exits.
   flushPendingSaves();
-  // No schedule starts a thread while the app shuts down.
+  // No schedule starts a thread while the app shuts down, and no more
+  // project folders are changed.
   stopSkillScheduler();
+  void stopBaseUpdates();
   if (isQuitting) return;
   if (!shutdownDone && nothingRunning()) {
     void logger.close();

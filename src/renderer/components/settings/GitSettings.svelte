@@ -8,8 +8,22 @@
   import SettingsGroup from './SettingsGroup.svelte';
   import { Notice } from '$lib/components/ui/notice/index.js';
   import * as Segmented from '$lib/components/ui/segmented/index.js';
-  import type { SubmoduleSetup } from '../../../shared/types.js';
+  import { projectName } from '../../../shared/follow-ups.js';
+  import type { BaseUpdates, SubmoduleSetup } from '../../../shared/types.js';
   import { worktreeFolderError, worktreeFolderTooLong } from '../../../shared/worktree-folder.js';
+
+  /** How the last round went, read while it can change. */
+  let baseUpdates = $state<BaseUpdates | null>(null);
+  const keepsBases = $derived(settingsStore.current.keepBaseCurrent && settingsStore.draft.keepBaseCurrent);
+  $effect(() => {
+    if (!keepsBases) return;
+    baseUpdates = null;
+    const read = () => void window.groveBench.baseUpdates().then((updates) => { baseUpdates = updates; }, () => {});
+    read();
+    const timer = setInterval(read, 5_000);
+    return () => clearInterval(timer);
+  });
+  const checkedAt = $derived(baseUpdates && new Date(baseUpdates.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }));
 
   const folderError = $derived(worktreeFolderError(settingsStore.draft.worktreeFolder));
   const folderTooLong = $derived(!folderError && worktreeFolderTooLong(settingsStore.draft.worktreeFolder));
@@ -47,6 +61,31 @@
       bind:value={settingsStore.draft.branchNamingRule}
     />
   </SettingRow>
+</SettingsGroup>
+
+<SettingsGroup title="Base branches">
+  <CheckboxSetting
+    setting="keep-base-current"
+    label="Keep base branches up to date"
+    description="Pull each project's base branch from origin every 15 minutes, if yours has no commits of its own. Checked out in the project folder, its files change too, but never while there are uncommitted changes or a thread works there."
+    bind:checked={settingsStore.draft.keepBaseCurrent}
+  />
+  {#if keepsBases}
+    <div class="ml-6 flex flex-col gap-1 text-xs text-muted-foreground" role="status" data-testid="base-updates">
+      {#if !baseUpdates}
+        <p>Checking your projects…</p>
+      {:else if baseUpdates.behind.length === 0}
+        <p>Checked at {checkedAt}. Nothing left to bring up to date.</p>
+      {:else}
+        <p>Checked at {checkedAt}. Not brought up to date:</p>
+        <ul class="flex flex-col gap-0.5">
+          {#each baseUpdates.behind as { repoPath, why } (repoPath)}
+            <li class="break-words"><span class="text-foreground" title={repoPath}>{projectName(repoPath)}</span>: {why}</li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
 </SettingsGroup>
 
 <SettingsGroup title="New worktrees">

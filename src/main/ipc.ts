@@ -58,6 +58,7 @@ import { foundShells, shellToStart } from './terminal-shell.js';
 import { previewManager } from './preview.js';
 import { applyUpdateSettings, checkForUpdate, downloadUpdate, getUpdateState, restartToUpdate } from './auto-updater.js';
 import * as settings from './settings.js';
+import { applyBaseUpdates, baseUpdates } from './base-updates.js';
 import { catalogs, installFor, launchFor } from './catalogs.js';
 import { ACP_PRESETS } from './adapters/acp/presets.js';
 import * as skillSuggestions from './skill-suggestions.js';
@@ -3175,7 +3176,10 @@ export function registerHandlers() {
     settings.applyImmediateEffects(win, saved);
     applyUpdateSettings(saved);
     closeToTray.apply(saved.closeWindow);
+    applyBaseUpdates();
   });
+
+  ipcMain.handle(IPC.BASE_UPDATES, () => baseUpdates());
 
   ipcMain.handle(IPC.SETTINGS_LEFT_OUT, () => settings.settingsLeftOut());
   ipcMain.handle(IPC.SETTINGS_LEFT_OUT_DISMISS, () => settings.dismissSettingsLeftOut());

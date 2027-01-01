@@ -6,6 +6,7 @@ import { git, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, renameBranch as gitRe
 import { logger } from './logger.js';
 import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
+import { withBaseToItself } from './base-updates.js';
 import type { BranchSwitchResult, BranchSyncResult, PrUpdateResult, ConversationGoal, ConversationGoalSource, LinkedCheckout, PermissionMode, ThreadContextUsage, TrashedThread, WorktreeConfig, WorktreeInfo } from '../shared/types.js';
 import { isPermissionMode, TRASH_RETENTION_MS } from '../shared/types.js';
 import { loadTrashedThreads, updateTrashedThreads } from './app-state.js';
@@ -773,7 +774,11 @@ export class WorktreeManager {
    * a name that only a remote has, `git worktree add -b <new>` ignores -b,
    * and makes and checks out a local branch of that name instead.
    */
-  private async pullBaseBranch(repoPath: string, base: string): Promise<string> {
+  private pullBaseBranch(repoPath: string, base: string): Promise<string> {
+    return withBaseToItself(repoPath, () => this.pullBaseBranchNow(repoPath, base));
+  }
+
+  private async pullBaseBranchNow(repoPath: string, base: string): Promise<string> {
     if (!(await branchHasRemote(repoPath, base))) return branchRef(repoPath, base);
 
     const remote = `origin/${base}`;
