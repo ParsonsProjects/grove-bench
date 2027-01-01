@@ -2244,6 +2244,8 @@ export interface GroveBenchAPI {
   listCheckedOutBranches(repoPath: string): Promise<Record<string, string>>;
   /** The repo's default branch (origin/HEAD, falling back to main/master). */
   getDefaultBranch(repoPath: string): Promise<string>;
+  /** The same, or null when it would only be a guess. */
+  getKnownDefaultBranch(repoPath: string): Promise<string | null>;
   /** Which files `patterns` would copy into the project's new worktrees.
    *  Null: the list used when the user has set none, which `patterns` in the
    *  answer gives. */
@@ -3633,6 +3635,7 @@ export const IPC = {
   BRANCH_LIST: 'branch:list',
   BRANCH_CHECKED_OUT: 'branch:checkedOut',
   BRANCH_DEFAULT: 'branch:default',
+  BRANCH_DEFAULT_KNOWN: 'branch:default-known',
   PROJECT_COPY_FILES: 'project:copy-files',
   THREAD_DISK_USAGE: 'thread:disk-usage',
   THREAD_FREE_SPACE: 'thread:free-space',

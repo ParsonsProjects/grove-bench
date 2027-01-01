@@ -114,7 +114,7 @@ vi.mock('./crash-handling.js', () => ({ logRendererError: vi.fn() }));
 vi.mock('./git.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./git.js')>();
   const runsGit = [
-    'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'fileDiff',
+    'git', 'validateBranchName', 'branchExists', 'branchExistsAnywhere', 'listBranches', 'getDefaultBranch', 'knownDefaultBranch', 'fileDiff',
     'fileDiffBetween', 'imageAt', 'resolveMergeBase', 'blobLines', 'hashWorkingFiles', 'listProjectFiles', 'revertFile',
     'stageFile', 'unstageFile', 'readStaged', 'commit', 'push', 'syncStatus', 'branchCommits', 'commitsSince', 'looseCommits', 'logCommits', 'rebaseOnto', 'cherryPick', 'remoteTrackingRef', 'fetchAfterStop',
     'squashSince', 'currentBranch', 'knownDefaultBranch', 'recentCheckouts', 'worktreeBranches', 'isTracked',

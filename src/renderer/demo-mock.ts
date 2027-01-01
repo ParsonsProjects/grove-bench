@@ -792,6 +792,7 @@ const api: Record<string, unknown> = {
   getConversationGoal: async (id: string) => demoGoal(id),
   getConversationGoals: async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, demoGoal(id)])),
   getDefaultBranch: async () => 'main',
+  getKnownDefaultBranch: async () => 'main',
   projectCopyFiles: async (_repo: string, patterns: string[] | null) => ({ patterns: patterns ?? ['.env', '.env.local', '.env.development', '.npmrc', '.nvmrc'], files: ['.env', ...(patterns?.some((p) => p.includes('*')) ? ['apps/web/.env', 'apps/api/.env'] : [])], tracked: 1, more: false, unignored: patterns?.some((p) => p.includes('*')) ? ['apps/api/.env'] : [] }),
   readAppLog: async () => {
     const t = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000).toISOString();

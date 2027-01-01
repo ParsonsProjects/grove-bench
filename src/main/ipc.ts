@@ -1236,6 +1236,8 @@ export function registerHandlers() {
     return getDefaultBranch(repoPath);
   });
 
+  ipcMain.handle(IPC.BRANCH_DEFAULT_KNOWN, async (_event, repoPath: string) => knownDefaultBranch(repoPath));
+
   ipcMain.handle(IPC.PROJECT_COPY_FILES, async (_event, repoPath: string, patterns: unknown): Promise<ProjectCopyFiles> => {
     const list = Array.isArray(patterns) ? patterns.filter((p) => typeof p === 'string') : [...await worktreeManager.defaultCopyPatterns(repoPath)];
     try {

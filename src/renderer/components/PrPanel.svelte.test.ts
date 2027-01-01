@@ -1131,6 +1131,15 @@ describe('The Branch button and tab', () => {
     expect(within(panel).getByRole('button', { name: 'Follow #70' })).toBeInTheDocument();
   });
 
+  it('keeps the merged PR once the base branch is checked out, with nothing to go back to', async () => {
+    store.sessions = store.sessions.map((s) => (s.id === ACTIVE ? { ...s, branch: 'main' } : s));
+    await renderWithPrs(pr({ state: 'MERGED' }));
+    const panel = await openBranch();
+    expect(within(panel).getByText('From feat-a, merged into main')).toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: 'Back to this branch' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Create PR/ })).toBeNull();
+  });
+
   it('shows conflicts even with auto-merge on', async () => {
     await renderWithPrs(pr({ mergeState: 'dirty', autoMerge: true }));
     await openBranch();

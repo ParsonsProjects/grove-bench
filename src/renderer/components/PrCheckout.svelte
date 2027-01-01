@@ -412,7 +412,7 @@
       <!-- Its head may be another branch than the one checked out: a PR the
            agent opened from a second branch, or one followed. -->
       <p class="truncate text-muted-foreground" data-testid="pr-branches">{otherHead ? `From ${otherHead}` : ''}{otherHead && intoText ? ', ' : ''}{otherHead ? intoText : intoText.replace(/^./, (c) => c.toUpperCase())}</p>
-      {#if otherHead && branch}
+      {#if otherHead && branch && prStore.isFollowing(id)}
         <Button variant="link" size="inline" class="self-start" onclick={() => { prStore.followBranch(id); onlost(); }} title="Stop following #{prInfo.number}: this tab, alerts and automatic turns go by the branch checked out here">Back to this branch</Button>
       {/if}
     {/if}

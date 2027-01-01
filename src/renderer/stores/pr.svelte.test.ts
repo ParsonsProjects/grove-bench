@@ -516,6 +516,41 @@ describe('multiple PRs per session', () => {
     expect(localStorage.getItem(AUTO_KEY)).toBeNull();
   });
 
+  describe('once its worktree is back on the base branch', () => {
+    const on = (branch: string) => { sessionStore.sessions = [{ id: SID, branch, repoPath: 'C:/repo', status: 'running' }]; };
+    beforeEach(() => { sessionStore.prerequisites = { gh: { available: true } } as any; });
+    afterEach(() => {
+      sessionStore.prerequisites = null;
+      settingsStore.current = { ...settingsStore.current, defaultBaseBranch: '' };
+    });
+
+    it('keeps the last merged PR, and offers a push but no PR for commits made there', async () => {
+      on('main');
+      await refreshWith(merged(), pr({ number: 30, state: 'CLOSED', headRefName: 'feat/old' }));
+      expect(prStore.getPr(SID)?.number).toBe(41);
+      expect(prStore.isFollowing(SID)).toBe(false);
+      expect(prStore.moreSinceEnded(SID)).toBe(false);
+      expect(prStore.canCreatePr(SID)).toBe(false);
+      expect(prStore.branchShip(SID).track.next).toMatchObject({ action: 'tidy', tone: 'done' });
+
+      mockGroveBench.getGitSyncStatus.mockResolvedValue({ upstream: 'origin/main', ahead: 2, behind: 0 });
+      await refreshWith(merged());
+      expect(prStore.moreSinceEnded(SID)).toBe(true);
+      expect(prStore.branchShip(SID).track.next).toMatchObject({ action: 'push', headline: '2 commits not pushed' });
+    });
+
+    it('goes by the base set for the project too, and not by another branch, or while a PR is open', async () => {
+      on('develop');
+      await refreshWith(merged());
+      expect(prStore.getPr(SID)).toBeNull();
+      expect(prStore.canCreatePr(SID)).toBe(true);
+      settingsStore.current = { ...settingsStore.current, defaultBaseBranch: 'develop' };
+      expect(prStore.getPr(SID)?.number).toBe(41);
+      await refreshWith(stacked(), merged());
+      expect(prStore.getPr(SID)).toBeNull();
+    });
+  });
+
   it('only watches the primary PR: feedback on another PR raises no alert', async () => {
     setStatus('running');
     await refreshWith(open(), stacked()); // seeds #50 only

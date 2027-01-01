@@ -241,7 +241,8 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
   // first, and asks before a force push (buildCatchUpPrompt).
   const here = !pr || isBranchPr(pr, branch);
   const there = `GitHub has ${sync.unfetched ? 'commits' : plural(sync.behind, 'commit')} this branch doesn't`;
-  if (here && pushRefused({ sync, branch, pr })) {
+  // Once the PR shown is over, what there is to push is this branch's again.
+  if ((here || !open) && pushRefused({ sync, branch, pr })) {
     return {
       step: 'push',
       headline: there,

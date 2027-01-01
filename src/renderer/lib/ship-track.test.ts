@@ -172,6 +172,10 @@ describe('shipTrack next', () => {
     expect(next({ sync, branch: 'feat', pr: pr(), pushFailed: true })).toEqual(refused);
     expect(track({ sync, branch: 'feat', pr: pr() }).steps[0]).toMatchObject({ state: 'attention', detail: '2 commits to push, 1 to pull first' });
 
+    // The base branch, under the merged PR of another one: still its own.
+    const merged = pr({ state: 'MERGED', headRefName: 'feat', baseRefName: 'main' });
+    expect(next({ sync: { ...sync, upstream: 'origin/main' }, branch: 'main', pr: merged })).toEqual(refused);
+
     // A new branch still following origin/main: its push makes its own copy.
     expect(next({ sync: { ...sync, upstream: 'origin/main' }, branch: 'feat', pr: pr() })).toEqual({ next: 'act: 2 commits not pushed [push]', marked: true });
   });

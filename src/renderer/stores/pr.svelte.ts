@@ -10,6 +10,7 @@ import { gitStatusStore } from './gitStatus.svelte.js';
 import { linkedStore } from './linked.svelte.js';
 import { buildAddressReviewsPrompt, buildCatchUpPrompt, buildConflictsPrompt, buildCreatePrPrompt, buildFixCiPrompt, commentsThatFit, inLinkedProject } from '../lib/pr-prompt.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
+import { chosenBaseBranch, projectSettings } from '../../shared/project-settings.js';
 import { checkoutId, parseCheckoutId, threadOf } from '../../shared/checkout-id.js';
 import { notifyOs } from '../lib/os-notify.js';
 import { detectPrEvents, newPrWatchState } from '../lib/pr-watch.js';
@@ -353,6 +354,9 @@ class PrStore {
    *  outside the reactive records so a read from inside a $derived never
    *  mutates state. */
   private loadedAuto = new Map<string, SavedAuto>();
+  /** Each project's default branch, by its folder, once looked up. Null when
+   *  the repository doesn't say. */
+  private defaultBranches = $state<Record<string, string | null>>({});
   /** Sync fetches started so far, across sessions (see PushError.afterFetch). */
   private syncFetches = 0;
   /** Per checkout, the last fetch whose PRs, whose branch position and whose
@@ -446,7 +450,8 @@ class PrStore {
 
   /** The primary PR — the one alerts and automation act on: the one you
    *  follow, else the branch's own. One from another branch the thread used
-   *  isn't this one's, so it is only followed when picked. */
+   *  isn't this one's, so it is only followed when picked. But back on the
+   *  base branch, with none open, the thread's last one is still its PR. */
   getPr(sessionId: string): PrInfo | null {
     const prs = this.getPrs(sessionId);
     const chosen = this.chosenPr(sessionId);
@@ -455,7 +460,10 @@ class PrStore {
       if (match) return match;
     }
     const branch = this.branchOf(sessionId);
-    return prs.find((pr) => isBranchPr(pr, branch)) ?? null;
+    const own = prs.find((pr) => isBranchPr(pr, branch));
+    if (own) return own;
+    const ended = prs.every((pr) => pr.state === 'MERGED' || pr.state === 'CLOSED');
+    return ended && this.onBaseBranch(sessionId) ? prs[0] ?? null : null;
   }
 
   /** The PR picked to follow, now or before a restart, in the list or not. */
@@ -467,6 +475,25 @@ class PrStore {
   isFollowing(sessionId: string): boolean {
     const chosen = this.chosenPr(sessionId);
     return chosen !== undefined && this.getPr(sessionId)?.number === chosen;
+  }
+
+  /** The branch checked out is one that others are merged into: the base set
+   *  for the project (a linked one goes by its own, as in gitStatusStore), or
+   *  its default branch. */
+  private onBaseBranch(id: string): boolean {
+    const branch = this.branchOf(id);
+    const repo = this.repoOf(id);
+    const base = parseCheckoutId(id).linkedRepo === null
+      ? chosenBaseBranch(settingsStore.current, repo)
+      : projectSettings(settingsStore.current, repo).baseBranch?.trim();
+    return !!branch && (branch === base || branch === this.defaultBranches[repo]);
+  }
+
+  /** Looked up once for each project: the same for all its threads. */
+  private async findDefaultBranch(repo: string): Promise<void> {
+    if (!repo || repo in this.defaultBranches) return;
+    const found = await window.groveBench.getKnownDefaultBranch(repo);
+    this.defaultBranches = { ...this.defaultBranches, [repo]: found };
   }
 
   /** The open PR whose head is the branch checked out now: the one the
@@ -511,11 +538,12 @@ class PrStore {
     return this.getSync(id).ahead;
   }
 
-  /** The thread's own PR ended, and its branch has work from since: the PR
-   *  being merged isn't the end of it. As the Branch tab's next step says. */
+  /** The thread's own PR ended, and its branch (or the base branch it is back
+   *  on) has work from since: the PR being merged isn't the end of it. As the
+   *  Branch tab's next step says. */
   moreSinceEnded(id: string): boolean {
     const pr = this.getPr(id);
-    return (pr?.state === 'MERGED' || pr?.state === 'CLOSED') && isBranchPr(pr, this.branchOf(id)) && moreWork(this.getSync(id));
+    return (pr?.state === 'MERGED' || pr?.state === 'CLOSED') && (isBranchPr(pr, this.branchOf(id)) || !this.isFollowing(id)) && moreWork(this.getSync(id));
   }
 
   /** Of these PRs, the one from the branch checked out there, which says
@@ -542,11 +570,12 @@ class PrStore {
   /** A PR can be created from here: gh is installed, the project is on
    *  GitHub, the thread is on a branch, and that has no open PR (none yet, or the last one was
    *  merged or closed, so more work on the branch needs a new one). One open
-   *  from another branch of the thread is no reason against it. */
+   *  from another branch of the thread is no reason against it. Never from
+   *  the branch PRs go into. */
   canCreatePr(sessionId: string): boolean {
     const branch = this.branchOf(sessionId);
     const noOpenPr = !this.getPrs(sessionId).some((p) => (p.state === 'OPEN' || !p.state) && isBranchPr(p, branch));
-    return noOpenPr && !this.offGithubBySession[sessionId] && !!branch && !this.getSync(sessionId).unpublished && sessionStore.prerequisites?.gh?.available === true;
+    return noOpenPr && !this.onBaseBranch(sessionId) && !this.offGithubBySession[sessionId] && !!branch && !this.getSync(sessionId).unpublished && sessionStore.prerequisites?.gh?.available === true;
   }
 
   /** The branch's icon and its words, for the header's PR button
@@ -705,6 +734,7 @@ class PrStore {
     const [pr, firstSync] = await Promise.allSettled([
       this.listPrs(sessionId),
       window.groveBench.getGitSyncStatus(sessionId, against),
+      this.findDefaultBranch(this.repoOf(sessionId)),
     ]);
     // The PR was made, pushed to or merged since the last refresh: counted
     // against where it is now, before either is shown.
@@ -1333,7 +1363,9 @@ class PrStore {
   /** Ask the agent to bring in what origin's copy of the branch has and this
    *  one lacks, so it can be pushed. */
   catchUpWithAgent(id: string): 'sent' | 'queued' | false {
-    return this.ask(id, buildCatchUpPrompt(this.branchOf(id), this.getSync(id), this.getPr(id)?.headRepo), ['catch-up']);
+    const branch = this.branchOf(id);
+    const pr = this.getPr(id);
+    return this.ask(id, buildCatchUpPrompt(branch, this.getSync(id), pr && isBranchPr(pr, branch) ? pr.headRepo : undefined), ['catch-up']);
   }
 
   /** Ask the agent to commit, push and open a PR. */
