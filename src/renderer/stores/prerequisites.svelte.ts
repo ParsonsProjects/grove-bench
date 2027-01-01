@@ -99,12 +99,18 @@ class PrerequisitesStore {
     store.prerequisites = { ...status, gh: status.gh ?? store.prerequisites?.gh };
   }
 
+  private checkingGh = false;
+
   /** The GitHub CLI check can hit the network and only enables PR features,
-   *  so it runs once, after the core check. */
-  private refreshGh(): void {
+   *  so it runs after the core check, and again only where its absence shows
+   *  (PrCheckout), as it may have been installed since. */
+  refreshGh(): void {
+    if (this.checkingGh) return;
+    this.checkingGh = true;
     window.groveBench.checkGhPrerequisite().then((gh) => {
       if (store.prerequisites) store.prerequisites = { ...store.prerequisites, gh };
-    }).catch(() => { /* PR features simply stay disabled */ });
+    }).catch(() => { /* PR features simply stay disabled */ })
+      .finally(() => { this.checkingGh = false; });
   }
 }
 

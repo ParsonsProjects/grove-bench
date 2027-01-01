@@ -39,7 +39,7 @@ import { runProcess, spawnProcess } from '../../process-host.js';
 import { runInAgentHost } from '../../process-host-run.js';
 import type { HostedProcess } from '../../process-host-spawn.js';
 import { getApiKey, noteKeyCheck, openSecret } from '../../credentials.js';
-import { refreshWindowsPath } from '../../windows-path.js';
+import { findInstalled } from '../../windows-path.js';
 import { logger } from '../../logger.js';
 import { textCallUsageLine } from '../../token-usage-log.js';
 import { isReadOnlyToolCall } from '../../read-only-tools.js';
@@ -758,8 +758,7 @@ export class AcpAdapter implements AgentAdapter {
         ...(this.installCommand() ? { installCommand: this.installCommand() } : {}),
       };
     }
-    let found = await findProgram(this.def);
-    if (!found && this.missing && await refreshWindowsPath()) found = await findProgram(this.def);
+    const found = await findInstalled(() => findProgram(this.def), this.missing);
     this.missing = !found;
     // Signing in happens in the agent's own CLI and is only reported when a
     // session starts (an auth_required error), so it isn't checked here: the

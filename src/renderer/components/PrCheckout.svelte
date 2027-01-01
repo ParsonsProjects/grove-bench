@@ -23,6 +23,7 @@
   import { keepFocus } from '../lib/return-focus.js';
   import { keepPanelFocus } from '../lib/panel-focus.svelte.js';
   import { prStore, updateBranchNote } from '../stores/pr.svelte.js';
+  import { prerequisitesStore } from '../stores/prerequisites.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { gitRequestStore } from '../stores/gitRequests.svelte.js';
   import { parseCheckoutId } from '../../shared/checkout-id.js';
@@ -83,6 +84,15 @@
   let track = $derived(prStore.branchShip(id).track);
   /** gh isn't there, so no PR can be found or made: said rather than left out. */
   let noGh = $derived(!prInfo && store.prerequisites?.gh?.available === false);
+  // Installed since the last look, perhaps: looked for as this opens, and on
+  // coming back from doing that.
+  $effect(() => {
+    if (!noGh) return;
+    const look = () => prerequisitesStore.refreshGh();
+    look();
+    window.addEventListener('focus', look);
+    return () => window.removeEventListener('focus', look);
+  });
 
   // ── Push ──
   let pushing = $derived(prStore.isUnderWay(id, 'push'));

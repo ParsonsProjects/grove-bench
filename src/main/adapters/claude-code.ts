@@ -26,6 +26,7 @@ import type {
 } from './types.js';
 import { ResumeNotFoundError } from './types.js';
 import { getApiKey } from '../credentials.js';
+import { findInstalled } from '../windows-path.js';
 import { loadModelCatalog, saveModelCatalog } from '../app-state.js';
 import { catalogs } from '../catalogs.js';
 import { z } from 'zod';
@@ -2426,7 +2427,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     });
   }
 
-  async checkPrerequisites(): Promise<AdapterPrerequisiteStatus> {
+  /** The last check didn't find the CLI, so the next one also looks in
+   *  folders added to PATH since. */
+  private cliMissing = false;
+
+  /** Where the claude CLI is, if anywhere. */
+  private async findCli(): Promise<string | undefined> {
     // Try to locate the claude CLI binary.  On Windows, Electron processes
     // launched from Start Menu / desktop shortcuts often inherit a minimal
     // PATH that does not include user-level directories such as
@@ -2464,6 +2470,12 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         }
       }
     }
+    return claudePath;
+  }
+
+  async checkPrerequisites(): Promise<AdapterPrerequisiteStatus> {
+    const claudePath = await findInstalled(() => this.findCli(), this.cliMissing);
+    this.cliMissing = !claudePath;
 
     // Conversations run on the SDK's bundled binary, not the installed CLI,
     // so credentials in the environment are enough on their own. The CLI is

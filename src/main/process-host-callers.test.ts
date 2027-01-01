@@ -187,6 +187,22 @@ describe('commands the main process runs start in the process host', () => {
     expect(commands()).toEqual([{ file: 'ps', args: ['-A', '-o', 'pid=,ppid='], options: { timeout: 10_000, reject: false } }]);
   });
 
+  it("gives both hosts the app's PATH once it has changed, as they keep the one they started with", async () => {
+    const before = process.env.PATH;
+    try {
+      await git(['status'], '/repo');
+      process.env.PATH = '/just/installed';
+      await git(['status'], '/repo');
+      await ghVersion();
+      const [old, now] = commands().map(({ options }) => (options as { env?: NodeJS.ProcessEnv }).env?.PATH);
+      expect(old).toBeUndefined();
+      expect(now).toBe('/just/installed');
+      expect(spawns()[0].env?.PATH).toBe('/just/installed');
+    } finally {
+      process.env.PATH = before;
+    }
+  });
+
   // In Grove's own folder, with NO_CWD_LOOKUP left out.
   const editorOptions = { cwd: path.dirname(process.execPath), env: { NoDefaultCurrentDirectoryInExePath: undefined } };
 

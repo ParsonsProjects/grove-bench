@@ -32,8 +32,11 @@ vi.mock('../../process-host-run.js', async (importOriginal) => {
   agentHost.run = actual.runInAgentHost;
   return { ...actual, runInAgentHost: (...args: Parameters<typeof actual.runInAgentHost>) => agentHost.run(...args) };
 });
+/** Stands in for the look in the registry for folders added to PATH. */
 const refreshPath = vi.hoisted(() => vi.fn(() => Promise.resolve(false)));
-vi.mock('../../windows-path.js', () => ({ refreshWindowsPath: refreshPath }));
+vi.mock('../../windows-path.js', () => ({
+  findInstalled: async (look: () => Promise<unknown>, missing: boolean) => await look() || (missing && await refreshPath() ? look() : null),
+}));
 const catalog = new Map<string, unknown[]>();
 const signIn = new Map<string, { signedIn: boolean; message?: string; checkedAt: number }>();
 vi.mock('../../app-state.js', () => ({
@@ -1859,7 +1862,7 @@ describe('AcpAdapter', () => {
     const listed: AcpAgentDefinition = { ...def(), command: missing, registryId: 'fake', modelProvider: 'fakeco', installCommand: 'npm install -g fake-old' };
     expect((await new AcpAdapter(listed).checkPrerequisites()).installCommand).toBe('npm install -g fake-old');
     registry.set('fake', { id: 'fake', name: 'Fake', version: '2.0.0', distribution: { npx: { package: 'fake-agent@2.0.0', args: ['--acp'] } } });
-    expect((await new AcpAdapter(listed).checkPrerequisites()).installCommand).toBe('npm install -g fake-agent@2.0.0');
+    expect((await new AcpAdapter(listed).checkPrerequisites()).installCommand).toMatchObject({ cmd: 'npm install -g fake-agent@2.0.0' });
 
     catalog.set('fake-acp', [{ models: [{ id: 'm1', label: 'Model 1' }, { id: 'm2', label: 'Model 2' }], controls: [] }]);
     models.set('fakeco:m1', { context: 1_000_000 });
