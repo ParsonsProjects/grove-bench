@@ -160,6 +160,8 @@ interface Making {
   stop: AbortController;
   /** Ends its setup, and keeps the link: the thread was closed. */
   close: AbortController;
+  /** Once its worktree is made. */
+  link?: LinkedCheckout;
 }
 
 /** The links being made, by thread and then project (folderKey). */
@@ -179,11 +181,12 @@ export function linkProject(thread: WorktreeInfo, repoPath: string, opts?: { any
   if (underway) return underway.made;
   const stop = new AbortController();
   const close = new AbortController();
-  const made = makeLink(thread, repoPath, stop.signal, close.signal, opts).finally(() => {
+  const made = makeLink(thread, repoPath, stop.signal, close.signal, (link) => { entry.link = link; }, opts).finally(() => {
     links.delete(key);
     if (links.size === 0) making.delete(thread.id);
   });
-  links.set(key, { project: path.basename(repoPath), made, stop, close });
+  const entry: Making = { project: path.basename(repoPath), made, stop, close };
+  links.set(key, entry);
   making.set(thread.id, links);
   return made;
 }
@@ -212,11 +215,13 @@ export const linksUnderway = (): { threadId: string; project: string }[] =>
   [...making].flatMap(([threadId, links]) => [...links.values()].map(({ project }) => ({ threadId, project })));
 
 /** Stop them all, as Grove Bench quits: an install or a setup command would
- *  otherwise run on without it. Waits until they have ended. */
-export async function stopAllLinking(): Promise<void> {
-  const links = [...making.values()].flatMap((byProject) => [...byProject.values()]);
-  for (const { stop } of links) stop.abort(new Error('Grove Bench closed while the project was being added.'));
-  await Promise.allSettled(links.map(({ made }) => made));
+ *  otherwise run on without it. Waits until they have ended. Gives those
+ *  whose worktree was made and stays linked, as set up as they got. */
+export async function stopAllLinking(): Promise<{ threadId: string; link: LinkedCheckout }[]> {
+  const links = [...making].flatMap(([threadId, byProject]) => [...byProject.values()].map((entry) => ({ threadId, entry })));
+  for (const { entry } of links) entry.stop.abort(new Error('Grove Bench closed while the project was being added.'));
+  const ended = await Promise.allSettled(links.map(({ entry }) => entry.made));
+  return links.flatMap(({ threadId, entry: { link } }, i) => (link && ended[i].status === 'rejected' ? [{ threadId, link }] : []));
 }
 
 const saveSettingUp = (threadId: string, project: string, underway: boolean) =>
@@ -224,7 +229,7 @@ const saveSettingUp = (threadId: string, project: string, underway: boolean) =>
     logger.warn(`Couldn't note that ${project} ${underway ? 'is being' : 'was'} set up for ${threadId}:`, e);
   });
 
-async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSignal, closed: AbortSignal, opts?: { anyRepo?: boolean }): Promise<MadeLink> {
+async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSignal, closed: AbortSignal, onLink: (link: LinkedCheckout) => void, opts?: { anyRepo?: boolean }): Promise<MadeLink> {
   // Said as it is, not as its branch being checked out in its own worktree.
   if (thread.linked?.some((l) => folderKey(l.repoPath) === folderKey(repoPath))) {
     throw new Error(`This thread already works in ${path.basename(repoPath)}.`);
@@ -247,6 +252,7 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
       branch = e.branch;
     }
   }
+  onLink(link);
   const project = path.basename(link.repoPath);
   let warning: string;
   await saveSettingUp(thread.id, project, true);

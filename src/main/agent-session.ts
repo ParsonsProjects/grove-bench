@@ -3760,7 +3760,7 @@ class AgentSessionManager {
           message: linkCutOff(project),
         });
       }
-      const links = stopAllLinking();
+      const links = stopAllLinking().then((cut) => this.tellOfCutLinks(cut));
       const closeSessions = () => { for (const id of [...this.sessions.keys()]) void this.closeSession(id, cutOff); };
       closeSessions();
       // New threads still being set up stop where they can, once their
@@ -3776,6 +3776,18 @@ class AgentSessionManager {
       await this.waitForCloses();
     } finally {
       this.quitting = false;
+    }
+  }
+
+  /** Have the next agent of each thread a quit stopped a project being added
+   *  to told of it: one carrying on a conversation may not get its projects
+   *  any other way, nor what this one lacks. */
+  private async tellOfCutLinks(cut: { threadId: string; link: LinkedCheckout }[]): Promise<void> {
+    for (const { threadId, link } of cut) {
+      // As it closes, a thread can still write over what its agent is to be told.
+      await this.closing.get(threadId);
+      const [linked] = linkedProjectNotes([link], false);
+      await this.tellWithFirstMessage(threadId, linkChangeNote({ linked, warning: linkCutOff(linked.name) }));
     }
   }
 

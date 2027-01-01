@@ -127,10 +127,18 @@ describe('linkProject', () => {
     const made = expect(linkProject(open(), api)).rejects.toThrow('Grove Bench closed');
     await vi.waitFor(() => expect(setup).toHaveBeenCalled());
     expect(linksUnderway()).toEqual([{ threadId: 't', project: 'api' }]);
-    await stopAllLinking();
+    // What its worktree lacks is for the thread's next agent to hear.
+    expect(await stopAllLinking()).toEqual([{ threadId: 't', link: expect.objectContaining({ repoPath: api }) }]);
     expect(ended).toBe(true);
     await made;
     expect(linksUnderway()).toEqual([]);
+  });
+
+  it('gives a quit no project whose worktree was not made', async () => {
+    manager.createLink.mockRejectedValueOnce(new Error('disk full'));
+    const made = expect(linkProject(open(), api)).rejects.toThrow('disk full');
+    expect(await stopAllLinking()).toEqual([]);
+    await made;
   });
 
   it('stops the setup when the thread is deleted, and waits for it', async () => {

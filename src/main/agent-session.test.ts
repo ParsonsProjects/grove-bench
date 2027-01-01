@@ -248,7 +248,7 @@ vi.mock('./app-state.js', async (importOriginal) => {
 
 // ─── Mock Adapter ───
 
-const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}), close: vi.fn(async (_id: string) => {}), underway: [] as { threadId: string; project: string }[], stopAll: vi.fn(async () => {}) }));
+const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}), close: vi.fn(async (_id: string) => {}), underway: [] as { threadId: string; project: string }[], stopAll: vi.fn(async (): Promise<unknown[]> => []) }));
 vi.mock('./link-project.js', () => ({
   folderKey: (p: string) => path.resolve(p),
   otherGitProjects: async () => linkProject.others,
@@ -1990,6 +1990,44 @@ describe('AgentSessionManager: a project change the agent has not heard of yet',
     await open('test-note-crash-link');
     expect(JSON.stringify(sessionManager.getEventHistory('test-note-crash-link'))).toContain('closed while web was being added');
     await sessionManager.destroySession('test-note-crash-link');
+  });
+});
+
+describe('AgentSessionManager: a quit while a project is added', () => {
+  const web = { repoPath: path.resolve('/code/web'), path: path.resolve('/wt/web1'), branch: 'feat' };
+  afterEach(() => {
+    linkProject.underway = [];
+    vi.mocked(worktreeManager.saveLinkNote).mockReset().mockResolvedValue(undefined);
+    vi.mocked(worktreeManager.getLinkNote).mockReset().mockResolvedValue(undefined);
+  });
+
+  it("tells the next agent where the project is and what it may lack, over what the closing thread keeps", async () => {
+    let kept = 'Note: a is gone.\n';
+    vi.mocked(worktreeManager.saveLinkNote).mockImplementation(async (_id, note) => { kept = note; });
+    vi.mocked(worktreeManager.getLinkNote).mockImplementation(async () => kept || undefined);
+    const id = 'test-quit-told';
+    const open = () => sessionManager.createSession({ id, branch: 'feat', cwd: '/wt/a1', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', linked: [web] });
+    await open();
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    linkProject.underway = [{ threadId: id, project: 'web' }];
+    linkProject.stopAll.mockResolvedValueOnce([{ threadId: id, link: web }]);
+    // A thread that closes slowly can still write its own note.
+    const session = sessionManager.getSession(id)!;
+    session.resultLogging = new Promise<void>((r) => { setTimeout(() => { void worktreeManager.saveLinkNote(id, 'Note: a is gone.\n').then(r); }, 20); });
+    await sessionManager.closeAll();
+    linkProject.underway = [];
+    const note = kept;
+    expect(note).toMatch(/^Note: a is gone\.\nNote from Grove Bench: this thread now also works in web,/);
+    expect(note).toContain(web.path);
+    expect(note).toContain('Grove Bench closed while web was being added');
+
+    await open();
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    // Said to the user as it quit, so not again.
+    expect(sessionManager.getEventHistory(id).filter((e) => e.type === 'status' && e.level === 'warning')).toEqual([]);
+    await sessionManager.sendMessage(id, 'Carry on');
+    expect(vi.mocked(sessionManager.getSession(id)!.queryHandle!.sendMessage).mock.lastCall![0].text).toBe(`${note}Carry on`);
+    await sessionManager.destroySession(id);
   });
 });
 
@@ -4682,7 +4720,7 @@ describe('AgentSessionManager.closeAll()', () => {
     });
     linkProject.underway = [{ threadId: 'test-quit-link', project: 'web' }];
     let stopped!: () => void;
-    linkProject.stopAll.mockImplementationOnce(() => new Promise<void>((r) => { stopped = r; }));
+    linkProject.stopAll.mockImplementationOnce(() => new Promise((r) => { stopped = () => r([]); }));
     let closed = false;
     try {
       const closing = sessionManager.closeAll().then(() => { closed = true; });
