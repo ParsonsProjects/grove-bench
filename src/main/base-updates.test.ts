@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -62,20 +62,40 @@ const ran = () => hosted.calls.map(({ args }) => args.find((a) => ['ls-remote', 
 const update = (inUse = false) => updateBase(repo, () => inUse);
 const use = (s: Partial<GroveBenchSettings>) => vi.mocked(getSettings).mockReturnValue(s as GroveBenchSettings);
 
-beforeEach(() => {
-  tmp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'grove-base-'));
+/** The three repositories, made once and copied for each test: starting git
+ *  is slow on Windows. */
+let made: string;
+const tempFolder = () => fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'grove-base-'));
+const remove = (folder: string) => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+function gitEnv() {
   for (const [key, value] of Object.entries({
     GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
   })) vi.stubEnv(key, value);
-  fs.writeFileSync(path.join(tmp, 'gitconfig'), '');
+}
+
+beforeAll(() => {
+  tmp = made = tempFolder();
+  gitEnv();
+  fs.writeFileSync(path.join(made, 'gitconfig'), '');
+  git(made, 'init', '-q', '--bare', '-b', 'main', 'origin.git');
+  git(made, 'init', '-q', '-b', 'main', 'other');
+  commit(path.join(made, 'other'), 'first.txt');
+  // Relative, so the copies go to their own origin.
+  git(path.join(made, 'other'), 'remote', 'add', 'origin', '../origin.git');
+  git(path.join(made, 'other'), 'push', '-q', 'origin', 'main');
+  git(made, 'clone', '-q', 'origin.git', 'repo');
+  git(path.join(made, 'repo'), 'config', 'remote.origin.url', '../origin.git');
+  vi.unstubAllEnvs();
+}, 30_000);
+
+afterAll(() => remove(made));
+
+beforeEach(() => {
+  tmp = tempFolder();
+  fs.cpSync(made, tmp, { recursive: true, preserveTimestamps: true });
+  gitEnv();
   [origin, other, repo] = ['origin.git', 'other', 'repo'].map((name) => path.join(tmp, name));
-  git(tmp, 'init', '-q', '--bare', '-b', 'main', origin);
-  git(tmp, 'init', '-q', '-b', 'main', other);
-  commit(other, 'first.txt');
-  git(other, 'remote', 'add', 'origin', origin);
-  git(other, 'push', '-q', 'origin', 'main');
-  git(tmp, 'clone', '-q', origin, repo);
   hosted.calls = [];
   hosted.hold = null;
   hosted.after = null;
@@ -87,10 +107,10 @@ afterEach(() => {
   resetBaseUpdatesForTests();
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  remove(tmp);
 });
 
-describe('updateBase', () => {
+describe('updateBase', { timeout: 30_000 }, () => {
   it('only asks origin while nothing moved', async () => {
     expect(await update()).toBeNull();
     expect(ran()).toEqual(['ls-remote']);
@@ -152,22 +172,21 @@ describe('updateBase', () => {
   });
 
   it('leaves the folder when a checked-out submodule moved, and only then', async () => {
-    fs.appendFileSync(path.join(tmp, 'gitconfig'), '[protocol "file"]\n\tallow = always\n');
     const sub = path.join(tmp, 'sub');
     git(tmp, 'init', '-q', '-b', 'main', sub);
-    commit(sub, 'one.txt');
-    git(other, 'submodule', '--quiet', 'add', sub, 'libs/sub');
-    git(other, 'commit', '-q', '-m', 'sub');
-    git(other, 'push', '-q', 'origin', 'main');
+    // What `git submodule add` and `update` leave, without their many processes.
+    const pin = (commitId: string) => {
+      git(other, 'update-index', '--add', '--cacheinfo', `160000,${commitId},libs/sub`);
+      git(other, 'commit', '-q', '-m', 'sub');
+      git(other, 'push', '-q', 'origin', 'main');
+    };
+    pin(commit(sub, 'one.txt'));
     // Not checked out here: nothing to leave behind.
     expect(await update()).toBeNull();
-    git(repo, 'submodule', '--quiet', 'update', '--init');
+    git(repo, 'clone', '-q', sub, 'libs/sub');
 
     const before = main();
-    commit(sub, 'two.txt');
-    git(path.join(other, 'libs/sub'), 'pull', '-q', 'origin', 'main');
-    git(other, 'commit', '-q', '-a', '-m', 'bump');
-    git(other, 'push', '-q', 'origin', 'main');
+    pin(commit(sub, 'two.txt'));
     expect(await update()).toContain('submodule libs/sub');
     expect(main()).toBe(before);
     expect(git(repo, 'status', '--porcelain')).toBe('');
@@ -272,7 +291,7 @@ describe('updateBase', () => {
   });
 });
 
-describe('the rounds', () => {
+describe('the rounds', { timeout: 30_000 }, () => {
   const start = (projects = [repo]) => startBaseUpdates({ projects: async () => projects, folderInUse: () => false });
   const roundDone = () => vi.waitFor(() => expect(baseUpdates()).not.toBeNull(), { timeout: 10_000 });
 
