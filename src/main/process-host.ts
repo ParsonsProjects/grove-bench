@@ -107,6 +107,8 @@ export interface SpawnProcessOptions {
   shell?: boolean;
   /** Windows: its arguments as they are, with no quoting added (SpawnRequest). */
   verbatimArgs?: boolean;
+  /** 'latin1': its output with a character for each byte (SpawnRequest). */
+  encoding?: 'latin1';
   /** false: its output isn't an agent's (the commands runInAgentHost runs:
    *  gh, typeperf, the claude CLI's calls), so it is handed on without
    *  timeOutput, and the health line's "agent output" leaves it out. Kept in

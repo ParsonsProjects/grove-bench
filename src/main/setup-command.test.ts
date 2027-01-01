@@ -8,6 +8,8 @@ import { killTreeWith } from './process-tree-kill.js';
 
 const hosted = vi.hoisted(() => ({ spawnProcess: vi.fn() }));
 vi.mock('./process-host.js', () => ({ spawnProcess: hosted.spawnProcess }));
+const registry = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('./process-host-run.js', () => ({ runInAgentHost: registry.read }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 const own = vi.hoisted((): { projectSettings: Record<string, { setupCommand?: string }> } => ({ projectSettings: {} }));
 vi.mock('./settings.js', () => ({ getSettings: () => own }));
@@ -98,8 +100,34 @@ describe('runSetupCommand', () => {
     proc.receive({ type: 'close', id: 1 });
     await run;
     expect(hosted.spawnProcess).toHaveBeenCalledWith(
-      'C:\\Windows\\System32\\cmd.exe', ['/d', '/s', '/c', '""C:\\my tools\\x.exe" && npm ci"'], { cwd: 'C:\\wt', verbatimArgs: true, agentOutput: false },
+      'C:\\Windows\\System32\\cmd.exe', ['/d', '/s', '/c', '""C:\\my tools\\x.exe" && npm ci"'], { cwd: 'C:\\wt', verbatimArgs: true, encoding: 'latin1', agentOutput: false },
     );
+  });
+
+  it("reads the lines that aren't UTF-8 in the PC's console code page", async () => {
+    vi.useRealTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    const said = async (codePage: string | null, ...lines: Buffer[]) => {
+      registry.read.mockReset();
+      if (codePage === null) registry.read.mockRejectedValue(new Error('no reg.exe'));
+      else registry.read.mockResolvedValue({ stdout: `\r\nHKEY_LOCAL_MACHINE\\X\r\n    OEMCP    REG_SZ    ${codePage}\r\n\r\n` });
+      const { proc } = fake();
+      const run = runSetupCommand('x', 'C:\\wt', never()).then(() => '', (e: unknown) => String(e));
+      proc.receive({ type: 'stderr', id: 1, data: Buffer.concat(lines.flatMap((line) => [line, Buffer.from('\r\n')])).toString('latin1') });
+      await new Promise((r) => setImmediate(r));
+      proc.receive({ type: 'exit', id: 1, code: 1, signal: null });
+      proc.receive({ type: 'close', id: 1 });
+      return (await run).split('\n').slice(1);
+    };
+    const utf8 = Buffer.from('é ł 語');
+    const french = Buffer.from('528273656175', 'hex');
+    expect(await said('850', utf8, french)).toEqual(['é ł 語', 'Réseau']);
+    expect(await said('866', utf8, Buffer.from('e1a5e2ec', 'hex'))).toEqual(['é ł 語', 'сеть']);
+    expect(await said('932', Buffer.from('93fa967b', 'hex'))).toEqual(['日本']);
+    for (const unknown of ['65001', null]) expect(await said(unknown, french)).toEqual(['R\uFFFDseau']);
+    // Nothing to look up for what every program of today writes.
+    await said('850', utf8);
+    expect(registry.read).not.toHaveBeenCalled();
   });
 
   it('stops one that never ends, and says why', async () => {

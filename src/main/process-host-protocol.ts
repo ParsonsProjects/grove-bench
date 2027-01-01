@@ -157,6 +157,9 @@ export interface SpawnRequest {
    *  spaces (Node's windowsVerbatimArguments): cmd.exe reads a command line
    *  its own way, not with the quoting Node adds. */
   verbatimArgs?: boolean;
+  /** 'latin1': send its output with a character for each byte, for a caller
+   *  that decodes it itself. Else it is read as UTF-8. */
+  encoding?: 'latin1';
 }
 
 /** 'kill-tree': kill the process and everything it started, from where it
@@ -321,7 +324,8 @@ export function isSpawnRequest(value: unknown): value is SpawnRequest {
     && (r.findCommand === undefined || typeof r.findCommand === 'boolean')
     && (r.stdout === undefined || r.stdout === 'pipe' || r.stdout === 'ignore')
     && (r.shell === undefined || typeof r.shell === 'boolean')
-    && (r.verbatimArgs === undefined || typeof r.verbatimArgs === 'boolean');
+    && (r.verbatimArgs === undefined || typeof r.verbatimArgs === 'boolean')
+    && (r.encoding === undefined || r.encoding === 'latin1');
 }
 
 /** Whether `value` is input for, or a request to stop, a spawned process. */

@@ -31,6 +31,7 @@ src/
     worktree-submodules.ts # Checks out a new worktree's submodules, which git worktree add leaves empty, and counts the commits only they have before a worktree is deleted
     copy-files.ts      # Which untracked files (.env) a new worktree gets from the project folder: Grove's list or the project's own
     setup-command.ts   # A project's setup command (Settings > Projects), run in each new worktree before the agent starts
+    console-output.ts  # What that command wrote, as text: UTF-8, or the PC's console code page
     linked-projects.ts # A thread's other projects, each a worktree on its branch: the folders, protected roots and instruction files the agent gets (docs/linked-projects-plan.md)
     link-project.ts    # Making those links: the checks, the worktree and its setup, for a new thread, Add a project and the agent's own ask
     session-project-links.ts # Asks the user, once for each project in a thread, when its agent wants to change another git repository, added to Grove or not (project_link, or an edit there), and links it on a yes

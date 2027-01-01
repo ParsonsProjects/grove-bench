@@ -8,6 +8,7 @@
  */
 import { stripVTControlCharacters } from 'node:util';
 import { projectSettings } from '../shared/project-settings.js';
+import { decodeConsoleOutput } from './console-output.js';
 import { logger } from './logger.js';
 import { spawnProcess } from './process-host.js';
 import { getSettings } from './settings.js';
@@ -18,9 +19,10 @@ export const SETUP_LIMIT_MS = 20 * 60_000;
 /** How long after it has ended, or been stopped, its output may stay open: a
  *  program it left running in the background keeps it open. */
 export const CLOSE_WAIT_MS = 2_000;
-/** How much of its output a failure shows, from the end. */
+/** How much of its output a failure shows, from the end: in bytes, as it is
+ *  decoded only then. */
 const MAX_ERROR_LINES = 20;
-const MAX_ERROR_CHARS = 8_000;
+const MAX_ERROR_BYTES = 8_000;
 
 /** Said when it ended but something it started is still running. Nothing
  *  ties that to the thread any more, so Grove can't stop it later. */
@@ -66,11 +68,11 @@ export async function runSetupCommand(command: string, cwd: string, signal: Abor
   const [file, args] = process.platform === 'win32'
     ? [process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`]] as const
     : ['/bin/sh', ['-c', command]] as const;
-  const proc = spawnProcess(file, [...args], { cwd, verbatimArgs: true, agentOutput: false });
+  const proc = spawnProcess(file, [...args], { cwd, verbatimArgs: true, encoding: 'latin1', agentOutput: false });
   proc.stdin.on('error', () => { /* it ended without reading it */ });
   proc.stdin.end();
   let output = '';
-  const keep = (chunk: string) => { output = (output + chunk).slice(-MAX_ERROR_CHARS); };
+  const keep = (chunk: string) => { output = (output + chunk).slice(-MAX_ERROR_BYTES); };
   proc.stdout.on('data', keep);
   proc.stderr.on('data', keep);
 
@@ -110,6 +112,6 @@ export async function runSetupCommand(command: string, cwd: string, signal: Abor
   const how = timedOut ? `hadn't finished after ${SETUP_LIMIT_MS / 60_000} minutes and ${stopped}`
     : closed?.aborted ? `${stopFailed ? stopped : 'was stopped when the thread was closed, so'}`
     : code === null ? 'was stopped, so' : `failed with exit code ${code}, so`;
-  const said = lastLines(output);
+  const said = lastLines(await decodeConsoleOutput(output));
   throw new Error(`${how} the worktree may not be fully set up${said ? `:\n${said}` : '.'}`);
 }
