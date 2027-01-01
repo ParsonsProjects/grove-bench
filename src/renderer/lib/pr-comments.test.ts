@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PrReviewComment } from '../../shared/types.js';
-import { commentThreads, shownComments, threadMarked, threadsToSend } from './pr-comments.js';
+import { commentThreads, listThreads, shownComments, threadMarked, threadsToSend } from './pr-comments.js';
 
 const comment = (id: string, over: Partial<PrReviewComment> = {}): PrReviewComment => ({ id, author: 'alice', authorAssociation: 'MEMBER', body: id, ...over });
 
@@ -18,6 +18,24 @@ describe('commentThreads', () => {
   it('keeps replies together when the comment they answer is missing', () => {
     const threads = commentThreads([comment('comment-2', { replyTo: 'comment-1' }), comment('comment-3', { replyTo: 'comment-1' })]);
     expect(threads.map((t) => t.comments.length)).toEqual([2]);
+  });
+});
+
+describe('listThreads', () => {
+  const threads = ['a', 'b', 'c', 'd'].map((id) => commentThreads([comment(id, { resolved: id === 'c' ? true : undefined })])[0]);
+  const ids = (writing: string[], drawn = { open: ['c', 'b', 'a'], settled: [] as string[] }) => {
+    const { open, settled } = listThreads(threads, (t) => t.resolved, new Set(writing), drawn);
+    return [open, settled].map((list) => list.map((t) => t.id).join(''));
+  };
+
+  it('keeps each card in its place while a reply is written, and lists them as they come otherwise', () => {
+    expect(ids([])).toEqual(['abd', 'c']);
+    expect(ids(['b'])).toEqual(['bad', 'c']);
+    // Resolved meanwhile, or while the tab was closed.
+    expect(ids(['c'])).toEqual(['cbad', '']);
+    expect(ids(['c'], { open: [], settled: [] })).toEqual(['abcd', '']);
+    // A reply to one you had dismissed.
+    expect(ids(['a'], { open: ['d'], settled: ['a'] })).toEqual(['db', 'ac']);
   });
 });
 

@@ -503,6 +503,39 @@ describe('The Branch button and tab', () => {
         expect(within(comments()).queryByRole('alert')).toBeNull();
       });
 
+      it('leaves the box you write in where it is, whatever happens on GitHub', async () => {
+        const at = (day: number) => `2026-01-0${day}T00:00:00Z`;
+        const alice = comment({ thread: on, createdAt: at(3) });
+        const bob = comment({ id: 'comment-4', author: 'bob', path: 'src/b.ts', body: 'Typo', thread: { ...on, id: 'T4' }, createdAt: at(2) });
+        const reads = async (...list: PrReviewComment[]) => {
+          vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list, more: false });
+          await prStore.loadComments(ACTIVE, true);
+          await tick();
+        };
+        await reads(alice, bob);
+        await fireEvent.click(button(/^Reply: alice/));
+        const box = within(comments()).getByRole('textbox');
+        await waitFor(() => expect(box).toHaveFocus());
+        await fireEvent.input(box, { target: { value: 'Half a' } });
+
+        await reads(alice, bob, comment({ id: 'comment-5', author: 'cy', replyTo: 'comment-4', body: 'Agreed', createdAt: at(5) }));
+        expect(box).toHaveFocus();
+        expect(words(cards()[1])).toContain('Agreed');
+
+        // Resolved by someone else: still there to finish, and it says so.
+        await reads({ ...alice, resolved: true }, bob);
+        expect(box).toHaveFocus();
+        expect(within(cards()[0]).getByText('resolved')).toBeInTheDocument();
+        expect(within(comments()).getByText('1 unresolved')).toBeInTheDocument();
+        await closeBranch();
+        await openBranch();
+        expect(within(comments()).getByRole('textbox')).toHaveValue('Half a');
+
+        await fireEvent.click(button(/^Cancel/));
+        expect(cards()).toHaveLength(1);
+        await waitFor(() => expect(button(/^Show 1 resolved/)).toHaveFocus());
+      });
+
       it('looks for a reply that may have been posted before it says so', async () => {
         const mine = (id: string) => comment({ id, author: 'me', mine: true, replyTo: 'comment-1', body: 'Done' });
         const said = [comment({ thread: on }), mine('comment-8')];

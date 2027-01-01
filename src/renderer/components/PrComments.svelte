@@ -19,7 +19,7 @@
   import { Badge } from '$lib/components/ui/badge/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
-  import { commentThreads, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
+  import { commentThreads, listThreads, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
   import { isTrustedAssociation } from '../../shared/author-association.js';
   import { timeAgo } from '../lib/time-ago.js';
   import { focusWhenDone, keepFocus, moveFocus } from '../lib/return-focus.js';
@@ -57,11 +57,18 @@
   let dismissed = $derived(new Set(prStore.getDismissedComments(id)));
   let isDismissed = $derived((t: PrCommentThread) => !t.resolved && threadMarked(t, dismissed));
   let open = $derived(threads.filter((t) => !t.resolved && !isDismissed(t)));
-  let settled = $derived(threads.filter((t) => t.resolved || isDismissed(t)));
-  let dismissedCount = $derived(settled.filter(isDismissed).length);
+  /** Those with a reply box. As text, which typing in one doesn't change. */
+  let writing = $derived(threads.filter((t) => prStore.getThreadWork(id, t.id).draft !== undefined).map((t) => t.id).join(' '));
+  let drawn: { open: string[]; settled: string[] } = { open: [], settled: [] };
+  let lists = $derived.by(() => {
+    const next = listThreads(threads, (t) => t.resolved || isDismissed(t), new Set(writing.split(' ').filter(Boolean)), drawn);
+    drawn = { open: next.open.map((t) => t.id), settled: next.settled.map((t) => t.id) };
+    return next;
+  });
+  let resolvedCount = $derived(lists.settled.filter((t) => t.resolved).length);
   let settledText = $derived([
-    settled.length > dismissedCount && `${settled.length - dismissedCount} resolved`,
-    dismissedCount > 0 && `${dismissedCount} dismissed`,
+    resolvedCount > 0 && `${resolvedCount} resolved`,
+    lists.settled.length > resolvedCount && `${lists.settled.length - resolvedCount} dismissed`,
   ].filter(Boolean).join(', '));
   let sent = $derived(new Set(prStore.getSentComments(id)));
   /** Sent, or queued to be. */
@@ -78,7 +85,7 @@
   let standing = $derived(
     read?.list == null ? (read?.failed ? "couldn't be read" : 'reading…')
       : open.length > 0 ? `${open.length} unresolved`
-      : settled.length > 0 ? 'none left'
+      : threads.length > 0 ? 'none left'
       : 'none yet',
   );
 
@@ -103,8 +110,8 @@
   /** Where the keyboard goes once `thread` has changed: its own card when it
    *  stays in its list, as one dismissed and then resolved does. */
   function buttonsAfter(thread: PrCommentThread, button: string) {
-    const inOpen = open.some((t) => t.id === thread.id);
-    const at = (inOpen ? open : settled).findIndex((t) => t.id === thread.id);
+    const inOpen = lists.open.some((t) => t.id === thread.id);
+    const at = (inOpen ? lists.open : lists.settled).findIndex((t) => t.id === thread.id);
     const buttons = () => [...((inOpen ? openList : settledList)?.children ?? [])].map((card) => card.querySelector(button));
     return [
       () => buttons().slice(at).find((b) => b !== null),
@@ -126,12 +133,12 @@
 
   async function reply(thread: PrCommentThread, card: Element | null) {
     const focus = focusWhenDone();
-    if (await prStore.postReply(id, thread)) void focus(() => card?.querySelector('[data-reply]'));
+    if (await prStore.postReply(id, thread)) void focus(() => card?.querySelector('[data-reply]'), () => settledToggle);
   }
 
   function closeReply(thread: PrCommentThread, card: Element | null) {
     prStore.setReplyDraft(id, thread.id, undefined);
-    void moveFocus(() => card?.querySelector('[data-reply]'));
+    void moveFocus(() => card?.querySelector('[data-reply]'), () => settledToggle);
   }
 
   let section = $state<HTMLElement | null>(null);
@@ -173,6 +180,7 @@
           title="Show {thread.path} in Changes"
         >{thread.path}{thread.line ? `:${thread.line}` : ''}</Button>
         {#if thread.outdated}<Badge tone="muted" class="shrink-0" title="The line it was on has changed since">outdated</Badge>{/if}
+        {#if thread.resolved && work.draft !== undefined}<Badge tone="muted" class="shrink-0" title="Resolved on GitHub while you were writing">resolved</Badge>{/if}
       </div>
       {#if first.hunk}
         <!-- As GitHub shows it: the line it is on is the last one. -->
@@ -244,8 +252,8 @@
       <Button variant="link" size="inline" onclick={() => void readAgain()}>Try again</Button>
     </p>
   {/if}
-  {#if open.length > 0}
-    <ul class="flex flex-col gap-2" bind:this={openList}>{#each open as thread (thread.id)}{@render card(thread)}{/each}</ul>
+  {#if lists.open.length > 0}
+    <ul class="flex flex-col gap-2" bind:this={openList}>{#each lists.open as thread (thread.id)}{@render card(thread)}{/each}</ul>
   {/if}
   {#if read?.more}
     <p class="text-muted-foreground">There are more than fit here. These are the first and the newest, and the rest are on GitHub.</p>
@@ -255,12 +263,12 @@
   {:else if read?.hidden === null && list.length > 0}
     <p class="text-muted-foreground">Some of these may be hidden on GitHub, which couldn't be checked.</p>
   {/if}
-  {#if settled.length > 0}
+  {#if lists.settled.length > 0}
     <Button bind:ref={settledToggle} variant="link" size="inline" class="self-start" aria-expanded={showSettled} onclick={() => { showSettled = !showSettled; }}>
       {showSettled ? 'Hide' : 'Show'} {settledText}
     </Button>
     {#if showSettled}
-      <ul class="flex flex-col gap-2 opacity-70" bind:this={settledList}>{#each settled as thread (thread.id)}{@render card(thread)}{/each}</ul>
+      <ul class="flex flex-col gap-2 opacity-70" bind:this={settledList}>{#each lists.settled as thread (thread.id)}{@render card(thread)}{/each}</ul>
     {/if}
   {/if}
   {#if prOpen}
