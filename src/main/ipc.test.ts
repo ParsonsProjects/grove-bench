@@ -2458,6 +2458,17 @@ describe('git handlers', () => {
     expect(seen).toEqual([{ repo: '/repo', awaited: false }, { repo: '/repo', awaited: true }, { repo: '/repo', awaited: true }]);
   });
 
+  it('BRANCH_DEFAULT stops when the status would, and says the same', async () => {
+    const stopped = Object.assign(new Error('Command timed out'), { timedOut: true });
+    for (const [channel, read] of [[IPC.BRANCH_DEFAULT, git.getDefaultBranch], [IPC.BRANCH_DEFAULT_KNOWN, git.knownDefaultBranch]] as const) {
+      vi.mocked(read).mockRejectedValueOnce(stopped);
+      await expect(invoke(channel, '/repo')).rejects.toThrow(/^git was still reading after 5 minutes, so it was stopped\./);
+      expect(read).toHaveBeenLastCalledWith('/repo', { timeout: 300_000 });
+      vi.mocked(read).mockResolvedValueOnce('develop');
+      expect(await invoke(channel, '/repo')).toBe('develop');
+    }
+  });
+
   it("GIT_STATUS lists what is uncommitted when the commits can't be read, but keeps the last status when git was skipped", async () => {
     vi.mocked(git.git).mockImplementation(async (args: string[]) => (args[0] === 'status' ? '?? new.ts\0' : ''));
     vi.mocked(git.hashWorkingFiles).mockResolvedValue(new Map());

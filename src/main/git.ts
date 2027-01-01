@@ -63,6 +63,10 @@ export async function git(args: string[], cwd: string, opts?: GitOptions): Promi
   return result.stdout;
 }
 
+/** Whether git gave no answer, rather than failed: it was skipped, or stopped
+ *  at its time limit. */
+const noAnswer = (e: unknown): boolean => isSkipped(e) || (e as { timedOut?: unknown } | null)?.timedOut === true;
+
 /** `git <args>`'s exit code and error output, without throwing on a non-zero
  *  exit: for commands whose exit code is the answer (merge-base --is-ancestor).
  *  One stopped at its time limit has none, so that throws. */
@@ -168,29 +172,31 @@ export async function branchRef(cwd: string, name: string): Promise<string> {
   return (await localBranchExists(cwd, name)) ? localRef(name) : name;
 }
 
-export async function branchExists(cwd: string, branch: string): Promise<boolean> {
+export async function branchExists(cwd: string, branch: string, opts?: Pick<GitOptions, 'timeout'>): Promise<boolean> {
   try {
-    await runProcess('git', ['rev-parse', '--verify', branch], { cwd });
+    await runProcess('git', ['rev-parse', '--verify', branch], { cwd, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
     return true;
-  } catch {
+  } catch (e) {
+    if (noAnswer(e)) throw e;
     return false;
   }
 }
 
 /** Check if a branch exists locally OR as a remote-tracking ref. */
-export async function branchExistsAnywhere(cwd: string, branch: string): Promise<boolean> {
+export async function branchExistsAnywhere(cwd: string, branch: string, opts?: Pick<GitOptions, 'timeout'>): Promise<boolean> {
   // Check local first
-  if (await branchExists(cwd, branch)) return true;
+  if (await branchExists(cwd, branch, opts)) return true;
   // Check remote-tracking refs (e.g. origin/feat/API-1388)
   try {
-    const output = await runProcess('git', ['branch', '-r', '--format=%(refname:short)'], { cwd });
+    const output = await runProcess('git', ['branch', '-r', '--format=%(refname:short)'], { cwd, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
     const remotes = output.stdout.split('\n').map(l => l.trim()).filter(Boolean);
     return remotes.some(ref => {
       // Strip remote name prefix (e.g. "origin/feat/foo" → "feat/foo")
       const slash = ref.indexOf('/');
       return slash !== -1 && ref.slice(slash + 1) === branch;
     });
-  } catch {
+  } catch (e) {
+    if (noAnswer(e)) throw e;
     return false;
   }
 }
@@ -199,28 +205,35 @@ export async function branchExistsAnywhere(cwd: string, branch: string): Promise
  *  to `main`/`master` when the remote HEAD is unknown (no remote, or never
  *  fetched with set-head), then to the name the user's settings give new
  *  repositories, then to the branch checked out. Offline-safe: never touches
- *  the network. */
-export async function getDefaultBranch(cwd: string): Promise<string> {
-  return await knownDefaultBranch(cwd) ?? await currentBranch(cwd).catch(() => null) ?? 'main';
+ *  the network. Throws when git gives no answer, as any of those would then
+ *  be a guess. `timeout` is for each git command. */
+export async function getDefaultBranch(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string> {
+  return await knownDefaultBranch(cwd, opts) ?? await currentBranch(cwd, opts) ?? 'main';
 }
 
 /** The default branch by what the repository or the user's settings say, or
  *  null: the one checked out is only a guess, and can be a thread's. */
-export async function knownDefaultBranch(cwd: string): Promise<string | null> {
+export async function knownDefaultBranch(cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<string | null> {
   try {
-    const ref = (await git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], cwd)).trim();
+    const ref = (await git(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], cwd, opts)).trim();
     // "origin/main" → "main"
     const slash = ref.indexOf('/');
     if (slash !== -1) return ref.slice(slash + 1);
     if (ref) return ref;
-  } catch { /* origin/HEAD not set */ }
+  } catch (e) {
+    if (noAnswer(e)) throw e;
+    // origin/HEAD not set
+  }
   for (const name of ['main', 'master']) {
-    if (await branchExistsAnywhere(cwd, name)) return name;
+    if (await branchExistsAnywhere(cwd, name, opts)) return name;
   }
   try {
-    const own = (await git(['config', 'init.defaultBranch'], cwd)).trim();
-    if (own && await branchExistsAnywhere(cwd, own)) return own;
-  } catch { /* not set */ }
+    const own = (await git(['config', 'init.defaultBranch'], cwd, opts)).trim();
+    if (own && await branchExistsAnywhere(cwd, own, opts)) return own;
+  } catch (e) {
+    if (noAnswer(e)) throw e;
+    // not set
+  }
   return null;
 }
 
@@ -1307,7 +1320,7 @@ export async function currentBranch(cwd: string, opts?: Pick<GitOptions, 'timeou
     const ref = (await git(['symbolic-ref', '--quiet', 'HEAD'], cwd, opts)).trim();
     return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null;
   } catch (e) {
-    if (isSkipped(e)) throw e;
+    if (noAnswer(e)) throw e;
     return null;
   }
 }

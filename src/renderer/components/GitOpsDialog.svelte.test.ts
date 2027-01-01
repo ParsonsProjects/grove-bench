@@ -27,6 +27,15 @@ async function openCherryPick() {
   return { source, button };
 }
 
+describe('GitOpsDialog', () => {
+  it("says why when git can't say what the base is, and fills in no guess", async () => {
+    mockGroveBench.getDefaultBranch.mockRejectedValueOnce(new Error('git was still reading'));
+    render(GitOpsDialog, { sessionId: SID, onclose: () => {} });
+    expect(await screen.findByText('git was still reading')).toBeInTheDocument();
+    expect(screen.getByLabelText('Rebase onto')).toHaveValue('');
+  });
+});
+
 describe('GitOpsDialog cherry-pick', () => {
   it('disables Cherry-pick once the branch field is cleared', async () => {
     mockGroveBench.gitLogCommits.mockResolvedValue([commit('s1', 'first')]);

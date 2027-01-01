@@ -17,4 +17,12 @@ describe('CreatePrDialog', () => {
     await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('Fix the login'));
     expect(mockGroveBench.getBranchCommits).toHaveBeenCalledWith('s1', 'main', { asPr: true });
   });
+
+  it("says why when git can't say what the base is, and fills in no guess", async () => {
+    mockGroveBench.getDefaultBranch.mockRejectedValueOnce(new Error('git was still reading'));
+    render(CreatePrDialog, { id: 's1', onclose: () => {} });
+
+    expect(await screen.findByText('git was still reading')).toBeInTheDocument();
+    expect(screen.getByLabelText('Base Branch')).toHaveValue('');
+  });
 });

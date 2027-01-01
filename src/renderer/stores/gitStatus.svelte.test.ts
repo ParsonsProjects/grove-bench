@@ -182,6 +182,24 @@ describe('gitStatusStore: what it compares with, and which tab it shows', () => 
     expect(gitStatusStore.getStatus('fresh')).toMatchObject({ scope: 'working', base: 'develop' });
   });
 
+  it("says why when git can't say what the default branch is, and asks again on the next read", async () => {
+    listed('fresh');
+    mockGroveBench.getDefaultBranch.mockRejectedValueOnce(new Error("Error invoking remote method 'branch:default': Error: git was still reading after 5 minutes"));
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+    gitStatusStore.opened('fresh');
+    await vi.advanceTimersByTimeAsync(5);
+    expect(gitStatusStore.getStatus('fresh')).toMatchObject({ entries: [], error: 'git was still reading after 5 minutes' });
+    expect(gitStatusStore.getEntries('fresh')).toEqual([]);
+    expect(gitStatusStore.isLoading('fresh')).toBe(false);
+    expect(mockGroveBench.getGitStatus).not.toHaveBeenCalled();
+
+    mockGroveBench.getDefaultBranch.mockResolvedValueOnce('develop');
+    mockGroveBench.getGitStatus.mockResolvedValueOnce({ entries: [] });
+    await gitStatusStore.reload('fresh');
+    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('fresh', { scope: 'working', base: 'develop', waiting: true });
+    expect(gitStatusStore.getStatus('fresh').error).toBeUndefined();
+  });
+
   it('keeps a tab picked while the base was being looked up', async () => {
     listed('picked');
     const lookup = deferred<string>();

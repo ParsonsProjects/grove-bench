@@ -280,6 +280,17 @@ describe('getDefaultBranch()', () => {
     expect(await getDefaultBranch('/repo')).toBe('trunk');
   });
 
+  it('throws when git runs out of time at any step, rather than guess', async () => {
+    const steps = ['symbolic-ref --quiet --short', 'rev-parse --verify main', 'branch -r', 'config init.defaultBranch', 'symbolic-ref --quiet HEAD'];
+    for (const step of steps) {
+      mockExeca.mockImplementation((async (_cmd: string, args: string[]) => {
+        throw args.join(' ').startsWith(step) ? Object.assign(new Error('Command timed out'), { timedOut: true }) : new Error('no');
+      }) as never);
+      await expect(getDefaultBranch('/repo', { timeout: 300_000 }), step).rejects.toThrow('Command timed out');
+      expect(mockExeca).toHaveBeenLastCalledWith('git', expect.arrayContaining([step.split(' ')[0]]), { cwd: '/repo', timeout: 300_000 });
+    }
+  });
+
   it('returns main when nothing can be detected', async () => {
     mockExeca.mockRejectedValue(new Error('fail'));
     expect(await getDefaultBranch('/repo')).toBe('main');

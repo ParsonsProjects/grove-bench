@@ -9,6 +9,7 @@
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { prStore } from '../stores/pr.svelte.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
+  import { ipcErrorText } from '../lib/mcp-errors.js';
   import { keepFocus } from '../lib/return-focus.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { store } from '../stores/sessions.svelte.js';
@@ -85,10 +86,15 @@
       ({ title, body, base } = unmade.opts);
       draft = unmade.opts.draft === true;
       dialogError = unmade.error;
-      resolvedBase = await resolveBaseBranch(prStore.repoOf(id));
+      resolvedBase = await resolveBaseBranch(prStore.repoOf(id)).catch(() => '');
       return;
     }
-    resolvedBase = await resolveBaseBranch(prStore.repoOf(id));
+    try {
+      resolvedBase = await resolveBaseBranch(prStore.repoOf(id));
+    } catch (e) {
+      dialogError = ipcErrorText(e);
+      return;
+    }
     base = resolvedBase;
     await prefillFromCommits();
   });

@@ -1208,6 +1208,13 @@ describe('The Branch button and tab', () => {
     const manual = screen.getByRole<HTMLButtonElement>('button', { name: 'Create PR manually…' });
     expect(manual.disabled).toBe(true);
     expect(manual.getAttribute('title')).toMatch(/once the agent finishes its turn/);
+
+    // Git can't say what it would go into: no guess is sent.
+    const send = vi.spyOn(messageStore, 'submitAbout');
+    vi.spyOn(window.groveBench, 'getDefaultBranch').mockRejectedValueOnce(new Error('git was still reading'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Create PR with agent' }));
+    expect(await screen.findByText('git was still reading')).toBeInTheDocument();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('leads with the branch, before there is a PR and over it once there is one', async () => {

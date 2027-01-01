@@ -13,6 +13,7 @@
   import { prStore } from '../stores/pr.svelte.js';
   import { checkpointStore } from '../stores/checkpoints.svelte.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
+  import { ipcErrorText } from '../lib/mcp-errors.js';
   import { candidateBranches, squashMessageFrom, describeOpResult, type BranchCandidate } from '../lib/git-ops.js';
   import type { CommitEntry } from '../../shared/types.js';
   import { errorMessage } from '../../shared/error-message.js';
@@ -66,7 +67,13 @@
     window.groveBench.getCheckoutSharers(sessionId)
       .then((ids) => { if (ids.length > 0) sharers = ids; })
       .catch(() => { /* keep this conversation's own check */ });
-    baseBranch = await resolveBaseBranch(session?.repoPath ?? '');
+    try {
+      baseBranch = await resolveBaseBranch(session?.repoPath ?? '');
+    } catch (e) {
+      // The branches can still be typed.
+      result = { ok: false, text: ipcErrorText(e) };
+      return;
+    }
     candidates = candidateBranches(store.sessions, sessionId, baseBranch);
     rebaseOnto = candidates[0]?.branch ?? baseBranch;
     squashBase = baseBranch;

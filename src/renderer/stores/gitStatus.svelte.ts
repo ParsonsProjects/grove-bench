@@ -116,7 +116,7 @@ class GitStatusStore {
 
   /** What to compare with: the open PR's base branch (so Committed is the
    *  PR's diff), else the one in Settings (the project's own first), else the
-   *  repo's default branch. */
+   *  repo's default branch. Rejects when git can't say which that is. */
   private async baseOf(id: string): Promise<Base> {
     const prBase = this.prBase?.(id);
     if (prBase) return { base: prBase, asPr: true };
@@ -132,8 +132,10 @@ class GitStatusStore {
     if (!repoPath) return { base: 'main' };
     let lookup = this.detectedBases.get(id);
     if (!lookup) {
-      lookup = window.groveBench.getDefaultBranch(repoPath).then((b) => b?.trim() || 'main', () => 'main');
-      this.detectedBases.set(id, lookup);
+      const asked = window.groveBench.getDefaultBranch(repoPath).then((b) => b?.trim() || 'main');
+      this.detectedBases.set(id, lookup = asked);
+      // Asked again by the next read, rather than taken for 'main' from now on.
+      asked.catch(() => { if (this.detectedBases.get(id) === asked) this.detectedBases.delete(id); });
     }
     return { base: await lookup };
   }
@@ -224,6 +226,15 @@ class GitStatusStore {
       if (this.starting.get(id) !== read) return null; // cleared
       this.starting.delete(id);
       return this.askGit(id, base);
+    }, (e: unknown) => {
+      if (this.starting.get(id) !== read) return null; // cleared
+      this.starting.delete(id);
+      this.awaited.delete(id);
+      const number = ++this.lastRead;
+      this.latest.set(id, number);
+      this.readFailed(id, number, this.getScope(id), e);
+      this.loadingBySession = { ...this.loadingBySession, [id]: false };
+      return null;
     });
     this.starting.set(id, read);
     return read;
@@ -262,18 +273,21 @@ class GitStatusStore {
       this.show(id, status, number);
       return status;
     } catch (e) {
-      console.error('Failed to fetch git status:', e);
-      // The last status stays (it was right a moment ago), but with none
-      // yet the tab would wait on it for good: say why there isn't one.
-      if (this.latest.get(id) === number && !this.getEntries(id)) {
-        this.statusBySession = { ...this.statusBySession, [id]: { ...this.getStatus(id), entries: [], error: ipcErrorText(e), scope, commit } };
-      }
+      this.readFailed(id, number, { scope, commit }, e);
       return null;
     } finally {
       if (this.latest.get(id) === number && !this.starting.has(id)) {
         this.loadingBySession = { ...this.loadingBySession, [id]: false };
       }
     }
+  }
+
+  /** The last status stays (it was right a moment ago), but with none yet the
+   *  tab would wait on it for good: say why there isn't one. */
+  private readFailed(id: string, number: number, { scope, commit }: ScopeState, e: unknown): void {
+    console.error('Failed to fetch git status:', e);
+    if (this.latest.get(id) !== number || this.getEntries(id)) return;
+    this.statusBySession = { ...this.statusBySession, [id]: { ...this.getStatus(id), entries: [], error: ipcErrorText(e), scope, commit } };
   }
 
   private show(id: string, status: ReadStatus, number: number): void {

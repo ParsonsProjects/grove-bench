@@ -711,6 +711,17 @@ describe('draftStore.start', () => {
     expect(createSessionMock()).toHaveBeenCalledWith(expect.objectContaining({ baseBranch: 'trunk' }));
   });
 
+  it("asks again on send for a base branch git couldn't say, and never starts from a guess", async () => {
+    mockGroveBench.getDefaultBranch.mockRejectedValue(new Error('git was still reading'));
+    draftStore.open('/repo/one');
+    await settle();
+    expect(draftStore.draft?.start).toMatchObject({ kind: 'new', baseBranch: '' });
+    draftStore.setText('Fix the login');
+    await draftStore.start();
+    expect(createSessionMock()).not.toHaveBeenCalled();
+    expect(draftStore.error).toContain('git was still reading');
+  });
+
   it('shows the row and the message before main replies, and sends once main has the thread', async () => {
     const addUserMessage = vi.spyOn(messageStore, 'addUserMessage');
     let finish!: (v: unknown) => void;

@@ -1235,11 +1235,20 @@ export function registerHandlers() {
     return Object.fromEntries(await worktreeBranches(repoPath));
   });
 
-  ipcMain.handle(IPC.BRANCH_DEFAULT, async (_event, repoPath: string) => {
-    return getDefaultBranch(repoPath);
-  });
+  /** The window waits for these before it reads the status or the PRs, so
+   *  they stop when those would. Not background work, though: a new thread
+   *  waits for them too, and must not fail while the process host restarts. */
+  async function readDefaultBranch<T>(read: (cwd: string, opts: { timeout: number }) => Promise<T>, repoPath: string): Promise<T> {
+    try {
+      return await read(repoPath, { timeout: BACKGROUND_LIMIT_MS });
+    } catch (e) {
+      throw (e as { timedOut?: unknown } | null)?.timedOut === true ? new Error(GIT_DID_NOT_ANSWER, { cause: e }) : e;
+    }
+  }
 
-  ipcMain.handle(IPC.BRANCH_DEFAULT_KNOWN, async (_event, repoPath: string) => knownDefaultBranch(repoPath));
+  ipcMain.handle(IPC.BRANCH_DEFAULT, (_event, repoPath: string) => readDefaultBranch(getDefaultBranch, repoPath));
+
+  ipcMain.handle(IPC.BRANCH_DEFAULT_KNOWN, (_event, repoPath: string) => readDefaultBranch(knownDefaultBranch, repoPath));
 
   ipcMain.handle(IPC.PROJECT_COPY_FILES, async (_event, repoPath: string, patterns: unknown): Promise<ProjectCopyFiles> => {
     const list = Array.isArray(patterns) ? patterns.filter((p) => typeof p === 'string') : [...await worktreeManager.defaultCopyPatterns(repoPath)];
@@ -2666,7 +2675,7 @@ export function registerHandlers() {
     const [current, recent, defaultBranch] = await Promise.all([
       currentBranch(worktree.path),
       recentCheckouts(worktree.path, worktree.createdAt),
-      getDefaultBranch(worktree.repoPath).catch(() => null),
+      getDefaultBranch(worktree.repoPath),
     ]);
     const ordered = [worktree.branch, current, ...recent].filter((b): b is string => !!b && b !== defaultBranch);
     return [...new Set(ordered)].slice(0, MAX_SESSION_PR_BRANCHES);
