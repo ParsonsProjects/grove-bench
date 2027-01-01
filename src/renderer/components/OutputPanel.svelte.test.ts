@@ -122,7 +122,7 @@ describe("OutputPanel: a turn's end", () => {
     expect(getByText(/done/)).toHaveTextContent('0.8s');
   });
 
-  it("puts a turn's time and cost on its summary line in Summary", () => {
+  it("puts a turn's time and cost on its summary line in Summary", async () => {
     messageStore.setViewMode(SID, 'summary');
     messageStore.messagesBySession = { [SID]: [{ kind: 'user', id: 'u1', text: 'Fix it' }, { ...done, totalCostUsd: 0.41, durationMs: 192_000 }] };
     const { container, queryByText } = render(OutputPanel, { sessionId: SID });
@@ -130,6 +130,11 @@ describe("OutputPanel: a turn's end", () => {
     const turn = container.querySelector('[data-turn="u1"]')!;
     expect(turn).toHaveTextContent('Worked 3m 12s $0.41');
     expect(queryByText(/done/)).toBeNull();
+
+    // The agent carried on with it once a background task finished.
+    messageStore.messagesBySession[SID] = [...messageStore.messagesBySession[SID], { ...done, id: 'r3', totalCostUsd: 0.05, durationMs: 4000 }];
+    await tick();
+    expect(turn).toHaveTextContent('Worked 3m 16s $0.46');
   });
 
   it('hides a turn that went fine in Focus', () => {

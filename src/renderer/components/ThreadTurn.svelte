@@ -173,8 +173,8 @@
 
 
   let time = $derived(turn.prompt?.sentAt !== undefined ? formatSentTime(turn.prompt.sentAt) : '');
-  let took = $derived(turn.result?.durationMs !== undefined ? formatTurnTime(turn.result.durationMs) : '');
-  let cost = $derived(showCost && turn.result?.totalCostUsd !== undefined ? formatUsd(turn.result.totalCostUsd) : '');
+  let took = $derived(turn.durationMs !== undefined ? formatTurnTime(turn.durationMs) : '');
+  let cost = $derived(showCost && turn.costUsd !== undefined ? formatUsd(turn.costUsd) : '');
   let cutOff = $derived(turn.msgs.some((m) => m.kind === 'cut_off'));
 
   // ─── While it runs: a timer from the prompt, and what it waits on ───

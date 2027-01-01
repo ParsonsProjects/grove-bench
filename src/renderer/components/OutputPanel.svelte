@@ -356,7 +356,7 @@
   // status bar does (the store throttles and shares it across threads).
   $effect(() => {
     if (!paneShown || coveredByPlan(sessionId) !== null) return;
-    if (!groups.some((g) => g.kind === 'turn' && g.turn.result?.totalCostUsd !== undefined)) return;
+    if (!groups.some((g) => g.kind === 'turn' && g.turn.costUsd !== undefined)) return;
     void untrack(() => usageStore.refresh(sessionId).catch(() => {}));
   });
 

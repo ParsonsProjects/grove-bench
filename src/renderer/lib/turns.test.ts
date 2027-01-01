@@ -63,6 +63,19 @@ describe('groupTurns', () => {
     expect((groups[2] as { turn: Turn }).turn.result).toBeUndefined();
   });
 
+  it('adds up what a turn took and cost when the agent carried on after it ended, and goes by its last end', () => {
+    const ended = (id: string, totalCostUsd: number | undefined, isError = false) => ({ ...result(id, isError), totalCostUsd }) as ChatMessage;
+    const [first, second, third] = groupTurns([
+      user('u1'), text('a'), ended('r1', 1.25, true), text('b'), ended('r2', 0.5),
+      user('u2'), ended('r3', 2), ended('r4', undefined),
+      user('u3'), text('c'),
+    ], false).map((g) => (g as { turn: Turn }).turn);
+    expect(first).toMatchObject({ costUsd: 1.75, durationMs: 2000, result: { id: 'r2' } });
+    expect(turnStatus(first, false)).toBe('done');
+    expect(second).toMatchObject({ costUsd: 2, durationMs: 2000 });
+    expect([third.costUsd, third.durationMs]).toEqual([undefined, undefined]);
+  });
+
   it("opens with the rest of a turn whose prompt isn't drawn", () => {
     const groups = groupTurns([text('a'), result('r1'), user('u2')], true);
     const first = (groups[0] as { turn: Turn }).turn;

@@ -57,9 +57,13 @@ export interface Turn {
   prompt?: UserMessage;
   /** The messages after the prompt, in order. */
   msgs: ChatMessage[];
-  /** How the turn ended: its cost and time. None while it runs, or when it
-   *  was cut off. */
+  /** How the turn last ended. None while it runs, or when it was cut off. */
   result?: ResultMessage;
+  /** What the turn took and cost, as far as its results say. The agent can
+   *  carry on after it ended (settledCount), so there can be several, each
+   *  with only its own part. */
+  durationMs?: number;
+  costUsd?: number;
 }
 
 /** A run of rows drawn as they are (before the first prompt), or a turn. */
@@ -88,7 +92,11 @@ export function groupTurns(drawn: readonly ChatMessage[], continuesTurn: boolean
     }
     if (turn) {
       turn.msgs.push(msg);
-      if (msg.kind === 'result') turn.result = msg;
+      if (msg.kind === 'result') {
+        turn.result = msg;
+        if (msg.durationMs !== undefined) turn.durationMs = (turn.durationMs ?? 0) + msg.durationMs;
+        if (msg.totalCostUsd !== undefined) turn.costUsd = (turn.costUsd ?? 0) + msg.totalCostUsd;
+      }
       continue;
     }
     if (!rows) {
