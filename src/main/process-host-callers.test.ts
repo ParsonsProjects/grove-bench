@@ -23,7 +23,8 @@ vi.mock('./credentials.js', () => ({ getApiKey: vi.fn(() => null) }));
 // Which host a gh call that failed was for is git's to say, in the process host.
 vi.mock('./pr-heads.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('./pr-heads.js')>()), remoteHost: async () => 'github.com' }));
 
-import { DEADLINE_MARGIN_MS, HOST_STOPPED_MESSAGE, RESTART_DELAY_MS, spawnProcess, startProcessHost, stopProcessHost } from './process-host.js';
+import { BACKGROUND_LIMIT_MS, DEADLINE_MARGIN_MS, HOST_STOPPED_MESSAGE, RESTART_DELAY_MS, spawnProcess, startProcessHost, stopProcessHost } from './process-host.js';
+import { inBackground } from './background-work.js';
 import { freezeLog } from './freeze-log.js';
 import { killDescendants, listProcesses } from './process-tree.js';
 import { launchEditor } from './editor-launch.js';
@@ -206,6 +207,13 @@ describe('commands the main process runs start in the process host', () => {
     } finally {
       process.env.PATH = before;
     }
+  });
+
+  it('git the app runs on its own, for a limited time; a limit of its own stays, and the rest have none', async () => {
+    await inBackground(() => git(['status'], '/repo'), { repo: '/repo' });
+    await inBackground(() => git(['status'], '/repo', { timeout: 15_000 }), { repo: '/repo', awaited: true });
+    await git(['status'], '/repo');
+    expect(commands().map(({ options }) => options)).toEqual([{ cwd: '/repo', timeout: BACKGROUND_LIMIT_MS }, { cwd: '/repo', timeout: 15_000 }, { cwd: '/repo' }]);
   });
 
   // In Grove's own folder, with NO_CWD_LOOKUP left out.

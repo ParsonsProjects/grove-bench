@@ -49,9 +49,14 @@ export interface HostedOptions {
    *  (background-work.ts): never runs in the main process once the host has
    *  been started, unless it has given up for good. While the host is down
    *  it waits for it (BACKGROUND_WAIT_MS at most) or fails, and at most
-   *  MAX_BACKGROUND_IN_HOST run in the host at once. runProcess sets it
-   *  inside `inBackground`. Kept by the main process, like `idempotent`. */
+   *  MAX_BACKGROUND_IN_HOST run in the host at once, MAX_BACKGROUND_PER_REPO
+   *  of them for one project. runProcess sets it inside `inBackground`. Kept
+   *  by the main process, like `idempotent`. */
   background?: boolean;
+  /** For a background command: the project it reads, and whether someone
+   *  waits on it (BackgroundFor). Kept by the main process too. */
+  repo?: string;
+  awaited?: boolean;
 }
 
 /** The fields of an execa result (or error) that callers read. */
@@ -228,7 +233,8 @@ export type Exec = (file: string, args: string[], options?: HostedOptions) => Pr
  * search plus the OS creating the process. `takeFindMs` (timeFinds(),
  * process-host-launch.ts) gives the part that was the search, sent as
  * `findMs`. `onStarted` gets the process id as soon as there is one. A
- * command that has exited isn't held up by what it left running
+ * command that has exited isn't held up by what it left running, and with
+ * `killTree` one that reaches its timeout is killed with all it started
  * (settledAfterExit).
  */
 export async function runRequest(
@@ -237,6 +243,7 @@ export async function runRequest(
   now: () => number = () => performance.now(),
   onStarted?: (pid: number) => void,
   takeFindMs?: () => number | undefined,
+  killTree?: (pid: number) => Promise<unknown>,
 ): Promise<HostReply> {
   // From zero: a parse before this call isn't this launch's.
   takeFindMs?.();
@@ -244,13 +251,14 @@ export async function runRequest(
   let launchMs: number | null = null;
   let findMs: number | undefined;
   try {
+    const { timeout, ...untimed } = request.options ?? {};
     const running = request.options === undefined
       ? exec(request.file, request.args)
-      : exec(request.file, request.args, request.options);
+      : exec(request.file, request.args, killTree && timeout ? untimed : request.options);
     launchMs = now() - start;
     findMs = takeFindMs?.();
     if (typeof running.pid === 'number') onStarted?.(running.pid);
-    return { id: request.id, ok: true, result: serializeResult(await settledAfterExit(running, request.file, request.args, request.options)), launchMs, ...found(findMs) };
+    return { id: request.id, ok: true, result: serializeResult(await settledAfterExit(running, request.file, request.args, request.options, killTree)), launchMs, ...found(findMs) };
   } catch (e) {
     findMs ??= takeFindMs?.();
     return { id: request.id, ok: false, error: serializeError(e), launchMs: launchMs ?? now() - start, ...found(findMs) };

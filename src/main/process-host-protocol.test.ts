@@ -1,10 +1,11 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { PassThrough } from 'node:stream';
 import { execa } from 'execa';
 import {
   isHostReply, isHostRequest, isHostStarted, isSpawnEvent, isSpawnRequest, isStdioRequest, reviveError, runRequest,
   serializeError, serializeResult, type HostReply, type SerializedError,
 } from './process-host-protocol.js';
-import { LEFTOVER_LIMIT_MS } from './process-host-leftover.js';
+import { LEFTOVER_LIMIT_MS, LEFTOVER_QUIET_MS } from './process-host-leftover.js';
 
 /** A clock the fake exec moves by hand. */
 function clock() {
@@ -123,7 +124,7 @@ describe('a command that leaves a program running with its output open', () => {
     process.stderr.write('hook ran\\n');
     process.stdout.write(left.pid + '\\n', () => { ${then} });`;
   const left: number[] = [];
-  afterEach(() => { for (const pid of left.splice(0)) { try { process.kill(pid); } catch { /* it has gone */ } } });
+  afterEach(() => { vi.useRealTimers(); for (const pid of left.splice(0)) { try { process.kill(pid); } catch { /* it has gone */ } } });
 
   it('is answered with its exit code and output soon after it exits, and the program runs on', async () => {
     const startedAt = Date.now();
@@ -154,6 +155,24 @@ describe('a command that leaves a program running with its output open', () => {
     left.push(Number(reply.error.stdout));
     expect(reply.error).toMatchObject({ timedOut: true, stderr: 'hook ran' });
   }, 20_000);
+
+  it('answers a command that outlives its time limit and cannot be killed', async () => {
+    vi.useFakeTimers();
+    const kill = vi.fn(() => false);
+    const stuck = Object.assign(new Promise(() => {}), { pid: 4242, once: vi.fn(), kill, killed: false, stdout: new PassThrough(), stderr: new PassThrough() });
+    const exec = vi.fn(() => stuck as never);
+    const killTree = vi.fn(() => Promise.resolve('taskkill 4242 failed'));
+    const reply = runRequest({ id: 1, file: 'git', args: ['status'], options: { cwd: '/r', timeout: 300_000 } }, exec, undefined, undefined, undefined, killTree);
+    stuck.stderr.write('warning: slow\n');
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(killTree).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1 + LEFTOVER_QUIET_MS);
+    expect(await reply).toMatchObject({ ok: false, error: { timedOut: true, stderr: 'warning: slow', shortMessage: 'Command timed out after 300000 milliseconds: git status' } });
+    expect(killTree).toHaveBeenCalledExactlyOnceWith(4242);
+    expect(kill).toHaveBeenCalled();
+    // The limit is kept here: execa's would kill git alone.
+    expect(exec).toHaveBeenCalledWith('git', ['status'], { cwd: '/r' });
+  });
 
   it('gives bytes as bytes', async () => {
     const reply = await runRequest({ id: 1, file: process.execPath, args: ['-e', leaves('process.exit(0)')], options: { encoding: 'buffer', stripFinalNewline: false } }, execaRun);

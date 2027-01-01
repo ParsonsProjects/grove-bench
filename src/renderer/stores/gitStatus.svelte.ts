@@ -54,6 +54,8 @@ class GitStatusStore {
   private shown = new Map<string, number>();
   /** Reads that haven't asked git yet. Whoever asks for one meanwhile shares it. */
   private starting = new Map<string, Promise<ReadStatus | null>>();
+  /** Checkouts whose next read someone waits on (GitStatusOptions.waiting). */
+  private awaited = new Set<string>();
   private pendingTimeout = new Map<string, ReturnType<typeof setTimeout>>();
   /** Each session's repo default branch, looked up once. */
   private detectedBases = new Map<string, Promise<string>>();
@@ -167,6 +169,7 @@ class GitStatusStore {
     const status = this.statusBySession[sessionId];
     const known = !!status && status.error === undefined;
     if (auto) this.opening.set(sessionId, known);
+    this.awaited.add(sessionId);
     const next = auto && known ? openingScope(status, !!this.prBase?.(sessionId)) : scope;
     if (next !== scope) void this.showScope(sessionId, next);
     else void this.refresh(sessionId);
@@ -199,6 +202,7 @@ class GitStatusStore {
   async reload(sessionId: string): Promise<ReadStatus | null> {
     clearTimeout(this.pendingTimeout.get(sessionId));
     this.pendingTimeout.delete(sessionId);
+    this.awaited.add(sessionId);
     return this.readAndShare(sessionId);
   }
 
@@ -230,8 +234,9 @@ class GitStatusStore {
     this.latest.set(id, number);
     const { scope, commit } = this.getScope(id);
     const { threadId, linkedRepo } = parseCheckoutId(id);
+    const waiting = this.awaited.delete(id);
     try {
-      const result = await window.groveBench.getGitStatus(threadId, { scope, ...base, ...(scope === 'branch' && commit ? { commit } : {}), ...(linkedRepo ? { linkedRepo } : {}) });
+      const result = await window.groveBench.getGitStatus(threadId, { scope, ...base, ...(waiting ? { waiting } : {}), ...(scope === 'branch' && commit ? { commit } : {}), ...(linkedRepo ? { linkedRepo } : {}) });
       // Cleared meanwhile, or a later read was faster.
       if (number < (this.shown.get(id) ?? 0)) return this.statusBySession[id] ?? null;
       // A failed read doesn't say whether the branch still has the commit.
@@ -250,6 +255,7 @@ class GitStatusStore {
         const next = picked && filesIn(result, scope) ? scope : openingScope(result, !!this.prBase?.(id));
         if (next !== scope && this.getScope(id).auto) {
           this.scopeBySession = { ...this.scopeBySession, [id]: { scope: next, auto: true } };
+          this.awaited.add(id);
           return await this.read(id);
         }
       }
@@ -313,7 +319,7 @@ class GitStatusStore {
       sessionId,
       setTimeout(() => {
         this.pendingTimeout.delete(sessionId);
-        void this.reload(sessionId);
+        void this.readAndShare(sessionId);
       }, delayMs),
     );
   }
@@ -343,6 +349,11 @@ class GitStatusStore {
 
   // ── Git write actions (proxy the CLI via IPC, then refresh status) ──
 
+  private refreshAfterAction(sessionId: string): void {
+    this.awaited.add(sessionId);
+    this.scheduleRefresh(sessionId, 100);
+  }
+
   /** Revert a file via git checkout, or undo a rename (`renamedFrom`, its old
    *  path). `shownDeleted`: its row said deleted, so main refuses if it no
    *  longer is. */
@@ -352,20 +363,20 @@ class GitStatusStore {
     try {
       await window.groveBench.revertFile(sessionId, filePath, staged, renamedFrom, shownDeleted);
     } finally {
-      this.scheduleRefresh(sessionId, 100);
+      this.refreshAfterAction(sessionId);
     }
   }
 
   /** Stage a file (git add) */
   async stageFile(sessionId: string, filePath: string): Promise<void> {
     await window.groveBench.stageFile(sessionId, filePath);
-    this.scheduleRefresh(sessionId, 100);
+    this.refreshAfterAction(sessionId);
   }
 
   /** Unstage a file (git reset HEAD) */
   async unstageFile(sessionId: string, filePath: string): Promise<void> {
     await window.groveBench.unstageFile(sessionId, filePath);
-    this.scheduleRefresh(sessionId, 100);
+    this.refreshAfterAction(sessionId);
   }
 
   /** Commit what the list shows as staged. Main commits nothing when that
@@ -380,7 +391,7 @@ class GitStatusStore {
       await this.reload(sessionId);
       throw e;
     }
-    this.scheduleRefresh(sessionId, 100);
+    this.refreshAfterAction(sessionId);
     return note;
   }
 
@@ -421,6 +432,7 @@ class GitStatusStore {
     this.detectedBases.delete(id);
     this.suppressedSessions.delete(id);
     this.opening.delete(id);
+    this.awaited.delete(id);
     const { [id]: _s, ...restStatus } = this.statusBySession;
     this.statusBySession = restStatus;
     const { [id]: _l, ...restLoading } = this.loadingBySession;

@@ -1,5 +1,5 @@
 import { app, ipcMain, BrowserWindow, dialog, shell } from 'electron';
-import { isSkipped } from './process-host.js';
+import { BACKGROUND_LIMIT_MS, isSkipped } from './process-host.js';
 import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode, PUSH_STOPPED } from '../shared/types.js';
 import { commandFor } from '../shared/shell-command.js';
@@ -206,6 +206,9 @@ function sanitizeWorktreeRelPath(worktreePath: string, filePath: string): { relP
  *  submodule's folders for new files on every refresh. `submoduleFiles` has
  *  it do so, for the checks before a worktree is deleted. */
 const statusGit = (cwd: string, timeout?: number, submoduleFiles = false) => git(['status', '--porcelain=v1', '-z', '--untracked-files=all', `--ignore-submodules=${submoduleFiles ? 'none' : 'untracked'}`], cwd, { optionalLocks: false, timeout });
+
+/** Shown in Changes when git was still reading after BACKGROUND_LIMIT_MS. */
+const GIT_DID_NOT_ANSWER = `git was still reading after ${BACKGROUND_LIMIT_MS / 60_000} minutes, so it was stopped. The project's drive may be slow or not answering.`;
 
 /** A git timeout the window asked for, in ms: a positive number, or none. */
 function requestedTimeout(ms: unknown): number | undefined {
@@ -1395,7 +1398,7 @@ export function registerHandlers() {
       for (const id of result.sessionIds) sessionManager.setBranch(id, result.branch);
     }
     return result;
-  }));
+  }, { repo: worktreeManager.getWorktree(sessionId)?.repoPath }));
 
   // ─── Worktrees ───
 
@@ -2398,7 +2401,7 @@ export function registerHandlers() {
       if (!isSkipped(e)) logger.warn(`git sync status failed for session ${sessionId}:`, e);
       throw e;
     }
-  }));
+  }, { repo: checkoutOf(sessionId)?.repoPath }));
 
   // Polled to keep what's shown current: background work (background-work.ts).
   // Answered, not thrown: each thing that can't be read is null.
@@ -2410,7 +2413,7 @@ export function registerHandlers() {
     const timed = timeout ? { timeout } : undefined;
     // Submodules are only looked into for those, not on every poll.
     const deleting = opts?.loose === true;
-    return Promise.all(links.map(async (link): Promise<LinkedProjectStatus> => {
+    return Promise.all(links.map((link) => inBackground(async (): Promise<LinkedProjectStatus> => {
       const empty = { repoPath: link.repoPath, path: link.path, branch: null, uncommitted: null, sync: null, base: null, unmerged: null, loose: null };
       if (!(await pathExists(link.path))) return { ...empty, missing: true, ...(await worktreeManager.linkOutOfReach(link) ? { away: true } : {}) };
       const [branch, porcelain, sync, base, loose, inSubmodules, ignored] = await Promise.all([
@@ -2437,7 +2440,7 @@ export function registerHandlers() {
         ...(porcelain === null && await isRepoGone(link.repoPath) ? { projectMissing: true } : {}),
         ...ignored,
       };
-    }));
+    }, { repo: link.repoPath, awaited: timeout !== undefined })));
   }));
 
   // ─── Branch operations ───
@@ -2642,10 +2645,11 @@ export function registerHandlers() {
       // Skipped (the process host down): the renderer keeps the last status.
       if (isSkipped(e)) throw e;
       logger.warn(`git status failed for session ${sessionId}:`, e);
+      if (!timeout && (e as { timedOut?: unknown } | null)?.timedOut === true) return { entries: [], error: GIT_DID_NOT_ANSWER };
       // Never empty: an empty `error` would read as no error, a clean tree.
       return { entries: [], error: (e instanceof Error ? e.message : String(e)) || 'git status failed' };
     }
-  }));
+  }, { repo: readCheckout(sessionId, opts?.linkedRepo)?.repoPath, awaited: opts?.waiting === true || requestedTimeout(opts?.timeout) !== undefined }));
 
   // ─── PR info ───
 
@@ -2702,7 +2706,7 @@ export function registerHandlers() {
       if (isNotGithubError(e)) throw new Error(NOT_ON_GITHUB, { cause: e });
       rethrowGhFailure(e);
     }
-  }));
+  }, { repo: checkoutOf(sessionId)?.repoPath }));
 
   ipcMain.handle(IPC.PR_LIST_OPEN, async (_event, repoPath: string): Promise<OpenPrSummary[]> => {
     if (typeof repoPath !== 'string' || !(await worktreeManager.validateRepo(repoPath))) return [];
@@ -2730,7 +2734,7 @@ export function registerHandlers() {
       const at = p.isCrossRepository ? undefined : held?.get(p.headRefName);
       return at ? { ...p, checkedOutAt: at } : p;
     });
-  }));
+  }, { repo: repoPath }));
 
   ipcMain.handle(IPC.PR_REVIEW_COMMENTS, async (_event, sessionId: string, prNumber: number) => {
     const worktree = checkoutOf(sessionId);

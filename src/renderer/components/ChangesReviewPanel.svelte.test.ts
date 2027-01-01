@@ -336,7 +336,7 @@ describe('ChangesReviewPanel — review features', () => {
     await waitFor(() => expect(getByText('Stage')).toBeInTheDocument());
 
     await fireEvent.click(getByRole('radio', { name: /^Committed/ }));
-    await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'main' }));
+    await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'main', waiting: true }));
     await waitFor(() => expect(container.querySelector('[data-file-key="src/committed.ts:false"]')).not.toBeNull());
     expect(getByRole('radio', { name: 'Committed · 1' })).toBeChecked();
     expect(getByRole('radio', { name: 'Uncommitted · 2' })).not.toBeChecked();
@@ -1697,7 +1697,7 @@ describe('ChangesReviewPanel with linked projects', () => {
     await fireEvent.click(within(switcher).getByText('billing'));
 
     // On the tab with something in it, as the thread's own project does.
-    await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'main', linkedRepo: LINKED }));
+    await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'main', linkedRepo: LINKED, waiting: true }));
     await waitFor(() => expect(view.container.querySelector('[data-file-key="lib/pay.ts:false"]')).not.toBeNull());
     expect(view.getByRole('radio', { name: 'Committed · 1' })).toBeChecked();
     await waitFor(() => expect(diffText(view.container)).toContain('linked line'));
@@ -1720,7 +1720,7 @@ describe('ChangesReviewPanel with linked projects', () => {
     ));
     const view = render(ChangesReviewPanel, { sessionId: SID });
     await fireEvent.click(within(await view.findByTestId('changes-project-switch')).getByText('billing'));
-    await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'main', linkedRepo: LINKED }));
+    await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'main', linkedRepo: LINKED, waiting: true }));
 
     // The branch's PR into develop arrives after the first read.
     mockGroveBench.getLinkedStatus.mockResolvedValue([{
@@ -1728,7 +1728,7 @@ describe('ChangesReviewPanel with linked projects', () => {
     }]);
     await linkedStore.refresh(SID);
     prStore.prsBySession = { [checkoutId(SID, LINKED)]: [{ number: 9, url: 'u', state: 'OPEN', headRefName: 'fix-login', baseRefName: 'develop' }] };
-    await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'develop', asPr: true, linkedRepo: LINKED }));
+    await waitFor(() => expect(mockGroveBench.getGitStatus).toHaveBeenCalledWith(SID, { scope: 'branch', base: 'develop', asPr: true, linkedRepo: LINKED, waiting: true }));
     mockGroveBench.getLinkedStatus.mockReset();
     mockGroveBench.getLinkedStatus.mockResolvedValue([]);
     linkedStore.forget(SID);

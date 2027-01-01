@@ -192,7 +192,23 @@ describe('gitStatusStore: what it compares with, and which tab it shows', () => 
     await pick;
 
     expect(gitStatusStore.getScope('picked')).toEqual({ scope: 'branch' });
-    expect(mockGroveBench.getGitStatus).toHaveBeenCalledExactlyOnceWith('picked', { scope: 'branch', base: 'main' });
+    expect(mockGroveBench.getGitStatus).toHaveBeenCalledExactlyOnceWith('picked', { scope: 'branch', base: 'main', waiting: true });
+  });
+
+  it('says when someone waits on a read, and not when it only keeps the list current', async () => {
+    listed('watched');
+    const waiting = () => mockGroveBench.getGitStatus.mock.calls.map((call: unknown[]) => (call[1] as { waiting?: boolean }).waiting === true);
+    gitStatusStore.opened('watched');
+    await vi.advanceTimersByTimeAsync(5);
+    gitStatusStore.scheduleRefresh('watched');
+    await vi.advanceTimersByTimeAsync(1000);
+    await gitStatusStore.refresh('watched');
+    expect(waiting()).toEqual([true, false, false]);
+    await gitStatusStore.reload('watched');
+    await gitStatusStore.stageFile('watched', 'a.ts');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(waiting()).toEqual([true, false, false, true, true]);
+    gitStatusStore.clear('watched');
   });
 
   describe('opened', () => {
@@ -294,7 +310,7 @@ describe('gitStatusStore: what it compares with, and which tab it shows', () => 
     await gitStatusStore.reload('chosen');
 
     expect(gitStatusStore.getScope('chosen')).toEqual({ scope: 'branch' });
-    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('chosen', { scope: 'branch', base: 'release/1.2', asPr: true });
+    expect(mockGroveBench.getGitStatus).toHaveBeenLastCalledWith('chosen', { scope: 'branch', base: 'release/1.2', asPr: true, waiting: true });
   });
 });
 

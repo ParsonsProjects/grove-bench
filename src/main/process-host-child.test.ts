@@ -60,6 +60,18 @@ describe('process host (its own process)', () => {
     expect(host.posted.at(-1)).toMatchObject({ id: 1, ok: false, error: { code: 'ENOENT', message: 'spawn node ENOENT' } });
   });
 
+  it('stops a command at its time limit with the process it started, and answers that it timed out', async () => {
+    const host = await startHost();
+    host.send({ id: 1, file: process.execPath, args: ['-e', TREE_SCRIPT], options: { timeout: 4_000, env: { ELECTRON_RUN_AS_NODE: '1' } } });
+    await vi.waitFor(() => expect(host.posted).toContainEqual(expect.objectContaining({ id: 1, ok: false })), { timeout: 20_000 });
+    const { error } = host.posted.at(-1) as { error: { timedOut: boolean; stdout: string } };
+    const grandchild = Number(error.stdout);
+    expect(grandchild).toBeGreaterThan(0);
+    startedPids.push(grandchild);
+    expect(error.timedOut).toBe(true);
+    await expect.poll(() => isRunning(grandchild), { timeout: 5_000 }).toBe(false);
+  }, 30_000);
+
   it('kills a process it started, and the process that one started, from here, before the close', async () => {
     const host = await startHost();
     host.send({ type: 'spawn', id: 1, file: process.execPath, args: ['-e', TREE_SCRIPT], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });

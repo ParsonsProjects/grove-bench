@@ -32,11 +32,12 @@ if (parentPort) {
   const takeFindMs = timeFinds();
   // A process's tree is killed from here, while this process holds it:
   // taskkill (ps off Windows) starts here too.
+  const killTree = (pid: number) => killTreeWith(pid, (file, args, options) => execa(file, args, options));
   const spawns = createSpawnRunner((event) => {
     try {
       port.postMessage(event);
     } catch { /* the main process is going */ }
-  }, (pid) => killTreeWith(pid, (file, args, options) => execa(file, args, options)));
+  }, killTree);
   port.on('message', ({ data }) => {
     if (isSpawnRequest(data) || isStdioRequest(data)) {
       spawns.handle(data);
@@ -44,7 +45,7 @@ if (parentPort) {
     }
     if (!isHostRequest(data)) return;
     const started = (pid: number) => port.postMessage({ type: 'started', id: data.id, pid } satisfies HostStarted);
-    void runRequest(data, (file, args, options) => execa(file, args, options), undefined, started, takeFindMs).then((reply) => {
+    void runRequest(data, (file, args, options) => execa(file, args, options), undefined, started, takeFindMs, killTree).then((reply) => {
       try {
         port.postMessage(reply);
       } catch (e) {

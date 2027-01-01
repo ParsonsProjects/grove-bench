@@ -33,7 +33,11 @@
  * host has been started, unless it has given up for good: where another
  * command would run here, they wait for the host (BACKGROUND_WAIT_MS at
  * most, none while it waits out a back-off) and fail if it isn't up by then.
- * At most MAX_BACKGROUND_IN_HOST of them run in the host at once.
+ * At most MAX_BACKGROUND_IN_HOST of them run in the host at once,
+ * MAX_BACKGROUND_PER_REPO for one project, and none for longer than
+ * BACKGROUND_LIMIT_MS: a project on a drive that has stopped answering holds
+ * each read of it for ever. Those someone waits on (`awaited`) don't wait
+ * behind the rest.
  *
  * A command asked for while the host starts, or restarts after a crash or a
  * kill, waits for it (in order) rather than run here: at launch the app
@@ -73,13 +77,13 @@ import { utilityProcess } from 'electron';
 import { execa } from 'execa';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isBackground } from './background-work.js';
+import { backgroundFor } from './background-work.js';
 import { freezeLog, launchLabel } from './freeze-log.js';
 import { logger } from './logger.js';
 import { perfLine } from './perf-log.js';
 import {
   HOST_READY, isHostReply, isHostStarted, isSpawnEvent, reviveError, serializeError,
-  type HostedOptions, type HostReply, type HostRequest, type ProcessResult, type SpawnEvent, type SpawnRequest,
+  type HostedOptions, type HostReply, type HostRequest, type ProcessResult, type SerializedError, type SpawnEvent, type SpawnRequest,
 } from './process-host-protocol.js';
 import { findOnPathOnly } from './process-host-launch.js';
 import { settledAfterExit } from './process-host-leftover.js';
@@ -139,6 +143,13 @@ export const BACKGROUND_WAIT_MS = 30_000;
  *  a dozen threads end their turns together, their git status refreshes
  *  don't all start at once on a PC that is already busy. */
 export const MAX_BACKGROUND_IN_HOST = 4;
+/** Of those, the most for one project, so one that is slow or doesn't answer
+ *  leaves room for the others. */
+export const MAX_BACKGROUND_PER_REPO = 2;
+/** The longest a background command runs, unless its caller sets a limit: it
+ *  is then stopped and fails as timed out. Long enough for the first
+ *  `git status` of a huge project, read from a cold disk. */
+export const BACKGROUND_LIMIT_MS = 5 * 60_000;
 /** A host that ran this long before failing was healthy: its failure starts
  *  a new count, so crashes days apart don't add up to giving up. */
 export const HEALTHY_UPTIME_MS = 10 * 60_000;
@@ -231,6 +242,11 @@ interface Pending {
   urgent: boolean;
   /** Never runs here once the host is started (HostedOptions.background). */
   background: boolean;
+  /** The project a background command reads (HostedOptions.repo), or the
+   *  folder it runs in. */
+  repo?: string;
+  /** Someone waits on this background command (HostedOptions.awaited). */
+  awaited: boolean;
   /** Ends its wait for a host that is down (BACKGROUND_WAIT_MS). */
   heldTimer?: unknown;
   /** How many answers the host had given when it was sent: one since means
@@ -302,8 +318,8 @@ export function createProcessHost(deps: ProcessHostDeps) {
   let answers = 0;
   /** Background commands waiting for a host that is down, never run here. */
   const held: Pending[] = [];
-  /** Background commands the host is up for, waiting for one of the
-   *  MAX_BACKGROUND_IN_HOST running there to finish. Not sent. */
+  /** Background commands the host is up for, waiting for one running there
+   *  to finish (hasRoom). Not sent. */
   const backlog: Pending[] = [];
 
   function start(): void {
@@ -581,6 +597,8 @@ export function createProcessHost(deps: ProcessHostDeps) {
   }
 
   function settle(reply: HostReply): void {
+    const stuck = pending.get(reply.id);
+    if (stuck?.background && !reply.ok && reply.error.timedOut && (stuck.options?.timeout ?? 0) >= BACKGROUND_LIMIT_MS) failWaitingFor(stuck, reply.error);
     const waiting = take(reply.id);
     if (!waiting) return;
     if (reply.launchMs >= SLOW_HOSTED_LAUNCH_MS) {
@@ -588,6 +606,17 @@ export function createProcessHost(deps: ProcessHostDeps) {
     }
     if (reply.ok) waiting.resolve(reply.result);
     else waiting.reject(fromCaller(reviveError(reply.error), waiting.origin));
+  }
+
+  /** A background command had all of BACKGROUND_LIMIT_MS and got nowhere:
+   *  those waiting their turn for the same project would only do the same,
+   *  one after the other, so they fail as it did. */
+  function failWaitingFor(stuck: Pending, error: SerializedError): void {
+    for (let i = backlog.length - 1; i >= 0; i--) {
+      if (backlog[i].repo !== stuck.repo) continue;
+      const [command] = backlog.splice(i, 1);
+      command.reject(fromCaller(reviveError(error), command.origin));
+    }
   }
 
   /** Remove a command from the waiting list, with its deadline. A background
@@ -601,19 +630,20 @@ export function createProcessHost(deps: ProcessHostDeps) {
     return waiting;
   }
 
-  /** Background commands running in the host. */
-  function backgroundInHost(): number {
-    let count = 0;
-    for (const p of pending.values()) if (p.background) count++;
-    return count;
+  /** Whether a background command can go to the host now. One someone waits
+   *  on only waits for others like it, of the same project. */
+  function hasRoom({ repo, awaited }: Pending): boolean {
+    const alike = [...pending.values()].filter((p) => p.background && p.awaited === awaited);
+    const sameRepo = alike.filter((p) => p.repo === repo).length;
+    return awaited ? sameRepo < MAX_BACKGROUND_IN_HOST : alike.length < MAX_BACKGROUND_IN_HOST && sameRepo < MAX_BACKGROUND_PER_REPO;
   }
 
-  /** Send background commands waiting their turn, while there is room. */
+  /** Send the background commands waiting their turn that there is room
+   *  for, the longest waiting first. */
   function sendBacklog(): void {
     const child = state === 'ready' ? host : null;
-    while (child && backlog.length > 0 && backgroundInHost() < MAX_BACKGROUND_IN_HOST) {
-      send(backlog.shift()!, child);
-    }
+    if (!child) return;
+    for (const command of backlog.splice(0)) send(command, child);
   }
 
   /** The host is gone: stop what it started, and fail the commands it was
@@ -693,12 +723,12 @@ export function createProcessHost(deps: ProcessHostDeps) {
   function run(file: string, args: string[], hostedOptions: HostedOptions | undefined, hostOnly: boolean): Promise<unknown> {
     const up = state === 'ready' ? host : null;
     const label = launchLabel(file, [file, ...args]);
-    // `idempotent`, `urgent` and `background` stay here; execa gets the rest.
-    const { idempotent = false, urgent = false, background = false, ...rest } = hostedOptions ?? {};
+    // These stay here; execa gets the rest.
+    const { idempotent = false, urgent = false, background = false, repo = hostedOptions?.cwd, awaited = false, ...rest } = hostedOptions ?? {};
     const options = hostedOptions === undefined ? undefined : rest;
     const origin = new Error();
     return new Promise((resolve, reject) => {
-      const command: Pending = { file, args, options, label, hostOnly, idempotent, urgent, background, origin, resolve, reject };
+      const command: Pending = { file, args, options, label, hostOnly, idempotent, urgent, background, repo, awaited, origin, resolve, reject };
       if (up) send(command, up);
       else if (!urgent && comingUp()) wait([command]);
       else fallBack(command);
@@ -708,7 +738,7 @@ export function createProcessHost(deps: ProcessHostDeps) {
   /** Send a command to the host. Its deadline counts from now, as its
    *  timeout does in the host. */
   function send(command: Pending, child: HostProcess): void {
-    if (command.background && backgroundInHost() >= MAX_BACKGROUND_IN_HOST) {
+    if (command.background && !hasRoom(command)) {
       backlog.push(command);
       return;
     }
@@ -964,13 +994,15 @@ const withGroveEnv = (options: SpawnProcessOptions | undefined): SpawnProcessOpt
  * once it is when it's starting (for HOST_WAIT_MS at most).
  * Resolves with execa's result fields, or rejects with an error that carries
  * them (`stderr`, `exitCode`, `timedOut`, `code`). Inside `inBackground`
- * (background-work.ts), it is a background command (HostedOptions.background).
+ * (background-work.ts), it is a background command (HostedOptions.background),
+ * stopped after BACKGROUND_LIMIT_MS unless it has a timeout of its own.
  */
 export function runProcess(file: string, args: string[], options: HostedOptions & { encoding: 'buffer' }): Promise<ProcessResult<Uint8Array>>;
 export function runProcess(file: string, args: string[], options?: HostedOptions): Promise<ProcessResult>;
 export function runProcess(file: string, args: string[], options?: HostedOptions): Promise<unknown> {
   const withPath = withGrovePath(options);
-  return processHost.run(file, args, isBackground() ? { ...withPath, background: true } : withPath);
+  const background = backgroundFor();
+  return processHost.run(file, args, background ? { ...withPath, ...background, background: true, timeout: withPath?.timeout ?? BACKGROUND_LIMIT_MS } : withPath);
 }
 
 /**

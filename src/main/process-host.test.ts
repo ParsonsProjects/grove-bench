@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import {
-  createProcessHost, isReadOnly, type ProcessHostDeps, BACKGROUND_WAIT_MS, BACKOFF_RESTART_DELAY_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS,
-  HOST_START_TIMEOUT_MS, HOST_STOPPED_MESSAGE, HOST_WAIT_MS, MAX_BACKGROUND_IN_HOST, MAX_FAILURES, RESTART_DELAY_MS, runProcess, SLOW_HOSTED_LAUNCH_MS,
+  createProcessHost, isReadOnly, type ProcessHostDeps, BACKGROUND_LIMIT_MS, BACKGROUND_WAIT_MS, BACKOFF_RESTART_DELAY_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS,
+  HOST_START_TIMEOUT_MS, HOST_STOPPED_MESSAGE, HOST_WAIT_MS, MAX_BACKGROUND_IN_HOST, MAX_BACKGROUND_PER_REPO, MAX_FAILURES, RESTART_DELAY_MS, runProcess, SLOW_HOSTED_LAUNCH_MS,
   type HostedOptions, type HostProcess,
 } from './process-host.js';
 import { HOST_READY, type HostReply, type HostRequest, type SpawnEvent, type SpawnRequest, type StdioRequest } from './process-host-protocol.js';
@@ -1683,6 +1683,48 @@ describe('process host: background commands', () => {
     expect(latest().sent.map((r) => r.options?.cwd)).toEqual(Array.from({ length: MAX_BACKGROUND_IN_HOST }, (_, i) => `/${i}`));
     latest().reply(ok(latest().sent[0].id, 'clean'));
     expect(latest().sent.at(-1)?.options?.cwd).toBe(`/${MAX_BACKGROUND_IN_HOST}`);
+  });
+});
+
+describe('process host: background commands of a project that does not answer', () => {
+  /** A host that is up, and a run of `git status` in a worktree of `repo`. */
+  function up() {
+    const s = setup();
+    s.host.start();
+    s.latest().ready();
+    const status = (repo: string, cwd: string, awaited = false) =>
+      s.host.run('git', ['status'], { cwd, background: true, repo, awaited, timeout: BACKGROUND_LIMIT_MS });
+    return { ...s, status, sent: () => s.latest().sent.map((r) => r.options?.cwd) };
+  }
+
+  it(`take ${MAX_BACKGROUND_PER_REPO} places at most, whatever worktrees they run in, so other projects get theirs`, () => {
+    const { status, sent, latest } = up();
+    for (let i = 0; i < 4; i++) void status('/stuck', `/stuck-${i}`);
+    void status('/fine', '/fine-0');
+    expect(sent()).toEqual(['/stuck-0', '/stuck-1', '/fine-0']);
+    expect(latest().sent[0].options).toEqual({ cwd: '/stuck-0', timeout: BACKGROUND_LIMIT_MS });
+    // One that ends makes room for the next of the same project.
+    latest().reply(ok(1, 'clean'));
+    expect(sent()).toEqual(['/stuck-0', '/stuck-1', '/fine-0', '/stuck-2']);
+  });
+
+  it("don't hold up one someone waits on, even with every place taken", () => {
+    const { status, sent } = up();
+    for (let i = 0; i < MAX_BACKGROUND_IN_HOST; i++) void status(`/stuck-${i}`, `/stuck-${i}`);
+    void status('/fine', '/polled');
+    void status('/fine', '/opened', true);
+    void status('/stuck-0', '/opened-too', true);
+    expect(sent().slice(MAX_BACKGROUND_IN_HOST)).toEqual(['/opened', '/opened-too']);
+  });
+
+  it('fail those waiting behind them once stopped at the limit, and no others', async () => {
+    const { status, sent, latest } = up();
+    const runs = ['/0', '/1', '/2', '/3'].map((cwd) => status('/stuck', cwd).then(() => 'read', (e: unknown) => (e as { timedOut?: boolean }).timedOut));
+    for (const cwd of ['/4', '/5']) void status('/fine', cwd);
+    void status('/last', '/6');
+    latest().reply({ id: 1, ok: false, launchMs: 1, error: { name: 'Error', message: 'Command timed out', timedOut: true } });
+    expect(await Promise.all([runs[0], runs[2], runs[3]])).toEqual([true, true, true]);
+    expect(sent()).toEqual(['/0', '/1', '/4', '/5', '/6']);
   });
 });
 

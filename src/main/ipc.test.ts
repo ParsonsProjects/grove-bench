@@ -165,7 +165,7 @@ import { applyAttentionBadge } from './attention-badge.js';
 import { namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { generateCommitMessage } from './commit-message.js';
 import { registerHandlers, IDLE_LOG_MAX_CHARS } from './ipc.js';
-import { isBackground } from './background-work.js';
+import { backgroundFor, isBackground } from './background-work.js';
 
 // ─── Harness ───
 
@@ -2442,6 +2442,20 @@ describe('git handlers', () => {
     // Without the index lock, so a git command run in the terminal meanwhile
     // can't fail on it.
     expect(git.git).toHaveBeenCalledWith(['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=untracked'], wt, { optionalLocks: false });
+  });
+
+  it('GIT_STATUS says git was stopped for taking too long, never that there is nothing', async () => {
+    m.worktreeManager.getWorktree.mockReturnValue({ path: '/wt', repoPath: '/repo' });
+    const seen: unknown[] = [];
+    vi.mocked(git.git).mockImplementation(async () => {
+      seen.push(backgroundFor());
+      throw Object.assign(new Error('Command timed out after 300000 milliseconds: git status'), { timedOut: true });
+    });
+    expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [], error: "git was still reading after 5 minutes, so it was stopped. The project's drive may be slow or not answering." });
+    await invoke(IPC.GIT_STATUS, 's1', { waiting: true });
+    // A check with its own limit is one someone waits on, and says so itself.
+    expect(await invoke(IPC.GIT_STATUS, 's1', { timeout: 15_000 })).toMatchObject({ error: expect.stringContaining('timed out') });
+    expect(seen).toEqual([{ repo: '/repo', awaited: false }, { repo: '/repo', awaited: true }, { repo: '/repo', awaited: true }]);
   });
 
   it("GIT_STATUS lists what is uncommitted when the commits can't be read, but keeps the last status when git was skipped", async () => {

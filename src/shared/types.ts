@@ -839,6 +839,9 @@ export interface GitStatusOptions {
   /** Kill each git command after this many ms, answering with `error`: for
    *  a check the user waits on (the delete and remove-project dialogs). */
   timeout?: number;
+  /** Someone waits on this read (Changes opened, a tab picked, Try again),
+   *  so it doesn't wait its turn behind the other projects' reads. */
+  waiting?: boolean;
   /** Read the thread's worktree of this linked project instead of its own.
    *  A git operation stopped part way there isn't reported: the Changes tab
    *  only finishes or aborts the thread's own. */
