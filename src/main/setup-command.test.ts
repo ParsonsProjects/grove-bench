@@ -185,6 +185,19 @@ describe('runSetupCommand', () => {
     expect(await shown('949', ['stdout', Buffer.from('c7d1', 'hex')], ['stderr', Buffer.from(' x')])).toEqual(['한 x']);
   });
 
+  it('shows the last errors also when more than it shows of the other output came after them', async () => {
+    const errors = Buffer.from(Array.from({ length: 7 }, (_, i) => `error ${i + 1}\n`).join(''));
+    const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i + 1}`);
+    const last = (count: number) => lines(count).slice(-20);
+    const five = ['error 3', 'error 4', 'error 5', 'error 6', 'error 7'];
+    for (const count of [30, 5000]) {
+      expect(await shown('850', ['stderr', errors], ['stdout', Buffer.from(lines(count).join('\n'))])).toEqual([...five, ...last(count)]);
+    }
+    // Once, where they are among the last lines already.
+    expect(await shown('850', ['stdout', Buffer.from(`${lines(30).join('\n')}\n`)], ['stderr', errors])).toEqual([...last(30).slice(7), 'error 1', 'error 2', ...five]);
+    expect(await shown('850', ['stderr', errors], ['stdout', Buffer.from(lines(3).join('\n'))])).toEqual(['error 1', 'error 2', ...five, ...lines(3)]);
+  });
+
   it('stops one that never ends, and says why', async () => {
     const { proc, sent } = fake();
     const run = expect(runSetupCommand('npm run dev', '/wt', never())).rejects.toThrow("hadn't finished after 20 minutes and was stopped, so the worktree may not be fully set up:\nlistening");

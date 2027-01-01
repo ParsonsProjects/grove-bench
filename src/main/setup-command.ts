@@ -22,6 +22,9 @@ export const CLOSE_WAIT_MS = 2_000;
 /** How much of its output a failure shows, from the end: in bytes, as it is
  *  decoded only then. */
 const MAX_ERROR_LINES = 20;
+/** The last lines of its error output are shown whatever came after them: the
+ *  two outputs can arrive in another order than they were written in. */
+const MAX_STDERR_LINES = 5;
 const MAX_ERROR_BYTES = 8_000;
 
 /** Said when it ended but something it started is still running. Nothing
@@ -36,15 +39,13 @@ export const setupCommand = (repoPath: string): string => projectSettings(getSet
 export const setupCommandFailed = (e: unknown, project?: string): string =>
   `${project ? `${project}'s` : 'The'} setup command ${e instanceof Error ? e.message : String(e)}`;
 
-/** The last lines worth reading: one rewritten with \r as it last was, with
- *  no colours. */
-function lastLines(output: string): string {
+/** The lines worth reading: one rewritten with \r as it last was, with no
+ *  colours. */
+function readable(output: string): string[] {
   return stripVTControlCharacters(output)
     .split(/\r?\n/)
     .map((line) => line.split('\r').filter((part) => part.trim()).pop()?.trimEnd() ?? '')
-    .filter(Boolean)
-    .slice(-MAX_ERROR_LINES)
-    .join('\n');
+    .filter(Boolean);
 }
 
 /**
@@ -71,12 +72,14 @@ export async function runSetupCommand(command: string, cwd: string, signal: Abor
   const proc = spawnProcess(file, [...args], { cwd, verbatimArgs: true, encoding: 'latin1', agentOutput: false });
   proc.stdin.on('error', () => { /* it ended without reading it */ });
   proc.stdin.end();
-  let output = '';
-  let cut = false;
-  const add = (chunk: string) => {
-    output += chunk;
-    cut ||= output.length > MAX_ERROR_BYTES;
-    output = output.slice(-MAX_ERROR_BYTES);
+  const both = { text: '', cut: false };
+  const errors = { text: '', cut: false };
+  const add = (from: 'stdout' | 'stderr', chunk: string) => {
+    for (const kept of from === 'stderr' ? [both, errors] : [both]) {
+      kept.text += chunk;
+      kept.cut ||= kept.text.length > MAX_ERROR_BYTES;
+      kept.text = kept.text.slice(-MAX_ERROR_BYTES);
+    }
   };
   // The start of a character waits for the rest of it, as the other output
   // may write in between.
@@ -85,7 +88,7 @@ export async function runSetupCommand(command: string, cwd: string, signal: Abor
     proc[from].on('data', (chunk: string) => {
       const all = held[from] + chunk;
       held[from] = unfinishedChar(all);
-      add(all.slice(0, all.length - held[from].length));
+      add(from, all.slice(0, all.length - held[from].length));
     });
   }
 
@@ -125,7 +128,13 @@ export async function runSetupCommand(command: string, cwd: string, signal: Abor
   const how = timedOut ? `hadn't finished after ${SETUP_LIMIT_MS / 60_000} minutes and ${stopped}`
     : closed?.aborted ? `${stopFailed ? stopped : 'was stopped when the thread was closed, so'}`
     : code === null ? 'was stopped, so' : `failed with exit code ${code}, so`;
-  add(held.stdout + held.stderr);
-  const said = lastLines(await decodeConsoleOutput(output, { cut }));
-  throw new Error(`${how} the worktree may not be fully set up${said ? `:\n${said}` : '.'}`);
+  add('stdout', held.stdout);
+  add('stderr', held.stderr);
+  const lines = readable(await decodeConsoleOutput(both.text, both));
+  const said = lines.slice(-MAX_ERROR_LINES);
+  if (both.cut || lines.length > said.length) {
+    const last = readable(await decodeConsoleOutput(errors.text, errors)).slice(-MAX_STDERR_LINES);
+    said.unshift(...last.filter((line) => !said.some((shown) => shown.includes(line))));
+  }
+  throw new Error(`${how} the worktree may not be fully set up${said.length > 0 ? `:\n${said.join('\n')}` : '.'}`);
 }
