@@ -47,6 +47,9 @@ function makeRepo(name: string): string {
   return repo;
 }
 
+/** What this test's threads have in the trash, as the notice gets it. */
+const inTrash = (manager: WorktreeManager) => manager.trashedThreads().filter((t) => t.path?.startsWith(tmp));
+
 /** A thread in A on `branch`, linked to B. */
 async function linkedThread(manager: WorktreeManager, branch = 'feat', link: { useExisting?: boolean } = {}) {
   const thread = await manager.create({ repoPath: repoA, branchName: branch, id: ID });
@@ -244,8 +247,10 @@ describe('WorktreeManager.unlinkProject', () => {
 
     expect(manager.getWorktree(ID)?.linked).toBeUndefined();
     expect(readManifest()[ID]).not.toHaveProperty('linked');
-    const files = manager.trashedThreads().flatMap((t) => t.path ?? []).find((p) => p.startsWith(tmp))!;
-    expect(fs.readFileSync(path.join(files, 'mine.txt'), 'utf8')).toBe('mine');
+    // Not as a thread that is gone: this one isn't.
+    const [{ path: files, ...told }, ...more] = inTrash(manager);
+    expect([told, more]).toEqual([{ name: 'feat', repoPath: repoB, linked: true }, []]);
+    expect(fs.readFileSync(path.join(files!, 'mine.txt'), 'utf8')).toBe('mine');
   });
 
   it('removes the worktree of a bare repository, which has no .git folder, and its branch', async () => {
@@ -260,7 +265,7 @@ describe('WorktreeManager.unlinkProject', () => {
     expect(fs.existsSync(linked)).toBe(false);
     expect(worktreesOf(bare)).not.toContain(ID);
     expect(git(bare, 'branch', '--list', 'feat')).toBe('');
-    expect(manager.trashedThreads().filter((t) => t.repoPath === bare)).toEqual([]);
+    expect(inTrash(manager)).toEqual([]);
   });
 
   it("puts the worktree in the trash when only the project's .git is gone, inside another repository or not", async () => {
@@ -273,8 +278,7 @@ describe('WorktreeManager.unlinkProject', () => {
 
     await manager.unlinkProject(ID, repoB, true);
 
-    const files = manager.trashedThreads().flatMap((t) => t.path ?? []).find((p) => p.startsWith(tmp))!;
-    expect(fs.readFileSync(path.join(files, 'mine.txt'), 'utf8')).toBe('mine');
+    expect(fs.readFileSync(path.join(inTrash(manager)[0].path!, 'mine.txt'), 'utf8')).toBe('mine');
   });
 
   it("moves nothing when git can't read the project", async () => {
@@ -456,6 +460,8 @@ describe('the sweep with linked projects', () => {
     expect(readManifest()[ID]).toBeUndefined();
     expect(fs.existsSync(linked.path)).toBe(false);
     expect(fs.readdirSync(path.join(root, '.trash')).some((name) => name.endsWith(`${hash(repoB)}-${ID}`))).toBe(true);
+    // The thread is gone, so it is told as that.
+    expect(inTrash(manager)).toEqual([expect.not.objectContaining({ linked: true })]);
     expect(worktreesOf(repoB)).not.toContain(ID);
   });
 
@@ -523,6 +529,7 @@ describe('a linked worktree Grove Bench stopped while making', () => {
     const trash = path.join(root, '.trash');
     const [moved] = fs.readdirSync(trash);
     expect(fs.readFileSync(path.join(trash, moved, 'one.txt'), 'utf8')).toBe('mine');
+    expect(inTrash(manager)).toEqual([expect.objectContaining({ repoPath: repoB, linked: true })]);
     expect(git(repoB, 'log', '-1', '--format=%s', 'feat')).toBe('work in b');
   });
 

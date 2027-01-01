@@ -283,6 +283,7 @@ const appStateSchema = z.object({
     repoPath: z.string(),
     path: z.string().optional(),
     branch: z.string().optional(),
+    linked: z.literal(true).optional().catch(undefined),
     shownAt: z.number().finite().optional(),
     dismissed: z.boolean().optional(),
   })).optional().catch(undefined),

@@ -187,7 +187,7 @@ If git doesn't answer for a project when Grove Bench starts, its threads are lis
 
 A new clone doesn't know the copies (worktrees) your threads worked in, so those threads can't go on and leave the list. Their files aren't deleted straight away: a notice names the threads, and **Open folder** shows the files, so you can copy out work you hadn't pushed. They are deleted a week after the notice was first shown. It comes back each time you start Grove Bench until you close it, and closing it doesn't delete the files any sooner.
 
-A thread whose copy of the project was deleted outside Grove Bench leaves the list too. The same notice names it, with the branch its commits are on. There are no files left to show.
+A thread whose copy of the project was deleted outside Grove Bench leaves the list too. The same notice names it, with the branch its commits are on. There are no files left to show. When only a thread's copy of another project went to the trash, the notice says that, and the thread stays.
 
 ## Starting threads and adding projects
 

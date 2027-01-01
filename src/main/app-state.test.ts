@@ -401,7 +401,7 @@ describe('saving', () => {
     expect(loadTrashedThreads()).toEqual([]);
     const threads = [
       { name: 'Fix login', repoPath: '/work/shop', path: '/data/.trash/a', shownAt: 5 },
-      { name: 'Tidy up', repoPath: '/work/shop', path: '/data/.trash/b' },
+      { name: 'Tidy up', repoPath: '/work/shop', path: '/data/.trash/b', linked: true as const },
     ];
     updateTrashedThreads(() => threads);
     vi.advanceTimersByTime(500);

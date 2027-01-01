@@ -2479,9 +2479,9 @@ export class WorktreeManager {
 
   /** Move a thread's worktree to the trash and note it, so the user is told
    *  the thread is gone and where its files are. */
-  private async trashThreadFolder(name: string, repoPath: string, dirPath: string): Promise<void> {
+  private async trashThreadFolder(name: string, repoPath: string, dirPath: string, linked = false): Promise<void> {
     const moved = await this.moveToTrash(dirPath);
-    updateTrashedThreads((all) => [...all, { name, repoPath, path: moved }]);
+    updateTrashedThreads((all) => [...all, { name, repoPath, path: moved, ...(linked ? { linked: true as const } : {}) }]);
     this.onThreadsTrashed?.();
   }
 
@@ -2553,10 +2553,10 @@ export class WorktreeManager {
 
   /** Put a linked worktree the sweep can't account for in the trash, kept
    *  a while as an orphaned thread's is, and let its project's git forget
-   *  it. `name` is the thread's. */
-  private async trashLink(name: string, link: Readonly<LinkedCheckout>): Promise<void> {
+   *  it. `name` is the thread's, `threadStays` whether it is still there. */
+  private async trashLink(name: string, link: Readonly<LinkedCheckout>, threadStays = true): Promise<void> {
     await this.withRepoLock(link.repoPath, async () => {
-      if (await pathExists(link.path)) await this.trashThreadFolder(name, link.repoPath, link.path);
+      if (await pathExists(link.path)) await this.trashThreadFolder(name, link.repoPath, link.path, threadStays);
       await this.unlockWorktree(link.repoPath, link.path);
       try { await this.forgetWorktree(link.repoPath, link.path); } catch { /* the project may be gone */ }
     });
@@ -2694,7 +2694,7 @@ export class WorktreeManager {
           continue;
         }
         try {
-          for (const link of entry.linked ?? []) await this.trashLink(entry.displayName || entry.branch, link);
+          for (const link of entry.linked ?? []) await this.trashLink(entry.displayName || entry.branch, link, false);
         } catch (e) {
           logger.error(`Failed to move orphan ${id}'s linked worktrees to the trash:`, e);
           continue; // keep the entry; retry next sweep

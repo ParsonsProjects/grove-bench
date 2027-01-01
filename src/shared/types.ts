@@ -3591,6 +3591,8 @@ export interface TrashedThread {
   path?: string;
   /** Then, the branch its commits are on, if the project has it. */
   branch?: string;
+  /** Only its worktree of a linked project went: the thread is still there. */
+  linked?: true;
   /** When the user was first told. The files are deleted TRASH_RETENTION_MS
    *  after that, not before. */
   shownAt?: number;
