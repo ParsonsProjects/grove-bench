@@ -2642,10 +2642,11 @@ export function registerHandlers() {
       }
       return withOperation(result);
     } catch (e) {
+      const stopped = !timeout && (e as { timedOut?: unknown } | null)?.timedOut === true;
       // Skipped (the process host down): the renderer keeps the last status.
-      if (isSkipped(e)) throw e;
+      if (!stopped && isSkipped(e)) throw e;
       logger.warn(`git status failed for session ${sessionId}:`, e);
-      if (!timeout && (e as { timedOut?: unknown } | null)?.timedOut === true) return { entries: [], error: GIT_DID_NOT_ANSWER };
+      if (stopped) return { entries: [], error: GIT_DID_NOT_ANSWER };
       // Never empty: an empty `error` would read as no error, a clean tree.
       return { entries: [], error: (e instanceof Error ? e.message : String(e)) || 'git status failed' };
     }

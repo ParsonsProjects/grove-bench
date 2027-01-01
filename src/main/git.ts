@@ -141,7 +141,8 @@ export async function isGitRepo(path: string): Promise<boolean> {
   try {
     await runProcess('git', ['rev-parse', '--git-dir'], { cwd: path });
     return true;
-  } catch {
+  } catch (e) {
+    if (isSkipped(e)) throw e;
     return false;
   }
 }

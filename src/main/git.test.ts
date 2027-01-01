@@ -178,6 +178,11 @@ describe('isGitRepo()', () => {
     expect(await isGitRepo('/not-a-repo')).toBe(false);
     expect(mockExeca).toHaveBeenCalledWith('git', ['rev-parse', '--git-dir'], { cwd: '/not-a-repo' });
   });
+
+  it("doesn't take a check that was skipped for a folder that isn't a repository", async () => {
+    mockExeca.mockRejectedValue(Object.assign(new Error('git rev-parse was skipped rather than run in the main process'), { skipped: true }));
+    await expect(isGitRepo('/repo')).rejects.toMatchObject({ skipped: true });
+  });
 });
 
 describe('branchExists()', () => {

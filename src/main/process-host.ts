@@ -645,7 +645,12 @@ export function createProcessHost(deps: ProcessHostDeps) {
 
   function settle(reply: HostReply): void {
     const stuck = pending.get(reply.id);
-    if (stuck?.background && !reply.ok && reply.error.timedOut && (stuck.options?.timeout ?? 0) >= BACKGROUND_LIMIT_MS) failWaitingFor(stuck, reply.error);
+    if (stuck?.background && !reply.ok && reply.error.timedOut && (stuck.options?.timeout ?? 0) >= BACKGROUND_LIMIT_MS) {
+      failWaitingFor(stuck, reply.error);
+      take(reply.id);
+      stuck.reject(fromCaller(noAnswer(reply.error), stuck.origin));
+      return;
+    }
     const waiting = take(reply.id);
     if (!waiting) return;
     if (reply.launchMs >= SLOW_HOSTED_LAUNCH_MS) {
@@ -662,7 +667,7 @@ export function createProcessHost(deps: ProcessHostDeps) {
     for (let i = backlog.length - 1; i >= 0; i--) {
       if (backlog[i].repo !== stuck.repo) continue;
       const [command] = backlog.splice(i, 1);
-      command.reject(fromCaller(reviveError(error), command.origin));
+      command.reject(fromCaller(noAnswer(error), command.origin));
     }
   }
 
@@ -948,9 +953,16 @@ function fromCaller(error: Error, origin: Error): Error {
   return error;
 }
 
+/** The error of a background command stopped at BACKGROUND_LIMIT_MS, which is
+ *  no more of an answer than one that was skipped (isSkipped). */
+function noAnswer(error: SerializedError): Error {
+  return Object.assign(reviveError(error), { skipped: true });
+}
+
 /** Whether a background command failed because it was skipped, its host
- *  down, rather than run: its caller keeps what it showed rather than read
- *  the failure as an answer (no upstream, no branch, no changes). */
+ *  down, or stopped at BACKGROUND_LIMIT_MS, rather than run: its caller keeps
+ *  what it showed rather than read the failure as an answer (no upstream, no
+ *  branch, no changes). */
 export function isSkipped(e: unknown): boolean {
   return e instanceof Error && (e as { skipped?: unknown }).skipped === true;
 }

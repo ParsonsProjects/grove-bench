@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import {
-  createProcessHost, isReadOnly, type ProcessHostDeps, BACKGROUND_LIMIT_MS, BACKGROUND_WAIT_MS, BACKOFF_RESTART_DELAY_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS,
+  createProcessHost, isReadOnly, isSkipped, type ProcessHostDeps, BACKGROUND_LIMIT_MS, BACKGROUND_WAIT_MS, BACKOFF_RESTART_DELAY_MS, DEADLINE_MARGIN_MS, HEALTHY_UPTIME_MS,
   HOST_START_TIMEOUT_MS, HOST_STOPPED_MESSAGE, HOST_WAIT_MS, MAX_BACKGROUND_IN_HOST, MAX_BACKGROUND_PER_REPO, MAX_FAILURES, MAX_UNANSWERED_PINGS, PING_EVERY_MS, RESTART_DELAY_MS, runProcess, SLOW_HOSTED_LAUNCH_MS,
   type HostedOptions, type HostProcess,
 } from './process-host.js';
@@ -1798,11 +1798,11 @@ describe('process host: background commands of a project that does not answer', 
 
   it('fail those waiting behind them once stopped at the limit, and no others', async () => {
     const { status, sent, latest } = up();
-    const runs = ['/0', '/1', '/2', '/3'].map((cwd) => status('/stuck', cwd).then(() => 'read', (e: unknown) => (e as { timedOut?: boolean }).timedOut));
+    const runs = ['/0', '/1', '/2', '/3'].map((cwd) => status('/stuck', cwd).then(() => 'read', (e: unknown) => [(e as { timedOut?: boolean }).timedOut, isSkipped(e)]));
     for (const cwd of ['/4', '/5']) void status('/fine', cwd);
     void status('/last', '/6');
     latest().reply({ id: 1, ok: false, launchMs: 1, error: { name: 'Error', message: 'Command timed out', timedOut: true } });
-    expect(await Promise.all([runs[0], runs[2], runs[3]])).toEqual([true, true, true]);
+    expect(await Promise.all([runs[0], runs[2], runs[3]])).toEqual(Array(3).fill([true, true]));
     expect(sent()).toEqual(['/0', '/1', '/4', '/5', '/6']);
   });
 });

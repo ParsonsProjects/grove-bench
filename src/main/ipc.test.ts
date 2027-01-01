@@ -2447,9 +2447,9 @@ describe('git handlers', () => {
   it('GIT_STATUS says git was stopped for taking too long, never that there is nothing', async () => {
     m.worktreeManager.getWorktree.mockReturnValue({ path: '/wt', repoPath: '/repo' });
     const seen: unknown[] = [];
-    vi.mocked(git.git).mockImplementation(async () => {
+    vi.mocked(git.git).mockImplementation(async (_args, _cwd, { timeout } = {}) => {
       seen.push(backgroundFor());
-      throw Object.assign(new Error('Command timed out after 300000 milliseconds: git status'), { timedOut: true });
+      throw Object.assign(new Error(`Command timed out after ${timeout ?? 300_000} milliseconds: git status`), { timedOut: true, skipped: !timeout });
     });
     expect(await invoke(IPC.GIT_STATUS, 's1')).toEqual({ entries: [], error: "git was still reading after 5 minutes, so it was stopped. The project's drive may be slow or not answering." });
     await invoke(IPC.GIT_STATUS, 's1', { waiting: true });
