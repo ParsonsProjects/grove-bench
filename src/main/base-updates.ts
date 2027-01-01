@@ -8,11 +8,15 @@
  *   lock, and fetches only when it moved: two fetches at once can fail each
  *   other, and an agent may be running one.
  * - git can ask nothing, and no sign-in window opens (quietEnv).
+ * - No git hooks run (NO_HOOKS).
  * - The branch is only ever fast-forwarded. Checked out in the project
  *   folder, its files change too, so that waits while the folder has
  *   uncommitted changes, a merge or rebase under way, or a thread working
  *   in it. Checked out in another worktree, it's left alone.
  */
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { asBaseUpdate, isBaseTaken } from './base-lock.js';
 import { git, gitOperation, gitVersion, isAncestor, knownDefaultBranch, localRef, worktreeBranches } from './git.js';
 import { inBackground } from './background-work.js';
 import { isSkipped } from './process-host.js';
@@ -33,8 +37,11 @@ const ASK_TIMEOUT_MS = 30_000;
 /** Longer than a new thread gives its fetch: one cut off starts again from
  *  nothing next time, so on a slow line it would never finish. */
 const FETCH_TIMEOUT_MS = 5 * 60_000;
-/** The longest a new thread waits for an update under way in its project. */
-const WAIT_MS = 30_000;
+
+/** A folder that can't exist, as it's inside a file. With the hooks in the
+ *  project's own files (husky), a merge runs the ones it just brought in:
+ *  code someone pushed would run here with nobody having asked for it. */
+const NO_HOOKS = ['-c', `core.hooksPath=${path.join(process.execPath, 'no-hooks')}`];
 
 /** What this needs to know of the app. */
 export interface BaseUpdateSources {
@@ -45,9 +52,10 @@ export interface BaseUpdateSources {
 
 /** unattendedEnv, with git's credential manager kept from opening its
  *  sign-in window (GCM_INTERACTIVE), and no askpass window either: set but
- *  empty, GIT_ASKPASS also stands in for core.askPass and SSH_ASKPASS. */
+ *  empty, GIT_ASKPASS also stands in for core.askPass and SSH_ASKPASS. The
+ *  user's own ssh, which runs without BatchMode, has its own two. */
 function quietEnv(ownSsh: boolean): Record<string, string | undefined> {
-  return { ...unattendedEnv(process.env, ownSsh), GCM_INTERACTIVE: 'false', GIT_ASKPASS: '' };
+  return { ...unattendedEnv(process.env, ownSsh), GCM_INTERACTIVE: 'false', GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never' };
 }
 
 /** What git said was wrong, in a line. */
@@ -59,9 +67,25 @@ function reason(e: unknown): string {
   return withoutUrlSignIns(line.replace(/^(fatal|error): /, ''));
 }
 
+/** Whether a command never ran, or was lost, as its host was down. */
+const notRun = (e: unknown) => isSkipped(e) || /^The (process|agent) host /.test(errorMessage(e));
+
 /** The commit a ref is at, or null when there's no such ref. */
 async function commitAt(repoPath: string, ref: string): Promise<string | null> {
-  return (await git(['for-each-ref', '--format=%(objectname)', ref], repoPath)).trim() || null;
+  // `release` also matches refs under `release/`.
+  const refs = (await git(['for-each-ref', '--format=%(objectname) %(refname)', ref], repoPath)).split('\n');
+  return refs.find((line) => line.trim().endsWith(` ${ref}`))?.split(' ', 1)[0] ?? null;
+}
+
+/** A checked-out submodule that differs between two commits, or null. */
+async function movedSubmodule(repoPath: string, from: string, to: string): Promise<string | null> {
+  // ":<mode> <mode> <id> <id> <status>", then the path. 160000 is a submodule.
+  const fields = (await git(['diff-tree', '-r', '-z', '--no-renames', from, to], repoPath)).split('\0');
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (!/^:(160000|\d+ 160000) /.test(fields[i])) continue;
+    if (await fs.access(path.join(repoPath, fields[i + 1], '.git')).then(() => true, () => false)) return fields[i + 1];
+  }
+  return null;
 }
 
 /**
@@ -70,6 +94,8 @@ async function commitAt(repoPath: string, ref: string): Promise<string | null> {
  * origin, a folder without git, no telling which branch is the base).
  */
 export async function updateBase(repoPath: string, folderInUse: () => boolean): Promise<string | null> {
+  // projectKind takes a git that didn't run for no git.
+  await git(['--version'], repoPath).catch((e: unknown) => { if (isSkipped(e)) throw e; });
   if (await projectKind(repoPath) !== 'git') return null;
   // Not the branch that is only checked out, which can be a thread's.
   const base = chosenBaseBranch(settings.getSettings(), repoPath) || await knownDefaultBranch(repoPath);
@@ -80,15 +106,21 @@ export async function updateBase(repoPath: string, folderInUse: () => boolean): 
   if (!known) return null;
 
   const env = quietEnv((await readSubmoduleConfig(repoPath)).sshCommand);
-  const online = (args: string[], timeout?: number) => runInAgentHost('git', args, { cwd: repoPath, env, ...(timeout ? { timeout } : {}) });
+  const online = (args: string[], timeout?: number) => runInAgentHost('git', [...NO_HOOKS, ...args], { cwd: repoPath, env, input: '', ...(timeout ? { timeout } : {}) });
   const there = (await online(['ls-remote', 'origin', local], ASK_TIMEOUT_MS)).stdout.split(/\s/, 1)[0];
   if (!there) return `origin has no ${base} branch any more`;
+  // FETCH_HEAD is left alone: the user may be about to merge it. Older git
+  // than 2.29 can't be told to.
+  const version = await gitVersion();
+  const keepsFetchHead = version !== null && (version.major > 2 || (version.major === 2 && version.minor >= 29));
+  const fetch = ['fetch', '--no-recurse-submodules', ...(keepsFetchHead ? ['--no-write-fetch-head'] : [])];
   if (there !== known) {
-    // FETCH_HEAD is left alone: the user may be about to merge it. Older
-    // git than 2.29 can't be told to.
-    const version = await gitVersion();
-    const keepsFetchHead = version !== null && (version.major > 2 || (version.major === 2 && version.minor >= 29));
-    await online(['fetch', '--no-recurse-submodules', ...(keepsFetchHead ? ['--no-write-fetch-head'] : []), 'origin', local], FETCH_TIMEOUT_MS);
+    try {
+      await online([...fetch, 'origin', local], FETCH_TIMEOUT_MS);
+    } catch (e) {
+      // Another fetch meanwhile, an agent's say, can fail this one.
+      if (await commitAt(repoPath, remote) !== there) throw e;
+    }
   }
 
   const [ours, theirs] = [await commitAt(repoPath, local), await commitAt(repoPath, remote)];
@@ -96,52 +128,37 @@ export async function updateBase(repoPath: string, folderInUse: () => boolean): 
   if (!(await isAncestor(repoPath, ours, theirs))) return `${base} has commits that origin's doesn't, and the other way round`;
 
   // A bare repository has a HEAD too, but no files to change.
-  const [bare, head] = (await git(['rev-parse', '--is-bare-repository', '--symbolic-full-name', 'HEAD'], repoPath)).trim().split('\n');
-  if (bare === 'false' && head === local) {
+  const inFolder = async () => {
+    const [bare, head] = (await git(['rev-parse', '--is-bare-repository', '--symbolic-full-name', 'HEAD'], repoPath)).trim().split('\n');
+    return bare === 'false' && head === local;
+  };
+  if (await inFolder()) {
     if (await gitOperation(repoPath)) return `${base} is in the middle of a merge or rebase in the project folder`;
     if ((await git(['status', '--porcelain', '--untracked-files=no'], repoPath, { optionalLocks: false })).trim()) {
       return `${base} is checked out in the project folder, which has uncommitted changes`;
     }
-    if (stopped) return null;
+    // git would leave the submodule at its old commit, which then looks like
+    // a change of the user's.
+    const submodule = await movedSubmodule(repoPath, ours, theirs);
+    if (submodule) return `${base} has a newer commit of the submodule ${submodule}, which Grove Bench doesn't update: pull it yourself`;
+    // Asked last, right before the files change: all of it can have changed
+    // since. Switched to another branch, that one would be moved.
+    if (!(await inFolder())) return `${base} was being switched to or from in the project folder`;
+    if (!on()) return null;
     if (folderInUse()) return `${base} is checked out in the project folder, where a thread works`;
-    // No time limit: cut off, it would leave the folder half changed. The
-    // same goes for quitting, which waits for it.
+    // No time limit: cut off, it would leave the folder half changed.
     const merge = online(['-c', 'merge.autoStash=false', 'merge', '--ff-only', theirs]);
     moving = merge.then(() => {}, () => {});
     try { await merge; } finally { moving = null; }
   } else {
     if ((await worktreeBranches(repoPath)).has(base)) return `${base} is checked out in another worktree`;
-    // By its commit, so the branch keeps the upstream it has.
-    await git(['branch', '-f', base, theirs], repoPath);
+    if (!on()) return null;
+    // As a fetch from this repository, which git refuses when the branch
+    // got commits of its own or was checked out meanwhile.
+    await git([...NO_HOOKS, ...fetch, '--no-tags', '--no-prune', '.', `${remote}:${local}`], repoPath);
   }
   logger.info(`[base-updates] ${repoPath}: ${base} ${ours.slice(0, 8)} -> ${theirs.slice(0, 8)}`);
   return null;
-}
-
-// ─── One at a time with new threads ───
-
-/** The update under way in a project, and how many new threads are fetching
- *  its base, by folder. */
-const updating = new Map<string, Promise<void>>();
-const fetching = new Map<string, number>();
-
-/** Run a fetch of a project's base that someone is waiting for: after an
- *  update under way there, and with none started meanwhile. */
-export async function withBaseToItself<T>(repoPath: string, work: () => Promise<T>): Promise<T> {
-  fetching.set(repoPath, (fetching.get(repoPath) ?? 0) + 1);
-  try {
-    const update = updating.get(repoPath);
-    if (update) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([update, new Promise<void>((resolve) => { timer = setTimeout(resolve, WAIT_MS); })]);
-      clearTimeout(timer);
-    }
-    return await work();
-  } finally {
-    const left = (fetching.get(repoPath) ?? 1) - 1;
-    if (left > 0) fetching.set(repoPath, left);
-    else fetching.delete(repoPath);
-  }
 }
 
 // ─── The rounds ───
@@ -149,7 +166,8 @@ export async function withBaseToItself<T>(repoPath: string, work: () => Promise<
 let sources: BaseUpdateSources | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let round: Promise<void> | null = null;
-/** The files of a project folder being changed, which quitting waits for. */
+/** The files of a project folder being changed. Quitting waits for it, as
+ *  long as it waits for anything (runQuitCleanup). */
 let moving: Promise<void> | null = null;
 let stopped = false;
 let last: BaseUpdates | null = null;
@@ -163,18 +181,13 @@ async function runRound({ projects, folderInUse }: BaseUpdateSources): Promise<v
   for (const repoPath of await projects()) {
     if (!on()) return;
     // A new thread is bringing it up to date itself.
-    if (fetching.has(repoPath)) continue;
-    const update = inBackground(() => updateBase(repoPath, () => folderInUse(repoPath)));
-    updating.set(repoPath, update.then(() => {}, () => {}));
+    if (isBaseTaken(repoPath)) continue;
     let why: string | null;
     try {
-      why = await update;
+      why = await asBaseUpdate(repoPath, () => inBackground(() => updateBase(repoPath, () => folderInUse(repoPath))));
     } catch (e) {
-      // Not run, as its host was down: no word on the branch.
-      if (isSkipped(e)) continue;
-      why = reason(e);
-    } finally {
-      updating.delete(repoPath);
+      // Not run says nothing of the branch: what was wrong may still be.
+      why = notRun(e) ? reasons.get(repoPath) ?? "it couldn't be checked this time" : reason(e);
     }
     if (why) {
       behind.push({ repoPath, why });
@@ -234,5 +247,5 @@ export const baseUpdates = (): BaseUpdates | null => last;
 export function resetBaseUpdatesForTests(): void {
   if (timer) clearTimeout(timer);
   [sources, timer, round, moving, last, stopped] = [null, null, null, null, null, false];
-  for (const map of [updating, fetching, reasons]) map.clear();
+  reasons.clear();
 }

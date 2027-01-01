@@ -1,4 +1,5 @@
 import { isSkipped, runProcess } from './process-host.js';
+import { withBaseToItself } from './base-lock.js';
 import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -213,7 +214,7 @@ export async function knownDefaultBranch(cwd: string): Promise<string | null> {
 export async function listBranches(cwd: string, opts: { fetch?: boolean } = {}): Promise<string[]> {
   // Fetch latest remote refs (non-blocking — proceed with local cache on failure)
   if (opts.fetch !== false) {
-    try { await git(['fetch', '--prune'], cwd, { timeout: FETCH_TIMEOUT_MS }); } catch { /* offline or no remote */ }
+    try { await withBaseToItself(cwd, () => git(['fetch', '--prune'], cwd, { timeout: FETCH_TIMEOUT_MS })); } catch { /* offline or no remote */ }
   }
 
   // Get remote names so we can strip their prefix from remote-tracking branches

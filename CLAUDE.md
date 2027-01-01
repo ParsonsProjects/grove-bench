@@ -26,7 +26,8 @@ src/
     worktree-manager.ts
     new-project.ts     # Adds a project that isn't on this PC yet: a clone, or an empty one with git and a first commit
     publish-project.ts # Puts a project with no remote on GitHub: the repository, origin, and the base branch pushed first
-    base-updates.ts    # Keeps each project's base branch up to date with origin on a timer (setting), and out of the way of new threads' own fetch
+    base-updates.ts    # Keeps each project's base branch up to date with origin on a timer (setting)
+    base-lock.ts       # Keeps those updates out of the way of fetches someone waits for, and of threads starting in the project folder
     unattended-git.ts  # git that goes to the network with nobody to answer it: no prompts, stopped once it goes quiet (clones, submodules)
     worktree-submodules.ts # Checks out a new worktree's submodules, which git worktree add leaves empty, and counts the commits only they have before a worktree is deleted
     copy-files.ts      # Which untracked files (.env) a new worktree gets from the project folder: Grove's list or the project's own

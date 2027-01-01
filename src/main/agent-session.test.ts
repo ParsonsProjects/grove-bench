@@ -97,6 +97,7 @@ vi.mock('./settings.js', () => ({
   loadSettings: vi.fn(() => ({ alwaysOnTop: false, theme: 'system' })),
 }));
 vi.mock('./memory.js', () => ({
+  samePath: (a: string, b: string) => a === b,
   getMemoryForSystemPrompt: vi.fn(() => ''),
   ensureRepoMemory: vi.fn(),
   listMemoryFiles: vi.fn(() => []),
@@ -407,6 +408,7 @@ function makeMockWindow() {
 // ─── Tests ───
 
 // Import the module under test AFTER mocks are set up
+const { asBaseUpdate } = await import('./base-lock.js');
 const { sessionManager } = await import('./agent-session.js');
 const { missingSkillWarning } = await import('./session-skills.js');
 // destroySession's wait for Windows to release file handles: no real files here.
@@ -3820,6 +3822,36 @@ describe('AgentSessionManager.createSession() memory', () => {
     const promptAt = vi.mocked(mem.getMemoryForSystemPrompt).mock.invocationCallOrder[0];
     expect(expiredAt).toBeLessThan(promptAt);
     await sessionManager.destroySession('test-expire-notes');
+  });
+});
+
+describe('AgentSessionManager.worksIn()', () => {
+  const open = (cwd: string) => sessionManager.createSession({ id: 'test-in-folder', branch: 'main', cwd, repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+
+  it('counts a thread in the project folder from its setup until its agent is gone', async () => {
+    let updated!: () => void;
+    const update = asBaseUpdate('/repo', () => new Promise<void>((resolve) => { updated = resolve; }));
+    const opened = open('/repo');
+    // It waits for the update, and is known to be there already.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sessionManager.getSession('test-in-folder')).toBeUndefined();
+    expect(sessionManager.worksIn('/repo')).toBe(true);
+    updated();
+    await update;
+    await opened;
+    expect(sessionManager.worksIn('/repo')).toBe(true);
+
+    const closed = sessionManager.closeSession('test-in-folder');
+    expect(sessionManager.getSession('test-in-folder')).toBeUndefined();
+    expect(sessionManager.worksIn('/repo')).toBe(true);
+    await closed;
+    expect(sessionManager.worksIn('/repo')).toBe(false);
+  });
+
+  it('leaves out a thread in its own worktree', async () => {
+    await open('/wt/a');
+    expect(sessionManager.worksIn('/repo')).toBe(false);
+    await sessionManager.destroySession('test-in-folder');
   });
 });
 

@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { chosenBaseBranch } from '../shared/project-settings.js';
 import type { SkillMissing, SkillRunTarget } from '../shared/skill-schedules.js';
-import { withBaseToItself } from './base-updates.js';
+import { withBaseToItself } from './base-lock.js';
 import { matchCopyFiles } from './copy-files.js';
 import { FETCH_TIMEOUT_MS, branchHasRemote, getDefaultBranch, git, isAncestor, localBranchExists, localRef, remoteTrackingRef } from './git.js';
 import { sameCase } from './real-folders.js';

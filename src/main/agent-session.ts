@@ -20,6 +20,7 @@ import { perfSteps } from './perf-steps.js';
 import { perfLine } from './perf-log.js';
 import { worktreeManager } from './worktree-manager.js';
 import * as settings from './settings.js';
+import { baseUpdateOver } from './base-lock.js';
 import * as memory from './memory.js';
 import { memoryOperationsFor } from './memory-operations.js';
 import * as memoryAutosave from './memory-autosave.js';
@@ -294,6 +295,43 @@ async function killAgentTree(handle: AgentQueryHandle, id: string): Promise<void
  *  are now. */
 const UNSURE_CONVENTIONS = 'unsure';
 
+interface CreateSessionOptions {
+  id: string;
+  branch: string;
+  cwd: string;
+  repoPath: string;
+  window: BrowserWindow;
+  resumeSessionId?: string;
+  permissionMode?: PermissionMode;
+  /** The mode the thread was in when last saved, when it is reopened. */
+  savedMode?: PermissionMode;
+  appendSystemPrompt?: string | null;
+  customSystemPrompt?: string | null;
+  allowedTools?: string[] | null;
+  outputFormat?: { type: 'json_schema'; schema: Record<string, unknown> } | null;
+  sandbox?: Record<string, unknown> | null;
+  extraEnv?: Record<string, string> | null;
+  adapterType?: string;
+  /** Model to run this session with. Falls back to the default when omitted. */
+  model?: string | null;
+  /** Starting control values (effort, thinking, …) chosen for this
+   *  conversation. Laid over the saved defaults; a value the model doesn't
+   *  offer is ignored. */
+  controls?: Record<string, string> | null;
+  /** Runs in a folder without git (the worktree entry's `noGit`): no
+   *  checkpoints and no commit identity. */
+  noGit?: boolean;
+  /** Hands over events already shown while the conversation was being set
+   *  up ("Creating worktree…"), to start its history with. Called once, in
+   *  the same tick the session becomes visible, so the caller can drop its
+   *  own copy then and a history read never sees them twice. */
+  adoptSetupEvents?: () => AgentEvent[];
+  /** The thread's spend and spend allowance when last saved (worktree manifest). */
+  savedLimits?: SavedThreadLimits;
+  /** Other projects' worktrees the thread also works in. */
+  linked?: LinkedCheckout[];
+}
+
 class AgentSessionManager {
   /** How long destroySession waits once the agent is stopped, so Windows
    *  releases the files its processes held before the worktree is removed.
@@ -329,6 +367,9 @@ class AgentSessionManager {
   /** Sessions closeSession() is still shutting down, keyed by id. They are
    *  already out of `sessions`; reopening or destroying one waits on this. */
   private closing = new Map<string, Promise<void>>();
+  /** Where threads work that aren't in `sessions`: being set up in the
+   *  project folder (`starting <id>`), or shutting down (`closing <id>`). */
+  private folders = new Map<string, string>();
   /** The last closeSession() of a thread still being set up, keyed by id,
    *  until that setup has ended and its agent is gone. Opening the thread
    *  again waits on this. */
@@ -548,42 +589,20 @@ class AgentSessionManager {
     }
   }
 
-  async createSession(opts: {
-    id: string;
-    branch: string;
-    cwd: string;
-    repoPath: string;
-    window: BrowserWindow;
-    resumeSessionId?: string;
-    permissionMode?: PermissionMode;
-    /** The mode the thread was in when last saved, when it is reopened. */
-    savedMode?: PermissionMode;
-    appendSystemPrompt?: string | null;
-    customSystemPrompt?: string | null;
-    allowedTools?: string[] | null;
-    outputFormat?: { type: 'json_schema'; schema: Record<string, unknown> } | null;
-    sandbox?: Record<string, unknown> | null;
-    extraEnv?: Record<string, string> | null;
-    adapterType?: string;
-    /** Model to run this session with. Falls back to the default when omitted. */
-    model?: string | null;
-    /** Starting control values (effort, thinking, …) chosen for this
-     *  conversation. Laid over the saved defaults; a value the model doesn't
-     *  offer is ignored. */
-    controls?: Record<string, string> | null;
-    /** Runs in a folder without git (the worktree entry's `noGit`): no
-     *  checkpoints and no commit identity. */
-    noGit?: boolean;
-    /** Hands over events already shown while the conversation was being set
-     *  up ("Creating worktree…"), to start its history with. Called once, in
-     *  the same tick the session becomes visible, so the caller can drop its
-     *  own copy then and a history read never sees them twice. */
-    adoptSetupEvents?: () => AgentEvent[];
-    /** The thread's spend and spend allowance when last saved (worktree manifest). */
-    savedLimits?: SavedThreadLimits;
-    /** Other projects' worktrees the thread also works in. */
-    linked?: LinkedCheckout[];
-  }): Promise<SessionInfo> {
+  async createSession(opts: CreateSessionOptions): Promise<SessionInfo> {
+    if (opts.cwd !== opts.repoPath) return this.setUpSession(opts);
+    // In the project folder itself, which the base branch's updates change:
+    // known from now on, and not while one is at it.
+    this.folders.set(`starting ${opts.id}`, opts.cwd);
+    try {
+      await baseUpdateOver(opts.repoPath);
+      return await this.setUpSession(opts);
+    } finally {
+      this.folders.delete(`starting ${opts.id}`);
+    }
+  }
+
+  private async setUpSession(opts: CreateSessionOptions): Promise<SessionInfo> {
     const { id, branch, cwd, repoPath, window: win } = opts;
 
     // Reopened while still closing: let the old agent process finish shutting
@@ -3393,6 +3412,7 @@ class AgentSessionManager {
     // Out of the map at once so a reopen can't reattach to the dying agent;
     // createSession() waits on `closing` instead.
     this.sessions.delete(id);
+    this.folders.set(`closing ${id}`, session.worktreePath);
     const closed = (async () => {
       try {
         await this.shutDown(session, 'Conversation closed', cutOff);
@@ -3406,6 +3426,7 @@ class AgentSessionManager {
         session.status = 'stopped';
         this.sendStatus(session, 'stopped');
         this.closing.delete(id);
+        this.folders.delete(`closing ${id}`);
       }
     })();
     this.closing.set(id, closed);
@@ -3680,6 +3701,12 @@ class AgentSessionManager {
       agents.push({ thread: s.id, pid, ...(exe ? { exe } : {}) });
     }
     return agents;
+  }
+
+  /** Whether an open thread works in that folder, one being set up or still
+   *  shutting down included. */
+  worksIn(folder: string): boolean {
+    return [...[...this.sessions.values()].map((s) => s.worktreePath), ...this.folders.values()].some((f) => memory.samePath(f, folder));
   }
 
   getSessionsByRepo(repoPath: string): ManagedSession[] {

@@ -29,7 +29,6 @@ import { agentHostPid, startProcessHost, stopProcessHost } from './process-host.
 import { measureProcesses, windowsExeName } from './process-memory.js';
 import { startSkillScheduler, stopSkillScheduler } from './skill-schedules.js';
 import { isMovingFolder, startBaseUpdates, stopBaseUpdates } from './base-updates.js';
-import { samePath } from './memory.js';
 import { ChildProcess } from 'node:child_process';
 
 // Time every process launch from the start: on Windows each one blocks the
@@ -250,7 +249,7 @@ void app.whenReady().then(() => {
   // which threads work in a project folder, with a fallback as below.
   const keepBases = () => startBaseUpdates({
     projects: async () => listProjects(await worktreeManager.listRepos()),
-    folderInUse: (repoPath) => sessionManager.listSessions().some((s) => samePath(s.worktreePath, repoPath)),
+    folderInUse: (repoPath) => sessionManager.worksIn(repoPath),
   });
   appEvents.once('restore-complete', () => setTimeout(keepBases, 15_000));
   setTimeout(keepBases, 75_000);

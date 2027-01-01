@@ -11,6 +11,7 @@ import type { GroveBenchSettings } from '../shared/types.js';
 const hosted = vi.hoisted(() => ({
   calls: [] as { args: string[]; env: Record<string, string | undefined> }[],
   hold: null as ((args: string[]) => Promise<void> | undefined) | null,
+  after: null as ((args: string[]) => void) | null,
 }));
 vi.mock('./process-host-run.js', () => ({
   runInAgentHost: async (file: string, args: string[], { cwd, env }: { cwd: string; env: Record<string, string | undefined> }) => {
@@ -19,7 +20,7 @@ vi.mock('./process-host-run.js', () => ({
     return new Promise((resolve, reject) => {
       execFile(file, args, { cwd, env: { ...process.env, ...env } }, (e, stdout, stderr) => {
         if (e) reject(Object.assign(new Error(e.message), { stdout, stderr, exitCode: e.code }));
-        else resolve({ stdout, stderr });
+        else { hosted.after?.(args); resolve({ stdout, stderr }); }
       });
     });
   },
@@ -28,8 +29,10 @@ vi.mock('./settings.js', () => ({ getSettings: vi.fn() }));
 vi.mock('./logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 import {
-  applyBaseUpdates, baseUpdates, CHECK_EVERY_MS, isMovingFolder, resetBaseUpdatesForTests, startBaseUpdates, stopBaseUpdates, updateBase, withBaseToItself,
+  applyBaseUpdates, baseUpdates, CHECK_EVERY_MS, isMovingFolder, resetBaseUpdatesForTests, startBaseUpdates, stopBaseUpdates, updateBase,
 } from './base-updates.js';
+import { baseUpdateOver, withBaseToItself } from './base-lock.js';
+import { listBranches } from './git.js';
 import { getSettings } from './settings.js';
 import { logger } from './logger.js';
 
@@ -75,6 +78,7 @@ beforeEach(() => {
   git(tmp, 'clone', '-q', origin, repo);
   hosted.calls = [];
   hosted.hold = null;
+  hosted.after = null;
   use({ keepBaseCurrent: true });
   vi.mocked(logger.warn).mockClear();
 });
@@ -134,6 +138,80 @@ describe('updateBase', () => {
     expect(fs.readFileSync(path.join(repo, 'same.txt'), 'utf8')).toBe('mine');
   });
 
+  it('runs no hooks, not even ones the update brings', async () => {
+    const ranHook = path.join(tmp, 'hook-ran');
+    git(repo, 'config', 'core.hooksPath', '.husky');
+    fs.mkdirSync(path.join(other, '.husky'));
+    fs.writeFileSync(path.join(other, '.husky', 'post-merge'), `#!/bin/sh\ntouch '${ranHook.replaceAll('\\', '/')}'\n`, { mode: 0o755 });
+    git(other, 'add', '--chmod=+x', '.husky/post-merge');
+    git(other, 'commit', '-q', '-m', 'hook');
+    git(other, 'push', '-q', 'origin', 'main');
+    expect(await update()).toBeNull();
+    expect(fs.existsSync(path.join(repo, '.husky', 'post-merge'))).toBe(true);
+    expect(fs.existsSync(ranHook)).toBe(false);
+  });
+
+  it('leaves the folder when a checked-out submodule moved, and only then', async () => {
+    fs.appendFileSync(path.join(tmp, 'gitconfig'), '[protocol "file"]\n\tallow = always\n');
+    const sub = path.join(tmp, 'sub');
+    git(tmp, 'init', '-q', '-b', 'main', sub);
+    commit(sub, 'one.txt');
+    git(other, 'submodule', '--quiet', 'add', sub, 'libs/sub');
+    git(other, 'commit', '-q', '-m', 'sub');
+    git(other, 'push', '-q', 'origin', 'main');
+    // Not checked out here: nothing to leave behind.
+    expect(await update()).toBeNull();
+    git(repo, 'submodule', '--quiet', 'update', '--init');
+
+    const before = main();
+    commit(sub, 'two.txt');
+    git(path.join(other, 'libs/sub'), 'pull', '-q', 'origin', 'main');
+    git(other, 'commit', '-q', '-a', '-m', 'bump');
+    git(other, 'push', '-q', 'origin', 'main');
+    expect(await update()).toContain('submodule libs/sub');
+    expect(main()).toBe(before);
+    expect(git(repo, 'status', '--porcelain')).toBe('');
+  });
+
+  it("drops no commits the branch got meanwhile, and moves no branch switched to", async () => {
+    git(repo, 'checkout', '-q', '-b', 'mine');
+    const mine = commit(repo, 'mine.txt');
+    pushed();
+    // Right after the fetch, as its caller goes on to compare.
+    hosted.after = (args) => { if (args.includes('fetch')) git(repo, 'branch', '-f', 'main', mine); };
+    expect(await update()).toContain("has commits that origin's doesn't");
+    expect(main()).toBe(mine);
+  });
+
+  it('goes on when its fetch fails but another one got there', async () => {
+    const sha = pushed();
+    hosted.hold = async (args) => {
+      if (!args.includes('fetch')) return;
+      git(repo, 'fetch', '-q', 'origin');
+      throw new Error("cannot lock ref 'refs/remotes/origin/main'");
+    };
+    expect(await update()).toBeNull();
+    expect(main()).toBe(sha);
+  });
+
+  it('changes nothing once it was turned off', async () => {
+    const before = main();
+    pushed();
+    hosted.after = (args) => { if (args.includes('fetch')) use({ keepBaseCurrent: false }); };
+    expect(await update()).toBeNull();
+    git(repo, 'checkout', '-q', '-b', 'mine');
+    expect(await update()).toBeNull();
+    expect(main()).toBe(before);
+  });
+
+  it('takes no other branch for the base', async () => {
+    git(other, 'push', '-q', 'origin', 'main:release/1.0');
+    git(repo, 'fetch', '-q');
+    use({ keepBaseCurrent: true, defaultBaseBranch: 'release' });
+    expect(await update()).toBeNull();
+    expect(ran()).toEqual([]);
+  });
+
   it('leaves a base checked out in another worktree', async () => {
     git(repo, 'checkout', '-q', '-b', 'mine');
     git(repo, 'worktree', 'add', '-q', path.join(tmp, 'wt'), 'main');
@@ -185,7 +263,7 @@ describe('updateBase', () => {
     git(repo, 'config', 'core.askPass', askpass);
     await update();
     const [{ env }] = hosted.calls;
-    expect(env).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'false', GIT_ASKPASS: '', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' });
+    expect(env).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'false', GIT_ASKPASS: '', SSH_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' });
 
     // git's own way of asking for a sign-in, with what it was given.
     const fill = () => execFileSync('git', ['credential', 'fill'], { cwd: repo, input: 'protocol=https\nhost=example.com\n\n', env: { ...process.env, ...env }, stdio: 'pipe' });
@@ -208,6 +286,13 @@ describe('the rounds', () => {
     expect(main()).toBe(sha);
     expect(baseUpdates()!.behind).toEqual([{ repoPath: broken, why: expect.stringContaining('nowhere') }]);
     expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps what was wrong with a project when git couldn't run, and never calls it up to date", async () => {
+    hosted.hold = () => Promise.reject(new Error("The agent host isn't running, so git ls-remote didn't start"));
+    start();
+    await roundDone();
+    expect(baseUpdates()!.behind).toEqual([{ repoPath: repo, why: "it couldn't be checked this time" }]);
   });
 
   it('does nothing while it is off, starts when it is turned on and stops when it is turned off', async () => {
@@ -265,9 +350,16 @@ describe('the rounds', () => {
     const fetched = withBaseToItself(repo, work);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(work).not.toHaveBeenCalled();
+    const opened = vi.fn();
+    void baseUpdateOver(repo).then(opened); // a thread in the project folder
+    const listed = listBranches(repo).then(opened); // a branch picker
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(opened).not.toHaveBeenCalled();
     hosted.hold = null;
     go();
     expect(await fetched).toBe('fetched');
+    await listed;
+    expect(opened).toHaveBeenCalledTimes(2);
 
     resetBaseUpdatesForTests();
     hosted.calls = [];
