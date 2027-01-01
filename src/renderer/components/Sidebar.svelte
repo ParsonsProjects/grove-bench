@@ -515,6 +515,8 @@
           let dirty: boolean;
           let unknown: boolean;
           const commits = { loose: 0, submodule: 0 };
+          // Names the branch that would go: the one it is on now.
+          void store.syncBranch(s.id);
           try {
             const status = await window.groveBench.getGitStatus(s.id, { loose: true });
             // A status git couldn't read may hide changes: treat it as dirty.
@@ -911,6 +913,9 @@
     }), DELETE_CHECK_GIVE_UP_MS)
       .then((answer) => { if (current()) destroyUnmerged = answer; })
       .catch(failed('unmerged'));
+    // The branch the worktree is on now is the one named, checked and
+    // deleted: the agent may have switched since the app last looked.
+    const named = withTimeout(store.syncBranch(id), DELETE_CHECK_GIVE_UP_MS).catch(() => {});
     // Linked projects' worktrees go too. A link that can't be read counts
     // as a failed check: it may hold changes.
     const linked = session.linkedRepos?.length
@@ -924,7 +929,7 @@
         })
         .catch(failed('linked'))
       : Promise.resolve();
-    void Promise.all([uncommitted, unmerged, linked]).then(() => { if (current()) destroyChecking = false; });
+    void Promise.all([uncommitted, unmerged, named, linked]).then(() => { if (current()) destroyChecking = false; });
   }
 
   /** What a thread's linked projects' worktrees, which go with it, would
@@ -983,7 +988,9 @@
     if (store.activeSessionId === id) store.activeSessionId = null;
 
     try {
-      await window.groveBench.destroySession(id, deleteBranch);
+      const kept = await window.groveBench.destroySession(id, deleteBranch);
+      // CleanupToast says which, and why.
+      if (kept?.length) cleanupStore.kept = [...cleanupStore.kept, ...kept];
       trackEvent('session_destroyed');
       forgetConversation(id);
       return true;

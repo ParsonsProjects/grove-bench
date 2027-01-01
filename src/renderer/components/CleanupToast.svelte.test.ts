@@ -26,7 +26,7 @@ afterEach(() => {
   Element.prototype.animate = realAnimate;
   vi.useRealTimers();
   cleanupStore.run = null;
-  cleanupStore.result = null;
+  cleanupStore.dismiss();
 });
 
 describe('CleanupToast', () => {
@@ -74,6 +74,26 @@ describe('CleanupToast', () => {
     expect(toast).toHaveTextContent('Removed 1 of 2 threads');
     expect(toast).toHaveTextContent('Left Thread 2 alone: it was opened again during the clean-up.');
     expect(toast).not.toHaveTextContent('Couldn\'t remove');
+  });
+
+  it('names the branches that were kept, by why, after a run or a delete', async () => {
+    runWith(['done', 'done']);
+    cleanupStore.kept = [
+      { branch: 'feat/agent', repoPath: '/repo-a', reason: 'unmerged' },
+      { branch: 'main', repoPath: '/repo-a', reason: 'base' },
+      { branch: 'feat-a', repoPath: '/repo-a', reason: 'unmerged' },
+    ];
+    render(CleanupToast);
+    const toast = screen.getByTestId('cleanup-toast');
+    expect(toast).toHaveTextContent('Removed 2 threads');
+    expect(toast).toHaveTextContent("Kept feat/agent and feat-a: they have work that isn't merged.");
+    expect(toast).toHaveTextContent("Kept main: it is the project's base branch.");
+
+    cleanupStore.result = null;
+    cleanupStore.kept = [{ branch: 'feat-a', repoPath: '/repo-a', reason: 'inUse' }, { branch: 'feat-a', repoPath: '/repo-b', reason: 'inUse' }];
+    await tick();
+    expect(toast).toHaveTextContent("Some branches weren't deleted");
+    expect(toast).toHaveTextContent('Kept feat-a in repo-a and feat-a in repo-b: they are checked out somewhere else.');
   });
 
   it('can be dismissed', async () => {

@@ -49,7 +49,7 @@ import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } fro
 import { threadReference } from './thread-reference.js';
 import { usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
-import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
+import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, KeptBranch, LinkedProjectStatus, PrCreateOpts, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
 import { shouldAnnounce, showOsNotification, showTestNotification } from './notifications.js';
 import { parseDiffRaw, parseGitStatusPorcelain, parseNumstat, parseRawRecords } from './git-status-parser.js';
@@ -1005,11 +1005,12 @@ export function registerHandlers() {
     // Refuse before stopping anything if other conversations share its worktree.
     await worktreeManager.assertRemovable(id);
     deletingThreads.add(id);
+    let kept: KeptBranch[];
     try {
       previewManager.close(id);
       await terminalManager.killAllForSession(id);
       await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
-      await worktreeManager.remove(id, deleteBranch);
+      kept = await worktreeManager.remove(id, deleteBranch);
     } finally {
       deletingThreads.delete(id);
     }
@@ -1019,6 +1020,7 @@ export function registerHandlers() {
     void removeAttachments(id); // images and files shown in its thread
     goalAutoAttempts.delete(id);
     logger.info(`Session destroyed: id=${id}`);
+    return kept;
   });
 
   ipcMain.handle(IPC.SESSION_LIST, async (): Promise<SessionInfo[]> => {

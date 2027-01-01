@@ -447,6 +447,110 @@ describe('WorktreeManager.remove, with real git', () => {
     expect(fs.existsSync(moved)).toBe(false);
     expect(readManifest()).toEqual({});
   });
+
+  const branches = () => git(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split('\n');
+  const removed = async (manager: WorktreeManager, deleteBranch: boolean) => {
+    const kept = await manager.remove(ID, deleteBranch);
+    await manager.backgroundRemovalsDone();
+    return kept;
+  };
+
+  it('keeps the unmerged branch it made when the worktree has left it, and says so', async () => {
+    git(wtPath, 'checkout', '-q', '-b', 'hotfix', 'main');
+
+    expect(await removed(new WorktreeManager(), true)).toEqual([{ branch: 'feat-a', repoPath: repo, reason: 'unmerged' }]);
+
+    // The branch it was on had nothing of its own.
+    expect(branches()).toEqual(['feat-a', 'main']);
+  });
+
+  it("says it kept a branch the agent made, one checked out elsewhere and the project's own", async () => {
+    git(wtPath, 'checkout', '-q', '-b', 'feat/agent');
+    git(wtPath, 'commit', '-q', '--allow-empty', '-m', "the agent's");
+    git(repo, 'checkout', '-q', 'feat-a');
+    expect(await removed(new WorktreeManager(), true)).toEqual([
+      { branch: 'feat/agent', repoPath: repo, reason: 'unmerged' },
+      { branch: 'feat-a', repoPath: repo, reason: 'inUse' },
+    ]);
+    expect(branches()).toEqual(['feat-a', 'feat/agent', 'main']);
+  });
+
+  it('says it kept the base branch, and nothing of a branch already gone', async () => {
+    git(repo, 'checkout', '-q', '--detach');
+    git(wtPath, 'checkout', '-q', 'main');
+    git(repo, 'branch', '-D', 'feat-a');
+    expect(await removed(new WorktreeManager(), true)).toEqual([{ branch: 'main', repoPath: repo, reason: 'base' }]);
+  });
+
+  it("deletes the branch it made with a commit of it checked out, as the dialog counted that branch", async () => {
+    git(wtPath, 'checkout', '-q', '--detach', 'main');
+    expect(await removed(new WorktreeManager(), true)).toEqual([]);
+    expect(branches()).toEqual(['main']);
+  });
+
+  it("doesn't force-delete a branch of a worktree git can't read, as it couldn't be checked", async () => {
+    fs.rmSync(wtPath, { recursive: true });
+    expect(await removed(new WorktreeManager(), true)).toEqual([{ branch: 'feat-a', repoPath: repo, reason: 'unmerged' }]);
+    expect(branches()).toEqual(['feat-a', 'main']);
+  });
+
+  it.each([[true, ['main']], [false, ['feat-a', 'main']]])("waits for a project folder that isn't there, then does the rest (branch too: %s)", async (deleteBranch, left) => {
+    fs.renameSync(repo, `${repo}-away`);
+    expect(await removed(new WorktreeManager(), deleteBranch)).toEqual([]);
+    expect(fs.existsSync(wtPath)).toBe(false);
+    expect(await new WorktreeManager().processPendingRemovals()).toBe(0);
+    expect(readManifest()[ID]).toMatchObject({ pendingRemoval: true });
+
+    fs.renameSync(`${repo}-away`, repo);
+    // Nobody could check the branch meanwhile, so it only goes once merged.
+    if (deleteBranch) git(repo, 'merge', '-q', 'feat-a');
+    expect(await new WorktreeManager().processPendingRemovals()).toBe(1);
+
+    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(ID);
+    expect(branches()).toEqual(left);
+    expect(readManifest()).toEqual({});
+  });
+
+  it("doesn't wait for a project folder that is there and no longer a repository", async () => {
+    fs.rmSync(path.join(repo, '.git'), { recursive: true });
+    await removed(new WorktreeManager(), true);
+    expect(await new WorktreeManager().processPendingRemovals()).toBe(1);
+    expect(readManifest()).toEqual({});
+  });
+
+  it("leaves a branch of the same name in another clone made where the project was", async () => {
+    fs.renameSync(repo, `${repo}-away`);
+    const entry = readManifest()[ID];
+    fs.writeFileSync(manifestPath(), JSON.stringify({ [ID]: { ...entry, pendingRemoval: true, pendingBranchDelete: true } }));
+    git(tmp, 'clone', '-q', '-b', 'feat-a', `${repo}-away`, 'repo');
+    git(repo, 'checkout', '-q', 'main');
+    git(repo, 'branch', '-q', '--unset-upstream', 'feat-a');
+
+    expect(await new WorktreeManager().processPendingRemovals()).toBe(1);
+
+    expect(branches()).toEqual(['feat-a', 'main']);
+  });
+
+  it("waits for a drive that isn't connected, the files and git's record of them untouched", async () => {
+    const drive = path.join(tmp, 'drive');
+    const manager = new WorktreeManager(() => path.join(drive, 'wt'));
+    const { path: there } = await manager.create({ repoPath: repo, branchName: 'feat-b', id: 'b1b2c3d4' });
+    git(there, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'work');
+    fs.writeFileSync(path.join(there, 'work.txt'), 'x');
+    fs.renameSync(drive, `${drive}-away`);
+
+    await manager.remove('b1b2c3d4', false);
+
+    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain('locked');
+    expect(await manager.processPendingRemovals()).toBe(0);
+    fs.renameSync(`${drive}-away`, drive);
+    expect(await manager.processPendingRemovals()).toBe(1);
+
+    expect(fs.existsSync(there)).toBe(false);
+    expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain('b1b2c3d4');
+    expect(branches()).toEqual(['feat-a', 'feat-b', 'main']);
+    expect(readManifest()).not.toHaveProperty('b1b2c3d4');
+  });
 });
 
 // Git runs the hook once the checkout is done, and exits with its status.

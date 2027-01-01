@@ -2638,6 +2638,18 @@ describe('Sidebar delete conversation', () => {
     expect(screen.queryByText('Also delete the branch')).toBeNull();
   });
 
+  it('names the branch the worktree is on now, and says which branches it kept', async () => {
+    mockGroveBench.syncBranch.mockResolvedValueOnce({ branch: 'hotfix', sessionIds: ['s2'] });
+    const kept = [{ branch: 'fix-parser', repoPath: '/repo-a', reason: 'unmerged' as const }];
+    mockGroveBench.destroySession.mockResolvedValueOnce(kept);
+    await openDeleteDialog();
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('(the worktree for hotfix)'));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete the branch' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(cleanupStore.kept).toEqual(kept));
+    cleanupStore.dismiss();
+  });
+
   it('deletes after confirming', async () => {
     const { destroySession } = mockGroveBench;
     await openDeleteDialog();

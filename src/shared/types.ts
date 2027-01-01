@@ -1412,6 +1412,16 @@ export interface LinkedProjectStatus {
   submoduleCommits?: number | null;
 }
 
+/** A branch that deleting a thread was asked to delete too and kept: it has
+ *  commits that aren't merged and Grove didn't make it (or the thread had
+ *  left it), it is checked out somewhere else, it is the project's default
+ *  or base branch, or git failed. */
+export interface KeptBranch {
+  branch: string;
+  repoPath: string;
+  reason: 'unmerged' | 'inUse' | 'base' | 'failed';
+}
+
 /** One commit on the session branch that isn't on the base branch. */
 export interface BranchCommit {
   subject: string;
@@ -2148,7 +2158,9 @@ export interface GroveBenchAPI {
   /** Stop one running background task (Agent tool sub-task) without
    *  interrupting the session's current turn. */
   stopBackgroundTask(sessionId: string, taskId: string): Promise<void>;
-  destroySession(id: string, deleteBranch?: boolean): Promise<void>;
+  /** Delete a thread and its worktree. Resolves with the branches it was
+   *  asked to delete and kept. */
+  destroySession(id: string, deleteBranch?: boolean): Promise<KeptBranch[]>;
   /** Have the thread also work in `repoPath` from now on, through a new
    *  worktree on its branch name (docs/linked-projects-plan.md). Refused
    *  mid-turn: its agent restarts to take the folder. `warning`: something
