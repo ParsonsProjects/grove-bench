@@ -17,7 +17,7 @@ const m = vi.hoisted(() => {
   return {
     sessionManager: fns(
       'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
-      'closeSession', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'deleteConversation', 'listSessions', 'renameSession',
+      'closeSession', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'beginConversationDelete', 'keepConversation', 'deleteConversation', 'listSessions', 'renameSession',
       'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
@@ -40,7 +40,7 @@ const m = vi.hoisted(() => {
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut', 'forgetProjectSettings'),
     appState: fns(
-      'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'removedProjects', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
+      'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'forgetSkillSuggestions', 'removedProjects', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
       'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
       'loadSidebarWidth', 'saveSidebarWidth', 'loadCollapsedPanels', 'saveUnreadSessionIds',
       'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'loadPinnedSessionIds', 'savePinnedSessionIds', 'loadSnoozedSessions', 'saveSnoozedSessions', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache', 'forgetAgentSignIn',
@@ -253,6 +253,8 @@ beforeEach(() => {
   m.appState.rememberProject.mockImplementation((p: string) => p);
   m.appState.removedProjects.mockReturnValue([]);
   m.worktreeManager.listRepos.mockResolvedValue([]);
+  m.worktreeManager.threadLabels.mockResolvedValue(new Map());
+  m.worktreeManager.forgetDirectThreads.mockResolvedValue([]);
   vi.mocked(detectPackageManager).mockResolvedValue('npm');
 
   vi.mocked(git.validateBranchName).mockResolvedValue(true);
@@ -378,6 +380,24 @@ describe('repos', () => {
     expect(m.appState.forgetProject).toHaveBeenCalledWith('/repo', { threadsStay: true });
     // What it had before the threads in the folder itself went doesn't count.
     expect(m.worktreeManager.forgetDirectThreads.mock.invocationCallOrder[0]).toBeLessThan(m.worktreeManager.listRepos.mock.invocationCallOrder[0]);
+  });
+
+  it('REPO_REMOVE deletes the conversations of the threads it drops', async () => {
+    m.sessionManager.getSessionsByRepo.mockReturnValue([]);
+    m.projectPath.projectKind.mockResolvedValue('missing');
+    const label = { title: 'Fix it', repoPath: '/repo', agent: 'claude-code' };
+    m.worktreeManager.threadLabels.mockResolvedValue(new Map([['d1', label], ['w1', { ...label, title: 'Stays' }]]));
+    m.worktreeManager.forgetDirectThreads.mockResolvedValue(['d1']);
+    m.worktreeManager.listRepos.mockResolvedValue(['/repo']);
+    await invoke(IPC.REPO_REMOVE, '/repo');
+    expect(m.sessionManager.deleteConversation).toHaveBeenCalledExactlyOnceWith('d1', label);
+    // Its other threads come back with the project, so what was made of them stays.
+    expect(m.appState.forgetSkillSuggestions).not.toHaveBeenCalled();
+
+    m.worktreeManager.forgetDirectThreads.mockResolvedValue([]);
+    m.worktreeManager.listRepos.mockResolvedValue([]);
+    await invoke(IPC.REPO_REMOVE, '/repo');
+    expect(m.appState.forgetSkillSuggestions).toHaveBeenCalledExactlyOnceWith('/repo');
   });
 
   it("REPO_REMOVE drops the project's own settings, and tells the window", async () => {
@@ -1393,7 +1413,8 @@ describe('conversation lifecycle', () => {
     expect(order(m.terminalManager.killAllForSession)).toBeLessThan(order(m.sessionManager.destroySession));
     expect(order(m.sessionManager.destroySession)).toBeLessThan(order(m.worktreeManager.remove));
     expect(order(m.worktreeManager.remove)).toBeLessThan(order(m.bookmarks.removeBookmarksForSession));
-    // Not asked to: removing a project keeps what its threads said.
+    // Not asked to.
+    expect(m.sessionManager.beginConversationDelete).not.toHaveBeenCalled();
     expect(m.sessionManager.deleteConversation).not.toHaveBeenCalled();
 
     // With the commits found merged, and nothing that isn't one.
@@ -1407,9 +1428,14 @@ describe('conversation lifecycle', () => {
     m.worktreeManager.remove.mockRejectedValueOnce(new Error('in use'));
     await expect(invoke(IPC.SESSION_DESTROY, 's1', false, true)).rejects.toThrow('in use');
     expect(m.sessionManager.deleteConversation).not.toHaveBeenCalled();
+    // Noted before the worktree starts to go, should Grove be killed meanwhile.
+    expect(m.sessionManager.beginConversationDelete).toHaveBeenCalledExactlyOnceWith('s1', label);
+    expect(m.sessionManager.beginConversationDelete.mock.invocationCallOrder[0]).toBeLessThan(m.worktreeManager.remove.mock.invocationCallOrder[0]);
+    expect(m.sessionManager.keepConversation).toHaveBeenCalledExactlyOnceWith('s1');
 
     await invoke(IPC.SESSION_DESTROY, 's1', false, true);
     expect(m.sessionManager.deleteConversation).toHaveBeenCalledExactlyOnceWith('s1', label);
+    expect(m.sessionManager.keepConversation).toHaveBeenCalledTimes(1);
   });
 });
 

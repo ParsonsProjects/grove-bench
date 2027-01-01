@@ -75,7 +75,7 @@ import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
 import { skillMissing } from './skill-check.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
 import { accountLinkDirs } from './session-skills.js';
-import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, removedProjects, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
+import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, forgetSkillSuggestions, removedProjects, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
 import { logRendererError } from './crash-handling.js';
 import { freezeLog } from './freeze-log.js';
 import { isThreadId } from './session-event-store.js';
@@ -485,7 +485,8 @@ export function registerHandlers() {
     await previewManager.forgetProject(repoPath).catch((e: unknown) => {
       logger.warn(`[preview] couldn't clear sign-ins for ${repoPath}:`, e);
     });
-    await worktreeManager.forgetDirectThreads(repoPath);
+    const labels = await worktreeManager.threadLabels();
+    for (const id of await worktreeManager.forgetDirectThreads(repoPath)) sessionManager.deleteConversation(id, labels.get(id));
     // Last, so a failed cleanup leaves the project both shown and remembered.
     // Threads with a copy of their own stay when its folder isn't there, as
     // they can hold work nobody could look at.
@@ -497,6 +498,8 @@ export function registerHandlers() {
     } catch (e) {
       logger.warn(`[settings] couldn't drop the settings of removed project ${repoPath}:`, e);
     }
+    // Made from what its threads said, which is gone with them.
+    if (!listedStill && !threadsStay) forgetSkillSuggestions(repoPath);
   });
 
   // ─── Sessions ───
@@ -1055,15 +1058,22 @@ export function registerHandlers() {
       await endPushes((p) => threadOf(p) === id);
       await terminalManager.killAllForSession(id);
       await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
+      if (deleteConversation === true) sessionManager.beginConversationDelete(id, label);
       kept = await worktreeManager.remove(id, deleteBranch, ...(Array.isArray(mergedHeads) ? [mergedHeads.filter((sha) => typeof sha === 'string' && COMMIT_ID.test(sha))] : []));
+    } catch (err) {
+      if (deleteConversation === true) sessionManager.keepConversation(id);
+      throw err;
     } finally {
       deletingThreads.delete(id);
     }
-    // Cascade: no orphan bookmarks. The conversation is already gone, so a
-    // bookmarks file that can't be read right now doesn't fail the delete.
-    try { bookmarks.removeBookmarksForSession(id); } catch (err) { logger.warn(`Could not remove bookmarks for ${id}:`, err); }
-    if (deleteConversation === true) sessionManager.deleteConversation(id, label);
-    void removeAttachments(id); // images and files shown in its thread
+    if (deleteConversation === true) {
+      sessionManager.deleteConversation(id, label);
+    } else {
+      // Cascade: no orphan bookmarks. The conversation is already gone, so a
+      // bookmarks file that can't be read right now doesn't fail the delete.
+      try { bookmarks.removeBookmarksForSession(id); } catch (err) { logger.warn(`Could not remove bookmarks for ${id}:`, err); }
+      void removeAttachments(id); // images and files shown in its thread
+    }
     goalAutoAttempts.delete(id);
     logger.info(`Session destroyed: id=${id}`);
     return kept;

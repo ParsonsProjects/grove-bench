@@ -238,8 +238,9 @@ void app.whenReady().then(() => {
   const runSweep = () => {
     worktreeManager.sweepStaleWorktrees().catch((e) => {
       logger.warn('Background worktree sweep failed:', e);
-    });
-    void sessionManager.finishDeletedConversations();
+    // After it: a thread whose delete was cut off with its worktree already
+    // gone is still listed until then, and would keep its conversation.
+    }).finally(() => sessionManager.finishDeletedConversations());
   };
   let firstSweepScheduled = false;
   const scheduleFirstSweep = () => {

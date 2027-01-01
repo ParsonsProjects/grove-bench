@@ -433,7 +433,7 @@ describe('removeAttachments', () => {
   });
 
   it('does nothing for a conversation without images', async () => {
-    await expect(removeAttachments('none')).resolves.toBeUndefined();
+    await expect(removeAttachments('none')).resolves.toBe(true);
   });
 
   it("deletes what's in a folder it can't move, and nothing saved after", async () => {
@@ -445,7 +445,7 @@ describe('removeAttachments', () => {
       const done = removeAttachments('busy');
       // The next message's file lands while the delete runs.
       const [next] = await saveFiles('busy', [{ data: 'BBBB', mediaType: '', name: 'next.bin' }]);
-      await done;
+      await expect(done).resolves.toBe(true);
 
       expect(rename).toHaveBeenCalledTimes(1);
       expect(fs.readdirSync(getAttachmentsDir())).toEqual(['busy']); // not moved aside
@@ -453,6 +453,20 @@ describe('removeAttachments', () => {
       expect(fs.existsSync(next.path)).toBe(true);
     } finally {
       rename.mockRestore();
+    }
+  });
+
+  it('says when a file is still held open', async () => {
+    const [open] = await saveFiles('busy', [{ data: 'AAAA', mediaType: '', name: 'open.pdf' }]);
+    const busy = Object.assign(new Error('a file in it is open'), { code: 'EBUSY' });
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw busy; });
+    const rm = vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(busy);
+    try {
+      await expect(removeAttachments('busy')).resolves.toBe(false);
+      expect(fs.existsSync(open.path)).toBe(true);
+    } finally {
+      rename.mockRestore();
+      rm.mockRestore();
     }
   });
 

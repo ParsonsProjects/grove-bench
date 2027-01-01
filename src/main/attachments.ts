@@ -486,10 +486,14 @@ export function handleAttachmentProtocol(worktreeOf: WorktreeLookup): void {
   protocol.handle(ATTACHMENT_SCHEME, (request) => attachmentResponse(request.url, worktreeOf));
 }
 
-/** Delete these entries of `folder`, and nothing saved there since. */
-function deleteEntries(folder: string, entries: string[]): Promise<void> {
-  return Promise.all(entries.map((e) => fs.promises.rm(path.join(folder, e), { recursive: true, force: true, maxRetries: 5 })
-    .catch((err) => logger.warn(`[attachments] could not remove ${e} from ${folder}:`, err)))).then(() => {});
+/** Delete these entries of `folder`, and nothing saved there since. Whether
+ *  all of them went. */
+function deleteEntries(folder: string, entries: string[]): Promise<boolean> {
+  return Promise.all(entries.map((e) => fs.promises.rm(path.join(folder, e), { recursive: true, force: true, maxRetries: 5 }).then(() => true)
+    .catch((err) => {
+      logger.warn(`[attachments] could not remove ${e} from ${folder}:`, err);
+      return false;
+    }))).then((gone) => gone.every(Boolean));
 }
 
 function deleteFolder(folder: string): Promise<void> {
@@ -502,16 +506,17 @@ function deleteFolder(folder: string): Promise<void> {
  * Delete a conversation's attachments (on delete and /clear). The folder is moved
  * aside at once, so an image saved straight after (the first one after a
  * /clear) lands in a new folder, then deleted in the background so a large
- * folder doesn't hold up the main process.
+ * folder doesn't hold up the main process. False when some are still there,
+ * held open; those moved aside are left to removeDeletedFolders.
  */
-export function removeAttachments(sessionId: string): Promise<void> {
+export function removeAttachments(sessionId: string): Promise<boolean> {
   const folder = attachmentsFolder(sessionId);
-  if (!folder) return Promise.resolve();
+  if (!folder) return Promise.resolve(true);
   const moved = path.join(getAttachmentsDir(), `${DELETED_PREFIX}${crypto.randomUUID()}`);
   try {
     fs.renameSync(folder, moved);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return Promise.resolve();
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return Promise.resolve(true);
     // Can't be moved (on Windows, a file in it is open: a PDF opened from
     // the thread). Delete what's in it now, and leave anything saved there
     // from here on, which belongs to the next message.
@@ -519,11 +524,11 @@ export function removeAttachments(sessionId: string): Promise<void> {
     try {
       entries = fs.readdirSync(folder);
     } catch {
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
     return deleteEntries(folder, entries);
   }
-  return deleteFolder(moved);
+  return deleteFolder(moved).then(() => true);
 }
 
 /** Finish deletions a quit interrupted. */

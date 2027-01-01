@@ -3547,9 +3547,20 @@ class AgentSessionManager {
     this.sessions.delete(id);
   }
 
-  /** Delete the saved conversation of a thread the user deleted, after
-   *  destroySession and once the thread is gone from the manifest. In the
-   *  background: what can't go yet is left to finishDeletedConversations. */
+  /** Before the worktree of a thread the user is deleting goes. Then
+   *  deleteConversation, or keepConversation when that failed. */
+  beginConversationDelete(id: string, thread?: DeletedThread): void {
+    this.deletedConversations.begin(id, thread);
+  }
+
+  keepConversation(id: string): void {
+    void this.deletedConversations.failed(id);
+  }
+
+  /** Delete the saved conversation of a thread the user deleted, with its
+   *  attachments and bookmarks, after destroySession and once the thread is
+   *  gone from the manifest. In the background: what can't go yet is left to
+   *  finishDeletedConversations. */
   deleteConversation(id: string, thread?: DeletedThread): void {
     void this.deletedConversations.delete(id, thread);
   }

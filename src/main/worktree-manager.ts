@@ -1842,13 +1842,14 @@ export class WorktreeManager {
 
   /** Drop the direct threads of a project being removed. With its folder not
    *  found they aren't listed, so the user can't delete them one by one, and
-   *  left behind they would bring the project back at the next launch. */
-  async forgetDirectThreads(repoPath: string): Promise<number> {
+   *  left behind they would bring the project back at the next launch.
+   *  Returns their ids. */
+  async forgetDirectThreads(repoPath: string): Promise<string[]> {
     return this.withManifest((m) => {
       const ids = Object.keys(m).filter((id) => m[id].direct && m[id].repoPath === repoPath);
       for (const id of ids) delete m[id];
-      return ids.length;
-    }, (count) => count > 0);
+      return ids;
+    }, (ids) => ids.length > 0);
   }
 
   /** Return all unique repo paths recorded in the manifest. */

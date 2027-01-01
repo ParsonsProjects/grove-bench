@@ -54,7 +54,7 @@ import {
   loadOpenTabs, loadSessionSort, loadSidebarWidth, loadCollapsedPanels,
   saveCollapsedPanels, flushPendingSaves, validateAppState, upgradeAppState, APP_STATE_SCHEMA_VERSION,
   loadPrerequisiteCache, loadAgentSignIn, saveAgentSignIn, forgetAgentSignIn, loadModelCatalog, saveModelCatalog, loadUsageSnapshot, saveUsageSnapshot,
-  loadSkillSuggestionCache, saveSkillSuggestionCache,
+  loadSkillSuggestionCache, saveSkillSuggestionCache, forgetSkillSuggestions,
   mergeProjects, listProjects, lastAddedProject, rememberProject, forgetProject, removedProjects,
   loadConversationGroups, saveConversationGroups,
   loadTodoSessionIds, saveTodoSessionIds, loadPinnedSessionIds, savePinnedSessionIds, loadSnoozedSessions, saveSnoozedSessions,
@@ -394,6 +394,15 @@ describe('saving', () => {
     unlock();
     expect(loadTrashedThreads()).toEqual([old, added]);
     expect(loadSkillSuggestionCache('/r')).toMatchObject({ suggestions: [{ id: 'new' }], dismissedIds: ['d', 'f'], dismissedEvidence: ['e', 'g'], analyzedAt: 2 });
+  });
+
+  it("drops a removed project's skill suggestions, and no other's", () => {
+    const file = useDisk({ schemaVersion: V, skillSuggestions: { '/a': cache('x'), '/b': cache('y') } });
+    forgetSkillSuggestions('/a');
+    flushPendingSaves();
+    expect(loadSkillSuggestionCache('/a')).toBeNull();
+    expect(file.get()).toMatchObject({ skillSuggestions: { '/b': cache('y') } });
+    expect(JSON.stringify(file.get())).not.toContain('/a');
   });
 
   it('remembers the threads whose files are in the trash', async () => {

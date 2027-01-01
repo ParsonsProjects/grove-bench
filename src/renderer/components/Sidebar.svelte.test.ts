@@ -2955,7 +2955,7 @@ describe('Sidebar remove project', () => {
     try {
       const dialog = await openRemoveDialog();
       expect(screen.getByText(/^This project's folder wasn't found\. Its threads are kept/)).toBeInTheDocument();
-      expect(dialog).toHaveTextContent('Those with their own copy of the project stay, and come back if you add the project again. Those that run in the project folder are deleted.');
+      expect(dialog).toHaveTextContent('Those with their own copy of the project stay, and come back if you add the project again. Those that run in the project folder are deleted with their conversations, which can\'t be brought back.');
     } finally {
       store.setMissingProject('/repo-a', false);
     }
@@ -2972,6 +2972,12 @@ describe('Sidebar remove project', () => {
     pinStore.ids = ['d1', 'w1'];
     pinStore.ready = true;
     store.awayOpen = ['d1', 'w1'];
+    bookmarkStore.list = [
+      { id: 'b1', sessionId: 'd2', repoPath: '/repo-a' }, // kept nowhere else
+      { id: 'b2', sessionId: 'w1', repoPath: '/repo-a' },
+      // Its thread is gone some other way: left to its own project.
+      { id: 'b3', sessionId: 'old', repoPath: '/repo-b' },
+    ] as any;
     // Main still has the one with its own copy of the project.
     mockGroveBench.listThreadIds.mockResolvedValueOnce(['w1', 'other']);
     try {
@@ -2980,7 +2986,9 @@ describe('Sidebar remove project', () => {
       await waitFor(() => expect(pinStore.ids).toEqual(['w1']));
       expect(groupStore.groups.map((g) => [g.name, g.sessionIds])).toEqual([['Release', ['w1', 'other']]]);
       expect(store.awayOpen).toEqual(['w1']);
+      expect(bookmarkStore.list.map((b) => b.id)).toEqual(['b2', 'b3']);
     } finally {
+      bookmarkStore.list = [];
       store.setMissingProject('/repo-a', false);
       store.awayOpen = [];
       groupStore.groups = [];
@@ -3017,7 +3025,7 @@ describe('Sidebar remove project', () => {
 
   it('is offered while the project still has conversations, and says they go too', async () => {
     const dialog = await openRemoveDialog();
-    expect(dialog).toHaveTextContent('This also deletes its 3 threads and their copies of the project (worktrees).');
+    expect(dialog).toHaveTextContent('This also deletes its 3 threads and their copies of the project (worktrees). Their conversations go too, and can\'t be brought back.');
     expect(dialog).toHaveTextContent("The project folder itself isn't touched.");
   });
 
@@ -3073,7 +3081,7 @@ describe('Sidebar remove project', () => {
       await fireEvent.click(screen.getByRole('checkbox', { name: 'Also delete their branches' }));
       await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
       await waitFor(() => expect(removeRepo).toHaveBeenCalled());
-      expect(destroySession.mock.calls).toEqual([['w1', true, false, [headSha]], ['w2', true], ['d1', true]]);
+      expect(destroySession.mock.calls).toEqual([['w1', true, true, [headSha]], ['w2', true, true], ['d1', true, true]]);
     } finally {
       store.prerequisites = null;
       mockGroveBench.getPrs.mockReset();
@@ -3243,7 +3251,7 @@ describe('Sidebar remove project', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
 
     await waitFor(() => expect(removeRepo).toHaveBeenCalledWith('/repo-a'));
-    expect(destroySession.mock.calls).toEqual([['w1', true], ['w2', true], ['d1', true]]);
+    expect(destroySession.mock.calls).toEqual([['w1', true, true], ['w2', true, true], ['d1', true, true]]);
     expect(store.repos).toEqual(['/repo-b']);
     expect(store.sessions.map((s) => s.id)).toEqual(['other']);
   });

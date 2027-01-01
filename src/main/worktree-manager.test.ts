@@ -1929,7 +1929,7 @@ describe('sweepStaleWorktrees: direct entries', () => {
     };
     mockFs.readFile.mockImplementation(async () => JSON.stringify(savedManifest));
 
-    expect(await manager.forgetDirectThreads('/usb/a')).toBe(1);
+    expect(await manager.forgetDirectThreads('/usb/a')).toEqual(['wt-direct']);
 
     expect(Object.keys(savedManifest)).toEqual(['wt-own-copy', 'wt-other']);
   });

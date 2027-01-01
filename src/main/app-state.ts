@@ -809,6 +809,14 @@ export function saveSkillSuggestionCache(repoPath: string, cache: SkillSuggestio
   }, 0);
 }
 
+/** Drop a removed project's: they quote its threads. */
+export function forgetSkillSuggestions(repoPath: string): void {
+  change((state) => {
+    const { [repoPath]: _, ...rest } = state.skillSuggestions ?? {};
+    state.skillSuggestions = rest;
+  }, 0);
+}
+
 /** The answers for one project's own agent settings, by fingerprint. None
  *  while the file can't be read, so the user is asked. */
 export function loadProjectTrust(key: string): Record<string, ProjectTrustAnswer> {
