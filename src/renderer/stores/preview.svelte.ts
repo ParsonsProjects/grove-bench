@@ -108,7 +108,7 @@ class PreviewStore {
   }
 
   /** Remember local URLs in a piece of tool output or a reply: one for each
-   *  server, its front page if that was printed. */
+   *  server, its front page if that was printed, else the first. */
   noteText(sessionId: string, text: string): void {
     if (!text || !/localhost|127\.0\.0\.1|0\.0\.0\.0|\[::/.test(text)) return;
     this.addDetected(sessionId, findLocalUrls(text));
@@ -138,11 +138,11 @@ class PreviewStore {
       const { origin, pathname, search, hash } = new URL(url);
       const at = next.findIndex((u) => new URL(u).origin === origin);
       const front = `${pathname}${search}${hash}` === '/';
-      // A server printing its address is the newest. One in a log, with a
-      // path, stays where it is, and doesn't take the place of the address.
+      // A server printing its address, or the same one again, is the newest.
+      // That address can have a path (/app/, Storybook's ?path=), so another
+      // path that comes later, from a log or a stack trace, never replaces it.
       if (at < 0) next = [...next, url];
-      else if (front) next = [...next.filter((_, i) => i !== at), url];
-      else if (next[at] !== `${origin}/`) next = next.map((u, i) => (i === at ? url : u));
+      else if (front || next[at] === url) next = [...next.filter((_, i) => i !== at), url];
     }
     if (next.join(' ') !== current.join(' ')) this.detectedBySession[sessionId] = next.slice(-MAX_DETECTED);
   }
