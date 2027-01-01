@@ -203,6 +203,13 @@ describe('Removing a project from a thread', () => {
     expect(await screen.findByTestId('remove-submodule')).toHaveTextContent("1 commit or stash in its submodules, or in other repositories inside it, isn't pushed, so removing the worktree can lose it.");
   });
 
+  it('names the files git ignores there, a copied .env that differs among them', async () => {
+    groveBench().getLinkedStatus.mockImplementation(async (_id, opts) => [status(opts?.loose ? { ignored: ['.env', 'dist/'], changedCopies: ['.env'] } : {})]);
+    await openProjects();
+    await askRemove();
+    expect(await screen.findByTestId('remove-ignored')).toHaveTextContent('Files git ignores there go too: .env and dist/.');
+  });
+
   it("says so when it can't check again", async () => {
     groveBench().getLinkedStatus.mockImplementation(async (_id, opts) => {
       if (opts?.loose) throw new Error('git died');

@@ -1047,6 +1047,10 @@
   let removeRepoDirty = $state<number | null>(null);
   /** How many of its threads have commits on no branch, or only in a submodule. */
   let removeRepoLoose = $state(0);
+  /** How many have a file copied from the project (.env) that isn't the same
+   *  as its own, and every ignored file that goes with them. */
+  let removeRepoCopies = $state<{ threads: number; files: string[] }>({ threads: 0, files: [] });
+  let removeRepoIgnored = $state<string[]>([]);
   let removeRepoUnmerged = $state<{ count: number; base: string } | null>(null);
   /** How many of its threads have commits on a linked project's branch that
    *  its default branch doesn't, which go with the thread's branches. */
@@ -1089,6 +1093,8 @@
     removeRepoRechecked = false;
     removeRepoDirty = null;
     removeRepoLoose = 0;
+    removeRepoCopies = { threads: 0, files: [] };
+    removeRepoIgnored = [];
     removeRepoUnmerged = null;
     removeRepoLinkedUnmerged = 0;
     removeRepoMergedHeads = new Map();
@@ -1118,6 +1124,8 @@
             return links && {
               dirty: links.dirty || unsavedFileCount(status.entries, agentsStore.generatedFiles()) > 0,
               commits: links.loose + links.submodule + (status.loose ?? 0) + (status.submoduleCommits ?? 0),
+              copies: [...status.changedCopies ?? [], ...links.changedCopies],
+              ignored: [...status.ignored ?? [], ...links.ignored],
             };
           })
           .catch(() => null),
@@ -1125,6 +1133,10 @@
       if (!current()) return;
       removeRepoDirty = atRisk.filter((r) => r?.dirty).length;
       removeRepoLoose = atRisk.filter((r) => r?.commits).length;
+      const copies = [...new Set(atRisk.flatMap((r) => r?.copies ?? []))];
+      removeRepoCopies = { threads: atRisk.filter((r) => r?.copies.length).length, files: copies };
+      // The copies are named on their own.
+      removeRepoIgnored = [...new Set(atRisk.flatMap((r) => r?.ignored ?? []))].filter((f) => !copies.includes(f));
       removeRepoCheckFailed = { ...removeRepoCheckFailed, uncommitted: atRisk.filter((r) => r === null).length };
       const base = await withTimeout(resolveBaseBranch(repo), DELETE_CHECK_GIVE_UP_MS).catch(() => null);
       const oneSessionPerBranch = [...new Map(worktreeSessions.map((s) => [s.branch, s])).values()];
@@ -2989,6 +3001,17 @@
       {#if removeRepoLoose}
         <p class="text-xs text-amber-500 mt-3" role="alert" data-testid="remove-repo-loose">
           {removeRepoLoose} {removeRepoLoose === 1 ? 'thread has' : 'threads have'} work on no branch, or not pushed from a repository inside {removeRepoLoose === 1 ? 'it' : 'them'}, which can be lost even if you keep their branches.
+        </p>
+      {/if}
+      {#if removeRepoCopies.threads}
+        {@const { threads, files } = removeRepoCopies}
+        <p class="text-xs text-amber-500 mt-3" role="alert" title={files.join('\n')} data-testid="remove-repo-copies">
+          {threads} {threads === 1 ? 'thread has' : 'threads have'} {files.length === 1 ? 'a file' : 'files'} copied from the project that {files.length === 1 ? "isn't" : "aren't"} the same as the project's: {nameList(files)}. {files.length === 1 ? 'It goes too, and no branch has it' : 'They go too, and no branch has them'}.
+        </p>
+      {/if}
+      {#if removeRepoIgnored.length > 0}
+        <p class="text-xs text-muted-foreground mt-3" title={removeRepoIgnored.join('\n')} data-testid="remove-repo-ignored">
+          Files git ignores go too: {nameList(removeRepoIgnored)}.
         </p>
       {/if}
       {#if removeRepoCheckFailed.uncommitted}

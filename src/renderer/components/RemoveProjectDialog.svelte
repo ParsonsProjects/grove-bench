@@ -14,6 +14,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
+  import { nameList } from '../lib/name-list.js';
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
   import { errorMessage } from '../../shared/error-message.js';
 
@@ -100,6 +101,11 @@
       {#if s.submoduleCommits}
         <p class="text-xs text-amber-500 mt-1" role="alert" data-testid="remove-submodule">
           {s.submoduleCommits} {s.submoduleCommits === 1 ? 'commit or stash' : 'commits or stashes'} in its submodules, or in other repositories inside it, {s.submoduleCommits === 1 ? "isn't" : "aren't"} pushed, so removing the worktree can lose {s.submoduleCommits === 1 ? 'it' : 'them'}.
+        </p>
+      {/if}
+      {#if s.ignored?.length}
+        <p class="text-xs text-muted-foreground mt-1" title={s.ignored.join('\n')} data-testid="remove-ignored">
+          Files git ignores there go too: {nameList(s.ignored)}.
         </p>
       {/if}
     {/if}

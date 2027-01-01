@@ -3039,6 +3039,20 @@ describe('Sidebar remove project', () => {
     expect(screen.queryByText(/uncommitted changes that will be lost/)).toBeNull();
   });
 
+  it("names copied files that aren't the project's any more, its threads' and a linked project's, and the other ignored files", async () => {
+    store.sessions = store.sessions.map((t: { id: string }) => (t.id === 'w1' ? { ...t, linkedRepos: ['/repo-b'] } : t)) as any;
+    mockGroveBench.getLinkedStatus.mockResolvedValue([{ repoPath: '/repo-b', path: '/wt/b/w1', branch: 'feat-one', uncommitted: 0, sync: null, base: 'main', unmerged: 0, loose: 0, submoduleCommits: 0, ignored: ['.env.local'], changedCopies: ['.env.local'] }]);
+    mockGroveBench.getGitStatus.mockImplementation((async (id: string) => ({ entries: [], ...(id === 'w2' ? { ignored: ['.env', 'dist/'], changedCopies: ['.env'] } : { ignored: ['dist/'] }) })));
+    try {
+      await openRemoveDialog();
+      expect(await screen.findByTestId('remove-repo-copies')).toHaveTextContent("2 threads have files copied from the project that aren't the same as the project's: .env.local and .env. They go too, and no branch has them.");
+      expect(screen.getByTestId('remove-repo-ignored')).toHaveTextContent('Files git ignores go too: dist/.');
+    } finally {
+      mockGroveBench.getLinkedStatus.mockReset();
+      mockGroveBench.getLinkedStatus.mockResolvedValue([]);
+    }
+  });
+
   it('warns about unmerged commits once the branches are to be deleted too', async () => {
     mockGroveBench.getBranchCommits.mockImplementation((async (id: string) => ({ commits: id === 'w1' ? [{ subject: 'x', body: '' }] : [] })));
     await openRemoveDialog();
