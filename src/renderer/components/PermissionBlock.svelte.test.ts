@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
 
@@ -20,6 +20,8 @@ const { createPatch: realCreatePatch } = await vi.importActual<typeof import('di
 import PermissionBlock from './PermissionBlock.svelte';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
+import { agentsStore } from '../stores/agents.svelte.js';
+import { store as sessionStore } from '../stores/sessions.svelte.js';
 import type { ToolView } from '../../shared/tool-view.js';
 
 /** A number as the notice shows it, spaced as Testing Library reads text. */
@@ -111,6 +113,29 @@ describe('PermissionBlock plan approval', () => {
     }
     expect(screen.getByRole('button', { name: 'Approve' })).toHaveAttribute('title', expect.stringContaining('Edit mode'));
     expect(screen.queryByRole('button', { name: /Execute/ })).toBeNull();
+  });
+
+  it.each([[true, 'with the no'], [false, 'as the next message, for an agent that only gets the no']])('sends a typed reply once (agent takes it: %s), %s', async (denyMessages, _how) => {
+    agentsStore.list = [{ id: 'some-agent', displayName: 'Some Agent', capabilities: { denyMessages } }] as never;
+    sessionStore.sessions = [{ id: 's1', branch: 'b', repoPath: '/r', status: 'running', agentType: 'some-agent' }] as never;
+    const order: string[] = [];
+    const resolve = vi.spyOn(messageStore, 'resolvePermission').mockImplementation(async () => { order.push('no'); return true; });
+    const reply = vi.spyOn(messageStore, 'submitReply').mockImplementation(() => { order.push('reply'); });
+    onTestFinished(() => {
+      resolve.mockRestore();
+      reply.mockRestore();
+      agentsStore.list = [];
+      sessionStore.sessions = [];
+    });
+    render(PermissionBlock, plan);
+    const box = screen.getByRole('textbox', { name: 'Reply to continue planning' });
+    await fireEvent.input(box, { target: { value: 'Use Postgres' } });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    await fireEvent.keyDown(box, { key: 'Enter' });
+    await vi.waitFor(() => expect(order).toHaveLength(denyMessages ? 1 : 2));
+    expect(resolve.mock.calls).toEqual([['s1', 'r2', 'deny', { message: denyMessages ? 'Use Postgres' : undefined }]]);
+    expect(reply.mock.calls).toEqual(denyMessages ? [] : [['s1', 'Use Postgres']]);
+    expect(order).toEqual(denyMessages ? ['no'] : ['no', 'reply']);
   });
 
   it('asks before clearing the conversation to start fresh', async () => {

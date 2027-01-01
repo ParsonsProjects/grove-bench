@@ -3406,6 +3406,57 @@ describe('outgoing message queue', () => {
     expect(msg.attachments).toEqual([{ name: 'spec.pdf', mediaType: 'application/pdf', size: 4 }]);
   });
 
+  describe('a reply typed with a no the agent gets without it (submitReply)', () => {
+    const texts = () => messageStore.getMessages(SID).filter((m) => m.kind === 'user').map((m) => m.text);
+
+    it('goes once the turn ends, ahead of the queue, and shows once', () => {
+      messageStore.submitMessage(SID, { displayText: 'plan it', outgoing: 'plan it' });
+      messageStore.submitMessage(SID, { displayText: 'later', outgoing: 'later' });
+      messageStore.submitReply(SID, 'Use Postgres');
+      // The agent asks again before its turn ends.
+      messageStore.submitReply(SID, 'And no ORM');
+      expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['Use Postgres', 'And no ORM', 'later']);
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledTimes(1);
+
+      messageStore.ingestEvent(SID, result);
+      expect(mockGroveBench.sendMessage).toHaveBeenLastCalledWith(SID, 'Use Postgres', undefined, undefined);
+      messageStore.ingestEvent(SID, { type: 'user_message', text: 'Use Postgres', uuid: 'u2' });
+      expect(texts()).toEqual(['plan it', 'Use Postgres']);
+      messageStore.ingestEvent(SID, result);
+      messageStore.ingestEvent(SID, result);
+      expect(texts()).toEqual(['plan it', 'Use Postgres', 'And no ORM', 'later']);
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledTimes(4);
+    });
+
+    it('goes at once when the agent ended its turn on the no', () => {
+      messageStore.submitReply(SID, 'Use Postgres');
+      expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'Use Postgres', undefined, undefined);
+      expect(messageStore.getQueue(SID)).toEqual([]);
+    });
+
+    it('goes from a paused queue, which stays paused for the rest', () => {
+      messageStore.submitMessage(SID, { displayText: 'one', outgoing: 'one' });
+      messageStore.submitMessage(SID, { displayText: 'held', outgoing: 'held' });
+      messageStore.pauseQueue(SID);
+      messageStore.submitReply(SID, 'Use Postgres');
+      messageStore.ingestEvent(SID, result);
+      messageStore.ingestEvent(SID, result);
+      expect(texts()).toEqual(['one', 'Use Postgres']);
+      expect(messageStore.getQueue(SID).map((m) => m.outgoing)).toEqual(['held']);
+      expect(messageStore.isQueuePaused(SID)).toBe(true);
+    });
+
+    it('waits for Resume once the queue is paused after it', () => {
+      messageStore.submitMessage(SID, { displayText: 'one', outgoing: 'one' });
+      messageStore.submitReply(SID, 'Use Postgres');
+      messageStore.pauseQueue(SID);
+      messageStore.ingestEvent(SID, result);
+      expect(texts()).toEqual(['one']);
+      messageStore.resumeQueue(SID);
+      expect(texts()).toEqual(['one', 'Use Postgres']);
+    });
+  });
+
   describe('a message the app wrote (submitAbout)', () => {
     const told: string[][] = [];
     beforeEach(() => { told.length = 0; messageStore.setAboutListener((about) => told.push([...about])); });

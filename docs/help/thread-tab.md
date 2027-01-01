@@ -125,7 +125,7 @@ In **Plan** mode the agent explores and writes a plan instead of changing files.
 
 - **Approve**: the agent starts making the changes. The thread switches to **Edit** mode, so the plan's file edits don't each ask; commands still do.
 - **Approve and start fresh…**: clears this thread's messages and sends the plan as a new first message, so the agent starts with a clean context. It asks you to confirm first. Your files are not changed. If you stop the agent or switch to another one before the plan goes, the plan is put in the message box. If you rewind, it is [put aside](prompt-editor.md#put-a-message-aside), as the box then holds the message you went back to.
-- **Keep planning**: don't start yet. To say what to change, type in the box under the buttons and press **Enter**.
+- **Keep planning**: don't start yet. To say what to change, type in the box under the buttons and press **Enter**. An agent run through ACP (Gemini CLI, Copilot CLI, OpenCode) gets that as your next message, once its turn ends; until then it is first in [the queue](prompt-editor.md#the-queue).
 
 ### MCP Input Requests
 An MCP server can ask you for input while the agent uses one of its tools. A block appears with the server's question. It is either a short form (fill it in and click **Submit**, or **Decline**) or a page to open in your browser, for example to sign in (**Open page**, or **Decline**). Your answers go to that server, so don't type passwords or API keys into a form. If the agent stops or the server gives up waiting, the block closes as cancelled.

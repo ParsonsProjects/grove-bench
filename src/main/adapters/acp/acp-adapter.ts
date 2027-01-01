@@ -531,6 +531,8 @@ export class AcpAdapter implements AgentAdapter {
     // ACP has no compaction request; an agent that lists a compact command
     // gets it from its own command list.
     compact: false,
+    // The protocol's answer is only which option was picked.
+    denyMessages: false,
     // Sent only when the agent says it takes images (promptCapabilities).
     imageAttachments: true,
     structuredOutput: false,

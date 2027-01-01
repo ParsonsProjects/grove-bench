@@ -14,6 +14,8 @@
   import MarkdownBlock from './MarkdownBlock.svelte';
   import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
+  import { agentsStore } from '../stores/agents.svelte.js';
+  import { store as sessionStore } from '../stores/sessions.svelte.js';
   import AgentSprite from './AgentSprite.svelte';
   import { sessionRepoColor } from '../lib/session-repo-color.js';
   import { alwaysAllowLabel } from '../lib/always-allow.js';
@@ -181,8 +183,13 @@
 
   async function sendReply() {
     const text = replyText.trim();
-    if (!text) return;
-    await deny(text);
+    if (!text || submitting) return;
+    if (agentsStore.supports(sessionStore.sessions.find((s) => s.id === sessionId)?.agentType, 'denyMessages')) {
+      await deny(text);
+    } else {
+      await deny();
+      messageStore.submitReply(sessionId, text);
+    }
     replyText = '';
   }
 

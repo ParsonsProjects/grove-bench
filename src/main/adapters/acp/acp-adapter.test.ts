@@ -404,6 +404,10 @@ describe('AcpAdapter', () => {
     handle.close();
   });
 
+  it("says that its no carries no message, so that the user's is sent after it", () => {
+    expect(new AcpAdapter(def()).capabilities.denyMessages).toBe(false);
+  });
+
   it('turns down a call a deny rule names, and reports the failed tool', async () => {
     const adapter = new AcpAdapter(def());
     const onPermissionRequest = vi.fn(async (): Promise<PermissionResponse> => ({ behavior: 'allow', updatedInput: {} }));

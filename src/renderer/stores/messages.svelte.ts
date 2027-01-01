@@ -1642,6 +1642,26 @@ class MessageStore {
     return 'queued';
   }
 
+  /** Replies (submitReply) that go even from a paused queue, by message id. */
+  private replies = new Set<string>();
+
+  /** Send what the user typed with their no to a request, for an agent that
+   *  can't be told it with the no: as their next message, ahead of the queue
+   *  and behind an earlier reply. Typed while the agent waits on them, it
+   *  goes as one typed to an idle agent would: a paused queue stays paused
+   *  for the rest. */
+  submitReply(sessionId: string, text: string) {
+    const item: Omit<QueuedMessage, 'id'> = { displayText: text, outgoing: text, isCommand: false };
+    if (this.canSendNow(sessionId)) {
+      this.dispatch(sessionId, item);
+      return;
+    }
+    const id = nextId();
+    const at = this.getQueue(sessionId).findLastIndex((m) => this.replies.has(m.id)) + 1;
+    this.replies.add(id);
+    this.putAhead(sessionId, [{ ...item, id }], at);
+  }
+
   /** What the running turn is about, from the messages it was given. */
   private workingOnBySession = $state<Record<string, readonly string[]>>({});
   /** Told what a message was about once it is sent, and again if it turns
@@ -2317,7 +2337,8 @@ class MessageStore {
   flushQueue(sessionId: string, opts?: { resumed?: boolean }) {
     // Never fire from replayed history: those results are old news.
     if (this._replayBuffer !== null) return;
-    if (this.getIsRunning(sessionId) || this.isQueuePaused(sessionId)) return;
+    if (this.getIsRunning(sessionId)) return;
+    if (this.isQueuePaused(sessionId) && !this.replies.has(this.getQueue(sessionId)[0]?.id)) return;
     // A steer on its way to main may come back to go first (handOverSteer).
     if (this.steersInFlight.has(sessionId)) return;
     if (this.isHeld(sessionId)) return;
@@ -2343,6 +2364,7 @@ class MessageStore {
       return;
     }
     if (this.reading.has(next.id)) return;
+    this.replies.delete(next.id);
     this.setQueue(sessionId, rest);
     this.forgetInQueueUndo(sessionId, next.id);
     this.dispatch(sessionId, next);
@@ -2351,7 +2373,10 @@ class MessageStore {
   /** Hold what is queued until the user resumes it, and what Undo would bring
    *  back to the queue. */
   pauseQueue(sessionId: string) {
-    for (const m of [...this.getQueue(sessionId), ...(this.getQueueUndo(sessionId)?.queue ?? [])]) delete this.reading.get(m.id)?.then;
+    for (const m of [...this.getQueue(sessionId), ...(this.getQueueUndo(sessionId)?.queue ?? [])]) {
+      delete this.reading.get(m.id)?.then;
+      this.replies.delete(m.id);
+    }
     this.pauseQueueUndo(sessionId, true);
     if (this.getQueue(sessionId).length === 0) return;
     this.queuePausedBySession = { ...this.queuePausedBySession, [sessionId]: true };
