@@ -189,16 +189,20 @@ export class SessionProjectLinks {
     const known = [session.repoPath, ...session.linked.map((l) => l.repoPath), ...projects];
     for (const file of outside) {
       const found = await host.repoOf(file, known);
-      // Its own project's folder, or one it works in through a worktree
-      // (tool-policy.ts refuses that): nothing to ask.
-      if (!found || found.repoPath === session.repoPath || this.linkOf(host, found.repoPath)) continue;
+      // Its own project's folder: nothing to ask.
+      if (!found || found.repoPath === session.repoPath) continue;
       const { repoPath, folder } = found;
       if (holds.some((dir) => isPathInside(repoPath, dir) || isPathInside(folder, dir))) continue;
-      const added = projects.includes(repoPath);
+      const had = this.linkOf(host, repoPath);
+      const added = projects.includes(repoPath) || !!had;
+      if (await host.leaveAlone(found, added)) continue;
+      const rel = path.relative(folder, file);
+      // It works there already, through a worktree: not in the project's own
+      // folder (tool-policy.ts), nor in another checkout the user has of it.
+      if (had) return `This edit did not run: this thread works in ${path.basename(repoPath)} through its own worktree, so make the edit there instead, at ${path.join(had.path, rel)}.`;
       // Nor one without a commit, such as a project the agent is starting:
       // it can have no worktree.
-      if (await host.leaveAlone(found, added) || !(await host.hasCommits(repoPath))) continue;
-      const rel = path.relative(folder, file);
+      if (!(await host.hasCommits(repoPath))) continue;
       const outcome = await this.settle(host, repoPath, { ...asker, added, why: `It is about to edit ${drawnLine(rel)} there.` });
       if ('refusal' in outcome) return outcome.refusal;
       return `This edit did not run: ${path.basename(repoPath)}'s own folder isn't yours to edit. This thread now also works in ${path.basename(repoPath)}, so make the edit in its worktree instead, at ${path.join(outcome.link.path, rel)}. ${describe(outcome)}`;

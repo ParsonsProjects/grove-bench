@@ -213,7 +213,7 @@ An agent whose work reaches into another project doesn't need you to add it firs
 - **Add it to this thread**: the project is linked as above, without ending the turn, and the agent makes its changes in the thread's copy. An edit it was about to make in the project's own folder doesn't run there: the agent is given the same file in the copy
 - **Not in this thread**: its edits to files there are refused for the rest of the thread. You can still add the project yourself (one that isn't in Grove Bench has to be added there first)
 
-You're asked once for each project in a thread, in every mode, and only about changing files: reading another project never asks. If nobody answers within 30 minutes, the edit doesn't run and a later turn can ask again. An edit in a folder that one of your own allow rules names, such as `edit(D:/notes/**)`, isn't asked about, and nor are folders in **Additional working directories**. A rule for a kind of file, such as `edit(*.md)`, doesn't count. These aren't asked about for edits either, and go by the thread's permission mode as before:
+You're asked once for each project in a thread, in every mode, and only about changing files: reading another project never asks. Once a project is linked, edits in any other copy of it, such as its own folder or a second worktree you made, are refused, and the agent is pointed to the thread's copy. If nobody answers within 30 minutes, the edit doesn't run and a later turn can ask again. An edit in a folder that one of your own allow rules names, such as `edit(D:/notes/**)`, isn't asked about, and nor are folders in **Additional working directories**. A rule for a kind of file, such as `edit(*.md)`, doesn't count. These aren't asked about for edits either, and go by the thread's permission mode as before:
 
 - A project that holds your home folder or the thread's own copy, as other programs keep their files there
 - Another thread's copy of a project
@@ -222,6 +222,8 @@ You're asked once for each project in a thread, in every mode, and only about ch
 - A repository on a network path (`\\server\share`), unless it's one of your projects
 
 A submodule counts as part of the project it's in, unless you added it to Grove Bench itself.
+
+A thread that works in the project folder (**Project folder** on the draft), or in another thread's worktree, can't have projects added, so it isn't asked either: its edits in other projects go by its permission mode.
 
 It works with every agent, with two limits. An agent other than Claude Agent restarts once its turn ends to take the new folder, and an edit it makes without asking Grove Bench for permission isn't seen, so it can still land in the project's own folder. And for every agent, shell commands aren't checked, though the agent is told not to change other projects with them.
 
