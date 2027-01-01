@@ -1601,17 +1601,23 @@ export function registerHandlers() {
     const continued = typeof opts === 'object' && opts !== null && (opts as { continued?: unknown }).continued === true;
     const tries = typeof opts === 'object' && opts !== null ? (opts as { replaces?: unknown }).replaces : undefined;
     const replaces = Array.isArray(tries) ? tries.filter((uuid): uuid is string => typeof uuid === 'string') : [];
+    const given = typeof opts === 'object' && opts !== null ? (opts as { uuid?: unknown }).uuid : undefined;
+    const uuid = typeof given === 'string' ? given : undefined;
     // Tell the user the prompt was not delivered, then unlock the renderer
     // so it doesn't stay stuck in "Writing message".
     const notDelivered = (message: string) => {
       const channel = `${IPC.AGENT_EVENT}:${sessionId}`;
       if (event.sender.isDestroyed()) return;
-      event.sender.send(channel, { type: 'error', message, undelivered: true });
+      event.sender.send(channel, { type: 'error', message, undelivered: true, ...(uuid ? { uuid } : {}) });
       event.sender.send(channel, { type: 'process_exit' });
     };
-    sessionManager.sendMessage(sessionId, content, images, files, { continued, ...(replaces.length > 0 ? { replaces } : {}) }).then(
+    sessionManager.sendMessage(sessionId, content, images, files, { continued, ...(replaces.length > 0 ? { replaces } : {}), ...(uuid ? { uuid } : {}) }).then(
       (ok) => {
         if (ok === 'nothing-to-send') notDelivered('Message not sent: its attachments were left out and nothing was typed.');
+        else if (ok === 'sent-before') notDelivered('Message not sent again: the thread has it already.');
+        // The thread is closing, or Grove Bench is: nothing was refused, and
+        // the window keeps the message for when the thread is opened again.
+        else if (!ok && sessionManager.isClosing(sessionId)) return;
         // Session is dead or never connected
         else if (!ok) notDelivered('Message not delivered: the agent is not connected. Send it again once the thread shows as connected.');
       },

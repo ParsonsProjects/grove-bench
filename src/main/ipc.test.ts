@@ -17,7 +17,7 @@ const m = vi.hoisted(() => {
   return {
     sessionManager: fns(
       'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
-      'closeSession', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'beginConversationDelete', 'keepConversation', 'deleteConversation', 'listSessions', 'renameSession',
+      'closeSession', 'isClosing', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'beginConversationDelete', 'keepConversation', 'deleteConversation', 'listSessions', 'renameSession',
       'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
@@ -1980,6 +1980,27 @@ describe('agent I/O', () => {
     const channel = `${IPC.AGENT_EVENT}:s1`;
     expect(sender.send).toHaveBeenCalledWith(channel, expect.objectContaining({ type: 'error', undelivered: true }));
     expect(sender.send).toHaveBeenCalledWith(channel, { type: 'process_exit' });
+  });
+
+  it("names the message it couldn't deliver, and refuses none as its thread closes", async () => {
+    const uuid = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+    m.sessionManager.sendMessage.mockResolvedValue(false);
+    invoke(IPC.AGENT_SEND, 's1', 'hello', undefined, undefined, { uuid });
+    await flush();
+    expect(m.sessionManager.sendMessage.mock.calls[0][4]).toEqual({ continued: false, uuid });
+    expect(sender.send).toHaveBeenCalledWith(`${IPC.AGENT_EVENT}:s1`, expect.objectContaining({ type: 'error', undelivered: true, uuid }));
+
+    // The window keeps it for when the thread is opened again.
+    sender.send.mockClear();
+    m.sessionManager.isClosing.mockReturnValueOnce(true);
+    invoke(IPC.AGENT_SEND, 's1', 'hello', undefined, undefined, { uuid });
+    await flush();
+    expect(sender.send).not.toHaveBeenCalled();
+
+    m.sessionManager.sendMessage.mockResolvedValue('sent-before');
+    invoke(IPC.AGENT_SEND, 's1', 'hello', undefined, undefined, { uuid });
+    await flush();
+    expect(sender.send).toHaveBeenCalledWith(`${IPC.AGENT_EVENT}:s1`, expect.objectContaining({ message: expect.stringContaining('has it already'), uuid }));
   });
 
   it('says why when nothing was left to send', async () => {

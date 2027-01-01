@@ -549,8 +549,9 @@ export type AgentEvent =
   | { type: 'status'; message: string; level?: 'warning'; newConversation?: true }
   /** `auth`: a sign-in failure, so the UI offers a way to fix it. `keyRejected`:
    *  the provider refused the credentials outright (a bad or revoked key).
-   *  `undelivered`: the last message never reached the agent (ipc.ts). */
-  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; undelivered?: boolean }
+   *  `undelivered`: the last message never reached the agent (ipc.ts);
+   *  `uuid` is the one the window gave it. */
+  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; undelivered?: boolean; uuid?: string }
   | { type: 'process_exit'; exitCode?: number }
   /** The agent did a /clear: it has started afresh and remembers nothing
    *  above. Only the agent's adapter sends it, so nothing empties a thread for
@@ -2315,8 +2316,10 @@ export interface GroveBenchAPI {
   getCheckoutSharers(sessionId: string): Promise<string[]>;
 
   // Agent I/O (replaces terminal I/O)
-  /** `opts.continued`: Continue on a cut-off turn sends it (cut-off.ts). */
-  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean; replaces?: string[] }): void;
+  /** `opts.continued`: Continue on a cut-off turn sends it (cut-off.ts).
+   *  `opts.uuid`: the uuid its user_message is to have, so the window knows it
+   *  again. One main has already isn't sent a second time. */
+  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean; replaces?: string[]; uuid?: string }): void;
   /** Dismiss the turn a thread had cut off (cut-off.ts). False when there was
    *  nothing to dismiss, or no thread. */
   dismissCutOff(sessionId: string): Promise<boolean>;

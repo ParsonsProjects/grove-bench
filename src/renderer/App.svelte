@@ -742,7 +742,7 @@
         messageStore.pauseQueue(sessionId);
         if (before !== undefined && before !== 'error') notifyOs('turn_complete', sessionId, "The agent couldn't start");
       } else if (status === 'stopped') {
-        messageStore.markSessionStopped(sessionId);
+        messageStore.markSessionStopped(sessionId, { agentGone: true });
       }
     });
 
@@ -762,7 +762,7 @@
         // that event hasn't been applied yet.
         if (session.status !== 'stopped') {
           store.updateStatus(id, 'stopped');
-          messageStore.markSessionStopped(id);
+          messageStore.markSessionStopped(id, { agentGone: true });
         }
         if (id === store.activeSessionId) {
           resumeStoppedSession(store.sessions.find((s) => s.id === id));

@@ -6540,6 +6540,41 @@ describe('AgentSessionManager.sendMessage()', () => {
     // The entry is cleared once settled: later sends fail fast, not hang.
     expect(await sessionManager.sendMessage('test-send-failed-setup', 'Hello again')).toBe(false);
   });
+
+  it("logs a message under the window's uuid, and sends it once however often it comes", async () => {
+    const id = 'test-send-uuid';
+    const uuid = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+    let openGate!: () => void;
+    mockAdapter.startGate = new Promise<void>((r) => { openGate = r; });
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    const first = sessionManager.sendMessage(id, 'fix it', undefined, undefined, { uuid });
+    // The window was reloaded, and the user sent its copy.
+    expect(await sessionManager.sendMessage(id, 'fix it', undefined, undefined, { uuid })).toBe('sending');
+    openGate();
+    expect(await first).toBe(true);
+    expect(await sessionManager.sendMessage(id, 'fix it', undefined, undefined, { uuid })).toBe('sent-before');
+    const sent = () => sessionManager.getEventHistory(id).filter((e) => e.type === 'user_message');
+    expect(sent()).toMatchObject([{ text: 'fix it', uuid }]);
+
+    // Not a uuid: it gets one.
+    expect(await sessionManager.sendMessage(id, 'next', undefined, undefined, { uuid: '../x' })).toBe(true);
+    expect(sent()[1]).toMatchObject({ text: 'next', uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    await sessionManager.destroySession(id);
+  });
+
+  it('says a thread is closing while messages on their way give up', async () => {
+    const id = 'test-send-closing';
+    let openGate!: () => void;
+    mockAdapter.startGate = new Promise<void>((r) => { openGate = r; });
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    expect(sessionManager.isClosing(id)).toBe(false);
+    const closed = sessionManager.closeSession(id);
+    expect(sessionManager.isClosing(id)).toBe(true);
+    expect(sessionManager.isClosing('another')).toBe(false);
+    openGate();
+    await closed;
+    expect(sessionManager.isClosing(id)).toBe(false);
+  });
 });
 
 describe('AgentSessionManager.steerMessage()', () => {

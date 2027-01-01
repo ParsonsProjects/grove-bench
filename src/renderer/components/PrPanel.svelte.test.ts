@@ -288,7 +288,7 @@ describe('The Branch button and tab', () => {
 
     await fireEvent.click(within(row('checks')).getByRole('checkbox'));
 
-    expect(window.groveBench.sendMessage).toHaveBeenCalledWith(ACTIVE, expect.stringContaining('CI is failing on PR #42'), undefined, undefined);
+    expect(window.groveBench.sendMessage).toHaveBeenCalledWith(ACTIVE, expect.stringContaining('CI is failing on PR #42'), undefined, undefined, { uuid: expect.any(String) });
     expect(within(row('checks')).getByRole('checkbox')).toBeChecked();
   });
 

@@ -1064,7 +1064,10 @@ describe('App: an agent that ends by itself', () => {
     await vi.waitFor(() => { for (const id of ids) expect(messageStore.isHistoryLoaded(id)).toBe(true); });
     for (const id of ids) {
       messageStore.setIsReady(id, true);
-      if (!idle) messageStore.submitMessage(id, { displayText: 'Go', outgoing: 'Go' });
+      if (idle) continue;
+      messageStore.submitMessage(id, { displayText: 'Go', outgoing: 'Go' });
+      // Main has logged it: the turn is under way.
+      messageStore.ingestEvent(id, { type: 'user_message', text: 'Go', uuid: mockGroveBench.sendMessage.mock.calls.at(-1)![4].uuid });
     }
     flushSync();
     mockGroveBench.notify.mockClear();

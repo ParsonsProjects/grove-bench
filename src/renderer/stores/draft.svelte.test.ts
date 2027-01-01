@@ -969,7 +969,7 @@ describe('draftStore.start', () => {
     messageStore.ingestEvent('new1', { type: 'system_init', sessionId: 'p1', model: 'opus', tools: [] });
     expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
     messageStore.resumeQueue('new1');
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith('new1', 'hello', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith('new1', 'hello', undefined, undefined, { uuid: expect.any(String) });
     expect(queue()).toEqual(['then this']);
     messageStore.destroySession('new1');
   });

@@ -189,7 +189,7 @@ describe('MessageQueue', () => {
 
     await fireEvent.click(screen.getAllByText('Send')[1]);
 
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, '/compact');
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, '/compact', undefined, undefined, { uuid: expect.any(String) });
     expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['update the README\nwith details']);
     expect(messageStore.isQueuePaused(SID)).toBe(true);
   });
@@ -224,7 +224,7 @@ describe('MessageQueue', () => {
 
     await fireEvent.click(screen.getByText('Resume'));
 
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'update the README\nwith details', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'update the README\nwith details', undefined, undefined, { uuid: expect.any(String) });
     expect(messageStore.getQueue(SID).map((m) => m.displayText)).toEqual(['/compact']);
     expect(screen.queryByText('Resume')).not.toBeInTheDocument();
   });

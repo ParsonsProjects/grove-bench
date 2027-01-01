@@ -110,7 +110,7 @@ const SESSION_END_WRITE_MS = 2_000;
 const READ_SAFE_BEFORE_RESTART = 'Read-safe mode on: read-only tool calls run without asking. The sandbox only applies once the agent restarts, and may not start at all on this machine.';
 
 /** A steer's uuid, as the renderer makes it (crypto.randomUUID). */
-const STEER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const WINDOW_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Whether `session` is in a turn: from the prompt's user_message (still on
  *  its way to the agent, see unsentPrompts) or the agent starting to reply,
@@ -1889,7 +1889,7 @@ class AgentSessionManager {
     const { handoffSent } = session;
     if (!(handoffSent?.handle === handle && !handoffSent.behindTurn) && pendingHandoff(session.eventHistory)) return 'not-running';
     // The renderer names it, so it can match the read that comes back.
-    if (!content.trim() || !STEER_UUID.test(uuid) || session.pendingSteers?.has(uuid)) return 'not-running';
+    if (!content.trim() || !WINDOW_UUID.test(uuid) || session.pendingSteers?.has(uuid)) return 'not-running';
     const steers = session.pendingSteers ??= new Map();
     steers.set(uuid, { text: content, sentAt: Date.now(), handle });
     try {
@@ -1958,7 +1958,7 @@ class AgentSessionManager {
   /** Prompts on their way to an agent, per thread: waiting on its setup, its
    *  agent or the checkpoint. A Stop marks them, and they aren't sent. Kept
    *  here, not on the session, which a new thread doesn't have yet. */
-  private sending = new Map<string, Set<{ stopped: boolean }>>();
+  private sending = new Map<string, Set<{ stopped: boolean; uuid?: string }>>();
 
   /** Stop the thread's prompts that haven't reached the agent yet. */
   private stopSending(id: string): void {
@@ -1977,16 +1977,21 @@ class AgentSessionManager {
    *  `opts.continued`: Continue on a cut-off turn sent it (cut-off.ts); the
    *  thread marks it so. `opts.replaces`: the messages (their uuids) a usage
    *  limit turned away that this one sends again. It takes their place, so
-   *  the thread doesn't have it twice. */
+   *  the thread doesn't have it twice. `opts.uuid`: the window's name for it,
+   *  which its user_message gets. The window offers a message again after a
+   *  restart or a crash unless it knows that main had it, so one that is on
+   *  its way ('sending') or in the history ('sent-before') doesn't go twice. */
   async sendMessage(
     id: string,
     content: string,
     images?: import('../shared/types.js').ImageAttachment[],
     files?: import('../shared/types.js').FileAttachment[],
-    opts: { continued?: boolean; replaces?: string[] } = {},
-  ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
-    const send = { stopped: false };
+    opts: { continued?: boolean; replaces?: string[]; uuid?: string } = {},
+  ): Promise<boolean | 'nothing-to-send' | 'stopped' | 'sending' | 'sent-before'> {
+    const uuid = opts.uuid && WINDOW_UUID.test(opts.uuid) ? opts.uuid : undefined;
+    const send = { stopped: false, uuid };
     const sending = this.sending.get(id) ?? new Set();
+    if (uuid && [...sending].some((other) => other.uuid === uuid)) return 'sending';
     this.sending.set(id, sending.add(send));
     try {
       return await this.sendPrompt(id, content, images, files, opts, send);
@@ -2002,8 +2007,8 @@ class AgentSessionManager {
     images: import('../shared/types.js').ImageAttachment[] | undefined,
     files: import('../shared/types.js').FileAttachment[] | undefined,
     opts: { continued?: boolean; replaces?: string[] },
-    send: { stopped: boolean },
-  ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
+    send: { stopped: boolean; uuid?: string },
+  ): Promise<boolean | 'nothing-to-send' | 'stopped' | 'sent-before'> {
     // When it was sent, for the thread to show. Taken before the waits below
     // (setup, a wake), which can take minutes.
     const sentAt = Date.now();
@@ -2026,6 +2031,8 @@ class AgentSessionManager {
       return false;
     }
 
+    if (send.uuid && session.eventHistory.some((e) => e.type === 'user_message' && e.uuid === send.uuid)) return 'sent-before';
+
     if (!(await this.awaitQueryHandle(session)) || session.destroying) return false;
 
     // The last turn's suggestion is no longer wanted.
@@ -2043,7 +2050,7 @@ class AgentSessionManager {
     // Attached images and files are saved to disk and the event refers to
     // them, so the thread can show them again when the conversation is
     // reopened, and an agent can be given a file's path.
-    const uuid = crypto.randomUUID();
+    const uuid = send.uuid ?? crypto.randomUUID();
     // The composer only offers attachments to agents that take images; this
     // catches any that arrive anyway (a paste racing an agent switch).
     if (images?.length && !session.adapter.capabilities.imageAttachments) {
@@ -3788,6 +3795,11 @@ class AgentSessionManager {
     if (!session?.emit || !openCutOff(session.eventHistory)) return false;
     session.emit({ type: 'turn_cut_off_dismissed' });
     return true;
+  }
+
+  /** Whether a thread is being closed, by the user or as Grove Bench quits. */
+  isClosing(id: string): boolean {
+    return this.quitting || this.closing.has(id);
   }
 
   /** Resolves once every conversation being closed has finished shutting down. */

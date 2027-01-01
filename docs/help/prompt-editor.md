@@ -134,7 +134,7 @@ With two or more messages queued, **Merge** joins them into one message, in orde
 
 Remove, Clear queue and Merge can be undone for 5 seconds with **Undo** at the top of the queue. It brings back only what they took out: messages you edited, moved or added since stay as they are. If you stopped the agent in the meantime, the queue comes back paused.
 
-The queue is saved, with a message you were editing as you had changed it, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does a new thread's first message, if Grove Bench closed before the agent had it. If the thread hadn't been made yet, the message waits under **Couldn't start** over the next new thread's message box instead.
+The queue is saved, with a message you were editing as you had changed it, so a restart doesn't lose it. A queue that comes back after a restart starts paused: **Resume** sends it. So does anything you sent that the agent didn't have yet when Grove Bench or the thread closed: a message sent while the agent was starting, a steer it hadn't read, a plan waiting to start fresh, or a new thread's first message. If the thread hadn't been made yet, the message waits under **Couldn't start** over the next new thread's message box instead.
 
 Large images and files may not be saved: a note under the queue says so. A message that comes back without some of its files is marked **files gone**. It doesn't go by itself: the queue pauses when it is next. **Edit** it to attach them again, or click **Resume** to send it without.
 
