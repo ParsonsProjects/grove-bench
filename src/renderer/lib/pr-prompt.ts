@@ -4,14 +4,16 @@ import { drawnLine, withoutHidden } from '../../shared/drawn-text.js';
 import { commentText } from './comment-text.js';
 import { isTrustedAssociation } from '../../shared/author-association.js';
 
-/** The turn sent to the session's agent when the user clicks Create PR. */
-export function buildCreatePrPrompt(branch: string, baseBranch: string): string {
+/** The turn sent to the session's agent when the user clicks Create PR.
+ *  `ended`: the branch's last PR, merged or closed. */
+export function buildCreatePrPrompt(branch: string, baseBranch: string, ended?: Pick<PrInfo, 'number' | 'state'>): string {
   return [
     `Create a pull request for this branch (${branch}) targeting ${baseBranch}.`,
     '- If there are uncommitted changes, review them and commit with a well-written message.',
     '- Push the branch to origin with upstream tracking.',
     "- Create the PR with `gh pr create`, writing a concise title and a description that summarizes all of the branch's changes.",
-    '- If a PR already exists for this branch, just push and share its URL.',
+    '- If an open PR already exists for this branch, just push and share its URL.',
+    ...(ended ? [`- PR #${ended.number} for this branch is ${ended.state === 'MERGED' ? 'merged' : 'closed'}, so it doesn't count: leave it as it is and create a new one.`] : []),
   ].join('\n');
 }
 
@@ -55,6 +57,7 @@ export function buildCatchUpPrompt(branch: string, sync: Pick<GitSyncStatus, 'ah
     ...where,
     '- Fetch origin and compare the two sides.',
     "- If origin has new work, merge it in, resolve any conflicts, run the relevant tests and push.",
+    "- If this branch has older copies of commits that were rewritten on GitHub (Update branch can rebase them), merging would bring each in twice. Move the branch to origin's copy and replay only the commits that are new here, keeping any uncommitted changes, then push. Say which commits you left out.",
     "- If origin only has older copies of commits that were rewritten here (a rebase or an amend), a force push would replace them. Don't do it yet: tell me which commits would go, and wait for my answer.",
   ].join('\n');
 }

@@ -1247,7 +1247,10 @@ class PrStore {
   /** Ask the agent to commit, push and open a PR. */
   async createPrWithAgent(id: string): Promise<'sent' | 'queued' | false> {
     const base = await resolveBaseBranch(this.repoOf(id));
-    return this.ask(id, buildCreatePrPrompt(this.branchOf(id), base), ['create-pr']);
+    const branch = this.branchOf(id);
+    const last = this.getPr(id);
+    const ended = last && last.headRefName === branch && (last.state === 'MERGED' || last.state === 'CLOSED') ? last : undefined;
+    return this.ask(id, buildCreatePrPrompt(branch, base, ended), ['create-pr']);
   }
 
   /** The primary PR's review comments, as last read. */

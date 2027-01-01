@@ -14,7 +14,13 @@ describe('buildCreatePrPrompt()', () => {
     expect(prompt).toContain('uncommitted changes');
     expect(prompt).toContain('upstream tracking');
     expect(prompt).toContain('gh pr create');
-    expect(prompt).toContain('already exists');
+    expect(prompt).toContain('an open PR already exists');
+  });
+
+  it("says the branch's last PR doesn't count once it is merged or closed", () => {
+    expect(buildCreatePrPrompt('feat/thing', 'main', { number: 7, state: 'MERGED' })).toContain("PR #7 for this branch is merged, so it doesn't count");
+    expect(buildCreatePrPrompt('feat/thing', 'main', { number: 7, state: 'CLOSED' })).toContain("PR #7 for this branch is closed, so it doesn't count");
+    expect(buildCreatePrPrompt('feat/thing', 'main')).not.toContain('PR #');
   });
 });
 
@@ -30,6 +36,9 @@ describe('the other turns the PR tab asks for', () => {
     const prompt = buildCatchUpPrompt('feat/thing', { ahead: 2, behind: 1 });
     expect(prompt).toContain("has 1 commit it doesn't, and it has 2 of its own");
     expect(prompt).toContain("Don't do it yet");
+    // The other way round: rewritten on GitHub, by Update branch say.
+    expect(prompt).toContain("rewritten on GitHub");
+    expect(prompt).toContain("Move the branch to origin's copy and replay only the commits that are new here");
   });
 
   it('only brings GitHub\'s commits in when there is nothing to push', () => {

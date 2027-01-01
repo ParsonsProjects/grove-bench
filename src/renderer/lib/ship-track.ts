@@ -231,7 +231,7 @@ function nextStep({ sync, pr, pushFailed, canCreatePr, canPublish, branch }: Shi
     return {
       step: 'push',
       headline: there,
-      detail: `Git refuses a push until ${sync.behind === 1 && !sync.unfetched ? "it's" : "they're"} pulled in. The agent can do that. If the branch was rewritten (a rebase or an amend), it needs a force push instead, and the agent asks you first.`,
+      detail: `Git refuses a push until ${sync.behind === 1 && !sync.unfetched ? "it's" : "they're"} pulled in. The agent can do that. If commits were rewritten on one side (a rebase or an amend), the agent works out which, and asks you before any force push.`,
       action: 'catch-up',
       tone: 'act',
     };

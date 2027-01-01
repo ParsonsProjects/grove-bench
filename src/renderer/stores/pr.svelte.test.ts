@@ -533,6 +533,13 @@ describe('multiple PRs per session', () => {
     expect(prStore.prActionBySession[SID].error).toContain('no answer');
   });
 
+  it("tells the agent of the branch's merged PR when it asks for a new one", async () => {
+    setStatus('running');
+    await refreshWith(pr({ number: 41, state: 'MERGED', headRefName: prStore.branchOf(SID) }));
+    expect(await prStore.createPrWithAgent(SID)).toBe('sent');
+    expect(JSON.stringify(mockGroveBench.sendMessage.mock.calls.at(-1))).toContain('PR #41 for this branch is merged');
+    messageStore.destroySession(SID);
+  });
 });
 
 describe('a comment edited since it was sent or dismissed', () => {
