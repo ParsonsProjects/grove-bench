@@ -235,13 +235,14 @@ vi.mock('./app-state.js', async (importOriginal) => {
 
 // ─── Mock Adapter ───
 
-const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}), underway: [] as { threadId: string; project: string }[], stopAll: vi.fn(async () => {}) }));
+const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}), close: vi.fn(async (_id: string) => {}), underway: [] as { threadId: string; project: string }[], stopAll: vi.fn(async () => {}) }));
 vi.mock('./link-project.js', () => ({
   folderKey: (p: string) => path.resolve(p),
   otherGitProjects: async () => linkProject.others,
   linkProject: linkProject.make,
   isLinking: () => false,
   stopLinking: linkProject.stop,
+  closeLinking: linkProject.close,
   linksUnderway: () => linkProject.underway,
   stopAllLinking: linkProject.stopAll,
 }));
@@ -4465,6 +4466,31 @@ describe('AgentSessionManager close/destroy during setup', () => {
     sessionManager.trackPendingSetup('test-close-failed', Promise.reject(new Error('worktree failed')));
     await expect(sessionManager.closeSession('test-close-failed')).resolves.toBeUndefined();
     expect(sessionManager.getSession('test-close-failed')).toBeUndefined();
+  });
+});
+
+describe('a project being added to a thread', () => {
+  const open = async (id: string) => {
+    const window = makeMockWindow();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window, adapterType: 'mock' });
+    linkProject.underway = [{ threadId: id, project: 'web' }, { threadId: 'another', project: 'docs' }];
+    return window;
+  };
+  afterEach(() => { linkProject.underway = []; });
+
+  it('is cut short as the thread is closed, which waits for it and says so', async () => {
+    const window = await open('test-close-link');
+    let stopped!: () => void;
+    linkProject.close.mockImplementationOnce(() => new Promise<void>((r) => { stopped = r; }));
+    let closed = false;
+    const closing = sessionManager.closeSession('test-close-link').then(() => { closed = true; });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(linkProject.close).toHaveBeenCalledWith('test-close-link');
+    expect(closed).toBe(false);
+    stopped();
+    await closing;
+    const said = window._send.mock.calls.map((call: unknown[]) => call[1] as { message?: string } | undefined).filter((e) => e?.message?.includes('closed while'));
+    expect(said).toEqual([{ type: 'status', level: 'warning', message: expect.stringMatching(/^This thread was closed while web was being added/) }]);
   });
 });
 

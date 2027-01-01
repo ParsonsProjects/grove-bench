@@ -70,7 +70,7 @@ import {
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
 import { gitRepoOf, hasCommits, inOtherCheckout, inTempFolder } from './git-repo-of.js';
-import { folderKey, isLinking, linkProject, linksUnderway, otherGitProjects, stopAllLinking, stopLinking, type MadeLink } from './link-project.js';
+import { closeLinking, folderKey, isLinking, linkProject, linksUnderway, otherGitProjects, stopAllLinking, stopLinking, type MadeLink } from './link-project.js';
 import { SessionProjectLinks, type ProjectLinksHost } from './session-project-links.js';
 
 // SDK teardown rejections (a query closed with control responses in flight)
@@ -2947,7 +2947,7 @@ class AgentSessionManager {
    *  An agent that can't take them all as it runs restarts once it ends. One
    *  that hasn't been `told` hears of the project with the next message. */
   private async takeLink(session: ManagedSession, handle: AgentQueryHandle, { link, links }: MadeLink, told: boolean): Promise<void> {
-    const running = session.queryHandle === handle && !this.stoppedRuns.has(handle);
+    const running = session.queryHandle === handle && !this.stoppedRuns.has(handle) && !session.destroying;
     // One taken as it runs doesn't have the project's CLAUDE.md loaded.
     const [note] = linkedProjectNotes([link], !running && session.adapter.capabilities.additionalDirectoryInstructions === true);
     this.applyLinks(session, links, told && running ? '' : linkChangeNote({ linked: note }));
@@ -3456,6 +3456,15 @@ class AgentSessionManager {
       return setup ? this.closeAfterSetup(id, setup, cutOff) : this.closing.get(id) ?? Promise.resolve();
     }
 
+    // A project being added to it stays, set up as far as it got. A quit has
+    // said so already (closeAll).
+    const links = closeLinking(id);
+    if (!cutOff) {
+      for (const { threadId, project } of linksUnderway()) {
+        if (threadId === id) session.emit?.({ type: 'status', level: 'warning', message: `This thread was closed while ${project} was being added to it, so that was cut short and its worktree may lack copied files, submodules, dependencies or its setup command's work.` });
+      }
+    }
+
     // Out of the map at once so a reopen can't reattach to the dying agent;
     // createSession() waits on `closing` instead.
     this.sessions.delete(id);
@@ -3465,6 +3474,7 @@ class AgentSessionManager {
       } catch (err) {
         logger.warn(`Closing session ${id} failed:`, err);
       } finally {
+        await links;
         // Written before the close settles: a resume waits on it, then reads
         // the log back from disk.
         await this.events.closeLog(session);
