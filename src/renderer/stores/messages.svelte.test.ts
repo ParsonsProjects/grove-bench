@@ -728,12 +728,12 @@ describe('ingestEvent: files_made', () => {
       { path: 'shots/home.png', kind: 'image' as const, size: 70, image: { file: 'c'.repeat(32) + '.png' } },
       { path: 'report.pdf', kind: 'pdf' as const, size: 9 },
     ];
-    messageStore.ingestEvent(SID, { type: 'files_made', files, more: 2 });
+    messageStore.ingestEvent(SID, { type: 'files_made', files, more: 2, incomplete: true });
     messageStore.ingestEvent(SID, { type: 'result', subtype: 'success', isError: false });
 
     const msgs = messageStore.getMessages(SID);
     expect(msgs.map((m) => m.kind)).toEqual(['text', 'files_made', 'result']);
-    expect(msgs[1]).toMatchObject({ kind: 'files_made', files, more: 2 });
+    expect(msgs[1]).toMatchObject({ kind: 'files_made', files, more: 2, incomplete: true });
   });
 });
 

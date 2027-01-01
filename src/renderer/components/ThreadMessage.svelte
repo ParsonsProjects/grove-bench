@@ -151,7 +151,7 @@
   <CutOffBlock {sessionId} message={msg} />
 
 {:else if msg.kind === 'files_made'}
-  <FilesMadeBlock {sessionId} files={msg.files} more={msg.more} />
+  <FilesMadeBlock {sessionId} files={msg.files} more={msg.more} incomplete={msg.incomplete} />
 
 {:else if msg.kind === 'result'}
   <!-- Focus only shows a turn that ended with errors (isMessageVisible), and

@@ -8,11 +8,11 @@
  * `app`, so the main process's modules (the logger, settings) can't load in it.
  */
 import { parentPort } from 'node:worker_threads';
-import { createWatchService, isWatchRequest, type WatchMessage } from './turn-files-watcher.js';
+import { createWatchService, findChangedSince, isWatchRequest, type WatchMessage } from './turn-files-watcher.js';
 
 if (parentPort) {
   const port = parentPort;
-  const service = createWatchService({ post: (message) => port.postMessage(message) });
+  const service = createWatchService({ post: (message) => port.postMessage(message), scan: findChangedSince });
   port.on('message', (data: unknown) => {
     if (isWatchRequest(data)) service.handle(data);
   });

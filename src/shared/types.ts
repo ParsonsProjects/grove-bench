@@ -490,8 +490,9 @@ export type AgentEvent =
   | { type: 'tool_update'; toolUseId: string; toolName?: string; toolInput?: unknown; toolCategory?: ToolCategory; toolView?: ToolView }
   | { type: 'tool_result'; toolUseId: string; content: string; isError?: boolean; images?: StoredImage[]; parentToolUseId?: string }
   /** Files the agent made during the turn, sent just before its result.
-   *  `more`: how many others were left off the list. */
-  | { type: 'files_made'; files: MadeFile[]; more?: number }
+   *  `more`: how many others were left off the list. `incomplete`: too much
+   *  changed at once to see every file, so there may be others. */
+  | { type: 'files_made'; files: MadeFile[]; more?: number; incomplete?: boolean }
   /** Restoring files kept a copy (`copy`, a commit) of the ones it replaced:
    *  after a rewind, after bringing a copy back, or when a restore failed
    *  partway (`unfinished`). The thread offers it back (bringBackFiles). `at`: when

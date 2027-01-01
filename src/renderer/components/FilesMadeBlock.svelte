@@ -13,7 +13,7 @@
   import type { MadeFile, MadeFileKind } from '../../shared/types.js';
   import type { ThreadImage } from '../stores/messages.svelte.js';
 
-  let { sessionId, files, more }: { sessionId: string; files: MadeFile[]; more?: number } = $props();
+  let { sessionId, files, more, incomplete }: { sessionId: string; files: MadeFile[]; more?: number; incomplete?: boolean } = $props();
 
   let images = $derived(files.filter((f) => f.kind === 'image').map((f): ThreadImage =>
     f.image ? { file: f.image.file, name: f.path, path: f.path } : { name: f.path, path: f.path }));
@@ -61,5 +61,8 @@
   {/if}
   {#if more}
     <div class="text-caption text-muted-foreground mt-1">and {more} more</div>
+  {/if}
+  {#if incomplete}
+    <div class="text-caption text-muted-foreground mt-1">Too much changed at once to check everything, so there may be others</div>
   {/if}
 </div>

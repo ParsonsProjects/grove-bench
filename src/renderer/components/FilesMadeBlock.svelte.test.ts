@@ -65,5 +65,11 @@ describe('FilesMadeBlock', () => {
   it('counts the files it left off', () => {
     render(FilesMadeBlock, { sessionId: SID, files: [{ path: 'a.pdf', kind: 'pdf', size: 1 }], more: 5 });
     expect(screen.getByText('and 5 more')).toBeInTheDocument();
+    expect(screen.queryByText(/there may be others/)).toBeNull();
+  });
+
+  it('says so when there may be files nobody saw', () => {
+    render(FilesMadeBlock, { sessionId: SID, files: [{ path: 'a.pdf', kind: 'pdf', size: 1 }], incomplete: true });
+    expect(screen.getByText(/there may be others/)).toBeInTheDocument();
   });
 });

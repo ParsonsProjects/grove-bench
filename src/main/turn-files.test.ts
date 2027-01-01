@@ -197,7 +197,7 @@ describe('TurnFiles', () => {
 
   it('lists nothing when the folder cannot be watched', async () => {
     const t = new TurnFiles(ROOT, START, { watch: () => { throw new Error('ENOENT'); }, stat: fakeStat({}) });
-    expect(await t.finish()).toEqual({ files: [], more: 0 });
+    expect(await t.finish()).toEqual({ files: [], more: 0, incomplete: false });
   });
 });
 
@@ -227,8 +227,8 @@ describe('createWatchClient', () => {
     const watch = createWatchClient({ startThread: thread.startThread, noteChanges });
     const a = vi.fn();
     const b = vi.fn();
-    watch('/a', a, vi.fn());
-    watch('/b', b, vi.fn());
+    watch('/a', a, vi.fn(), vi.fn());
+    watch('/b', b, vi.fn(), vi.fn());
     expect(thread.startThread).toHaveBeenCalledTimes(1);
     expect(thread.requests).toEqual([{ type: 'watch', id: 1, root: '/a' }, { type: 'watch', id: 2, root: '/b' }]);
 
@@ -246,7 +246,7 @@ describe('createWatchClient', () => {
     let finished = false;
     const finishing = t.finish().then((r) => { finished = true; return r; });
     await new Promise((r) => setTimeout(r, 0));
-    expect(thread.requests.at(-1)).toEqual({ type: 'unwatch', id: 1 });
+    expect(thread.requests.at(-1)).toEqual({ type: 'unwatch', id: 1, list: true });
     expect(finished).toBe(false);
 
     thread.send({ type: 'changes', count: 1, paths: [[1, ['late.png']]] });
@@ -254,11 +254,27 @@ describe('createWatchClient', () => {
     expect((await finishing).files.map((f) => f.path)).toEqual(['late.png']);
   });
 
+  it('says when the list may miss files: the thread says so, failed, or never answered', async () => {
+    const thread = fakeThread();
+    const watch = createWatchClient({ startThread: thread.startThread, noteChanges: vi.fn(), unwatchWaitMs: 20 });
+    const ending = (id: number, last: unknown) => {
+      const t = new TurnFiles(ROOT, START, { watch, stat: fakeStat({ 'a.png': {} }) });
+      thread.send({ type: 'changes', count: 1, paths: [[id, ['a.png']]] });
+      const done = t.finish();
+      if (last) thread.send(last);
+      return done;
+    };
+    expect(await ending(1, { type: 'unwatched', id: 1 })).toMatchObject({ files: [{ path: 'a.png' }], incomplete: false });
+    expect(await ending(2, { type: 'unwatched', id: 2, incomplete: true })).toMatchObject({ files: [{ path: 'a.png' }], incomplete: true });
+    expect(await ending(3, { type: 'error', id: 3, message: 'EPERM' })).toMatchObject({ files: [{ path: 'a.png' }], incomplete: true });
+    expect(await ending(4, null)).toMatchObject({ files: [{ path: 'a.png' }], incomplete: true });
+  });
+
   it("doesn't wait past unwatchWaitMs for a thread that doesn't answer", async () => {
     vi.useFakeTimers();
     const thread = fakeThread();
     const watch = createWatchClient({ startThread: thread.startThread, noteChanges: vi.fn(), unwatchWaitMs: 2_000 });
-    const w = watch('/a', vi.fn(), vi.fn());
+    const w = watch('/a', vi.fn(), vi.fn(), vi.fn());
 
     let closed = false;
     void Promise.resolve(w.close()).then(() => { closed = true; });
@@ -274,7 +290,7 @@ describe('createWatchClient', () => {
 
     for (let i = 0; i < MAX_THREAD_FAILURES; i++) {
       const onError = vi.fn();
-      const w = watch(ROOT, vi.fn(), onError);
+      const w = watch(ROOT, vi.fn(), onError, vi.fn());
       thread.send({ type: 'ready' });
       const crash = new Error(`crash ${i}`);
       thread.exit(crash);
@@ -285,7 +301,7 @@ describe('createWatchClient', () => {
 
     // Now in this process: ROOT doesn't exist, so the watch fails at once.
     const onError = vi.fn();
-    watch(ROOT, vi.fn(), onError);
+    watch(ROOT, vi.fn(), onError, vi.fn());
     expect(thread.startThread).toHaveBeenCalledTimes(MAX_THREAD_FAILURES);
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('ENOENT') }));
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('in the main process'), expect.anything());
@@ -295,13 +311,13 @@ describe('createWatchClient', () => {
     const thread = fakeThread();
     const watch = createWatchClient({ startThread: thread.startThread, noteChanges: vi.fn() });
     const onError = vi.fn();
-    watch(ROOT, vi.fn(), onError);
+    watch(ROOT, vi.fn(), onError, vi.fn());
     expect(onError).not.toHaveBeenCalled();
 
     thread.exit(new Error('Cannot find module'));
     // Watched here now: ROOT doesn't exist, so the watch fails at once.
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('ENOENT') }));
-    watch(ROOT, vi.fn(), vi.fn());
+    watch(ROOT, vi.fn(), vi.fn(), vi.fn());
     expect(thread.startThread).toHaveBeenCalledTimes(1);
   });
 
@@ -315,7 +331,7 @@ describe('createWatchClient', () => {
     });
     const watch = createWatchClient({ startThread, noteChanges: vi.fn(), loadTimeoutMs: 10_000 });
     const onError = vi.fn();
-    watch(ROOT, vi.fn(), onError);
+    watch(ROOT, vi.fn(), onError, vi.fn());
 
     await vi.advanceTimersByTimeAsync(9_999);
     expect(terminate).not.toHaveBeenCalled();
@@ -326,7 +342,7 @@ describe('createWatchClient', () => {
 
     // The stopped thread's late ready changes nothing.
     send!({ type: 'ready' });
-    watch(ROOT, vi.fn(), vi.fn());
+    watch(ROOT, vi.fn(), vi.fn(), vi.fn());
     expect(startThread).toHaveBeenCalledTimes(1);
   });
 
@@ -335,7 +351,7 @@ describe('createWatchClient', () => {
     const thread = fakeThread();
     const watch = createWatchClient({ startThread: thread.startThread, noteChanges: vi.fn(), loadTimeoutMs: 10_000 });
     const onError = vi.fn();
-    watch(ROOT, vi.fn(), onError);
+    watch(ROOT, vi.fn(), onError, vi.fn());
     thread.send({ type: 'ready' });
     await vi.advanceTimersByTimeAsync(20_000);
     expect(onError).not.toHaveBeenCalled();
@@ -345,8 +361,8 @@ describe('createWatchClient', () => {
     const startThread = vi.fn<StartThread>(() => { throw new Error('no worker'); });
     const watch = createWatchClient({ startThread, noteChanges: vi.fn() });
     const onError = vi.fn();
-    watch(ROOT, vi.fn(), onError);
-    watch(ROOT, vi.fn(), vi.fn());
+    watch(ROOT, vi.fn(), onError, vi.fn());
+    watch(ROOT, vi.fn(), vi.fn(), vi.fn());
     expect(startThread).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('ENOENT') }));
   });
