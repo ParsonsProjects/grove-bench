@@ -26,6 +26,7 @@ import {
   type SpawnProcessOptions,
 } from './process-host.js';
 import { isBackground } from './background-work.js';
+import { trackGit } from './git-underway.js';
 import { commandFailure, onceQuiet, stripFinalNewline, throwAway } from './process-host-leftover.js';
 import { logger } from './logger.js';
 
@@ -76,7 +77,9 @@ class HostLostError extends Error {}
 export async function runInAgentHost(file: string, args: string[], options: AgentHostRunOptions = {}): Promise<ProcessResult> {
   options.signal?.throwIfAborted();
   try {
-    return await runOnce(file, args, options);
+    const run = runOnce(file, args, options);
+    // gh.ts marks the calls that only read idempotent.
+    return await (options.idempotent ? run : trackGit(file, args, run));
   } catch (e) {
     if (!(e instanceof HostLostError) || !options.idempotent) throw e;
     // By now the host's exit has been handled, so this starts in the host

@@ -29,6 +29,7 @@ import { closePerfLog } from './perf-log.js';
 import { startHealthLog } from './perf-health.js';
 import { measureSystem } from './perf-system.js';
 import { agentHostPid, startProcessHost, stopProcessHost } from './process-host.js';
+import { gitSettled, gitUnderway } from './git-underway.js';
 import { measureProcesses, windowsExeName } from './process-memory.js';
 import { startSkillScheduler, stopSkillScheduler } from './skill-schedules.js';
 import { recheckGhLogin } from './gh.js';
@@ -335,6 +336,8 @@ app.on('will-quit', () => {
  *  closing (one closed just before quitting), no project being added to one,
  *  no terminal, no clone. */
 function nothingRunning(): boolean {
+  // Nor a commit or a push from the window.
+  if (gitUnderway()) return false;
   return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && linksUnderway().length === 0 && terminalManager.count === 0 && !cloneRunning();
 }
 
@@ -345,7 +348,8 @@ let shutdownDone: Promise<void> | null = null;
 let quitReason: CutOffReason = 'quit';
 
 /**
- * Graceful shutdown: stop every agent and shell, and a clone still running. Worktrees, branches and
+ * Graceful shutdown: stop every agent and shell, and a clone still running,
+ * and let git finish what it is doing (git-underway.ts). Worktrees, branches and
  * checkpoints are left alone; conversations reopen on the next launch.
  * Runs once: quitting and "Restart to update" both wait on it.
  */
@@ -362,7 +366,7 @@ function shutdown(reason: CutOffReason = quitReason): Promise<void> {
     }
     logger.info(`Closing ${sessionManager.count} sessions...`);
     // closeAll() also waits for conversations already closing or being set up.
-    await runQuitCleanup(() => Promise.all([terminalManager.killAll(), sessionManager.closeAll(reason), stopClone()]));
+    await runQuitCleanup(() => Promise.all([terminalManager.killAll(), sessionManager.closeAll(reason), stopClone(), gitSettled()]));
   })();
   return shutdownDone;
 }

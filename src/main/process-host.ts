@@ -81,6 +81,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { backgroundFor } from './background-work.js';
 import { freezeLog, launchLabel } from './freeze-log.js';
+import { trackGit } from './git-underway.js';
 import { logger } from './logger.js';
 import { perfLine } from './perf-log.js';
 import {
@@ -1115,7 +1116,7 @@ export function runProcess(file: string, args: string[], options?: HostedOptions
 export function runProcess(file: string, args: string[], options?: HostedOptions): Promise<unknown> {
   const withPath = withGrovePath(options);
   const background = backgroundFor();
-  return processHost.run(file, args, background ? { ...withPath, ...background, background: true, timeout: withPath?.timeout ?? BACKGROUND_LIMIT_MS } : withPath);
+  return trackGit(file, args, processHost.run(file, args, background ? { ...withPath, ...background, background: true, timeout: withPath?.timeout ?? BACKGROUND_LIMIT_MS } : withPath));
 }
 
 /**
