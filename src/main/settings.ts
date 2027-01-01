@@ -624,6 +624,17 @@ export function forgetProjectSettings(repoPath: string): GroveBenchSettings['pro
   return rest;
 }
 
+/** Give a project that moved its own settings back, unless it has some by
+ *  now. Returns them all, or null when nothing moved. */
+export function moveProjectSettings(from: string, to: string): GroveBenchSettings['projectSettings'] | null {
+  const settings = getSettings();
+  const { [from]: moving, ...rest } = settings.projectSettings;
+  if (!moving || rest[to]) return null;
+  const projectSettings = { ...rest, [to]: moving };
+  saveSettings({ ...settings, projectSettings });
+  return projectSettings;
+}
+
 /** Test hook: forget the cached settings and any earlier read failure. */
 export function resetSettingsCache(): void {
   cached = null;

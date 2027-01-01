@@ -118,7 +118,7 @@ describe('Cloning', () => {
 
   it('carries on with the dialog closed, and offers what the project left behind in its toast', async () => {
     const clone = heldClone();
-    vi.mocked(api.leftBehind).mockResolvedValueOnce({ from: '/old/svelte', notes: 2, followUps: 0 });
+    vi.mocked(api.leftBehind).mockResolvedValueOnce({ from: '/old/svelte', notes: 2, followUps: 0, settings: false });
     const { unmount } = await open('clone');
     await type('Address', 'sveltejs/svelte');
     await fireEvent.click(button('Clone'));
@@ -134,7 +134,7 @@ describe('Cloning', () => {
     // No dialog takes the keyboard by itself.
     expect(movedProjectStore.ask).toBeNull();
     await fireEvent.click(more);
-    expect(movedProjectStore.ask).toEqual({ from: '/old/svelte', notes: 2, followUps: 0, repoPath: '/code/svelte' });
+    expect(movedProjectStore.ask).toEqual({ from: '/old/svelte', notes: 2, followUps: 0, settings: false, repoPath: '/code/svelte' });
   });
 
   it('says why it failed, and keeps the form to try again', async () => {

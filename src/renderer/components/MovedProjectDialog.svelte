@@ -5,15 +5,16 @@
   import { movedProjectStore } from '../stores/movedProject.svelte.js';
   import { errorMessage } from '../../shared/error-message.js';
 
-  /** Offers a project just added the memory and follow-ups of one with the
+  /** Offers a project just added the memory, follow-ups and settings of one with the
    *  same folder name whose folder is gone (movedProjectStore). */
   const ask = $derived(movedProjectStore.ask);
   let moving = $state(false);
   let error = $state('');
 
   const count = (n: number, one: string) => (n === 0 ? '' : `${n} ${one}${n === 1 ? '' : 's'}`);
-  const has = $derived(ask ? [count(ask.notes, 'memory file'), count(ask.followUps, 'follow-up')].filter(Boolean).join(' and ') : '');
-  const what = $derived(!ask ? '' : ask.notes === 0 ? 'follow-ups' : ask.followUps === 0 ? 'memory' : 'memory and follow-ups');
+  const list = (parts: string[]) => parts.filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1');
+  const has = $derived(ask ? list([count(ask.notes, 'memory file'), count(ask.followUps, 'follow-up'), ask.settings ? 'own settings' : '']) : '');
+  const what = $derived(ask ? list([ask.notes ? 'memory' : '', ask.followUps ? 'follow-ups' : '', ask.settings ? 'settings' : '']) : '');
 
   function close() {
     movedProjectStore.ask = null;
@@ -40,7 +41,7 @@
       <Dialog.Header>
         <Dialog.Title>Did this project move?</Dialog.Title>
         <Dialog.Description>
-          A project with the same folder name was at <code class="text-foreground break-words">{ask.from}</code>. That folder is gone, but its {has} {ask.notes + ask.followUps === 1 ? 'is' : 'are'} still here. If it's the same project, bring its {what} over.
+          A project with the same folder name was at <code class="text-foreground break-words">{ask.from}</code>. That folder is gone, but its {has} {ask.notes + ask.followUps === 1 && !ask.settings ? 'is' : 'are'} still here. If it's the same project, bring its {what} over.
         </Dialog.Description>
       </Dialog.Header>
       {#if error}

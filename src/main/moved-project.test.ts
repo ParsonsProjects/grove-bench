@@ -7,6 +7,7 @@ import * as memory from './memory.js';
 import * as jsonFile from './json-file.js';
 import { addFollowUp, listFollowUps, markFollowUpDone, resetFollowUpsForTest } from './follow-ups.js';
 import { bringOver, leftBehind } from './moved-project.js';
+import { getSettings, resetSettingsCache, saveSettings } from './settings.js';
 
 let tmpDir: string;
 /** A project folder that isn't there any more, and where it is now. */
@@ -38,14 +39,14 @@ describe('leftBehind', () => {
     note(OLD, 'repo/overview.md');
     note(OLD, 'sessions/a.md');
     followUp(OLD, 'Fix login');
-    expect(await leftBehind(NEW)).toEqual({ from: OLD, notes: 2, followUps: 1 });
+    expect(await leftBehind(NEW)).toEqual({ from: OLD, notes: 2, followUps: 1, settings: false });
   });
 
   it('finds one that has only follow-ups, or only memory', async () => {
     followUp(OLD, 'Fix login');
-    expect(await leftBehind(NEW)).toEqual({ from: OLD, notes: 0, followUps: 1 });
+    expect(await leftBehind(NEW)).toEqual({ from: OLD, notes: 0, followUps: 1, settings: false });
     note(path.join(tmpDir, 'gone', 'web'), 'repo/overview.md');
-    expect(await leftBehind(path.join(tmpDir, 'after', 'web'))).toEqual({ from: path.join(tmpDir, 'gone', 'web'), notes: 1, followUps: 0 });
+    expect(await leftBehind(path.join(tmpDir, 'after', 'web'))).toEqual({ from: path.join(tmpDir, 'gone', 'web'), notes: 1, followUps: 0, settings: false });
   });
 
   it('finds nothing for a project that still exists where it was, has another name, or has nothing', async () => {
@@ -79,6 +80,28 @@ describe('leftBehind', () => {
     expect(await leftBehind(NEW)).toMatchObject({ from: OLD });
     age(older, '2025-01-01');
     expect(await leftBehind(NEW)).toMatchObject({ from: older });
+  });
+});
+
+describe("a project's own settings", () => {
+  const own = { baseBranch: 'develop', copyFiles: ['.env'] };
+  afterEach(() => resetSettingsCache());
+  beforeEach(() => resetSettingsCache());
+
+  it('are offered and brought over, also on their own', async () => {
+    saveSettings({ ...getSettings(), projectSettings: { [OLD]: own } });
+    expect(await leftBehind(NEW)).toEqual({ from: OLD, notes: 0, followUps: 0, settings: true });
+    expect(await bringOver(OLD, NEW)).toEqual({ [NEW]: own });
+    expect(getSettings().projectSettings).toEqual({ [NEW]: own });
+  });
+
+  it("don't replace some made since", async () => {
+    note(OLD, 'repo/overview.md');
+    const mine = { baseBranch: 'main' };
+    saveSettings({ ...getSettings(), projectSettings: { [OLD]: own, [NEW]: mine } });
+    expect(await leftBehind(NEW)).toMatchObject({ settings: false });
+    expect(await bringOver(OLD, NEW)).toBeNull();
+    expect(getSettings().projectSettings[NEW]).toEqual(mine);
   });
 });
 
@@ -163,7 +186,7 @@ describe('bringOver', () => {
     vi.mocked(again.getPath).mockReturnValue(path.join(tmpDir, 'data'));
     const fresh = { ...await import('./memory.js'), ...await import('./moved-project.js'), ...await import('./follow-ups.js') };
     expect(fresh.readMemoryFile(NEW, 'repo/overview.md')).toBe('old');
-    expect(await fresh.leftBehind(NEW)).toEqual({ from: OLD, notes: 0, followUps: 1 });
+    expect(await fresh.leftBehind(NEW)).toEqual({ from: OLD, notes: 0, followUps: 1, settings: false });
     await fresh.bringOver(OLD, NEW);
     expect(fresh.listFollowUps()!.map((f) => f.repoPath)).toEqual([NEW]);
     expect(await fresh.leftBehind(NEW)).toBeNull();
@@ -186,7 +209,7 @@ describe("a folder that can't be told to be gone", () => {
     await expect(bringOver(OLD, NEW)).rejects.toThrow(/can't be checked just now/);
     expect(memory.hasMemory(OLD)).toBe(true);
     spy.mockRestore();
-    expect(await leftBehind(NEW)).toEqual({ from: OLD, notes: 1, followUps: 0 });
+    expect(await leftBehind(NEW)).toEqual({ from: OLD, notes: 1, followUps: 0, settings: false });
   });
 
   it("isn't waited for long: a share that is offline takes a while to say so", async () => {
