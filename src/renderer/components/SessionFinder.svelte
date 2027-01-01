@@ -115,6 +115,13 @@
   let foundHits = $state<CrossSessionSearchHit[]>([]);
   // A thread can go while its hits are listed.
   let contentHits = $derived(foundHits.filter((hit) => threads.some((s) => s.id === hit.sessionId)));
+  /** The search stopped at one of its limits. */
+  let moreMayMatch = $derived.by(() => {
+    if (foundHits.length >= MAX_CONTENT_HITS) return true;
+    const perThread = new Map<string, number>();
+    for (const { sessionId } of foundHits) perThread.set(sessionId, (perThread.get(sessionId) ?? 0) + 1);
+    return [...perThread.values()].some((n) => n >= HITS_PER_CONVERSATION);
+  });
   /** The query foundHits are for. The last one's stay in view while a new
    *  one is searched for, so the list doesn't flicker, but open nothing. */
   let hitsQuery = $state('');
@@ -314,7 +321,7 @@
     </div>
 
     {#if totalResults === 0 && !contentLoading}
-      <div class="px-3 py-4 text-xs text-muted-foreground text-center" role="status">No matches found</div>
+      <div class="px-3 py-4 text-xs text-muted-foreground text-center" role="status">No matches found. Subagents' messages aren't searched.</div>
     {/if}
     <div bind:this={listEl} id={listId} class="max-h-96 overflow-y-auto overflow-x-hidden scroll-py-1" role="listbox" aria-label="Results">
       {#if pageResults.length > 0}
@@ -412,6 +419,10 @@
         </div>
       {/if}
     </div>
+
+    {#if moreMayMatch}
+      <div class="px-3 py-1.5 border-t border-border text-caption text-muted-foreground" role="status">More messages may match. Add a word, or open a thread and press Ctrl+F.</div>
+    {/if}
 
     <div class="px-3 py-1.5 border-t border-border text-micro text-muted-foreground flex gap-3">
       <span class="flex items-center gap-1"><Kbd variant="key">↑</Kbd><Kbd variant="key">↓</Kbd> navigate</span>

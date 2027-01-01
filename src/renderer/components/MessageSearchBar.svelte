@@ -127,7 +127,7 @@
         {:else if hits.length > 0}
           {hits.length}{hits.length === 100 ? '+' : ''} match{hits.length === 1 ? '' : 'es'}
         {:else}
-          no results
+          no results<span>, subagents aren't searched</span>
         {/if}
       </span>
     {/if}

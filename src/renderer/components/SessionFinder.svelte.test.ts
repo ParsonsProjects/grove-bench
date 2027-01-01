@@ -545,3 +545,34 @@ describe('SessionFinder and the keyboard', () => {
     store.repos = [];
   });
 });
+
+describe('SessionFinder: when more may match', () => {
+  const NOTE = /More messages may match/;
+  const hits = (n: number, sessionId = (_i: number) => 's2'): CrossSessionSearchHit[] =>
+    Array.from({ length: n }, (_, i) => ({ sessionId: sessionId(i), eventIndex: i, kind: 'assistant', snippet: 'the parser' }));
+
+  it('says so once a thread has as many messages as it lists', async () => {
+    mockGroveBench.searchAllEventHistory.mockResolvedValue(hits(3));
+    render(SessionFinder, { onclose: () => {} });
+    await typeQuery('parser');
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+  });
+
+  it('says so once it stopped looking', async () => {
+    store.sessions = Array.from({ length: 30 }, (_, i) => ({ id: `t${i}`, branch: `b${i}`, repoPath: '/repo-a', status: 'stopped' })) as any;
+    mockGroveBench.searchAllEventHistory.mockResolvedValue(hits(30, (i) => `t${i}`));
+    render(SessionFinder, { onclose: () => {} });
+    await typeQuery('parser');
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+  });
+
+  it('says nothing when it lists them all, and what it left out when there are none', async () => {
+    mockGroveBench.searchAllEventHistory.mockResolvedValue(hits(2));
+    render(SessionFinder, { onclose: () => {} });
+    await typeQuery('parser');
+    expect(screen.queryByText(NOTE)).toBeNull();
+    mockGroveBench.searchAllEventHistory.mockResolvedValue([]);
+    await typeQuery('zzzzqqq');
+    expect(screen.getByText(/No matches found/)).toHaveTextContent("Subagents' messages aren't searched");
+  });
+});
