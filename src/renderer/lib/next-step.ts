@@ -9,6 +9,7 @@ import { parseCheckoutId } from '../../shared/checkout-id.js';
 /** Each opens the Branch tab, where the step itself is one press. Those
  *  missing need nothing from you, or are what Done is for. */
 const STEP: Partial<Record<ShipAction, string>> = {
+  'push-base': 'Push the base branch…',
   'push': 'Push…',
   'retry-push': 'Push again…',
   'create-pr': 'Create a pull request…',

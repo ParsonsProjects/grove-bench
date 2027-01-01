@@ -33,7 +33,9 @@ import { inspectProjectFolder, projectKind } from './project-path.js';
 import { bringOver, leftBehind } from './moved-project.js';
 import { projectPickerStart } from './folder-picker.js';
 import { cloneProject, createProject, stopClone } from './new-project.js';
-import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
+import { publishChoices, publishProject, pushBase, readyToPush } from './publish-project.js';
+import type { PublishOpts } from '../shared/publish.js';
+import { prsForBranches, prCreate, prDetails, prReviewComments, prJobLog, prRerunFailed, ghLogin, ghReason, isNetworkError, isNoRemoteError, isRateLimitError, openPrs, reviewRequestedPrs, GH_OFFLINE_COOLDOWN_MS, GH_OFFLINE_MESSAGE, GH_RATE_LIMITED_MESSAGE } from './gh.js';
 import { tempBranchName, isTempBranch, generateBranchName } from './branch-name.js';
 import { displayTextFromSent } from '../shared/prompt-text.js';
 import { EMPTY_THREAD_ITEMS, threadItems } from '../shared/thread-items.js';
@@ -2242,8 +2244,21 @@ export function registerHandlers() {
   ipcMain.handle(IPC.GIT_PUSH, async (_event, id: string) => {
     const checkout = checkoutOf(id);
     if (!checkout) throw new Error(`Worktree not found for session ${id}`);
-    await push(checkout.path, await branchToPush(checkout));
+    const branch = await branchToPush(checkout);
+    await readyToPush(checkout.repoPath);
+    await push(checkout.path, branch);
   });
+
+  // ─── Publishing a project to GitHub (publish-project.ts) ───
+
+  ipcMain.handle(IPC.PUBLISH_CHOICES, async (_event, id: string) => publishChoices(prRepo(id).repoPath));
+
+  ipcMain.handle(IPC.PUBLISH_PROJECT, async (_event, id: string, opts: PublishOpts) => {
+    if (typeof opts?.owner !== 'string' || typeof opts.name !== 'string' || typeof opts.private !== 'boolean') throw new Error('Nothing to publish');
+    return publishProject(prRepo(id).repoPath, opts);
+  });
+
+  ipcMain.handle(IPC.GIT_PUSH_BASE, async (_event, id: string) => pushBase(prRepo(id).repoPath));
 
   // Polled to keep what's shown current: background work (background-work.ts).
   ipcMain.handle(IPC.GIT_SYNC_STATUS, (_event, sessionId: string, pr?: SyncPr) => inBackground(async () => {
@@ -2533,6 +2548,7 @@ export function registerHandlers() {
     try {
       return await prsForBranches(worktree.repoPath, branches, selfLogin);
     } catch (e) {
+      if (isNoRemoteError(e)) return [];
       rethrowGhFailure(e);
     }
   }));
@@ -2605,6 +2621,7 @@ export function registerHandlers() {
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     // The branch must exist on origin before gh can open a PR for it.
     const branch = await branchToPush(worktree);
+    await readyToPush(worktree.repoPath);
     await push(worktree.path, branch);
     return prCreate(worktree.repoPath, branch, opts);
   });

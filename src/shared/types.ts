@@ -1,4 +1,5 @@
 import type { CloneProgress } from './new-project.js';
+import type { PublishChoices, PublishOpts } from './publish.js';
 import type { ToolView } from './tool-view.js';
 import type { GitConflictCode } from './git-conflicts.js';
 import type { LimitKind } from './limits.js';
@@ -1352,6 +1353,9 @@ export interface GitSyncStatus {
   /** GitHub has commits of the branch that were never fetched, which
    *  `behind` doesn't count. */
   unfetched?: true;
+  /** The project has no remote to push to, or its origin has nothing on it
+   *  yet (unpublished in git.ts). */
+  unpublished?: 'no-remote' | 'empty';
 }
 
 /** The PR of the branch checked out, which says where GitHub has it
@@ -2480,6 +2484,14 @@ export interface GroveBenchAPI {
    *  is gone (backgroundAgentStore asks). */
   generateCommitMessage(sessionId: string, substituteAgent?: string): Promise<string>;
   push(sessionId: string): Promise<void>;
+  /** Who the project's GitHub repository can belong to, and the branch that
+   *  is pushed to it. */
+  getPublishChoices(id: string): Promise<PublishChoices>;
+  /** Make a GitHub repository for the project and add it as origin.
+   *  pushBaseBranch then puts the first branch there. */
+  publishProject(id: string, opts: PublishOpts): Promise<void>;
+  /** Push the base branch to an origin with nothing on it. */
+  pushBaseBranch(id: string): Promise<void>;
   getGitSyncStatus(sessionId: string, pr?: SyncPr): Promise<GitSyncStatus>;
   /** The thread's linked projects as git sees them now, in the order they
    *  were linked. `timeout`: kill each git command after this many ms (a
@@ -3625,6 +3637,9 @@ export const IPC = {
   GIT_OPERATION_CONTINUE: 'git:operation-continue',
   GIT_OPERATION_ABORT: 'git:operation-abort',
   GIT_PUSH: 'git:push',
+  GIT_PUSH_BASE: 'git:push-base',
+  PUBLISH_CHOICES: 'publish:choices',
+  PUBLISH_PROJECT: 'publish:project',
   GIT_SYNC_STATUS: 'git:syncStatus',
   GIT_LINKED_STATUS: 'git:linkedStatus',
   GIT_BRANCH_COMMITS: 'git:branchCommits',

@@ -121,6 +121,7 @@ vi.mock('./git.js', async (importOriginal) => {
   ];
   return { ...actual, ...Object.fromEntries(runsGit.map((n) => [n, vi.fn()])) };
 });
+vi.mock('./publish-project.js', () => ({ publishChoices: vi.fn(), publishProject: vi.fn(), pushBase: vi.fn(), readyToPush: vi.fn() }));
 vi.mock('./gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./gh.js')>()),
   prsForBranches: vi.fn(), prCreate: vi.fn(), prReviewComments: vi.fn(), ghLogin: vi.fn(), openPrs: vi.fn(), reviewRequestedPrs: vi.fn(),
@@ -149,6 +150,7 @@ import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, Sessi
 import { localDay } from '../shared/limits.js';
 import * as git from './git.js';
 import * as gh from './gh.js';
+import * as publish from './publish-project.js';
 import { generateBranchName } from './branch-name.js';
 import { generateGoal } from './session-goal.js';
 import { launchEditor } from './editor-launch.js';
@@ -2587,6 +2589,34 @@ describe('pull requests', () => {
   it('passes other GitHub errors through', async () => {
     vi.mocked(gh.prsForBranches).mockRejectedValue(new Error('HTTP 401: Bad credentials'));
     await expect(invoke(IPC.PR_LIST, 's1')).rejects.toThrow('Bad credentials');
+  });
+
+  it('has no PRs, and no error, for a project with no remote', async () => {
+    vi.mocked(gh.prsForBranches).mockRejectedValue(Object.assign(new Error('Command failed'), { stderr: 'no git remotes found\n' }));
+    expect(await invoke(IPC.PR_LIST, 's1')).toEqual([]);
+  });
+
+  it('pushes nothing, and opens no PR, when the project is not ready to be pushed', async () => {
+    vi.mocked(git.push).mockClear();
+    vi.mocked(gh.prCreate).mockClear();
+    vi.mocked(git.currentBranch).mockResolvedValue('feat');
+    vi.mocked(publish.readyToPush).mockRejectedValueOnce(new Error('not on GitHub')).mockRejectedValueOnce(new Error('not on GitHub'));
+    await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('not on GitHub');
+    await expect(invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' })).rejects.toThrow('not on GitHub');
+    expect(git.push).not.toHaveBeenCalled();
+    expect(gh.prCreate).not.toHaveBeenCalled();
+    expect(publish.readyToPush).toHaveBeenCalledWith('/repo');
+  });
+
+  it("publishes the thread's project, and nothing for a thread that is gone", async () => {
+    const opts = { owner: 'me', name: 'app', private: true };
+    await invoke(IPC.PUBLISH_PROJECT, 's1', opts);
+    expect(publish.publishProject).toHaveBeenCalledWith('/repo', opts);
+    vi.mocked(publish.publishProject).mockClear();
+    await expect(invoke(IPC.PUBLISH_PROJECT, 'nope', opts)).rejects.toThrow();
+    // Who can see it is never guessed.
+    await expect(invoke(IPC.PUBLISH_PROJECT, 's1', { owner: 'me', name: 'app' })).rejects.toThrow('Nothing to publish');
+    expect(publish.publishProject).not.toHaveBeenCalled();
   });
 
   it('pushes what is checked out now, and refuses while that is no branch', async () => {
