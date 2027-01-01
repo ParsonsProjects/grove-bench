@@ -2211,7 +2211,9 @@ class MessageStore {
       if (left > 0) this.steersInFlight.set(sessionId, left);
       else this.steersInFlight.delete(sessionId);
     }
-    if (outcome !== 'steered') this.steersToQueue(sessionId, [steer], { notRead: false });
+    // It may be in the queue already, if its agent went meanwhile.
+    const waiting = this.getSteers(sessionId).some((s) => s.id === id);
+    if (outcome !== 'steered' && waiting) this.steersToQueue(sessionId, [steer], { notRead: false });
     else this.flushQueue(sessionId);
   }
 
@@ -2999,8 +3001,10 @@ class MessageStore {
     // rather than firing the next one into the restarted query.
     this.pauseQueue(sessionId);
     // A steer still in its hold never went: it waits in the queue too. Sent
-    // ones come back from main (steer_returned).
+    // ones come back from main (steer_returned), which a closed thread no
+    // longer hears: once its agent has gone, they aren't waited for.
     this.queueHeldSteers(sessionId, { pause: true });
+    if (opts?.agentGone) this.steersToQueue(sessionId, this.getSteers(sessionId), { notRead: true, pause: true });
     this.returnMessageAfterClear(sessionId);
     if (opts?.agentGone) this.queueNotLogged(sessionId);
 

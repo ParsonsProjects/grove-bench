@@ -3896,6 +3896,38 @@ describe('outgoing message queue', () => {
       expect(messageStore.isQueuePaused(SID)).toBe(true);
     });
 
+    it('puts a steer not read by the time the agent has gone in the paused queue, once', async () => {
+      messageStore.setIsRunning(SID, true);
+      messageStore.submitMessage(SID, { displayText: 'later', outgoing: 'later' });
+      messageStore.submitSteer(SID, { displayText: 'read', outgoing: 'read' });
+      messageStore.submitSteer(SID, { displayText: 'not read', outgoing: 'not read' });
+      await vi.advanceTimersByTimeAsync(TAKE_BACK_MS);
+      const [read, unread] = messageStore.getSteers(SID);
+      let answer!: (outcome: 'not-running') => void;
+      mockGroveBench.steerMessage.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+      messageStore.submitSteer(SID, { displayText: 'on its way', outgoing: 'on its way' });
+      await vi.advanceTimersByTimeAsync(TAKE_BACK_MS);
+      messageStore.submitSteer(SID, { displayText: 'held', outgoing: 'held' });
+      messageStore.ingestEvent(SID, { type: 'user_message', text: 'read', uuid: read.id, steer: true });
+
+      // Closing unsubscribes the thread, so main's steer_returned isn't heard.
+      messageStore.markSessionStopped(SID, { agentGone: true });
+      const queue = () => messageStore.getQueue(SID).map((m) => m.outgoing);
+      const all = ['not read', 'on its way', 'held', 'later'];
+      expect(queue()).toEqual(all);
+      expect(messageStore.getSteers(SID)).toEqual([]);
+      expect(messageStore.getQueue(SID)[0]).toMatchObject({ notRead: true, steerUuid: unread.id });
+      expect(messageStore.isQueuePaused(SID)).toBe(true);
+
+      answer('not-running');
+      await vi.advanceTimersByTimeAsync(0);
+      messageStore.ingestEvent(SID, { type: 'steer_returned', steers: [{ uuid: unread.id, text: 'not read' }] });
+      expect(queue()).toEqual(all);
+      // The history has it after all: read as the thread was closing.
+      messageStore.replayEvents(SID, [{ type: 'user_message', text: 'not read', uuid: unread.id, steer: true }]);
+      expect(queue()).toEqual(all.slice(1));
+    });
+
     it('steers that come back one by one keep their order, ahead of one still in its hold', () => {
       messageStore.setIsRunning(SID, true);
       messageStore.submitMessage(SID, { displayText: 'later', outgoing: 'later' });
