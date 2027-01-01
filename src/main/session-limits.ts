@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { PERMISSION_TIMEOUT_MINUTES } from '../shared/types.js';
 import type { AgentEvent, GroveBenchSettings, TokenCounts } from '../shared/types.js';
-import { localDay, nonNegative, reachedLimit, type LimitUsage, type ReachedLimit } from '../shared/limits.js';
+import { limitSetting, localDay, nonNegative, reachedLimit, type LimitUsage, type ReachedLimit } from '../shared/limits.js';
 import { loadDailySpend, saveDailySpend } from './app-state.js';
 import type { Emit } from './session-types.js';
 
@@ -41,6 +41,9 @@ export interface TurnLimits {
   waitingSince: number;
   toolAllowance: number | null;
   msAllowance: number | null;
+  /** The settings those were allowed under (LimitUsage). */
+  toolsAllowedAt?: number;
+  minutesAllowedAt?: number;
 }
 
 /** How a limit question ended: the user answered, nobody did in time, the
@@ -67,6 +70,8 @@ export interface SessionLimits {
   threadTokens: TokenCounts;
   /** Where the thread spend limit stands after the user continued past it. */
   threadAllowanceUsd: number | null;
+  /** The setting that was allowed under (LimitUsage). */
+  threadAllowedAt?: number;
   pending: PendingLimit | null;
   /** The user stopped at a limit (or didn't answer): tool calls are refused
    *  while the turn and its background agents wind down, until they end or a
@@ -98,6 +103,7 @@ export function turnTokens(event: AgentEvent): TokenCounts {
 export interface SavedThreadLimits {
   spendUsd: number;
   allowanceUsd?: number;
+  allowedAt?: number;
   tokens?: TokenCounts;
 }
 
@@ -107,6 +113,7 @@ export function savedThreadLimits(limits: SessionLimits): SavedThreadLimits {
   return {
     spendUsd: limits.threadSpendUsd,
     ...(limits.threadAllowanceUsd !== null ? { allowanceUsd: limits.threadAllowanceUsd } : {}),
+    ...(limits.threadAllowedAt !== undefined ? { allowedAt: limits.threadAllowedAt } : {}),
     ...(input > 0 || output > 0 ? { tokens: { input, output } } : {}),
   };
 }
@@ -119,6 +126,7 @@ export function limitsFromHistory(history: readonly AgentEvent[], saved?: SavedT
   let threadSpendUsd = 0;
   const threadTokens: TokenCounts = { input: 0, output: 0 };
   let threadAllowanceUsd: number | null = null;
+  let threadAllowedAt: number | undefined;
   for (const e of history) {
     threadSpendUsd += turnSpend(e);
     const tokens = turnTokens(e);
@@ -126,26 +134,30 @@ export function limitsFromHistory(history: readonly AgentEvent[], saved?: SavedT
     threadTokens.output += tokens.output;
     if (e.type === 'limit_resolved' && e.limit === 'threadSpend' && e.decision === 'continue' && e.allowance !== undefined) {
       threadAllowanceUsd = e.allowance;
+      threadAllowedAt = e.setting;
     }
   }
   threadSpendUsd = Math.max(threadSpendUsd, saved?.spendUsd ?? 0);
   threadTokens.input = Math.max(threadTokens.input, saved?.tokens?.input ?? 0);
   threadTokens.output = Math.max(threadTokens.output, saved?.tokens?.output ?? 0);
-  if (saved?.allowanceUsd !== undefined) threadAllowanceUsd = Math.max(threadAllowanceUsd ?? 0, saved.allowanceUsd);
-  return { turn: null, threadSpendUsd, threadTokens, threadAllowanceUsd, pending: null, stopped: false, agentsRunning: false, agentsToReport: false };
+  if (saved?.allowanceUsd !== undefined && saved.allowanceUsd >= (threadAllowanceUsd ?? 0)) {
+    threadAllowanceUsd = saved.allowanceUsd;
+    threadAllowedAt = saved.allowedAt;
+  }
+  return { turn: null, threadSpendUsd, threadTokens, threadAllowanceUsd, ...(threadAllowedAt !== undefined ? { threadAllowedAt } : {}), pending: null, stopped: false, agentsRunning: false, agentsToReport: false };
 }
 
 // ─── Daily spend ───
 
 /** Today's spend across threads and the daily allowance, if continued past. */
-export function todaySpend(now = Date.now()): { usd: number; allowanceUsd: number | null } {
+export function todaySpend(now = Date.now()): { usd: number; allowanceUsd: number | null; allowedAt?: number } {
   const saved = loadDailySpend();
   if (!saved || saved.day !== localDay(now)) return { usd: 0, allowanceUsd: null };
-  return { usd: saved.usd, allowanceUsd: saved.allowanceUsd ?? null };
+  return { usd: saved.usd, allowanceUsd: saved.allowanceUsd ?? null, ...(saved.allowedAt !== undefined ? { allowedAt: saved.allowedAt } : {}) };
 }
 
-function saveToday(usd: number, allowanceUsd: number | null, now: number): void {
-  saveDailySpend({ day: localDay(now), usd, ...(allowanceUsd !== null ? { allowanceUsd } : {}) });
+function saveToday(usd: number, allowanceUsd: number | null, allowedAt: number | undefined, now: number): void {
+  saveDailySpend({ day: localDay(now), usd, ...(allowanceUsd !== null ? { allowanceUsd } : {}), ...(allowedAt !== undefined ? { allowedAt } : {}) });
 }
 
 // ─── Turns ───
@@ -211,7 +223,7 @@ export function addSpend(limits: SessionLimits, result: AgentEvent, now = Date.n
   if (usd > 0) {
     limits.threadSpendUsd += usd;
     const today = todaySpend(now);
-    saveToday(today.usd + usd, today.allowanceUsd, now);
+    saveToday(today.usd + usd, today.allowanceUsd, today.allowedAt, now);
   }
 }
 
@@ -269,12 +281,16 @@ export function limitUsage(limits: SessionLimits, now = Date.now()): LimitUsage 
   return {
     dailySpendUsd: today.usd,
     dailyAllowanceUsd: today.allowanceUsd,
+    dailyAllowedAt: today.allowedAt,
     threadSpendUsd: limits.threadSpendUsd,
     threadAllowanceUsd: limits.threadAllowanceUsd,
+    threadAllowedAt: limits.threadAllowedAt,
     turnToolCalls: turn?.toolIds.size ?? 0,
     turnToolAllowance: turn?.toolAllowance ?? null,
+    turnToolsAllowedAt: turn?.toolsAllowedAt,
     turnMs: turn ? turnElapsedMs(turn, now) : 0,
     turnMsAllowance: turn?.msAllowance ?? null,
+    turnMinutesAllowedAt: turn?.minutesAllowedAt,
   };
 }
 
@@ -328,6 +344,7 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLim
   const { limits, emit } = ctx;
   const now = ctx.now ?? Date.now;
   const requestId = `limit_${randomUUID()}`;
+  const setting = limitSetting(ctx.settings, reached.limit);
   let resolve!: PendingLimit['resolve'];
   const answer = new Promise<LimitDecision>((done) => {
     const timer = setTimeout(() => resolve('stop', 'timeout'), LIMIT_TIMEOUT_MS);
@@ -335,7 +352,7 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLim
       if (limits.pending?.requestId !== requestId) return;
       clearTimeout(timer);
       limits.pending = null;
-      const allowance = decision === 'continue' ? allow(limits, reached, now()) : undefined;
+      const allowance = decision === 'continue' ? allow(limits, reached, setting, now()) : undefined;
       // Only the calls it held are gone: the thread goes on, and the next
       // call asks again.
       if (decision === 'stop' && ending !== 'withdrawn') limits.stopped = true;
@@ -344,7 +361,7 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLim
         requestId,
         limit: reached.limit,
         decision,
-        ...(allowance !== undefined ? { allowance } : {}),
+        ...(allowance !== undefined ? { allowance, setting } : {}),
         ...(ending === 'timeout' || ending === 'withdrawn' ? { reason: ending } : {}),
       });
       done(decision);
@@ -365,24 +382,26 @@ function askToContinue(ctx: LimitGateContext, reached: ReachedLimit): PendingLim
   return pending;
 }
 
-/** Let the thread go on to `reached.nextAllowance`. Returns the allowance
+/** Let the thread go on to `reached.nextAllowance`, with the limit set to
+ *  `setting`. Returns the allowance
  *  in the limit's units, for the log. */
-function allow(limits: SessionLimits, reached: ReachedLimit, now: number): number {
+function allow(limits: SessionLimits, reached: ReachedLimit, setting: number, now: number): number {
   const next = reached.nextAllowance;
   switch (reached.limit) {
     case 'dailySpend': {
       const today = todaySpend(now);
-      saveToday(today.usd, next, now);
+      saveToday(today.usd, next, setting, now);
       break;
     }
     case 'threadSpend':
       limits.threadAllowanceUsd = next;
+      limits.threadAllowedAt = setting;
       break;
     case 'turnToolCalls':
-      if (limits.turn) limits.turn.toolAllowance = next;
+      if (limits.turn) Object.assign(limits.turn, { toolAllowance: next, toolsAllowedAt: setting });
       break;
     case 'turnMinutes':
-      if (limits.turn) limits.turn.msAllowance = next * MINUTE_MS;
+      if (limits.turn) Object.assign(limits.turn, { msAllowance: next * MINUTE_MS, minutesAllowedAt: setting });
       break;
   }
   return next;

@@ -2570,7 +2570,7 @@ describe('AgentSessionManager limits', () => {
       vi.mocked(worktreeManager.saveThreadLimits).mockClear();
       sessionManager.respondToLimit('test-spend-allow', (request as { requestId: string }).requestId, 'continue');
       await expect(call).resolves.toBe('continue');
-      expect(worktreeManager.saveThreadLimits).toHaveBeenCalledWith('test-spend-allow', { spendUsd: 1.5, allowanceUsd: 2.5 });
+      expect(worktreeManager.saveThreadLimits).toHaveBeenCalledWith('test-spend-allow', { spendUsd: 1.5, allowanceUsd: 2.5, allowedAt: 1 });
 
       await sessionManager.destroySession('test-spend-allow');
     } finally {

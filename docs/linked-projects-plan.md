@@ -127,7 +127,7 @@ linked?: LinkedCheckout[];
   is the rule `continueBranch` uses now (`startNewSession` in
   `src/main/ipc.ts`).
 - **New branch.** If B doesn't have it, it is made from B's default base
-  branch, with `pullBaseBranch` as now.
+  branch, with `pullStart` as now.
 - **Placeholder names.** A new thread starts on `grove/<id>`
   (`src/shared/temp-branch.ts`) and is renamed after the first reply
   (`BRANCH_AUTO_NAME`). A link made at start also starts on the placeholder.

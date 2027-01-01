@@ -121,6 +121,7 @@ interface ManifestEntry {
    *  event log they would otherwise be rebuilt from. */
   threadSpendUsd?: number;
   threadAllowanceUsd?: number;
+  threadAllowedAt?: number;
   /** Tokens over the thread's life, kept with its spend. */
   threadInputTokens?: number;
   threadOutputTokens?: number;
@@ -1015,6 +1016,8 @@ export class WorktreeManager {
       entry.threadSpendUsd = saved.spendUsd;
       if (saved.allowanceUsd !== undefined) entry.threadAllowanceUsd = saved.allowanceUsd;
       else delete entry.threadAllowanceUsd;
+      if (saved.allowedAt !== undefined) entry.threadAllowedAt = saved.allowedAt;
+      else delete entry.threadAllowedAt;
       if (saved.tokens) {
         entry.threadInputTokens = saved.tokens.input;
         entry.threadOutputTokens = saved.tokens.output;
@@ -1032,6 +1035,7 @@ export class WorktreeManager {
     return {
       spendUsd: entry.threadSpendUsd,
       ...(isUsd(entry.threadAllowanceUsd) ? { allowanceUsd: entry.threadAllowanceUsd } : {}),
+      ...(isUsd(entry.threadAllowedAt) ? { allowedAt: entry.threadAllowedAt } : {}),
       ...(isUsd(entry.threadInputTokens) && isUsd(entry.threadOutputTokens)
         ? { tokens: { input: entry.threadInputTokens, output: entry.threadOutputTokens } } : {}),
     };

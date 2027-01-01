@@ -6,12 +6,13 @@ The Terminal tab (`Alt+4`, or the terminal button at the top of the thread) open
 
 Each thread has its own dedicated terminal (PTY). The terminal opens in the worktree directory for that thread, so you can run commands directly in the same environment the agent is working in.
 
-Closing a thread or deleting it closes its terminal and ends everything started from it, such as a dev server, so the ports it was using are freed. Background commands the agent started are ended too. When you open the thread again, it gets a fresh terminal.
+Closing a thread or deleting it closes its terminal and ends everything started from it, such as a dev server, so the ports it was using are freed. Background commands the agent started are ended too. When you open the thread again, it gets a fresh terminal. When only the thread's agent stops, its terminal goes on, and shows its text again when you open it.
 
 ## Features
 
 - **Full terminal emulation** — Supports colors, cursor movement, and interactive programs
 - **10,000 line scrollback** — Scroll up to see previous command output, or press `Shift+PageUp` and `Shift+PageDown`
+- **Clear** — Empties the terminal. What's running in it goes on
 - **Clickable links** — URLs in terminal output are clickable. Some programs print a link under other text: click one and the terminal shows where it goes, then **Open** opens it
 - **Copy/paste** — `Ctrl+C` copies what you selected with the mouse, and interrupts the running command when nothing is selected. `Ctrl+V` pastes. **To prompt** adds the selected text, or the last 200 lines, to your message
 

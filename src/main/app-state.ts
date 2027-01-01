@@ -129,6 +129,8 @@ export interface DailySpend {
   day: string;
   usd: number;
   allowanceUsd?: number;
+  /** The limit that was allowed past (session-limits.ts). */
+  allowedAt?: number;
 }
 
 const DEFAULT_STATE: AppState = {
@@ -255,6 +257,7 @@ const appStateSchema = z.object({
     day: z.string(),
     usd: z.number().finite().nonnegative(),
     allowanceUsd: z.number().finite().nonnegative().optional(),
+    allowedAt: z.number().finite().nonnegative().optional(),
   }).optional().catch(undefined),
   skillSchedules: skillSchedulesSchema.optional().catch(undefined),
   trayIntroduced: z.boolean().optional().catch(undefined),
@@ -891,8 +894,11 @@ let dailySpendRead = false;
 /** What was spent on the same day in two records; else the later one. */
 function addSpends(saved: DailySpend | null, since: DailySpend | null): DailySpend | null {
   if (!saved || !since || saved.day !== since.day) return since ?? saved;
-  const allowanceUsd = Math.max(saved.allowanceUsd ?? 0, since.allowanceUsd ?? 0);
-  return { day: since.day, usd: saved.usd + since.usd, ...(allowanceUsd > 0 ? { allowanceUsd } : {}) };
+  const { allowanceUsd, allowedAt } = (since.allowanceUsd ?? 0) > (saved.allowanceUsd ?? 0) ? since : saved;
+  return {
+    day: since.day, usd: saved.usd + since.usd,
+    ...(allowanceUsd ? { allowanceUsd } : {}), ...(allowanceUsd && allowedAt !== undefined ? { allowedAt } : {}),
+  };
 }
 
 /** Today's spend record as last saved (any day; the caller checks it). */

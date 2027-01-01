@@ -18,19 +18,25 @@ export interface LimitSettings {
 /** What has been used so far, and where each limit now stands for it. An
  *  allowance is set once the user chose to continue past the limit; the
  *  limit is then whichever of it and the setting is higher, so raising the
- *  setting later still counts. Null means the setting applies. */
+ *  setting later still counts. Null means the setting applies. The
+ *  `...AllowedAt` of each is the setting it was allowed under: one set lower
+ *  since counts at once. */
 export interface LimitUsage {
   dailySpendUsd: number;
   dailyAllowanceUsd: number | null;
+  dailyAllowedAt?: number;
   threadSpendUsd: number;
   threadAllowanceUsd: number | null;
+  threadAllowedAt?: number;
   /** Tool calls started this turn, the one asking included. */
   turnToolCalls: number;
   turnToolAllowance: number | null;
+  turnToolsAllowedAt?: number;
   /** How long this turn has run, not counting time spent waiting on the user or
    *  with the PC asleep. */
   turnMs: number;
   turnMsAllowance: number | null;
+  turnMinutesAllowedAt?: number;
 }
 
 /** A limit that was reached: how much was used, the point it was reached
@@ -45,6 +51,11 @@ export interface ReachedLimit {
 
 const MINUTE_MS = 60_000;
 
+/** Where a limit stands: its setting, or the allowance past it. */
+function standsAt(setting: number, allowance: number | null, allowedAt: number | undefined): number {
+  return allowance === null || (allowedAt !== undefined && setting < allowedAt) ? setting : Math.max(allowance, setting);
+}
+
 /**
  * The first limit `usage` has reached, or null. Spend comes first: it is
  * the one that costs money. Continuing grants another round of the setting
@@ -53,21 +64,21 @@ const MINUTE_MS = 60_000;
 export function reachedLimit(settings: LimitSettings, usage: LimitUsage): ReachedLimit | null {
   const daily = settings.dailySpendLimitUsd;
   if (daily > 0) {
-    const at = Math.max(usage.dailyAllowanceUsd ?? 0, daily);
+    const at = standsAt(daily, usage.dailyAllowanceUsd, usage.dailyAllowedAt);
     if (usage.dailySpendUsd >= at) {
       return { limit: 'dailySpend', used: usage.dailySpendUsd, reachedAt: at, nextAllowance: usage.dailySpendUsd + daily };
     }
   }
   const thread = settings.threadSpendLimitUsd;
   if (thread > 0) {
-    const at = Math.max(usage.threadAllowanceUsd ?? 0, thread);
+    const at = standsAt(thread, usage.threadAllowanceUsd, usage.threadAllowedAt);
     if (usage.threadSpendUsd >= at) {
       return { limit: 'threadSpend', used: usage.threadSpendUsd, reachedAt: at, nextAllowance: usage.threadSpendUsd + thread };
     }
   }
   const tools = settings.turnToolCallLimit;
   if (tools > 0) {
-    const at = Math.max(usage.turnToolAllowance ?? 0, tools);
+    const at = standsAt(tools, usage.turnToolAllowance, usage.turnToolsAllowedAt);
     // The call asking is counted, so the limit itself still runs.
     const made = usage.turnToolCalls - 1;
     if (made >= at) {
@@ -76,7 +87,7 @@ export function reachedLimit(settings: LimitSettings, usage: LimitUsage): Reache
   }
   const minutes = settings.turnMinutesLimit;
   if (minutes > 0) {
-    const atMs = Math.max(usage.turnMsAllowance ?? 0, minutes * MINUTE_MS);
+    const atMs = standsAt(minutes, usage.turnMsAllowance === null ? null : usage.turnMsAllowance / MINUTE_MS, usage.turnMinutesAllowedAt) * MINUTE_MS;
     if (usage.turnMs >= atMs) {
       return {
         limit: 'turnMinutes',
