@@ -170,6 +170,11 @@ describe('searchEvents', () => {
       expect(searchEvents([{ type: 'assistant_text', text: 'In `src/**/*.ts` and\n```\na `b` c\n```', uuid: '' }], 'a b c')).toEqual([]);
     });
 
+    it('finds the words after a code block with a very long line', () => {
+      const text = `See:\n\`\`\`json\n${'x'.repeat(5000)}\n\`\`\`\nThen run \`npm test\` first`;
+      expect(searchEvents([{ type: 'assistant_text', text, uuid: '' }], 'run npm test first')).toHaveLength(1);
+    });
+
     it('stays fast on a long line that makes the emphasis rules backtrack', () => {
       const index = new EventSearchIndex();
       const start = performance.now();

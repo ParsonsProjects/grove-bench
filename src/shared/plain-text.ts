@@ -6,21 +6,29 @@
  *
  * Deliberately small: underscore emphasis is left alone, because underscores
  * are far more often part of a name (snake_case, __init__.py) than emphasis.
- * Code, inline or fenced, is kept exactly as written.
+ * Code, inline or fenced, is kept exactly as written, and so is a line longer
+ * than `maxLine`.
  */
-export function stripMarkdown(text: string): string {
+export function stripMarkdown(text: string, maxLine = Infinity): string {
   // Code is set aside first so no rule below can touch it: each span or
   // fenced line becomes a placeholder, restored at the end.
   const code: string[] = [];
   const hold = (s: string) => `${code.push(s) - 1}`;
 
-  let inFence = false;
+  /** The marks that opened the fence this is in. */
+  let fence = '';
   const lines = text.split('\n').flatMap((line) => {
-    if (/^[ \t]*(```|~~~)/.test(line)) {
-      inFence = !inFence;
-      return []; // the fence line itself goes
+    const [, marks, rest] = (fence ? /^[ \t]*(`{3,}|~{3,})(.*)/ : /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)*(`{3,}|~{3,})(.*)/).exec(line) ?? [];
+    // The fence line itself goes.
+    if (marks && !fence && !(marks[0] === '`' && rest.includes('`'))) {
+      fence = marks;
+      return [];
     }
-    return [inFence ? hold(line) : line.replace(/`([^`\n]+)`/g, (_, c: string) => hold(c))];
+    if (marks && fence && marks.startsWith(fence) && !rest.trim()) {
+      fence = '';
+      return [];
+    }
+    return [fence || line.length > maxLine ? hold(line) : line.replace(/`([^`\n]+)`/g, (_, c: string) => hold(c))];
   });
 
   return lines.join('\n')

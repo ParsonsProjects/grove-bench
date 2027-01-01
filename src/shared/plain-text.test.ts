@@ -29,6 +29,12 @@ describe('stripMarkdown', () => {
     expect(oneLine('Run this:\n```bash\nnpm test\n```')).toBe('Run this: npm test');
   });
 
+  it('ends a fence only with one of its own kind, at least as long', () => {
+    expect(oneLine('~~~\n```\n~~~\nRun `npm test` first')).toBe('``` Run npm test first');
+    expect(oneLine('````md\n```\na\n````\nRun `npm test` first')).toBe('``` a Run npm test first');
+    expect(oneLine('- ```sh\n  npm i\n  ```\n- Run `npm test` first')).toBe('npm i Run npm test first');
+  });
+
   it('leaves code exactly as written, inline or fenced', () => {
     expect(oneLine('Use `arr[0](x)` and `*x*` or **`npm test`**')).toBe('Use arr[0](x) and *x* or npm test');
     expect(oneLine('```sh\n# install deps\n- not a list | nor a table |\n```')).toBe('# install deps - not a list | nor a table |');

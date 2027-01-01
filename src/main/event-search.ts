@@ -89,8 +89,8 @@ export function searchableEventText(event: AgentEvent): string {
 /** Marks inside a line, which part the words the thread shows side by side. */
 const INLINE_MARKS = /[`*~]|\]\(|<http/;
 /** Longer lines are kept as they are: the rules for emphasis take time by the
- *  square of a line. Splits so that every other part is one. */
-const LONG_LINE = /^(.{4001,})$/m;
+ *  square of a line. */
+const LONG_LINE = 4000;
 
 /** The words of a Markdown message as the thread shows them, when that isn't
  *  how they are written: someone looking for "Run npm test" sees no ticks. */
@@ -98,7 +98,7 @@ function plainText(event: AgentEvent, text: string): string | undefined {
   const markdown = event.type === 'user_message' || event.type === 'assistant_text' || event.type === 'tool_use_summary'
     || (event.type === 'permission_request' && !!event.planText);
   if (!markdown || !INLINE_MARKS.test(text)) return undefined;
-  const plain = text.split(LONG_LINE).map((part, i) => (i % 2 ? part : stripMarkdown(part))).join('');
+  const plain = stripMarkdown(text, LONG_LINE);
   return plain === text ? undefined : plain;
 }
 
