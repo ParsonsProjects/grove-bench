@@ -48,7 +48,7 @@ import { JobAttempts } from './job-attempts.js';
 import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import { threadReference } from './thread-reference.js';
-import { usageCsv, usageFileName } from './usage-csv.js';
+import { readCsvMarks, usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
 import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, GitOpResult, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, KeptBranch, LinkedProjectStatus, PrCreateOpts, PrReviewComment, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
@@ -1885,8 +1885,8 @@ export function registerHandlers() {
     const picked = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
     if (picked.canceled || !picked.filePath) return null;
 
-    const { records, labels } = await sessionManager.usageRecords();
-    const { text, rows } = freezeLog.timeWork(`usage export, ${records.length} turns`, () => usageCsv(records, since, labels));
+    const [{ records, labels }, marks] = await Promise.all([sessionManager.usageRecords(), readCsvMarks()]);
+    const { text, rows } = freezeLog.timeWork(`usage export, ${records.length} turns`, () => usageCsv(records, since, labels, marks));
     await fs.writeFile(picked.filePath, text);
     logger.info(`Exported usage as CSV (${rows} rows)`);
     return picked.filePath;

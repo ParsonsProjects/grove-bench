@@ -106,6 +106,10 @@ vi.mock('./worktree-submodules.js', async (importOriginal) => ({
 vi.mock('./disk-usage.js', async (importOriginal) => ({ ...(await importOriginal<object>()), ignoredFiles: vi.fn() }));
 const newProject = vi.hoisted(() => ({ cloneProject: vi.fn(), createProject: vi.fn(), stopClone: vi.fn() }));
 vi.mock('./new-project.js', () => newProject);
+vi.mock('./usage-csv.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./usage-csv.js')>()),
+  readCsvMarks: vi.fn(async () => ({ separator: ';', decimal: ',' })),
+}));
 vi.mock('./commit-message.js', () => ({ generateCommitMessage: vi.fn() }));
 vi.mock('./notifications.js', () => ({ showOsNotification: vi.fn(), shouldAnnounce: vi.fn() }));
 vi.mock('./auto-updater.js', () => ({ applyUpdateSettings: vi.fn(), checkForUpdate: vi.fn(), downloadUpdate: vi.fn(), getUpdateState: vi.fn(), restartToUpdate: vi.fn() }));
@@ -1864,7 +1868,9 @@ describe('USAGE_EXPORT', () => {
     expect(path.basename(options().defaultPath!)).toBe(`grove-usage-${localDay(2000)}-to-${localDay()}.csv`);
     const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\r\n');
     expect(lines).toHaveLength(2);
-    expect(lines[1]).toContain(',New,gone,');
+    // As the PC's regional format has it.
+    expect(lines[1]).toContain(';New;gone;');
+    expect(lines[1]).toContain(';0,5;');
     expect(m.logger.info).toHaveBeenCalledWith('Exported usage as CSV (1 rows)');
   });
 
