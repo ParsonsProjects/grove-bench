@@ -98,6 +98,8 @@ class SettingsStore {
   /** Settings groups folded or opened, by their collapse key, for this run
    *  of the app, so they show as left after switching section or reopening. */
   readonly folds = new Map<string, boolean>();
+  /** Typed in a list that needs Add and not added, by setting, to show again. */
+  readonly notAdded = new Map<string, string>();
 
   /** Open Settings at one section, for links such as "fix your sign-in". */
   openAt(section: SettingsSectionId) {

@@ -23,6 +23,7 @@
 <SettingsGroup>
   <ListSetting
     setting="allow-rules"
+    needsAdd
     label="Tool allow rules"
     items={settingsStore.draft.toolAllowRules.map((r) => r.pattern)}
     placeholder="e.g. shell(npm run *)"

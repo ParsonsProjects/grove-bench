@@ -1,15 +1,16 @@
 <script lang="ts">
-  import { onDestroy, type Snippet } from 'svelte';
+  import { onDestroy, untrack, type Snippet } from 'svelte';
   import { Input } from '$lib/components/ui/input/index.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Label } from '$lib/components/ui/label/index.js';
   import XIcon from '@lucide/svelte/icons/x';
   import { moveFocus } from '../../lib/return-focus.js';
+  import { settingsStore } from '../../stores/settings.svelte.js';
 
   type Issue = { error: string } | { hint: string } | null;
 
   /** An editable list of short strings, such as permission rules. */
-  let { setting, label, items, placeholder, removeLabel, tone = 'neutral', layout = 'chips', help, examples, check, onadd, onremove }: {
+  let { setting, label, items, placeholder, removeLabel, tone = 'neutral', layout = 'chips', needsAdd = false, help, examples, check, onadd, onremove }: {
     setting: string;
     label: string;
     items: string[];
@@ -19,6 +20,9 @@
     tone?: 'neutral' | 'destructive';
     /** Chips for short items, rows for long ones such as paths. */
     layout?: 'chips' | 'rows';
+    /** Only Add adds to it, as half an item could allow more than was meant.
+     *  What is typed and not added is said to be, and kept for this run. */
+    needsAdd?: boolean;
     help?: Snippet;
     /** Items to start from: clicking one puts it in the field to edit. */
     examples?: string[];
@@ -30,11 +34,14 @@
   } = $props();
 
   const uid = $props.id();
-  let value = $state('');
+  const kept = untrack(() => (needsAdd ? settingsStore.notAdded.get(setting) : undefined));
+  let value = $state(kept ?? '');
   let input = $state<HTMLInputElement | null>(null);
   let root = $state<HTMLElement | null>(null);
   /** What the last Add found, until the field changes. */
   let issue = $state<Issue>(null);
+  /** The field was left with an item that only Add adds. */
+  let waiting = $state(kept !== undefined);
   const trimmed = $derived(value.trim());
   const duplicate = $derived(trimmed !== '' && items.includes(trimmed));
   const error = $derived(issue && 'error' in issue ? issue.error : null);
@@ -56,20 +63,29 @@
     onadd(trimmed);
     value = '';
     issue = null;
+    waiting = false;
     // Ready for the next one: Add is off again now the field is empty.
     if (stay) input?.focus();
   }
 
   // Other fields here save as they are typed in, so a whole item typed and
   // left without pressing Add goes in too. One with something to say about it
-  // says so, and waits.
+  // says so, and waits, as does one in a list that needs Add.
   function left(e: FocusEvent) {
     const to = e.relatedTarget;
     if (to instanceof Node && root?.contains(to)) return;
     if (document.activeElement === input) return; // another window came up
-    if (trimmed !== untouched && !issue) add(false);
+    if (!trimmed || trimmed === untouched || issue) return;
+    if (!needsAdd) return add(false);
+    issue = check?.(trimmed) ?? null;
+    waiting = true;
   }
   onDestroy(() => {
+    if (needsAdd) {
+      if (trimmed && trimmed !== untouched && !duplicate) settingsStore.notAdded.set(setting, trimmed);
+      else settingsStore.notAdded.delete(setting);
+      return;
+    }
     if (trimmed && trimmed !== untouched && !duplicate && !check?.(trimmed)) onadd(trimmed);
   });
 
@@ -84,6 +100,7 @@
   function useExample(example: string) {
     value = untouched = example;
     issue = null;
+    waiting = false;
     input?.focus();
   }
 
@@ -134,8 +151,8 @@
       {placeholder}
       spellcheck={false}
       aria-invalid={error ? true : undefined}
-      aria-describedby={[issue && `${uid}-issue`, help && `${uid}-help`].filter(Boolean).join(' ') || undefined}
-      oninput={() => { issue = null; }}
+      aria-describedby={[(issue || waiting) && `${uid}-issue`, help && `${uid}-help`].filter(Boolean).join(' ') || undefined}
+      oninput={() => { issue = null; waiting = false; }}
       onkeydown={(e: KeyboardEvent) => { if (e.key === 'Enter') add(); }}
     />
     <!-- Grey once a hint warns against it: Add anyway isn't the action to take. -->
@@ -149,6 +166,8 @@
     <p id="{uid}-issue" class="text-xs text-destructive" role="alert">{error}</p>
   {:else if hint}
     <p id="{uid}-issue" class="text-xs text-amber-500" role="status">{hint}</p>
+  {:else if waiting && trimmed}
+    <p id="{uid}-issue" class="text-xs text-amber-500" role="status">Not added yet. Press Add to use it.</p>
   {/if}
   {#if examples?.length}
     <div class="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
