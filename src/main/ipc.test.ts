@@ -1369,6 +1369,14 @@ describe('BRANCH_AUTO_NAME', () => {
     expect(m.sessionManager.setBranch).toHaveBeenCalledWith('a0000001', 'feat/dark-mode');
   });
 
+  it("asks for a name its linked projects don't have either, as their branches are renamed too", async () => {
+    const live = liveOnPlaceholder('a0000102');
+    Object.assign(live, { linked: [{ repoPath: '/b', path: '/wt/b', branch: live.branch }] });
+    vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+    await invoke(IPC.BRANCH_AUTO_NAME, 'a0000102');
+    expect(generateBranchName).toHaveBeenCalledWith(expect.objectContaining({ repoPath: '/repo', linkedRepos: ['/b'] }), live.adapter);
+  });
+
   describe('after a switch to another agent', () => {
     const user = (text: string) => ({ type: 'user_message', text });
     const moved = (from: string, to: string, transcript: boolean, more = {}) =>

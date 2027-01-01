@@ -146,20 +146,22 @@ export async function recentBranchNames(repoPath: string): Promise<string[]> {
 }
 
 /** `name`, or `name-2`, `name-3`… when that branch already exists locally or
- *  on a remote. Null when every candidate is taken. */
-export async function uniqueBranchName(repoPath: string, name: string): Promise<string | null> {
-  if (!(await branchExistsAnywhere(repoPath, name))) return name;
+ *  on a remote, in any of `repoPaths`. Null when every candidate is taken. */
+export async function uniqueBranchName(repoPaths: readonly string[], name: string): Promise<string | null> {
+  const taken = async (branch: string) => (await Promise.all(repoPaths.map((repo) => branchExistsAnywhere(repo, branch)))).includes(true);
+  if (!(await taken(name))) return name;
   for (let n = 2; n <= 9; n++) {
     const candidate = `${name}-${n}`;
-    if (!(await branchExistsAnywhere(repoPath, candidate))) return candidate;
+    if (!(await taken(candidate))) return candidate;
   }
   return null;
 }
 
 /** Generate a branch name for a task via the adapter's text generation.
- *  Returns a valid name that doesn't exist yet. */
+ *  Returns a valid name that doesn't exist yet, in the project or the
+ *  `linkedRepos`, whose branches are renamed with it. */
 export async function generateBranchName(
-  opts: { repoPath: string; cwd: string; task: string; title?: string | null; rule?: string | null },
+  opts: { repoPath: string; linkedRepos?: readonly string[]; cwd: string; task: string; title?: string | null; rule?: string | null },
   adapter: TextSource,
 ): Promise<string> {
   assertTextGeneration(adapter);
@@ -177,7 +179,7 @@ export async function generateBranchName(
   if (!name) throw notWhatWasAsked('branch name', raw);
   if (isTempBranch(name)) throw new Error(`The agent returned a placeholder branch name: "${name}"`);
   if (!(await validateBranchName(name))) throw new Error(`Invalid branch name: "${name}"`);
-  const unique = await uniqueBranchName(opts.repoPath, name);
+  const unique = await uniqueBranchName([opts.repoPath, ...(opts.linkedRepos ?? [])], name);
   if (!unique) throw new Error(`Branch "${name}" and its numbered variants already exist`);
   return unique;
 }

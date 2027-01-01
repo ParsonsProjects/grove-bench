@@ -1313,6 +1313,7 @@ export function registerHandlers() {
       const title = seen.length === events.length ? (await worktreeManager.getDisplayNameState(sessionId))?.displayName ?? null : null;
       const name = branchAutoNamePending.get(sessionId) ?? await generateBranchName({
         repoPath: live.repoPath,
+        linkedRepos: live.linked?.map((l) => l.repoPath),
         cwd: live.worktreePath,
         task,
         title,
