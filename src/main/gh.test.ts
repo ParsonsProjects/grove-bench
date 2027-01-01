@@ -176,7 +176,7 @@ describe('ghLogin()', () => {
   });
 
   it('asks each host for its own account', async () => {
-    mockRun.mockImplementation(async (_cmd, args) => printed(JSON.stringify({ login: args.includes('ghe.corp.io') ? 'alan_corp' : 'alan' })));
+    mockRun.mockImplementation(async (_cmd, args) => printed(JSON.stringify({ login: args[args.indexOf('--hostname') + 1] === 'ghe.corp.io' ? 'alan_corp' : 'alan' })));
     expect(await ghLogin()).toBe('alan');
     expect(await ghLogin('ghe.corp.io')).toBe('alan_corp');
     expect(mockRun.mock.calls.map(([, args]) => args)).toEqual([['api', 'user'], ['api', '--hostname', 'ghe.corp.io', 'user']]);
@@ -190,6 +190,8 @@ describe('ghLogin()', () => {
     }
     const by = (login: string) => ({ id: login, author: { login } });
     expect(commentSignature([by('personal'), by('work'), by('alice')], [], 'work')).toEqual(['c:alice']);
+    // On another host it's somebody else's name.
+    expect(commentSignature([by('personal'), by('work'), by('alan_corp')], [], 'alan_corp', 'ghe.corp.io')).toEqual(['c:personal', 'c:work']);
   });
 });
 

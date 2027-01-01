@@ -212,9 +212,10 @@ export const GH_LOGIN_FRESH_MS = 5 * 60_000;
 
 /** The account gh uses on each host ('' for the one it picks itself). */
 const logins = new Map<string, { login: string; readAt: number }>();
-/** Every account gh was seen to use. What the agent wrote as the one before
- *  a switch is still no news. */
-const ownLogins = new Set<string>();
+/** Every account gh was seen to use on each host. What the agent wrote as the
+ *  one before a switch is still no news. The same name on another host can be
+ *  somebody else. */
+const ownLogins = new Map<string, Set<string>>();
 
 /** The gh-authenticated user's login on a host, kept for GH_LOGIN_FRESH_MS.
  *  When it can't be read, the last one known, or null, and the next call
@@ -227,7 +228,8 @@ export async function ghLogin(host?: string): Promise<string | null> {
     const login = at(JSON.parse(await ghOnline(['api', ...(host ? ['--hostname', host] : []), 'user'])), 'login');
     if (typeof login !== 'string' || !login) return known?.login ?? null;
     logins.set(key, { login, readAt: Date.now() });
-    ownLogins.add(login);
+    const own = key || GITHUB;
+    ownLogins.set(own, (ownLogins.get(own) ?? new Set()).add(login));
     return login;
   } catch {
     return known?.login ?? null;
@@ -459,8 +461,8 @@ function editMark(comment: unknown): string {
   return `#${createHash('sha1').update(body).digest('hex').slice(0, 12)}`;
 }
 
-const isOwn = (login: unknown, selfLogin: string | null | undefined) =>
-  typeof login === 'string' && ((!!selfLogin && login === selfLogin) || ownLogins.has(login));
+const isOwn = (login: unknown, selfLogin: string | null | undefined, host = GITHUB) =>
+  typeof login === 'string' && ((!!selfLogin && login === selfLogin) || !!ownLogins.get(host)?.has(login));
 
 /** Ids for conversation comments + submitted reviews, for new-feedback
  *  detection, each with its editMark after a `#`, or HIDDEN_MARK for a comment
@@ -469,12 +471,12 @@ const isOwn = (login: unknown, selfLogin: string | null | undefined) =>
  *  ignoreLogin drops entries authored by that user (the gh-authenticated account):
  *  the agent replying on the PR must not read as new feedback, or auto
  *  address-reviews mode would answer its own replies in a loop. */
-export function commentSignature(comments: unknown, reviews: unknown, ignoreLogin?: string | null): string[] {
+export function commentSignature(comments: unknown, reviews: unknown, ignoreLogin?: string | null, host?: string): string[] {
   const sig: string[] = [];
   if (Array.isArray(comments)) {
     for (const c of comments as unknown[]) {
       const author = at(c, 'author', 'login');
-      if (isOwn(author, ignoreLogin)) continue;
+      if (isOwn(author, ignoreLogin, host)) continue;
       sig.push(`c:${String(at(c, 'id') ?? `${author}@${at(c, 'createdAt')}`)}${at(c, 'isMinimized') === true ? HIDDEN_MARK : editMark(c)}`);
     }
   }
@@ -482,7 +484,7 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
     for (const r of reviews as unknown[]) {
       if (String(at(r, 'state')).toUpperCase() === 'PENDING') continue;
       const author = at(r, 'author', 'login');
-      if (isOwn(author, ignoreLogin)) continue;
+      if (isOwn(author, ignoreLogin, host)) continue;
       sig.push(`r:${String(at(r, 'id') ?? `${author}@${at(r, 'submittedAt')}`)}${editMark(r)}`);
     }
   }
@@ -618,7 +620,7 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
     failingChecks: checks.filter((item) => FAILED_VERDICTS.has(checkVerdict(item))).map(checkName),
     ...(failingRuns.length > 0 ? { failingRuns } : {}),
     ...(failingRuns.length > 0 && otherFailingChecks.length > 0 ? { otherFailingChecks } : {}),
-    commentSignature: commentSignature(data.comments, data.reviews, selfLogin),
+    commentSignature: commentSignature(data.comments, data.reviews, selfLogin, parsePrUrl(data.url)?.host.toLowerCase()),
     ...(typeof data.headRefName === 'string' && data.headRefName ? { headRefName: data.headRefName } : {}),
     ...(typeof data.baseRefName === 'string' && data.baseRefName ? { baseRefName: data.baseRefName } : {}),
     ...(headRepo !== undefined ? { headRepo } : {}),
@@ -996,13 +998,14 @@ export async function prReviewComments(repoPath: string, prNumber: number, self?
     fetchList(`issues/${prNumber}/comments`, async () => (await askStates()).totals.comments),
     askStates(),
   ]);
-  const selfLogin = await loginOn(self, prHosts.get(repoPath));
+  const host = prHosts.get(repoPath);
+  const selfLogin = await loginOn(self, host);
   const common = (c: GhApiComment) => ({
     author: c.user?.login ?? 'unknown',
     authorAssociation: c.author_association ?? 'NONE',
     ...((c.created_at ?? c.submitted_at) ? { createdAt: c.created_at ?? c.submitted_at } : {}),
     ...(c.html_url ? { url: c.html_url } : {}),
-    ...(isOwn(c.user?.login, selfLogin) ? { mine: true as const } : {}),
+    ...(isOwn(c.user?.login, selfLogin, host) ? { mine: true as const } : {}),
   });
 
   const result: PrReviewComment[] = [];
