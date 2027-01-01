@@ -1099,7 +1099,6 @@ describe('The Branch button and tab', () => {
     await waitFor(() => expect(button().getAttribute('title')).toContain('no PR yet, 1 PR from other branches'));
     const panel = await openBranch();
     expect(within(panel).queryByTestId('pr-block')).toBeNull();
-    expect(within(panel).getByText(/Once there is a pull request from this branch/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Create PR with agent' })).toBeInTheDocument();
 
     await fireEvent.click(within(panel).getByRole('button', { name: 'Follow #70' }));

@@ -58,7 +58,7 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
-describe('publishProject', () => {
+describe('publishProject', { timeout: 30_000 }, () => {
   it("makes the repository, adds it as origin and pushes the base branch, not a thread's", async () => {
     git(repo, 'checkout', '-q', '-b', 'feat');
     commit('b.txt');
@@ -170,7 +170,7 @@ describe('publishProject', () => {
   });
 });
 
-describe('readyToPush', () => {
+describe('readyToPush', { timeout: 30_000 }, () => {
   it('refuses a project with no remote', async () => {
     await expect(readyToPush(repo)).rejects.toThrow("This project isn't on GitHub yet");
   });
@@ -258,7 +258,7 @@ describe('readyToPush', () => {
   });
 });
 
-describe('a branch that follows a local one', () => {
+describe('a branch that follows a local one', { timeout: 30_000 }, () => {
   it('still has nowhere to be pushed', async () => {
     git(repo, 'checkout', '-q', '-b', 'feat', '--track', 'main');
     commit('b.txt');

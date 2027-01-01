@@ -192,8 +192,7 @@
               <Label for="gitops-onto" class="mb-1 block">Rebase onto</Label>
               <Input id="gitops-onto" type="text" bind:value={rebaseOnto} placeholder={baseBranch || 'main'} list="gitops-branches" />
               <p class="text-micro text-muted-foreground mt-1">
-                Replays this branch's commits on top of the target. Pick the base branch to catch up, or another
-                thread's branch to build on its work.
+                The base branch to catch up, or another thread's branch to build on its work.
               </p>
             </div>
           {/if}

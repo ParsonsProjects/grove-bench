@@ -262,7 +262,7 @@ describe('ThreadSkills', () => {
     thread('claude-code');
     render(ThreadSkills, { sessionId: 't1' });
     const suggest = await screen.findByRole('button', { name: 'Suggest' });
-    expect(suggest).toHaveAccessibleDescription(/asks a model.*costs a model call/);
+    expect(suggest).toHaveAccessibleDescription(/Suggest costs a model call when something new recurs/);
     expect(suggest.title).toMatch(/model call/);
   });
 

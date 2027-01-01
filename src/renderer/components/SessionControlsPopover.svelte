@@ -171,14 +171,8 @@
       <p id="{uid}-switch" class="font-medium text-foreground">Switch this thread {returning ? 'back ' : ''}to {target.displayName}?</p>
       <p id="{uid}-what" class="text-muted-foreground">
         The thread, its files and checkpoints stay.
-        {#if returning}
-          {target.displayName} had this thread before and still remembers its own part. It can get a transcript of what was said since, and of any earlier transcript it never got, with your next message that isn't a slash command:
-        {:else}
-          {target.displayName} can get a transcript with your next message that isn't a slash command, to carry on where {agentName} left off:
-        {/if}
-        your messages with the text files attached to them, the replies, the names of the files changed, and where your other attached files are saved, so it can read them.
-        It can look up what a long one leaves out.
-        That transcript goes to {target.displayName}'s provider.
+        {#if returning}{target.displayName} still remembers its own part, and the transcript has the rest.{/if}
+        The transcript, if you send it, goes to {target.displayName}'s provider with your next message: your messages with the text files attached to them, the replies, the names of the files changed, and where your other attached files are saved, so it can read them.
         {#if running}The turn that is running now stops{inBackground && `, and so do the background ${inBackground} still running`}.
           {#if hasQueue}What is queued then waits for Resume.{/if}
         {:else if inBackground}The background {inBackground} still running stop.{/if}

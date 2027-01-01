@@ -23,7 +23,7 @@
     { value: 'light', label: 'Light' },
   ];
 
-  const WSL_NOTE = " WSL starts your default Linux distribution, so you need one installed. Linux git can't read a thread's worktree, because the worktree points to its project by a Windows path: use git.exe there.";
+  const WSL_NOTE = " Linux git can't read a thread's worktree: use git.exe there.";
   let foundShells = $state.raw<TerminalShell[]>([]);
   onMount(() => {
     void window.groveBench.terminalShells().then((found) => { foundShells = found; }, () => { /* only the picked one shows */ });
@@ -31,9 +31,9 @@
   /** The ones on this PC, and the picked one if it's gone. */
   const shells = $derived(TERMINAL_SHELLS.filter((s) => s === 'cmd' || s === draft.terminalShell || foundShells.includes(s)));
 
-  const DIFF_VIEWS: { value: 'unified' | 'side-by-side'; label: string; description: string }[] = [
-    { value: 'unified', label: 'Unified', description: 'Removed and added lines in one column.' },
-    { value: 'side-by-side', label: 'Side-by-side', description: 'The old and new file next to each other.' },
+  const DIFF_VIEWS: { value: 'unified' | 'side-by-side'; label: string }[] = [
+    { value: 'unified', label: 'Unified' },
+    { value: 'side-by-side', label: 'Side-by-side' },
   ];
 
   /** The same small change, drawn each way (in the diff panel's colours). */
@@ -68,7 +68,7 @@
     setting="default-thread-view"
     label="Default thread view"
     for="settings-thread-view"
-    description="{VIEW_MODE_DESCRIPTIONS[draft.defaultActivityView] ?? VIEW_MODE_DESCRIPTIONS.summary}. New threads start in this view; each one can switch from its ⋯ menu."
+    description="{VIEW_MODE_DESCRIPTIONS[draft.defaultActivityView] ?? VIEW_MODE_DESCRIPTIONS.summary}."
   >
     <Select.Root type="single" value={draft.defaultActivityView} onValueChange={(v) => { if (v) settingsStore.draft.defaultActivityView = v as ActivityViewMode; }}>
       <Select.Trigger id="settings-thread-view" class="w-48">
@@ -85,7 +85,6 @@
   <SettingRow
     setting="default-diff-view"
     label="Default diff view"
-    description="How the Changes and Checkpoints tabs first show a file's changes. Each file can switch there, with its unified / side-by-side button or V."
   >
     <div role="radiogroup" aria-label="Default diff view" class="grid grid-cols-2 gap-3 max-w-xl">
       {#each DIFF_VIEWS as view (view.value)}
@@ -97,7 +96,6 @@
             {view.label}
           </span>
           {@render diffExample(view.value)}
-          <span class="text-xs text-muted-foreground">{view.description}</span>
         </label>
       {/each}
     </div>
@@ -106,14 +104,14 @@
   <CheckboxSetting
     setting="board-view"
     label="Board (alpha)"
-    description="Adds a board button to the sidebar. The board shows your follow-ups and open threads as cards in columns: Follow-ups, Working, Needs you, Review and Done, with a lane per project or group if you like. Still being tested."
+    description="Shows your follow-ups and open threads as cards in columns, from a button in the sidebar."
     bind:checked={settingsStore.draft.boardView}
   />
 
   <CheckboxSetting
     setting="grove-map"
     label="Grove map (alpha)"
-    description="When no thread is open, shows your open threads as people at desks in a pixel grove, a room per project, in place of the Pick a thread list. Click the tree logo in the title bar or press Ctrl+G to get back to it from a thread. Still being tested."
+    description="Shows your open threads as people at desks in a pixel grove while no thread is open."
     bind:checked={settingsStore.draft.groveMap}
   />
 </SettingsGroup>
@@ -123,7 +121,7 @@
     setting="theme"
     label="Theme"
     for="settings-theme"
-    description="System follows your Windows setting. Menus and pages in the Preview tab follow the theme too."
+    description="System follows your Windows setting."
   >
     <Select.Root type="single" value={draft.theme} onValueChange={(v) => { if (v) settingsStore.draft.theme = v as GroveBenchSettings['theme']; }}>
       <Select.Trigger id="settings-theme" class="w-48">
@@ -140,14 +138,13 @@
   <CheckboxSetting
     setting="grove-characters"
     label="Show grove characters"
-    description="Small pixel agents show each thread's status by pose as well as colour: in the sidebar, in prompts, and on empty tabs."
+    description="Small pixel agents that show each thread's status."
     bind:checked={settingsStore.draft.groveCharacters}
   />
 
   {#if store.repos.length > 0}
     <div data-setting="project-colors" class="flex flex-col gap-1.5">
       <Label>Project colors</Label>
-      <p class="text-xs text-muted-foreground leading-relaxed">Accent colors show which threads and tabs belong to each project.</p>
       <ul class="flex flex-col gap-1.5 mt-1">
         {#each store.repos as repo, i (repo)}
           {@const name = store.repoDisplayName(repo)}
@@ -195,19 +192,18 @@
   <CheckboxSetting
     setting="always-on-top"
     label="Always on top"
-    description="Keep the Grove Bench window above other windows."
     bind:checked={settingsStore.draft.alwaysOnTop}
   />
   <CheckboxSetting
     setting="spellcheck"
     label="Spell checking"
-    description="Check spelling in the prompt editor."
+    description="In the message box."
     bind:checked={settingsStore.draft.spellcheck}
   />
   <SettingRow
     setting="enter-while-working"
     label="While the agent works, Enter (steering is alpha)"
-    description="Queue sends your message when the turn ends. Steer gives it to the agent in this turn, after its current tool call, and you have 5 seconds to take it back. Alt+Enter does the other one. Only Claude can be steered so far: other agents always queue."
+    description="Alt+Enter does the other one. Only Claude can be steered so far: other agents always queue."
   >
     <Segmented.Root
       bind:value={() => (draft.steerOnEnter ? 'steer' : 'queue'), (v) => { settingsStore.draft.steerOnEnter = v === 'steer'; }}
@@ -221,7 +217,7 @@
   <SettingRow
     setting="close-window"
     label="When you close the window"
-    description="Keep running in the tray: threads keep working with the window closed. Open Grove Bench again from its tray icon, or quit from the icon's menu. Quit stops every thread, and they reopen next time you start it."
+    description="Quitting stops every thread. In the tray, they keep working."
   >
     <Segmented.Root
       bind:value={() => draft.closeWindow ?? 'quit', (v) => { settingsStore.draft.closeWindow = v === 'tray' ? 'tray' : 'quit'; }}
@@ -236,7 +232,7 @@
     setting="terminal-shell"
     label="Terminal shell"
     for="settings-terminal-shell"
-    description="What new terminals run, from the shells on this PC. In one that's already open, Restart switches it.{draft.terminalShell === 'wsl' ? WSL_NOTE : ''}"
+    description="For new terminals. Restart switches one that's already open.{draft.terminalShell === 'wsl' ? WSL_NOTE : ''}"
   >
     <Select.Root type="single" value={draft.terminalShell} onValueChange={(v) => { if (v) settingsStore.draft.terminalShell = v as TerminalShell; }}>
       <Select.Trigger id="settings-terminal-shell" class="w-48">

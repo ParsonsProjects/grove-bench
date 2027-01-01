@@ -25,7 +25,7 @@
   <SettingRow
     setting="app-log"
     label="Read the app log"
-    description="What Grove Bench did and what went wrong, such as why a background job failed. It stays on this computer."
+    description="What Grove Bench did and what went wrong. It stays on this computer."
   >
     <div>
       <Button size="sm" variant="subtle" onclick={() => { settingsStore.panelOpen = false; appLogStore.show(); }}>Show app log</Button>
@@ -38,7 +38,7 @@
     <SettingRow
       setting="log-level"
       label="What the app log keeps"
-      description="From now on. Everything helps most when you report a problem; the log never takes more than about 50 MB."
+      description="Everything helps most when you report a problem."
     >
       <Segmented.Root
         bind:value={() => settingsStore.draft.logLevel, (v) => { settingsStore.draft.logLevel = v as LogLevel; }}
@@ -57,7 +57,7 @@
   <SettingRow
     setting="performance-log"
     label="Performance log"
-    description="Freezes, how long each new thread, resume and wake took step by step, and a summary every 10 minutes are written to performance.log in the logs folder. It stays on this computer; send it along when reporting something slow."
+    description="Freezes, and how long threads took to start. It stays on this computer; send it along when reporting something slow."
   >
     <div>
       <Button size="sm" variant="subtle" onclick={() => window.groveBench.showPerformanceFile('log')}>Show performance log</Button>
@@ -67,7 +67,7 @@
   <SettingRow
     setting="performance-trace"
     label="Record a performance trace"
-    description="Records what every part of the app does for {PERFORMANCE_TRACE_SECONDS} seconds and saves it as a file. Start it, then do the slow thing, such as starting a new thread. Open the file at ui.perfetto.dev. It stays on this computer; it holds timings, file paths and page addresses, not thread text. The newest 5 are kept."
+    description="Start it, then do the slow thing. The file stays on this computer, and opens at ui.perfetto.dev. It holds timings, file paths and page addresses, not thread text."
   >
     <div class="flex flex-wrap items-center gap-2">
       <Button size="sm" variant="subtle" onclick={() => perfTraceStore.record()} busy={perfTraceStore.state === 'recording'}>

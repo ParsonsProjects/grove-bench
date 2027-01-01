@@ -121,12 +121,12 @@
       <div class="flex justify-between gap-3"><dt>Tokens, this thread</dt><dd>none reported</dd></div>
     {/if}
   </dl>
-  <p class="mt-2 text-caption text-muted-foreground">
-    {#if lastTurnCost}
-      Estimates. This thread's are {reportsPlanUsage ? 'at list price' : 'as its agent reported them'}. Today's add up every thread since midnight as each agent estimates it, threads on a plan included.
-    {/if}
-    {reportsPlanUsage ? 'Tokens in count what the model read, prompt cache included.' : 'Tokens as the agent reported them.'}
-  </p>
+  {#if lastTurnCost || reportsPlanUsage}
+    <p class="mt-2 text-caption text-muted-foreground">
+      {#if lastTurnCost}Costs are estimates{reportsPlanUsage ? ", this thread's at list price" : ''}.{/if}
+      {#if reportsPlanUsage}Tokens in include the prompt cache.{/if}
+    </p>
+  {/if}
 {/if}
 <div class="flex gap-3 {hasLastTurn ? 'mt-2' : ''}">
   <Button variant="link" size="inline" onclick={() => { onclose?.(); usageReportStore.open = true; }} data-testid="all-usage">

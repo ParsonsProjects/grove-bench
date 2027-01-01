@@ -247,15 +247,15 @@
   {#if summary}
     <div class="flex flex-col gap-1 text-caption text-muted-foreground" data-testid="usage-notes">
       <p>
-        Costs are estimates, not a bill. On a Claude subscription (Pro, Max and others) your plan covers them, and turns count toward its limits instead
+        Costs are estimates, not a bill. On a Claude subscription your plan covers them, and turns count toward its limits instead
         (<Button variant="external" size="inline" onclick={() => window.groveBench.openExternal(COSTS_DOC)}>Claude Code costs</Button>).
-        Other agents' costs are as they reported them; one that reports none shows $0.00.
+        An agent that reports no cost shows $0.00.
       </p>
       <p>
-        Tokens in count what the model read, prompt cache included. Agent time adds up how long each turn took, so threads running side by side can add up to more than the clock. A turn's time goes to its thread's main model.
+        Tokens in include the prompt cache. Agent time adds up every turn, so threads running side by side can add up to more than the clock.
       </p>
       {#if summary.recordingSince !== null}
-        <p>Dates and models recorded since {day(summary.recordingSince)}. Older turns come from threads' history, dated by their prompt.</p>
+        <p>Dates and models recorded since {day(summary.recordingSince)}. Older turns are dated by their prompt.</p>
       {/if}
       {#if unrecordedModel}
         <p data-testid="usage-unrecorded">Model not recorded: those older turns, and any turn whose agent didn't name a model.</p>

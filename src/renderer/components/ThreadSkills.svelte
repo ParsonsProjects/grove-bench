@@ -708,9 +708,9 @@
 
 <p class="text-muted-foreground text-caption mt-3 pt-3 border-t border-border">
   {#if managed}
-    <span id="skills-suggest-cost">Suggest asks a model about what you repeat, which costs a model call when something new recurs.</span>
-    Turning a skill off applies to all projects, when a thread's agent (re)starts. Running turns keep their current skills.
-    Grove keeps {agentName}'s links to skills in <span class="font-mono">.agents/skills</span> up to date in <span class="font-mono">.claude/skills</span> when a thread starts and when this opens.
+    <span id="skills-suggest-cost">Suggest costs a model call when something new recurs.</span>
+    Turning a skill off applies to all projects, once a thread's agent restarts.
+    Grove links <span class="font-mono">.agents/skills</span> into <span class="font-mono">.claude/skills</span> for {agentName}.
   {:else}
     Skills from {agentsStore.get(agentId)?.displayName ?? 'this agent'}'s own folders. Turn them off there.
   {/if}

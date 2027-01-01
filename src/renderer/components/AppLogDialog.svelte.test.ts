@@ -71,11 +71,11 @@ describe('AppLogDialog', () => {
   it('draws a long log a page at a time, and says when the files go further back', async () => {
     await open(Array.from({ length: 650 }, (_, i) => line(i, 'INFO', `n${i}`)).join('\n'), true);
     expect(rows()).toHaveLength(300);
-    expect(screen.queryByText(/Only the newest part/)).toBeNull();
+    expect(screen.queryByText(/files in the log's folder go further back/)).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Show older (350)' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Show older (50)' }));
     expect(rows()).toHaveLength(650);
-    expect(screen.getByText(/Only the newest part/)).toBeInTheDocument();
+    expect(screen.getByText(/files in the log's folder go further back/)).toBeInTheDocument();
   });
 
   it('reads it again on Refresh, keeping what it has when that fails', async () => {

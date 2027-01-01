@@ -232,7 +232,6 @@ Feature gaps identified by comparing against [Toad](https://github.com/batrachia
 - [ ] Projects with several repositories: a worktree per repository on one branch, with diffs and git actions per repository (Goal 2 in `docs/projects-plan.md`)
 - [x] New project from scratch or from a clone URL: **Add a project** takes a folder, an address to clone or a name for an empty one (`src/main/new-project.ts`, `AddProjectDialog.svelte`)
 - [x] Publish a local project to GitHub: **Publish to GitHub** in the Branch tab of a project with no remote, and in the command palette (`src/main/publish-project.ts`, `PublishDialog.svelte`)
-- [ ] Keep the base branch current: an optional fetch and fast-forward of the default branch on a timer. Today `pullBaseBranch` runs only when a worktree is created
 
 ### Configuration
 - [ ] Customizable keybindings (`~/.grove-bench/keybindings.json`)

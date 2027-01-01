@@ -55,7 +55,7 @@
         <Dialog.Title>{renaming ? 'Rename Group' : 'New Group'}</Dialog.Title>
         {#if !renaming}
           <Dialog.Description>
-            Threads in different projects that belong to one piece of work. Each one keeps its own project and agent.
+            Threads that belong to one piece of work, in any project.
           </Dialog.Description>
         {/if}
       </Dialog.Header>

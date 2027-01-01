@@ -101,9 +101,8 @@
     <Dialog.Header>
       <Dialog.Title>Add a project to this thread</Dialog.Title>
       <Dialog.Description>
-        The agent also works in the project you pick, through a worktree made for this thread on its branch name,
-        <span class="text-foreground font-medium">{thread?.branch ?? ''}</span>. It's told where the worktree is,
-        and edits to the project's own folder are refused.
+        The agent gets a worktree of the project you pick, on the branch name <span class="text-foreground font-medium">{thread?.branch ?? ''}</span>.
+        Edits to the project's own folder are refused.
       </Dialog.Description>
     </Dialog.Header>
 
@@ -138,7 +137,7 @@
 
       <ul class="text-xs text-muted-foreground space-y-1 mt-1">
         <li data-testid="link-restart-note">
-          The agent restarts on this thread to take the new folder, and keeps the conversation{#if shells}. The {shells.summary} it left running may stop{/if}.
+          The agent restarts to take the new folder, and keeps the conversation{#if shells}. The {shells.summary} it left running may stop{/if}.
         </li>
         {#if mayNotTakeFolders}
           <li>{agent?.displayName ?? 'This agent'} is told where the worktree is, but may not be able to edit there.</li>

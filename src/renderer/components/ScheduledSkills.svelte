@@ -133,7 +133,7 @@
   {/key}
 {:else}
   <p class="text-xs text-muted-foreground mb-3">
-    Run a skill in a new thread every few hours or each day. Schedules run only while Grove Bench is open.
+    Each run starts a new thread, and only while Grove Bench is open.
   </p>
   {#if schedulesStore.listState === 'loading' && schedulesStore.list.length === 0}
     <p class="flex items-center gap-2 mb-3 text-xs text-muted-foreground" role="status"><Pulse size="xs" /> Reading your schedules…</p>

@@ -187,7 +187,7 @@
 >
   <div class="flex items-center flex-wrap gap-x-3 gap-y-1 px-3 py-2 border-b border-border shrink-0">
     <h1 class="font-pixel text-base text-foreground/90">Pick a thread</h1>
-    <p class="text-caption text-muted-foreground">Click someone to open their thread, or choose one from the sidebar. Drag the map to look around, or go from one to the next with Tab.</p>
+    <p class="text-caption text-muted-foreground">Click someone to open their thread. Drag the map to look around.</p>
   </div>
 
   <div

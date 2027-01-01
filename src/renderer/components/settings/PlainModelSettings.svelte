@@ -168,7 +168,7 @@
   }
 </script>
 
-<SettingsGroup title="Model API" description="Small jobs normally run on each thread's own agent. A model API, or a model on this computer, can do the ones you tick instead, without starting an agent.">
+<SettingsGroup title="Model API" description="Does small jobs in place of the thread's agent, with a provider's model or one on this computer.">
   <SettingRow setting="plain-model" label="Provider" for="plain-model-provider">
     <Select.Root type="single" value={picked.provider || OFF} onValueChange={(v: string) => { if (v) pickProvider(v); }}>
       <Select.Trigger id="plain-model-provider" class="w-64" aria-label="Model API provider">{info?.name ?? OFF_LABEL}</Select.Trigger>
@@ -183,7 +183,7 @@
 
   {#if info}
     {#if picked.provider === 'custom'}
-      <SettingRow setting="plain-model-address" label="Address" for="plain-model-address" description="Any server with an OpenAI-compatible API. The address usually ends in /v1.">
+      <SettingRow setting="plain-model-address" label="Address" for="plain-model-address" description="Any server with an OpenAI-compatible API.">
         <Input
           id="plain-model-address"
           type="text"
@@ -270,9 +270,9 @@
         {/if}
         <p class="text-xs text-muted-foreground">
           {#if info.key === 'needed'}
-            These jobs run often, so a small, cheap model is best. {name} bills you for them.
+            {name} bills you for these jobs. They run often, so a small, cheap model is best.
           {:else}
-            Give the model at least 32,000 tokens of context. With less, it may only see part of a large commit or a long thread.
+            Give the model at least 32,000 tokens of context, or it may only see part of a large commit.
           {/if}
         </p>
       </SettingRow>

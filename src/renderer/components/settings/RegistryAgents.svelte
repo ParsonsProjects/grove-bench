@@ -79,7 +79,7 @@
   {:else if agents.length === 0}
     <p class="text-xs text-muted-foreground">
       {#if settingsStore.current.onlineCatalogs}
-        Not downloaded yet. Grove Bench gets the list once a day, or now with <span class="text-foreground">Check for new agents</span>.
+        Not downloaded yet.
       {:else}
         Turn on <span class="text-foreground">Look up agents and models online</span> in Privacy to see the agents in the public ACP Registry.
       {/if}

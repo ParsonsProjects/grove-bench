@@ -80,7 +80,6 @@
       <Dialog.Title>Clean up thread notes</Dialog.Title>
       <Dialog.Description>
         Delete old notes agents wrote about past work. Your threads are never touched.
-        Grove archives notes by itself after 30 days without a change, so most old ones are archived. Agents still find those when they search memory.
       </Dialog.Description>
     </Dialog.Header>
 

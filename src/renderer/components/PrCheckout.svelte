@@ -441,15 +441,13 @@
   {#if prInfo}
     <PrChecks {id} {prInfo} state={stepState('checks')} offerFix={track.next?.action !== 'fix-ci'} onfix={() => ask('fix-ci')} />
     <PrComments {id} {prInfo} offerAll={track.next?.action !== 'address-reviews'} sending={preparing} onsend={(thread: PrCommentThread) => asked(prStore.sendComments(id, thread.comments))} onsendall={() => ask('address-reviews')} />
-  {:else}
+  {:else if noGh}
     <p class="px-4 py-3 text-muted-foreground">
-      {#if noGh}
-        {gitSync.unpublished === 'no-remote' ? 'Publishing the project and opening pull requests need' : 'Pull requests need'} the GitHub CLI (gh), installed and signed in. Then this tab can open one and follow its checks and comments.
-      {:else if prStore.offGithubBySession[id]}
-        {NOT_ON_GITHUB}, so its pull requests don't show here. You can still push the branch. For GitHub Enterprise, sign in to its host with gh auth login.
-      {:else}
-        Once there is a pull request{otherPrs.length > 0 ? ' from this branch' : ''}, its checks and comments show here.
-      {/if}
+      {gitSync.unpublished === 'no-remote' ? 'Publishing the project and opening pull requests need' : 'Pull requests need'} the GitHub CLI (gh), installed and signed in.
+    </p>
+  {:else if prStore.offGithubBySession[id]}
+    <p class="px-4 py-3 text-muted-foreground">
+      {NOT_ON_GITHUB}, so its pull requests don't show here. For GitHub Enterprise, sign in to its host with gh auth login.
     </p>
   {/if}
   {#if otherPrs.length > 0}<PrOthers {id} prs={otherPrs} />{/if}

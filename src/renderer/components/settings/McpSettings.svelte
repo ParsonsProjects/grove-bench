@@ -141,7 +141,7 @@
       <div>
         <h4 class="text-sm font-semibold text-foreground">Configured servers</h4>
         <p class="text-xs text-muted-foreground leading-relaxed mt-1">
-          From {mcpAgent ? `${mcpAgent.displayName}'s` : "the agent's"} configuration. New and restarted threads pick them up.
+          New and restarted threads pick them up.
         </p>
       </div>
       <div class="flex items-center gap-1 shrink-0">

@@ -93,9 +93,8 @@
          Code, for one, clears old tool output, then summarises
          (https://code.claude.com/docs/en/how-claude-code-works#when-context-fills-up). -->
     <p class="text-muted-foreground mb-3">
-      How much the agent can hold in mind at once: your messages, its replies, files it read and command
-      output. Near the limit agents drop or summarise older parts of the thread, so early details
-      can be lost.
+      How much the agent can hold in mind at once. Near the limit, agents drop or summarise older
+      parts of the thread, so early details can be lost.
     </p>
 
     <!-- Twenty blocks of 5%, so the quarter labels fall between blocks. -->

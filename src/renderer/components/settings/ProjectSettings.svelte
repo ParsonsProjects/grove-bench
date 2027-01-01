@@ -100,7 +100,7 @@
     setting="project"
     label="Project"
     for="settings-project"
-    description="What you set here is for this project only. Anything you leave empty uses the setting for every project."
+    description="Anything you leave empty uses the setting for every project."
   >
     <Select.Root type="single" value={repo} onValueChange={(v: string) => { if (v) projectSettingsStore.pick(v); }}>
       <Select.Trigger id="settings-project" class="w-full max-w-sm" title={repo}>
@@ -126,7 +126,7 @@
         setting="project-base-branch"
         label="Base branch"
         for="settings-project-base"
-        description="The branch this project's new worktrees start from, and what its changes and pull requests are compared with."
+        description="New worktrees start from it, and changes and pull requests are compared with it."
       >
         <Input
           id="settings-project-base"
@@ -149,7 +149,7 @@
         setting="project-branch-rule"
         label="Branch naming rule"
         for="settings-project-rule"
-        description="How to name a branch when a new thread starts without one, in your own words."
+        description="How to name a new thread's branch, in your own words."
       >
         <Input
           id="settings-project-rule"
@@ -164,7 +164,7 @@
   {/if}
 
   {#if agents.length > 0}
-    <SettingsGroup title="Permission mode" description="What new threads in this project start in. Each thread can change it from its message box.">
+    <SettingsGroup title="Permission mode" description="What new threads in this project start in.">
       <div data-setting="project-permission-mode" class="flex flex-col gap-2">
         {#each agents as agent (agent.id)}
           {@const control = modeControls[agent.id]}
@@ -211,8 +211,7 @@
         onremove={(index: number) => setCopyFiles(copyFiles.filter((_, i) => i !== index))}
       >
         {#snippet help()}
-          A worktree starts with only what's in git, so files such as <code>.env</code> are copied from the project folder.
-          Type a file's path in the project; <code>*</code> matches any name and <code>**</code> any folders.
+          Files that aren't in git, copied from the project folder. <code>*</code> matches any name and <code>**</code> any folders.
         {/snippet}
       </ListSetting>
       <div class="flex flex-col items-start gap-1 text-xs text-muted-foreground" aria-live="polite" data-copy-match>
@@ -227,7 +226,7 @@
           <p>{copyFiles.length > 0 ? 'The project has none of these to copy now.' : 'Nothing is copied.'}</p>
         {/if}
         {#if match?.tracked}
-          <p>{match.tracked} more {match.tracked === 1 ? 'is' : 'are'} in git, so a worktree already has {match.tracked === 1 ? 'it' : 'them'}.</p>
+          <p>{match.tracked} more {match.tracked === 1 ? 'is' : 'are'} in git, so already there.</p>
         {/if}
         {#if match && match.unignored.length > 0}
           <Notice tone="warning" class="max-w-xl"><p>

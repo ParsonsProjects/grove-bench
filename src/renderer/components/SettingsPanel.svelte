@@ -290,7 +290,7 @@
               <div class="flex flex-col gap-8">
                 <div>
                   <h3 class="text-base font-semibold text-foreground">{s.grove}</h3>
-                  <p class="text-xs text-muted-foreground mt-1">{s.label}: {s.description}</p>
+                  <p class="text-xs text-muted-foreground mt-1">{s.label}</p>
                 </div>
 
                 {#if !settingsStore.loaded && s.id !== 'mcp' && s.id !== 'plugins' && s.id !== 'diagnostics' && s.id !== 'usage'}
