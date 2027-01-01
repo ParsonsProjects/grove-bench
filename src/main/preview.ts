@@ -1384,13 +1384,19 @@ export class PreviewManager {
           send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 }),
           send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 }),
         ]);
-        return first;
+        // Never as clicked when it may well not have reacted.
+        const { description, gotBy } = first;
+        return { ...first, what: gotBy && !gotBy.control ? `${gotBy.description} around ${description}` : description };
       });
-      this.noteAction(sessionId, `Clicked ${spot.description}`);
+      this.noteAction(sessionId, `Clicked ${spot.what}`);
       await this.settle(call, page, before);
       return spot;
     });
-    return [`Clicked ${found.description}${firstOf(found.matches)}.`, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
+    const { gotBy } = found;
+    const through = !gotBy ? '' : gotBy.control
+      ? `The mouse goes through it, so ${gotBy.description} around it got the click.`
+      : `${found.description} doesn't get the mouse itself (pointer-events: none?), so this may have done nothing. Check before you go on.`;
+    return [`Clicked ${found.what}${firstOf(found.matches)}.`, through, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
   }
 
   private async agentType(sessionId: string, target: PreviewTarget, text: string, opts: { clear?: boolean; submit?: boolean; dialogs?: 'accept' | 'dismiss' }, call: PreviewCall): Promise<string> {
@@ -1456,7 +1462,7 @@ export class PreviewManager {
     }));
     this.noteAction(sessionId, `Hovered over ${found.description}`);
     await this.settle(call, page, before);
-    return [`The mouse is over ${found.description}${firstOf(found.matches)}. A screenshot shows any tooltip or hover menu.`, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
+    return [`The mouse is over ${found.description}${firstOf(found.matches)}.${found.gotBy ? ` ${found.gotBy.description} around it gets the mouse there.` : ''} A screenshot shows any tooltip or hover menu.`, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
   }
 
   private async agentPressKey(sessionId: string, key: string, opts: { dialogs?: 'accept' | 'dismiss' }, call: PreviewCall): Promise<string> {

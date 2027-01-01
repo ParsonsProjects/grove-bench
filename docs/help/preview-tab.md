@@ -77,6 +77,7 @@ Ask for it in plain words, for example "start the dev server and check the signu
 - If the page shows an alert or a confirm box, it's answered OK unless the agent asked for Cancel, and the agent is told what it said
 - Once you press **Stop**, or an action takes too long, nothing more of it goes to the page. The agent is told whether it had been sent already
 - If a page stops answering, the agent's next address opens in a new page with the same size and settings
+- A click on something that lets the mouse through, such as an icon in a button, goes to what is around it, as yours would. The agent is told what got the click
 - A page can't choose files, print or copy to your clipboard there, as that would open windows on your screen or replace what you copied. The agent is told when a page tries. In your page they work as usual
 - Keys the agent presses there do use your clipboard: `Ctrl+C` and `Ctrl+X` replace what you copied, and `Ctrl+V` pastes it into the page, where the agent can read it. Pressing a key asks first, unless you picked **Always allow** for it
 - Files load only from the thread's worktree, and only web files (HTML, CSS, scripts, images, fonts, media). A link to a page outside the worktree doesn't open in either page

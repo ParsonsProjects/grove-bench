@@ -21,8 +21,10 @@ export type LocateResult =
   /** `selected` is set when the target was a <select> and the script chose
    *  the option itself. `sets`: the script puts the value in, for a <select>
    *  and fields that take no typing. `holds` is what the field holds now: a
-   *  password's length only, `loose` for an editor, whose spacing is its own. */
-  | { ok: true; x: number; y: number; description: string; matches: number; selected?: string; sets?: boolean; holds?: { value?: string; length: number; loose?: boolean } }
+   *  password's length only, `loose` for an editor, whose spacing is its own.
+   *  `gotBy` is the element around it that gets the mouse in its place:
+   *  `control` when that is something to click. */
+  | { ok: true; x: number; y: number; description: string; matches: number; selected?: string; sets?: boolean; holds?: { value?: string; length: number; loose?: boolean }; gotBy?: { description: string; control: boolean } }
   | { ok: false; error: string };
 
 export interface PageReadResult {
@@ -66,7 +68,8 @@ function locateInPage(spec: ElementTarget & { purpose: LocatePurpose; clear?: bo
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
   };
   const FIELDS = 'input:not([type=hidden]), textarea, select, [contenteditable=""], [contenteditable="true"], [role=textbox], [role=combobox], [role=searchbox]';
-  const CLICKABLE = 'a, button, summary, label, option, input[type=button], input[type=submit], input[type=reset], input[type=checkbox], input[type=radio], [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=checkbox], [role=switch], [onclick], [tabindex]';
+  const CONTROLS = 'a, button, summary, label, option, input[type=button], input[type=submit], input[type=reset], input[type=checkbox], input[type=radio], [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=checkbox], [role=switch], [onclick]';
+  const CLICKABLE = `${CONTROLS}, [tabindex]`;
 
   let candidates: Element[] = [];
   if (spec.selector) {
@@ -143,9 +146,11 @@ function locateInPage(spec: ElementTarget & { purpose: LocatePurpose; clear?: bo
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   // A link over two lines has a box for each, and the middle of the whole
   // can be on the text around it.
-  const spots = [el.getBoundingClientRect(), ...Array.from(el.getClientRects()).filter((b) => b.width > 0 && b.height > 0)]
+  const middles = (boxes: DOMRect[]) => boxes.filter((b) => b.width > 0 && b.height > 0)
     .map((b) => ({ x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }));
-  const inView = spots.filter((at) => at.x >= 0 && at.y >= 0 && at.x < window.innerWidth && at.y < window.innerHeight);
+  const isInView = (at: { x: number; y: number }) => at.x >= 0 && at.y >= 0 && at.x < window.innerWidth && at.y < window.innerHeight;
+  const spots = middles([el.getBoundingClientRect(), ...Array.from(el.getClientRects())]);
+  const inView = spots.filter(isInView);
   if (inView.length === 0) {
     return { ok: false as const, error: `${describe(el)} is outside the visible area even after scrolling (at ${spots[0].x},${spots[0].y}).` };
   }
@@ -158,18 +163,30 @@ function locateInPage(spec: ElementTarget & { purpose: LocatePurpose; clear?: bo
     if ((top.closest('label')?.control ?? null) === el || (top.shadowRoot && top.contains(el))) return null;
     return top;
   };
-  const spot = typing ? inView[0] : inView.find((at) => !inTheWay(at));
+  let spot = typing ? inView[0] : inView.find((at) => !inTheWay(at));
+  let gotBy: { description: string; control: boolean } | undefined;
   if (!spot) {
-    const top = inTheWay(inView[0])!;
-    return {
-      ok: false as const,
-      error: top.contains(el)
-        ? `${describe(el)} doesn't get the mouse (pointer-events: none?): at that point it goes to ${describe(top)} around it.`
-        : `${describe(el)} is covered by ${describe(top)} at that point.`,
-    };
+    const tops = inView.map((at) => inTheWay(at)!);
+    const over = tops.find((top) => !top.contains(el));
+    if (over) return { ok: false as const, error: `${describe(el)} is covered by ${describe(over)} at that point.` };
+    // The gaps in an element can belong to what is around it, as between a
+    // table row's cells.
+    spot = middles(Array.from(el.children).map((c) => c.getBoundingClientRect())).filter(isInView).find((at) => !inTheWay(at));
+    if (!spot) {
+      // Something around it gets the mouse: often the control this is the
+      // icon or the box of, which the click then reaches as it should.
+      const top = tops[0];
+      let control: Element | null = top;
+      while (control && !(control.matches(CONTROLS) || (control as HTMLElement).tabIndex >= 0 || (control as HTMLElement).onclick || getComputedStyle(control).cursor === 'pointer')) control = control.parentElement;
+      if (spec.purpose === 'click' && (top.closest(':disabled') || (!control && top.matches('html, body')))) {
+        return { ok: false as const, error: `${describe(el)} doesn't get the mouse (pointer-events: none?): at that point it goes to ${describe(top)} around it.` };
+      }
+      spot = inView[0];
+      gotBy = { description: describe(control ?? top), control: !!control };
+    }
   }
   const { x, y } = spot;
-  const found = { ok: true as const, x, y, description: describe(el), matches: visible.length };
+  const found = { ok: true as const, x, y, description: describe(el), matches: visible.length, ...(gotBy ? { gotBy } : {}) };
   const holds = () => {
     if (inputType === 'password') return { length: (el as HTMLInputElement).value.length };
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return { value: el.value, length: el.value.length };

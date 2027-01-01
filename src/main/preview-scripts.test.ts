@@ -163,13 +163,48 @@ describe('locateInPage', () => {
     }
   });
 
-  it('refuses a click that would only reach what is around the element, unless that is its label', () => {
-    document.body.innerHTML = '<div id="around"><button id="b">Publish</button></div><label id="l"><input id="c" type="checkbox"> On</label>';
-    topElement = () => document.getElementById('around');
+  it('refuses a click that nothing around the element would take, but hovers over it', () => {
+    document.body.innerHTML = '<button id="b">Publish</button><button id="off" disabled><i id="icon"></i></button>';
+    topElement = () => document.body;
     const res = locateInPage({ selector: '#b', purpose: 'click' });
     expect(res.ok || res.error).toContain("doesn't get the mouse");
+    expect(locateInPage({ selector: '#b', purpose: 'hover' }).ok).toBe(true);
+  });
+
+  it.each([
+    ['an icon in a button', '<button id="around"><svg id="x"></svg></button>', '<button>', true],
+    ['a line of an icon', '<button><svg id="around"><path id="x"></path></svg></button>', '<button>', true],
+    ['a label in something with a tab stop', '<div id="around" tabindex="0"><label id="x">Save</label></div>', '<div> "Save"', true],
+    ['a box in something drawn as clickable', '<div id="around" style="cursor: pointer"><input id="x" type="checkbox"></div>', '<div>', true],
+    ['a button in a plain box', '<div id="around" tabindex="-1"><button id="x">Pay</button></div>', '<div> "Pay"', false],
+  ])('lets what is around %s take the click, and says what that is', (_name, html, description, control) => {
+    document.body.innerHTML = html;
+    topElement = () => document.getElementById('around');
+    for (const purpose of ['click', 'hover'] as const) {
+      expect(locateInPage({ selector: '#x', purpose })).toMatchObject({ ok: true, x: 60, y: 35, gotBy: { description, control } });
+    }
+  });
+
+  it('takes its label for the element itself, and refuses what lies on top of part of it', () => {
+    document.body.innerHTML = '<label id="l"><input id="c" type="checkbox"> On</label><div id="over">Cookies</div>';
     topElement = () => document.getElementById('l');
-    expect(locateInPage({ selector: '#c', purpose: 'click' }).ok).toBe(true);
+    const own = locateInPage({ selector: '#c', purpose: 'click' });
+    expect(own.ok).toBe(true);
+    expect(own).not.toHaveProperty('gotBy');
+    topElement = () => document.getElementById('over');
+    for (const purpose of ['click', 'hover'] as const) {
+      expect(locateInPage({ selector: '#c', purpose })).toMatchObject({ ok: false, error: '<input type="checkbox"> "On" is covered by <div> "Cookies" at that point.' });
+    }
+  });
+
+  it('clicks a table row on a cell when its middle is the gap between two', () => {
+    document.body.innerHTML = '<table id="t"><tbody><tr id="r"><td id="a">a</td><td>b</td></tr></tbody></table>';
+    const cell = document.getElementById('a')!;
+    cell.getBoundingClientRect = () => ({ left: 10, top: 20, width: 40, height: 30 }) as DOMRect;
+    document.elementFromPoint = (x) => document.getElementById(x === 30 ? 'a' : 't');
+    const res = locateInPage({ selector: '#r', purpose: 'click' });
+    expect(res).toMatchObject({ ok: true, x: 30, y: 35 });
+    expect(res).not.toHaveProperty('gotBy');
   });
 
   it('clicks a link over two lines on one of them, not on the text in the middle', () => {

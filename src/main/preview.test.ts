@@ -154,6 +154,16 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
     expect(sent).toEqual(CLICK);
   });
 
+  it.each([
+    [{ description: '<div>', control: true }, 'Clicked <button> "Buy".\nThe mouse goes through it, so <div> around it got the click.'],
+    [{ description: '<div>', control: false }, 'Clicked <div> around <button> "Buy".\n<button> "Buy" doesn\'t get the mouse itself (pointer-events: none?), so this may have done nothing.'],
+  ])('says what got the click when that is around the element: %o', async (gotBy, said) => {
+    const { ops } = setUp(() => ({ ...spot, gotBy }));
+    const click = ops.click({ text: 'Buy' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await click).toContain(said);
+  });
+
   it('lets go of every key when a key press ends early', async () => {
     const { ops, wc, sent } = setUp(() => '<input>');
     wc.debugger.sendCommand.mockImplementation((method, params) => {

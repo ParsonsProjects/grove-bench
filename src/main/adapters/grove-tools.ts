@@ -609,7 +609,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         name: 'preview_click',
         description: 'Click an element in the page open in your Preview browser with a real mouse click. Target it with a CSS selector, '
           + 'or with the visible text of a button, link or other clickable element (exact match preferred, then partial). '
-          + 'Fails if the element is hidden, disabled or covered by something else. Returns the page URL afterwards and any new errors. '
+          + 'Fails if the element is hidden, disabled or covered by something else, and says so when what is around it got the click. Returns the page URL afterwards and any new errors. '
           + 'An alert or confirm dialog it opens is answered OK unless dialogs is "dismiss"; the result says what it showed.',
         shape: {
           selector: z.string().optional().describe('CSS selector of the element.'),
