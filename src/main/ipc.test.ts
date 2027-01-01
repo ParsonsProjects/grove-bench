@@ -239,6 +239,7 @@ beforeEach(() => {
   }));
   m.worktreeManager.copyConfigFiles.mockResolvedValue(0);
   m.worktreeManager.threadsLinking.mockResolvedValue([]);
+  m.appState.rememberProject.mockImplementation((p: string) => p);
   vi.mocked(detectPackageManager).mockResolvedValue('npm');
 
   vi.mocked(git.validateBranchName).mockResolvedValue(true);
@@ -303,7 +304,9 @@ describe('repos', () => {
     await invoke(IPC.REPO_CLONE, { address: 'a/b', parent: '/code', name: 'b' });
     expect(m.appState.rememberProject).toHaveBeenLastCalledWith('/code/b');
     newProject.createProject.mockResolvedValueOnce({ kind: 'git', path: '/code/c' });
-    await invoke(IPC.REPO_CREATE, { parent: '/code', name: 'c' });
+    // Listed already in other letters: the window gets the path it has there.
+    m.appState.rememberProject.mockReturnValueOnce('/Code/c');
+    expect(await invoke(IPC.REPO_CREATE, { parent: '/code', name: 'c' })).toEqual({ kind: 'git', path: '/Code/c' });
     expect(newProject.createProject).toHaveBeenCalledWith({ parent: '/code', name: 'c' });
     expect(m.appState.rememberProject).toHaveBeenLastCalledWith('/code/c');
   });
@@ -361,6 +364,12 @@ describe('repos', () => {
     await invoke(IPC.REPO_REMOVE, '/repo');
     expect(m.settings.forgetProjectSettings).toHaveBeenCalledWith('/repo');
     expect(sender.send).toHaveBeenCalledWith(IPC.SETTINGS_CHANGED, { projectSettings: { '/b': { baseBranch: 'dev' } } });
+
+    // Kept while the same folder is listed in other letters too.
+    m.settings.forgetProjectSettings.mockClear();
+    m.appState.forgetProject.mockReturnValueOnce(true);
+    await invoke(IPC.REPO_REMOVE, '/repo');
+    expect(m.settings.forgetProjectSettings).not.toHaveBeenCalled();
 
     // Settings that can't be saved don't keep the project.
     m.settings.forgetProjectSettings.mockImplementationOnce(() => { throw new Error('locked'); });

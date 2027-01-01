@@ -1,3 +1,4 @@
+import { projectSettings, settingsKey } from '../../shared/project-settings.js';
 import type { ProjectSettings } from '../../shared/types.js';
 import { pickedProjectStore } from './pickedProject.svelte.js';
 import { store } from './sessions.svelte.js';
@@ -26,7 +27,7 @@ class ProjectSettingsStore {
 
   /** What the panel's copy has for a project. */
   of(repoPath: string): ProjectSettings {
-    return settingsStore.draft.projectSettings[repoPath] ?? {};
+    return projectSettings(settingsStore.draft, repoPath);
   }
 
   /** Change one setting of a project; undefined goes back to the setting for
@@ -34,8 +35,9 @@ class ProjectSettingsStore {
   set<K extends keyof ProjectSettings>(repoPath: string, key: K, value: ProjectSettings[K]): void {
     const { [key]: _, ...rest } = this.of(repoPath);
     const next: ProjectSettings = value === undefined ? rest : { ...rest, [key]: value };
-    const { [repoPath]: __, ...others } = settingsStore.draft.projectSettings;
-    settingsStore.draft.projectSettings = Object.keys(next).length > 0 ? { ...others, [repoPath]: next } : others;
+    const at = settingsKey(settingsStore.draft.projectSettings, repoPath);
+    const { [at]: __, ...others } = settingsStore.draft.projectSettings;
+    settingsStore.draft.projectSettings = Object.keys(next).length > 0 ? { ...others, [at]: next } : others;
   }
 
   /** Set the mode an agent's new threads start in here, or null for the

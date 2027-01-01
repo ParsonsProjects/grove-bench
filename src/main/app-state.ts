@@ -12,6 +12,7 @@ import { boardViewsStateSchema, sidebarViewFoldsSchema, sidebarViewsStateSchema 
 import { starterBoardViewId, starterBoardViews, type BoardViewsState } from '../shared/board-views.js';
 import { DEFAULT_VIEW_ID, groupOpenView, starterViews, upgradeStarterViews, type SidebarViewFolds, type SidebarViewsState, type StarterOrder } from '../shared/sidebar-views.js';
 import type { SkillSchedule } from '../shared/skill-schedules.js';
+import { samePath } from '../shared/project-path.js';
 
 export interface PrerequisiteCache {
   status: PrerequisiteStatus;
@@ -1016,12 +1017,17 @@ export function listProjects(fromManifest: string[]): string[] {
   return merged;
 }
 
-/** Saved straight away: projects are added by hand. */
-export function rememberProject(repoPath: string): void {
+/** Saved straight away: projects are added by hand. Returns the path it is
+ *  listed under: one listed already in other letters (Windows ignores their
+ *  case) stays the one project, as its threads are kept by that path. */
+export function rememberProject(repoPath: string): string {
+  const listed = pick((state) => state.projects) ?? [];
+  const as = listed.includes(repoPath) ? repoPath : listed.find((p) => samePath(p, repoPath)) ?? repoPath;
   change((state) => {
     const list = state.projects ?? [];
-    if (!list.includes(repoPath)) state.projects = [...list, repoPath];
+    if (!list.some((p) => samePath(p, as))) state.projects = [...list, as];
   }, 0);
+  return as;
 }
 
 /** The last project in the list, or null: the folder picker opens next to
@@ -1031,8 +1037,11 @@ export function lastAddedProject(): string | null {
   return pick((state) => state.projects)?.at(-1) ?? null;
 }
 
-export function forgetProject(repoPath: string): void {
+/** Returns whether its folder is still listed in other letters, as one
+ *  added twice before rememberProject looked for that. */
+export function forgetProject(repoPath: string): boolean {
   change((state) => {
     if (state.projects) state.projects = state.projects.filter((p) => p !== repoPath);
   }, 0);
+  return (pick((state) => state.projects) ?? []).some((p) => samePath(p, repoPath));
 }

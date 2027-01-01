@@ -885,6 +885,22 @@ describe('projects', () => {
     expect(listProjects([])).toEqual(['/b']);
   });
 
+  it('keeps one project for a folder added again in other letters, under the path it had', () => {
+    const file = useDisk({ projects: ['c:\\code\\app'] });
+    expect(rememberProject('C:\\Code\\app')).toBe('c:\\code\\app');
+    expect(rememberProject('C:\\Code\\api')).toBe('C:\\Code\\api');
+    expect(file.get().projects).toEqual(['c:\\code\\app', 'C:\\Code\\api']);
+  });
+
+  it('keeps both of a folder that is listed twice already, as each has its own threads', () => {
+    const file = useDisk({ projects: ['c:\\code\\app', 'C:\\code\\app'] });
+    expect(listProjects(['c:\\code\\app', 'C:\\code\\app'])).toHaveLength(2);
+    expect(rememberProject('C:\\code\\app')).toBe('C:\\code\\app');
+    expect(forgetProject('C:\\code\\app')).toBe(true);
+    expect(file.get().projects).toEqual(['c:\\code\\app']);
+    expect(forgetProject('c:\\code\\app')).toBe(false);
+  });
+
   it('drops a malformed project list', () => {
     expect(validateAppState({ projects: 'nope' }).projects).toBeUndefined();
   });

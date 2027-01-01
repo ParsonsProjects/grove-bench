@@ -18,6 +18,12 @@ describe("a project's settings over the ones for every project", () => {
   });
 });
 
+it("finds a project's settings saved under the same folder in other letters, its own first", () => {
+  const all = { 'c:\\code\\app': { baseBranch: 'dev' }, 'C:\\code\\api': { baseBranch: 'one' }, 'c:\\code\\api': { baseBranch: 'two' } };
+  const baseOf = (repo: string) => chosenBaseBranch({ defaultBaseBranch: '', projectSettings: all }, repo);
+  expect([baseOf('C:\\Code\\app'), baseOf('c:\\code\\api'), baseOf('C:\\code\\app2')]).toEqual(['dev', 'two', '']);
+});
+
 describe('files to copy', () => {
   it('reads a Windows path as the same file', () => {
     expect(copyPattern(' .\\apps\\web\\.env ')).toBe('apps/web/.env');

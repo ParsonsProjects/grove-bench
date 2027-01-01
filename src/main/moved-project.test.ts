@@ -95,6 +95,19 @@ describe("a project's own settings", () => {
     expect(getSettings().projectSettings).toEqual({ [NEW]: own });
   });
 
+  it("are brought over when they were saved under the old path in other letters, and not over the new one's", async () => {
+    const mine = { [OLD]: own, [NEW.toUpperCase()]: { baseBranch: 'main' } };
+    saveSettings({ ...getSettings(), projectSettings: mine });
+    await bringOver(OLD, NEW);
+    expect(getSettings().projectSettings).toEqual(mine);
+
+    note(OLD, 'repo/overview.md');
+    saveSettings({ ...getSettings(), projectSettings: { [OLD.toUpperCase()]: own } });
+    expect(await leftBehind(NEW)).toMatchObject({ settings: true });
+    await bringOver(OLD, NEW);
+    expect(getSettings().projectSettings).toEqual({ [NEW]: own });
+  });
+
   it("don't replace some made since", async () => {
     note(OLD, 'repo/overview.md');
     const mine = { baseBranch: 'main' };

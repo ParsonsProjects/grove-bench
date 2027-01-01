@@ -367,7 +367,7 @@ export function registerHandlers() {
     const picked = await inspectProjectFolder(result.filePaths[0]);
     // Remembered from the start, so it survives a restart before it has
     // any conversations.
-    rememberProject(picked.path);
+    picked.path = rememberProject(picked.path);
 
     if (picked.kind === 'git') {
       // Clean up any orphan worktrees from previous crashes
@@ -386,8 +386,7 @@ export function registerHandlers() {
     const cloned = await cloneProject({ address, parent, name }, (progress) => {
       if (!event.sender.isDestroyed()) event.sender.send(IPC.REPO_CLONE_PROGRESS, progress);
     });
-    if (cloned) rememberProject(cloned.path);
-    return cloned;
+    return cloned && { ...cloned, path: rememberProject(cloned.path) };
   });
 
   ipcMain.handle(IPC.REPO_CLONE_STOP, () => stopClone());
@@ -396,8 +395,7 @@ export function registerHandlers() {
     const { parent, name } = (opts ?? {}) as Record<string, unknown>;
     if (typeof parent !== 'string' || typeof name !== 'string') throw new Error('Needs a folder');
     const created = await createProject({ parent, name });
-    rememberProject(created.path);
-    return created;
+    return { ...created, path: rememberProject(created.path) };
   });
 
   ipcMain.handle(IPC.REPO_NEW_PARENT, () => projectPickerStart(lastAddedProject(), app.getPath('home')));
@@ -474,9 +472,9 @@ export function registerHandlers() {
     });
     await worktreeManager.forgetDirectThreads(repoPath);
     // Last, so a failed cleanup leaves the project both shown and remembered.
-    forgetProject(repoPath);
+    const listedStill = forgetProject(repoPath);
     try {
-      const left = settings.forgetProjectSettings(repoPath);
+      const left = listedStill ? null : settings.forgetProjectSettings(repoPath);
       if (left) event.sender.send(IPC.SETTINGS_CHANGED, { projectSettings: left });
     } catch (e) {
       logger.warn(`[settings] couldn't drop the settings of removed project ${repoPath}:`, e);
