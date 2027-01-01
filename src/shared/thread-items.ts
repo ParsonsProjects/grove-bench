@@ -128,6 +128,8 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
   let tasksEventIndex: number | null = null;
   /** The tasks from before the last change of agent or conversation. */
   let earlierTasks = new Set<string>();
+  /** The list was given whole, not a task at a time. */
+  let wholeList = false;
   /** Tool names by call id: a tool_update may leave its name out. */
   const toolNames = new Map<string, string>();
   /** Calls a subagent made, whose updates are its own. */
@@ -168,7 +170,11 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
           break;
         }
         const list = taskListOf(event.toolName, event.toolInput);
-        if (list) setTasks(list, i);
+        if (list) {
+          setTasks(list, i);
+          wholeList = true;
+          earlierTasks = new Set();
+        }
         break;
       }
       case 'tool_update': {
@@ -176,7 +182,11 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         const name = toolNames.get(event.toolUseId);
         if (!name || subagentCalls.has(event.toolUseId) || !hasTaskList(event.toolInput)) break;
         const list = taskListOf(name, event.toolInput);
-        if (list) setTasks(list, i);
+        if (list) {
+          setTasks(list, i);
+          wholeList = true;
+          earlierTasks = new Set();
+        }
         break;
       }
       case 'tool_result': {
@@ -184,13 +194,15 @@ export function threadItems(events: readonly AgentEvent[]): ThreadItems {
         if (call) {
           taskCalls.delete(event.toolUseId);
           if (!event.isError) {
-            // An agent that carries on numbers its tasks on. A number the
-            // list already has says it began again, so the old ones go.
+            // An agent that carries on numbers its tasks on. The first
+            // number, or one the list already has, says it began again, so
+            // the old ones go. So do those of an agent that numbers none.
             const made = call.toolName === 'TaskCreate' ? TASK_CREATED_RE.exec(event.content)?.[1] : undefined;
-            const restarted = made !== undefined && earlierTasks.has(made);
+            const restarted = made !== undefined && earlierTasks.size > 0 && (wholeList || made === '1' || earlierTasks.has(made));
             const next = applyTaskCall(restarted ? tasks.filter((t) => !earlierTasks.has(t.id)) : tasks, call.toolName, call.input, event.content);
             if (next) setTasks(next, i);
             if (next && restarted) earlierTasks = new Set();
+            if (next && made !== undefined) wholeList = false;
           }
         }
         if (subagent) break;

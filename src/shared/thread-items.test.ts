@@ -150,6 +150,16 @@ describe('threadItems tasks', () => {
     expect(contents([...created(1, 'old 1'), ...created(2, 'old 2'), switched, ...created(3, 'next')])).toEqual(['old 1', 'old 2', 'next']);
   });
 
+  it.each([
+    ['a plan', [use('plan', { entries: [{ content: 'old plan', status: 'pending', priority: 'high' }] })]],
+    ['todos with their own ids', [use('todowrite', { todos: [{ id: 'a', content: 'old a', status: 'pending' }, { id: 'b', content: 'old b', status: 'completed' }] })]],
+    ['tasks whose first was deleted', [...created(1, 'old 1'), ...created(2, 'old 2'), use('TaskUpdate', { taskId: '1', status: 'deleted' }, { toolUseId: 'drop' }), result('drop', 'Updated task #1 deleted')]],
+  ])('starts the list again after another agent that kept %s', (_, old) => {
+    expect(contents([...old, switched]).length).toBeGreaterThan(0);
+    expect(contents([...old, switched, ...created(1, 'new 1')])).toEqual(['new 1']);
+    expect(contents([...old, switched, ...created(1, 'new 1'), ...created(2, 'new 2')])).toEqual(['new 1', 'new 2']);
+  });
+
   it('has no list when the agent kept none', () => {
     expect(threadItems([use('Bash', { command: 'ls' })])).toEqual({ tasks: [], tasksEventIndex: null, files: [] });
   });
