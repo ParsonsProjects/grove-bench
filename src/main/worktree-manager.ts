@@ -797,7 +797,8 @@ export class WorktreeManager {
         return `Your copy of ${branch} and origin's have different commits, so this is your copy, without what is new on origin.`;
       }
       try {
-        await git(['branch', '-f', branch, remote], repoPath);
+        // --no-track: it goes on following what it did, a fork's branch say.
+        await git(['branch', '--no-track', '-f', branch, remote], repoPath);
       } catch (e) {
         logger.warn(`Could not fast-forward ${branch}`, e);
         return `Your copy of ${branch} is behind origin's and couldn't be brought up to date. Git said: ${gitOutput(e)}`;
@@ -863,7 +864,7 @@ export class WorktreeManager {
     let updated = false;
     if (!(await this.isCheckedOutInWorktree(repoPath, base))) {
       try {
-        await git(['branch', '-f', base, remote], repoPath);
+        await git(['branch', '--no-track', '-f', base, remote], repoPath);
         updated = true;
       } catch (e) {
         logger.warn(`Could not fast-forward ${base}`, e);

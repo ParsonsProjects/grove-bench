@@ -99,6 +99,17 @@ describe('opening a branch that exists', () => {
     expect(made.notice).toBeUndefined();
   });
 
+  it('leaves it following the branch it did', async () => {
+    pushed('pr', 'a.txt');
+    git(repo, 'fetch', '-q');
+    git(repo, 'branch', '-q', 'pr', 'origin/pr');
+    git(repo, 'config', 'branch.pr.merge', 'refs/heads/main');
+    const latest = pushed('pr', 'b.txt');
+    await worktreeManager.create({ repoPath: repo, branchName: 'pr', useExisting: true, id: 'aaaaaaa1' });
+    expect(git(repo, 'rev-parse', 'pr')).toBe(latest);
+    expect(git(repo, 'config', 'branch.pr.merge')).toBe('refs/heads/main');
+  });
+
   it('keeps your copy when both have moved on, and says so', async () => {
     pushed('pr', 'a.txt');
     git(repo, 'fetch', '-q');

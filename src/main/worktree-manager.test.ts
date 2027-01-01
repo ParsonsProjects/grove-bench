@@ -954,7 +954,7 @@ describe('create — pulling the base branch', () => {
       'worktree list --porcelain': () => 'worktree /repo\nHEAD 111\nbranch refs/heads/other\n',
     });
     await manager.create({ repoPath: '/repo', branchName: 'feat', baseBranch: 'main', id: 'a1' });
-    expect(mockGit).toHaveBeenCalledWith(['branch', '-f', 'main', 'origin/main'], '/repo');
+    expect(mockGit).toHaveBeenCalledWith(['branch', '--no-track', '-f', 'main', 'origin/main'], '/repo');
     expect(calledWith('merge', '--ff-only')).toBe(false);
     expect(wtAddCall()?.[0]).toEqual(['worktree', 'add', '-b', 'feat', expect.any(String), 'refs/heads/main']);
   });
