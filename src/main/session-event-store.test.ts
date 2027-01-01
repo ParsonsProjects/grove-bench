@@ -329,6 +329,21 @@ describe('SessionEventStore', () => {
     expect(store.load('part-sync')).toEqual([text('one'), text('two'), text('three')]);
   });
 
+  it('a line that lacked only its line break is not joined by the next one', async () => {
+    const store = new TestStore();
+    store.ensureDir();
+    const s = liveSession('no-break');
+    const spy = failAppends(1, JSON.stringify(text('one')).length);
+    store.append(s, text('one'));
+    await store.flush(s);
+    // With nothing new to write, it finds the line there.
+    await store.flush(s);
+    store.append(s, text('two'));
+    await store.flush(s);
+    spy.mockRestore();
+    expect(logLines('no-break')).toEqual([text('one'), text('two')]);
+  });
+
   it('tries again by itself, and tells of it once while it lasts and once it is over', async () => {
     vi.useFakeTimers();
     const store = new TestStore();

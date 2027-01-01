@@ -487,7 +487,12 @@ export class SessionEventStore {
         // of these with it: they start on a line of their own.
         if (await endsMidLine(log.handle, log.size).catch(() => false)) start = '\n';
       }
-      if (rest.lines.length === 0) return;
+      if (rest.lines.length === 0) {
+        // Only the last one's line break is missing: closed, so that the next
+        // append looks how the log ends again.
+        if (start) await this.closeHandle(file);
+        return;
+      }
       const data = start + rest.lines.join('');
       rest.from = log.size;
       await log.handle.appendFile(data);
