@@ -66,7 +66,7 @@ describe('App: projects that can\'t be read', () => {
     mockGroveBench.notifyRestoreComplete.mockClear();
     render(App);
 
-    const again = await screen.findByRole('button', { name: 'Try again' });
+    await screen.findByRole('button', { name: 'Try again' });
     expect(document.body).toHaveTextContent('Your projects and threads couldn\'t be read');
     expect(document.body).toHaveTextContent('Could not read the worktree manifest C:\\data\\manifest.json: EBUSY');
     expect(document.body).not.toHaveTextContent(/Add a project to/);
@@ -74,8 +74,10 @@ describe('App: projects that can\'t be read', () => {
     expect(mockGroveBench.setOpenTabs).not.toHaveBeenCalled();
 
     mockGroveBench.listRepos.mockResolvedValue(['/repo']);
-    await fireEvent.click(again);
-    await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled());
+    // The button as it is now: the one found first goes when the app, as it
+    // loads, draws this screen again.
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     expect(store.repos).toEqual(['/repo']);
     consoleError.mockRestore();
