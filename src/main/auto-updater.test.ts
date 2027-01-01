@@ -84,6 +84,34 @@ describe('auto-updater', () => {
     expect(updater.autoDownload).toBe(before);
   });
 
+  it('keeps a ready update when a later check fails or finds the same one, and says why it failed', async () => {
+    await init({ autoDownload: false });
+    nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
+    await mod.checkForUpdate();
+    nextCheck([['checking-for-update'], ['error', new Error('offline')]]);
+    expect(await mod.checkForUpdate()).toEqual({ state: 'available', info: INFO, checkError: 'offline' });
+    await mod.downloadUpdate();
+    updater.emit('update-downloaded', { ...RELEASE, downloadedFile: process.execPath });
+
+    nextCheck([['checking-for-update'], ['error', new Error('offline')]]);
+    expect(await mod.checkForUpdate()).toEqual({ state: 'downloaded', info: INFO, checkError: 'offline' });
+    nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
+    expect(await mod.checkForUpdate()).toEqual({ state: 'downloaded', info: INFO });
+    nextCheck([['checking-for-update'], ['update-available', { ...RELEASE, version: '1.3.0' }]]);
+    expect(await mod.checkForUpdate()).toMatchObject({ state: 'available', info: { version: '1.3.0' } });
+  });
+
+  it('downloads the update again when its installer has gone, and leaves the app open', async () => {
+    await init();
+    updater.emit('update-available', RELEASE);
+    updater.emit('update-downloaded', { ...RELEASE, downloadedFile: '/gone/installer.exe' });
+    await mod.restartToUpdate();
+    expect(shutdown).not.toHaveBeenCalled();
+    expect(updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(updater.downloadUpdate).toHaveBeenCalledOnce();
+    expect(mod.getUpdateState().status).toMatchObject({ state: 'downloading', manual: true });
+  });
+
   it('follows the automatic download setting', async () => {
     await init({ autoDownload: false });
     expect(updater.autoDownload).toBe(false);

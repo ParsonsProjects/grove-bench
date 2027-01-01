@@ -42,6 +42,12 @@ describe('UpdateSettings', () => {
     expect(groveBench().openExternal).toHaveBeenCalledWith('https://github.com/ParsonsProjects/grove-bench/releases');
   });
 
+  it('still says an update is ready when a check fails, and why it failed', async () => {
+    startWith({ status: { state: 'downloaded', info: { version: '1.2.0' }, checkError: 'offline' } });
+    render(UpdateSettings);
+    expect(await screen.findByText(/Version 1\.2\.0 is ready\..*Couldn't check for a newer one: offline/)).toBeInTheDocument();
+  });
+
   it('checks on request and says what it found', async () => {
     groveBench().checkForUpdate.mockResolvedValue({ state: 'not-available', manual: true });
     render(UpdateSettings);

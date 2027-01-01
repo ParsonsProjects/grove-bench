@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { autoUpdater } from 'electron-updater';
 import { BrowserWindow, app } from 'electron';
 import { IPC } from '../shared/types.js';
@@ -19,6 +20,11 @@ let checkInterval: ReturnType<typeof setInterval> | null = null;
 let status: UpdateStatus | null = null;
 /** The version the latest check found, for the download statuses. */
 let found: UpdateInfo | null = null;
+/** An update found or ready, which a later check that fails, or finds the
+ *  same one, leaves as it was. */
+let standing: Extract<UpdateStatus, { state: 'available' | 'downloaded' }> | null = null;
+/** The installer downloaded. */
+let installer: string | null = null;
 /** What an 'error' event belongs to, and whether the user asked for it. */
 let phase: 'check' | 'download' = 'check';
 let manualCheck = false;
@@ -27,6 +33,8 @@ let restarting = false;
 
 function setStatus(next: UpdateStatus) {
   status = next;
+  if (next.state === 'available' || next.state === 'downloaded') standing = { state: next.state, info: next.info };
+  else if (next.state === 'downloading' || next.state === 'not-available') standing = null;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(IPC.UPDATE_STATUS, next);
   }
@@ -61,7 +69,9 @@ function listen() {
 
   autoUpdater.on('update-available', (info) => {
     found = extractInfo(info);
-    if (autoUpdater.autoDownload) {
+    if (standing?.state === 'downloaded' && standing.info.version === found.version) {
+      setStatus(standing);
+    } else if (autoUpdater.autoDownload) {
       // electron-updater starts the download itself.
       phase = 'download';
       manualDownload = manualCheck;
@@ -72,19 +82,25 @@ function listen() {
   });
 
   autoUpdater.on('update-not-available', () => {
-    setStatus({ state: 'not-available', manual: manualCheck });
+    // One downloaded already goes in all the same.
+    setStatus(standing?.state === 'downloaded' ? standing : { state: 'not-available', manual: manualCheck });
   });
 
   autoUpdater.on('download-progress', (progress) => {
-    if (found) setStatus({ state: 'downloading', info: found, percent: progress.percent, manual: manualDownload });
+    if (found && phase === 'download') setStatus({ state: 'downloading', info: found, percent: progress.percent, manual: manualDownload });
   });
 
   autoUpdater.on('update-downloaded', (info) => {
     found = extractInfo(info);
+    installer = info.downloadedFile;
     setStatus({ state: 'downloaded', info: found });
   });
 
   autoUpdater.on('error', (err) => {
+    if (phase === 'check' && standing) {
+      setStatus(manualCheck ? { ...standing, checkError: err.message } : standing);
+      return;
+    }
     setStatus({
       state: 'error',
       message: err.message,
@@ -188,6 +204,12 @@ export async function restartToUpdate(): Promise<void> {
   // A second quitAndInstall() call clears electron-updater's record of the
   // first, and its quit hook would then start the installer again.
   if (!app.isPackaged || status?.state !== 'downloaded' || restarting) return;
+  if (installer && !fs.existsSync(installer)) {
+    // Restarting would close the app and open nothing.
+    logger.warn(`The downloaded update is gone (${installer}); downloading it again`);
+    await startDownload(true);
+    return;
+  }
   restarting = true;
   logger.info(`Restarting to install ${status.info.version}`);
   await shutdown();
