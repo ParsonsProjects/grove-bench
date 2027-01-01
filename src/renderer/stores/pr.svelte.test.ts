@@ -40,6 +40,8 @@ beforeEach(() => {
   // Reset, not cleared: that keeps the answers the last test gave the bridge.
   vi.resetAllMocks();
   prStore.clear(SID);
+  // One left running would have the next test's turns wait.
+  messageStore.destroySession(SID);
   sessionStore.needsAttention = {};
   sessionStore.activeSessionId = null;
 });

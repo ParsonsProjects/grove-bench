@@ -235,8 +235,8 @@ describe('WorktreeManager.unlinkProject', () => {
 
     expect(manager.getWorktree(ID)?.linked).toBeUndefined();
     expect(readManifest()[ID]).not.toHaveProperty('linked');
-    const [trashed] = manager.trashedThreads();
-    expect(fs.readFileSync(path.join(trashed.path, 'mine.txt'), 'utf8')).toBe('mine');
+    const files = manager.trashedThreads().flatMap((t) => t.path ?? []).find((p) => p.startsWith(tmp))!;
+    expect(fs.readFileSync(path.join(files, 'mine.txt'), 'utf8')).toBe('mine');
   });
 
   it("moves nothing when git can't read the project", async () => {
