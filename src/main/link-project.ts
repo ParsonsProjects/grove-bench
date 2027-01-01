@@ -17,7 +17,7 @@ import { branchExistsAnywhere, getDefaultBranch, worktreeBranches } from './git.
 import { logger } from './logger.js';
 import { projectKind } from './project-path.js';
 import * as settings from './settings.js';
-import { runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
+import { leftRunningNote, runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
 import { within } from './within.js';
 import { ThreadBranchMovedError, worktreeManager } from './worktree-manager.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleEnv } from './worktree-submodules.js';
@@ -112,13 +112,13 @@ async function setUpLink(link: LinkedCheckout, project: string, signal: AbortSig
   return [await installLink(link, project, signal), await runLinkSetup(link, project, signal)];
 }
 
-/** Run a linked project's setup command. What to say if it failed, or null. */
+/** Run a linked project's setup command. What to say of it, or null. */
 async function runLinkSetup(link: LinkedCheckout, project: string, signal: AbortSignal): Promise<string | null> {
   const command = setupCommand(link.repoPath);
   if (!command) return null;
   try {
-    await runSetupCommand(command, link.path, signal);
-    return null;
+    const { leftRunning } = await runSetupCommand(command, link.path, signal);
+    return leftRunning ? leftRunningNote(project) : null;
   } catch (e) {
     if (signal.aborted) throw e;
     logger.warn(`The setup command of ${link.repoPath} didn't work in ${link.path}:`, e);
@@ -153,8 +153,14 @@ export interface MadeLink {
   warning?: string;
 }
 
+interface Making {
+  project: string;
+  made: Promise<MadeLink>;
+  stop: AbortController;
+}
+
 /** The links being made, by thread and then project (folderKey). */
-const making = new Map<string, Map<string, { made: Promise<MadeLink>; stop: AbortController }>>();
+const making = new Map<string, Map<string, Making>>();
 
 /**
  * Have an open thread also work in `repoPath`: the same checks as when a
@@ -165,7 +171,7 @@ const making = new Map<string, Map<string, { made: Promise<MadeLink>; stop: Abor
  */
 export function linkProject(thread: WorktreeInfo, repoPath: string, opts?: { anyRepo?: boolean }): Promise<MadeLink> {
   const key = folderKey(repoPath);
-  const links = making.get(thread.id) ?? new Map<string, { made: Promise<MadeLink>; stop: AbortController }>();
+  const links = making.get(thread.id) ?? new Map<string, Making>();
   const underway = links.get(key);
   if (underway) return underway.made;
   const stop = new AbortController();
@@ -173,7 +179,7 @@ export function linkProject(thread: WorktreeInfo, repoPath: string, opts?: { any
     links.delete(key);
     if (links.size === 0) making.delete(thread.id);
   });
-  links.set(key, { made, stop });
+  links.set(key, { project: path.basename(repoPath), made, stop });
   making.set(thread.id, links);
   return made;
 }
@@ -189,11 +195,25 @@ export async function stopLinking(threadId: string): Promise<void> {
   await Promise.allSettled(links.map(({ made }) => made));
 }
 
+/** The links being made in every thread. */
+export const linksUnderway = (): { threadId: string; project: string }[] =>
+  [...making].flatMap(([threadId, links]) => [...links.values()].map(({ project }) => ({ threadId, project })));
+
+/** Stop them all, as Grove Bench quits: an install or a setup command would
+ *  otherwise run on without it. Waits until they have ended. */
+export async function stopAllLinking(): Promise<void> {
+  const links = [...making.values()].flatMap((byProject) => [...byProject.values()]);
+  for (const { stop } of links) stop.abort(new Error('Grove Bench closed while the project was being added.'));
+  await Promise.allSettled(links.map(({ made }) => made));
+}
+
 async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSignal, opts?: { anyRepo?: boolean }): Promise<MadeLink> {
   // Said as it is, not as its branch being checked out in its own worktree.
   if (thread.linked?.some((l) => folderKey(l.repoPath) === folderKey(repoPath))) {
     throw new Error(`This thread already works in ${path.basename(repoPath)}.`);
   }
+  // One Grove Bench stopped while making holds the branch.
+  await worktreeManager.clearHalfMadeLinks(thread.id);
   // Renamed meanwhile (the name after the first reply): checked again on
   // the new name, once.
   let { branch } = thread;

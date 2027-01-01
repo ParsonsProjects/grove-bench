@@ -137,7 +137,8 @@ export interface ManagedSession {
    *  its prompt doesn't have them: only its conversation does. */
   takenLinks: Set<string>;
   /** Said ahead of the next message, once: a project linked or unlinked
-   *  since the last one (linkChangeNote). */
+   *  since the last one (linkChangeNote). Kept with the thread too, until a
+   *  reply shows the agent has it. */
   linkNote?: string | null;
   /** The notes the last prompt carried, to say again if a Stop drops that
    *  prompt before the agent has it. */

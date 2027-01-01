@@ -138,7 +138,8 @@
   let closed = false;
   onDestroy(() => {
     closed = true;
-    prStore.clearPrAction(id, 'next'); // read, unless it's still running
+    // Read, unless it's still running. An error stays, in the foot (PrFoot).
+    if (!prStore.prActionBySession[id]?.error) prStore.clearPrAction(id, 'next');
   });
 
   async function act(label: string, doing: string, run: () => Promise<string | null | undefined | void>) {

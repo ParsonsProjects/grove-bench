@@ -5,20 +5,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const manager = vi.hoisted(() => ({
   getWorktreeOrManifest: vi.fn(), listRepos: vi.fn(), createLink: vi.fn(), copyConfigFiles: vi.fn(async () => {}), getWorktree: vi.fn(),
+  clearHalfMadeLinks: vi.fn(async () => 0),
 }));
 const install = vi.hoisted(() => vi.fn());
 vi.mock('./deps-install.js', () => ({ detectPackageManager: async () => 'npm', installDependencies: install }));
 const setup = vi.hoisted(() => vi.fn());
 vi.mock('./setup-command.js', async (original) => ({ ...await original<typeof import('./setup-command.js')>(), runSetupCommand: setup }));
+/** Branches checked out in the other project. */
+const held = vi.hoisted(() => new Map<string, string>());
 vi.mock('./project-path.js', () => ({ projectKind: async () => 'git' }));
-vi.mock('./git.js', () => ({ branchExistsAnywhere: async () => false, getDefaultBranch: async () => 'main', worktreeBranches: async () => new Map() }));
+vi.mock('./git.js', () => ({ branchExistsAnywhere: async (_repo: string, branch: string) => held.has(branch), getDefaultBranch: async () => 'main', worktreeBranches: async () => held }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('./worktree-manager.js', () => ({ worktreeManager: manager, ThreadBranchMovedError: class extends Error {} }));
 vi.mock('./app-state.js', () => ({ listProjects: (repos: string[]) => repos }));
 const own = vi.hoisted((): { projectSettings: Record<string, { setupCommand?: string }> } => ({ projectSettings: {} }));
 vi.mock('./settings.js', () => ({ getSettings: () => ({ autoInstallDeps: true, ...own }) }));
 
-const { isLinking, linkProject, otherGitProjects, stopLinking } = await import('./link-project.js');
+const { isLinking, linkProject, linksUnderway, otherGitProjects, stopAllLinking, stopLinking } = await import('./link-project.js');
 
 let root: string;
 beforeEach(async () => {
@@ -72,7 +75,7 @@ describe('linkProject', () => {
     manager.createLink.mockReset().mockResolvedValue({ repoPath: api, path: api, branch: 'feat' });
     manager.getWorktree.mockReturnValue({ linked: [{ repoPath: api, path: api, branch: 'feat' }] });
     install.mockReset().mockResolvedValue(undefined);
-    setup.mockReset().mockResolvedValue(undefined);
+    setup.mockReset().mockResolvedValue({ leftRunning: false });
     own.projectSettings = {};
   });
 
@@ -96,10 +99,35 @@ describe('linkProject', () => {
     expect(isLinking('t', api)).toBe(false);
   });
 
+  it('first clears away one that was cut off, whose worktree holds the branch', async () => {
+    held.set('feat', '/wt/half-made');
+    manager.clearHalfMadeLinks.mockImplementationOnce(async () => { held.clear(); return 1; });
+    try {
+      expect((await linkProject(open(), api)).link.repoPath).toBe(api);
+    } finally {
+      held.clear();
+    }
+  });
+
   it("takes a repository that isn't one of the projects only when told to", async () => {
     manager.listRepos.mockResolvedValue([path.join(root, 'app')]);
     await expect(linkProject(open(), api)).rejects.toThrow("isn't one of your projects");
     expect((await linkProject(open(), api, { anyRepo: true })).link.repoPath).toBe(api);
+  });
+
+  it('stops every link being made as Grove Bench quits, and waits for their setup commands', async () => {
+    own.projectSettings = { [api]: { setupCommand: 'make' } };
+    let ended = false;
+    setup.mockImplementation((_command: string, _dir: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => setTimeout(() => { ended = true; reject(signal.reason as Error); }, 5));
+    }));
+    const made = expect(linkProject(open(), api)).rejects.toThrow('Grove Bench closed');
+    await vi.waitFor(() => expect(setup).toHaveBeenCalled());
+    expect(linksUnderway()).toEqual([{ threadId: 't', project: 'api' }]);
+    await stopAllLinking();
+    expect(ended).toBe(true);
+    await made;
+    expect(linksUnderway()).toEqual([]);
   });
 
   it('stops the setup when the thread is deleted, and waits for it', async () => {

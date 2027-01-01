@@ -30,6 +30,8 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { linkCheck } from './copy-files.js';
+import { ignoredEntries, isRefilled } from './disk-usage.js';
 import { git, gitExit, worktreeGitDir } from './git.js';
 import type { SubmoduleSetup } from '../shared/types.js';
 import { pathExists } from './fs-utils.js';
@@ -131,45 +133,110 @@ async function submoduleClones(dir: string): Promise<string[]> {
  *  its id).
  *  None when the log's start is gone, as a later checkout may be of a commit
  *  made here. */
-async function firstCheckouts(gitDir: string): Promise<string[]> {
-  const log = await fs.readFile(path.join(gitDir, 'logs', 'HEAD'), 'utf8').catch(() => '');
-  const lines = log.split('\n').filter(Boolean).map((l) => /^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) [^\t]*\t(.*)$/.exec(l));
-  if (!lines[0] || !/^0+$/.test(lines[0][1])) return [];
+function firstCheckouts(log: HeadMove[]): string[] {
+  if (!log[0] || !/^0+$/.test(log[0].from)) return [];
   const commits = new Set<string>();
-  for (const line of lines) {
-    if (!line || !/^(clone|checkout):/.test(line[3])) break;
-    commits.add(line[2]);
+  for (const { to, why } of log) {
+    if (!/^(clone|checkout):/.test(why)) break;
+    commits.add(to);
   }
   return [...commits];
 }
 
+/** The commits a detached HEAD was on when something else was checked out,
+ *  as `git submodule update` does: no branch has them. Only those made here,
+ *  not ones git had checked out. Ones amended or reset away were given up on
+ *  purpose. */
+function leftBehind(log: HeadMove[]): string[] {
+  const made = new Set(log.filter(({ why }) => !/^(clone|checkout|reset|branch)\b|: Fast-forward$/i.test(why)).map(({ to }) => to));
+  const left = log.filter(({ from, why }) => made.has(from) && why.startsWith(`checkout: moving from ${from} to `));
+  return [...new Set(left.map(({ from }) => from))];
+}
+
+/** One line of a HEAD reflog. */
+interface HeadMove { from: string; to: string; why: string }
+
+async function headLog(gitDir: string): Promise<HeadMove[]> {
+  const log = await fs.readFile(path.join(gitDir, 'logs', 'HEAD'), 'utf8').catch(missingIsEmpty);
+  return log.split('\n').flatMap((l) => {
+    const line = /^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) [^\t]*\t(.*)$/.exec(l);
+    return line ? [{ from: line[1], to: line[2], why: line[3] }] : [];
+  });
+}
+
+/** A file that isn't there reads as empty; one that can't be read throws. */
+function missingIsEmpty(e: unknown): string {
+  if ((e as NodeJS.ErrnoException).code === 'ENOENT') return '';
+  throw e;
+}
+
+/** The repositories inside the checkout at `cwd` whose clone is there too, as
+ *  one an agent cloned into it is: their `.git` folders. Git lists one the
+ *  branch has as a submodule, and says nothing of its commits; one it
+ *  ignores is only found at the top of an ignored folder, as those are never
+ *  walked. An untracked one shows as a change. */
+async function nestedClones(cwd: string, opts?: { timeout?: number }): Promise<string[]> {
+  const inLink = linkCheck(cwd);
+  const staged = (await git(['ls-files', '--stage', '-z'], cwd, opts)).split('\0');
+  const submodules = staged.filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1));
+  const ignored: string[] = [];
+  for (const entry of await ignoredEntries(cwd, opts)) {
+    if (entry.endsWith('/') && !(await isRefilled(cwd, entry.slice(0, -1)))) ignored.push(entry.slice(0, -1));
+  }
+  const found: string[] = [];
+  for (const folder of new Set([...submodules, ...ignored])) {
+    const at = path.join(cwd, folder, '.git');
+    const stat = await fs.lstat(at).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
+      throw e;
+    });
+    // A junction's files are elsewhere.
+    if (!stat || await inLink(`${folder}/.git`)) continue;
+    // A file says the clone is elsewhere: a submodule's, counted as one of
+    // the worktree's, or a worktree's.
+    if (stat.isDirectory()) found.push(at, ...await submoduleClones(path.join(at, 'modules')));
+    if (stat.isDirectory() || submodules.includes(folder)) found.push(...await nestedClones(path.join(cwd, folder), opts));
+  }
+  return found;
+}
+
 /**
- * How many commits a worktree's submodules have that no branch of their
- * remotes does. Each submodule's clone is in the worktree's git dir, so
- * they go when the worktree does, and the branch it leaves can point at a
- * submodule commit nobody has. The clones are looked for there rather than
- * through .gitmodules, so one the branch no longer lists counts too. Tags
+ * How many commits a worktree's submodules, and other repositories inside
+ * it, have that no branch of their remotes does, and how many stashes. Each
+ * submodule's clone is in the worktree's git dir, so they go when the
+ * worktree does, and the branch it leaves can point at a submodule commit
+ * nobody has. The clones are looked for there rather than through
+ * .gitmodules, so one the branch no longer lists counts too. Tags
  * don't count as pushed: git doesn't say which the remote has, and one made
  * here goes with the clone. Throws when they can't be counted.
  */
 export async function submoduleCommits(cwd: string, opts?: { timeout?: number }): Promise<number> {
   let total = 0;
-  for (const dir of await submoduleClones(path.join(await worktreeGitDir(cwd), 'modules'))) {
+  const clones = [...await submoduleClones(path.join(await worktreeGitDir(cwd), 'modules')), ...await nestedClones(cwd, opts)];
+  for (const dir of clones) {
     // The clone's config names its folder in the worktree, which git would
     // fail to enter once that is gone.
     const at = ['--git-dir', dir, '--work-tree', dir];
     const exits = async (...args: string[]) => (await gitExit([...at, ...args], dir, opts)).exitCode;
+    const there = async (commits: string[]) => {
+      const found: string[] = [];
+      for (const commit of commits) {
+        if (await exits('cat-file', '-e', `${commit}^{commit}`) === 0) found.push(commit);
+      }
+      return found;
+    };
+    // Each stash is a line of its ref's log: the ref itself is the newest.
+    total += (await fs.readFile(path.join(dir, 'logs', 'refs', 'stash'), 'utf8').catch(missingIsEmpty)).split('\n').filter(Boolean).length;
+    const log = await headLog(dir);
+    const left = await there(leftBehind(log));
     const count = async (...held: string[]) => {
       // No HEAD in a clone of an empty repository.
       const head = await exits('rev-parse', '--verify', '--quiet', 'HEAD') === 1 ? [] : ['HEAD'];
-      return Number((await git([...at, 'rev-list', '--count', ...head, '--branches', '--not', '--remotes', ...held], dir, opts)).trim());
+      return Number((await git([...at, 'rev-list', '--count', ...head, '--branches', ...left, '--not', '--remotes', ...held], dir, opts)).trim());
     };
     const own = await count();
     if (own === 0) continue;
-    const held: string[] = [];
-    for (const commit of await firstCheckouts(dir)) {
-      if (await exits('cat-file', '-e', `${commit}^{commit}`) === 0) held.push(commit);
-    }
+    const held = await there(firstCheckouts(log));
     total += held.length > 0 ? await count(...held) : own;
   }
   return total;

@@ -51,8 +51,8 @@ const api: GroveBenchAPI = {
       ipcRenderer.removeListener(IPC.SESSION_LINKS_CHANGED, handler);
     };
   },
-  destroySession: (id: string, deleteBranch?: boolean) =>
-    ipcRenderer.invoke(IPC.SESSION_DESTROY, id, deleteBranch),
+  destroySession: (id: string, deleteBranch?: boolean, deleteConversation?: boolean, mergedHeads?: string[]) =>
+    ipcRenderer.invoke(IPC.SESSION_DESTROY, id, deleteBranch, deleteConversation, mergedHeads),
   renameSession: (sessionId: string, displayName: string) =>
     ipcRenderer.invoke(IPC.SESSION_RENAME, sessionId, displayName),
   autoNameSession: (sessionId: string) =>
@@ -82,6 +82,7 @@ const api: GroveBenchAPI = {
   listCheckedOutBranches: (repoPath: string) =>
     ipcRenderer.invoke(IPC.BRANCH_CHECKED_OUT, repoPath) as Promise<Record<string, string>>,
   getDefaultBranch: (repoPath: string) => ipcRenderer.invoke(IPC.BRANCH_DEFAULT, repoPath) as Promise<string>,
+  getKnownDefaultBranch: (repoPath: string) => ipcRenderer.invoke(IPC.BRANCH_DEFAULT_KNOWN, repoPath) as Promise<string | null>,
   threadDiskUsage: (sessionId: string) => ipcRenderer.invoke(IPC.THREAD_DISK_USAGE, sessionId),
   freeThreadSpace: (sessionId: string) => ipcRenderer.invoke(IPC.THREAD_FREE_SPACE, sessionId),
   projectCopyFiles: (repoPath: string, patterns: string[] | null) => ipcRenderer.invoke(IPC.PROJECT_COPY_FILES, repoPath, patterns),
@@ -210,6 +211,16 @@ const api: GroveBenchAPI = {
     };
   },
 
+  // Branches a delete finished later kept
+  takeKeptBranches: () => ipcRenderer.invoke(IPC.KEPT_BRANCHES_TAKE),
+  onBranchesKept: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on(IPC.KEPT_BRANCHES_CHANGED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.KEPT_BRANCHES_CHANGED, handler);
+    };
+  },
+
   // Mode control
   setMode: (sessionId: string, mode: string) =>
     ipcRenderer.invoke(IPC.AGENT_SET_MODE, sessionId, mode),
@@ -323,6 +334,7 @@ const api: GroveBenchAPI = {
   push: (sessionId: string) => ipcRenderer.invoke(IPC.GIT_PUSH, sessionId),
   getPublishChoices: (id: string) => ipcRenderer.invoke(IPC.PUBLISH_CHOICES, id),
   publishProject: (id: string, opts: import('../shared/publish.js').PublishOpts) => ipcRenderer.invoke(IPC.PUBLISH_PROJECT, id, opts),
+  stopPush: (id: string) => ipcRenderer.invoke(IPC.GIT_PUSH_STOP, id),
   pushBaseBranch: (id: string) => ipcRenderer.invoke(IPC.GIT_PUSH_BASE, id),
   getGitSyncStatus: (sessionId: string, pr?: import('../shared/types.js').SyncPr) =>
     ipcRenderer.invoke(IPC.GIT_SYNC_STATUS, sessionId, pr),

@@ -72,6 +72,17 @@ describe('Settings > Projects', () => {
     await waitFor(() => expect(screen.getByLabelText('Base branch')).toHaveValue('next'));
   });
 
+  it('shows, changes and clears what was saved under the same folder in other letters', async () => {
+    settingsStore.draft.projectSettings = { '/API': { baseBranch: 'next' } };
+    render(ProjectSettings, { ongoto });
+    const input = screen.getByLabelText('Base branch');
+    expect(input).toHaveValue('next');
+    await fireEvent.input(input, { target: { value: 'main' } });
+    expect(saved()).toEqual({ '/API': { baseBranch: 'main' } });
+    await fireEvent.input(input, { target: { value: '' } });
+    expect(saved()).toEqual({});
+  });
+
   it("sets an agent's mode here, naming the default it has otherwise", async () => {
     render(ProjectSettings, { ongoto });
     const mode = await screen.findByLabelText('Claude Agent');

@@ -57,3 +57,8 @@ export function parseActionsLink(url: string): (GithubRepoRef & { runId: string;
   if (!m || !ref) return null;
   return { ...ref, runId: m[4], ...(m[5] ? { jobId: m[5] } : {}) };
 }
+
+/** What listing a project's PRs fails with when its remotes are on no host gh
+ *  knows as GitHub: another service, or an Enterprise host it isn't signed in
+ *  to. */
+export const NOT_ON_GITHUB = "This project isn't on a GitHub host that gh is signed in to";

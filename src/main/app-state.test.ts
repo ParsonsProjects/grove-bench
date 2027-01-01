@@ -55,12 +55,12 @@ import {
   saveCollapsedPanels, flushPendingSaves, validateAppState, upgradeAppState, APP_STATE_SCHEMA_VERSION,
   loadPrerequisiteCache, loadAgentSignIn, saveAgentSignIn, forgetAgentSignIn, loadModelCatalog, saveModelCatalog, loadUsageSnapshot, saveUsageSnapshot,
   loadSkillSuggestionCache, saveSkillSuggestionCache,
-  mergeProjects, listProjects, lastAddedProject, rememberProject, forgetProject,
+  mergeProjects, listProjects, lastAddedProject, rememberProject, forgetProject, removedProjects,
   loadConversationGroups, saveConversationGroups,
   loadTodoSessionIds, saveTodoSessionIds, loadPinnedSessionIds, savePinnedSessionIds, loadSnoozedSessions, saveSnoozedSessions,
   loadSkillSchedules, saveSkillSchedules, updateSkillSchedules,
   loadTrayIntroduced, saveTrayIntroduced,
-  loadTrashedThreads, updateTrashedThreads, loadDailySpend, saveDailySpend,
+  loadTrashedThreads, updateTrashedThreads, loadConversationsToDelete, setConversationToDelete, loadDailySpend, saveDailySpend,
   forgetProjectTrust, loadProjectTrust, saveProjectTrust,
   loadBoardViews, saveBoardViews,
   loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadCollapsedFollowUpProjects,
@@ -401,13 +401,31 @@ describe('saving', () => {
     expect(loadTrashedThreads()).toEqual([]);
     const threads = [
       { name: 'Fix login', repoPath: '/work/shop', path: '/data/.trash/a', shownAt: 5 },
-      { name: 'Tidy up', repoPath: '/work/shop', path: '/data/.trash/b' },
+      { name: 'Tidy up', repoPath: '/work/shop', path: '/data/.trash/b', linked: true as const },
     ];
     updateTrashedThreads(() => threads);
     vi.advanceTimersByTime(500);
     await appStateSaved();
     resetAppStateForTests(); // the next launch
     expect(loadTrashedThreads()).toEqual(threads);
+  });
+
+  it('remembers at once the deleted threads whose conversations are still to go', async () => {
+    useDisk(undefined);
+    setConversationToDelete('t1', { title: 'Fix login', agent: 'claude-code' });
+    setConversationToDelete('t2', {});
+    resetAppStateForTests(); // killed, and the next launch
+    expect(loadConversationsToDelete()).toEqual({ t1: { title: 'Fix login', agent: 'claude-code' }, t2: {} });
+    setConversationToDelete('t1', null);
+    vi.advanceTimersByTime(500);
+    await appStateSaved();
+    resetAppStateForTests();
+    expect(loadConversationsToDelete()).toEqual({ t2: {} });
+
+    // An id that isn't one could name another file to delete.
+    resetAppStateForTests();
+    useDisk({ schemaVersion: APP_STATE_SCHEMA_VERSION, conversationsToDelete: { '../settings': {} } });
+    expect(loadConversationsToDelete()).toEqual({});
   });
 
   it("remembers the answers about each project's own settings, the last 500 for each", () => {
@@ -883,6 +901,37 @@ describe('projects', () => {
     forgetProject('/a');
     expect(file.get().projects).toEqual(['/b']);
     expect(listProjects([])).toEqual(['/b']);
+  });
+
+  it('keeps one project for a folder added again in other letters, under the path it had', () => {
+    const file = useDisk({ projects: ['c:\\code\\app'] });
+    expect(rememberProject('C:\\Code\\app')).toBe('c:\\code\\app');
+    expect(rememberProject('C:\\Code\\api')).toBe('C:\\Code\\api');
+    expect(file.get().projects).toEqual(['c:\\code\\app', 'C:\\Code\\api']);
+  });
+
+  it('keeps both of a folder that is listed twice already, as each has its own threads', () => {
+    const file = useDisk({ projects: ['c:\\code\\app', 'C:\\code\\app'] });
+    expect(listProjects(['c:\\code\\app', 'C:\\code\\app'])).toHaveLength(2);
+    expect(rememberProject('C:\\code\\app')).toBe('C:\\code\\app');
+    expect(forgetProject('C:\\code\\app')).toBe(true);
+    expect(file.get().projects).toEqual(['c:\\code\\app']);
+    expect(forgetProject('c:\\code\\app')).toBe(false);
+  });
+
+  it("doesn't bring back a removed project for the threads it still has, until it is added again", async () => {
+    const file = useDisk({ projects: ['c:\\code\\gone', '/b'] });
+    forgetProject('c:\\code\\gone', { threadsStay: true });
+    await appStateSaved();
+    resetAppStateForTests();
+    expect(listProjects(['c:\\code\\gone', '/b'])).toEqual(['/b']);
+    expect(removedProjects()).toEqual(['c:\\code\\gone']);
+    expect(file.get().projects).toEqual(['/b']);
+
+    // Under the path its threads are kept by.
+    expect(rememberProject('C:\\code\\gone')).toBe('c:\\code\\gone');
+    expect(removedProjects()).toEqual([]);
+    expect(listProjects(['c:\\code\\gone', '/b'])).toEqual(['/b', 'c:\\code\\gone']);
   });
 
   it('drops a malformed project list', () => {

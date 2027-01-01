@@ -120,8 +120,9 @@
     result = null;
     try {
       if (mode === 'rebase') {
-        const r = await window.groveBench.gitRebase(sessionId, rebaseOnto.trim());
-        result = describeOpResult(r, 'Rebase');
+        const onto = rebaseOnto.trim();
+        const r = await window.groveBench.gitRebase(sessionId, onto);
+        result = describeOpResult(r, 'Rebase', onto);
       } else if (mode === 'squash') {
         const r = await window.groveBench.gitSquash(sessionId, squashBase.trim(), squashMessage);
         result = describeOpResult(r, 'Squash');

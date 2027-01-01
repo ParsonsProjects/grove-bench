@@ -10,7 +10,7 @@ import { getGitIdentity, git, gitExit } from './git.js';
 import { inspectProjectFolder } from './project-path.js';
 import { pathExists } from './fs-utils.js';
 import { createRemoveTree } from './remove-tree.js';
-import { readSubmoduleConfig } from './worktree-submodules.js';
+import { hasSubmodules, readSubmoduleConfig } from './worktree-submodules.js';
 import { runUnattendedGit, unattendedEnv, UnattendedGitError } from './unattended-git.js';
 import { logger } from './logger.js';
 import { cloneAddress, cloneProgress, folderNameProblem, NO_GIT_IDENTITY, type CloneProgress } from '../shared/new-project.js';
@@ -98,7 +98,7 @@ async function runClone(url: string, { parent, name }: NewProjectOpts, signal: A
     throw new Error(left ? `${why}\n${left}` : why, { cause: e });
   }
   const cloned = await inspectClone(folder);
-  const warning = await hasCommits(folder) ? null : await startEmptyClone(folder);
+  const warning = await hasCommits(folder) ? await emptySubmodules(folder) : await startEmptyClone(folder);
   return warning ? { ...cloned, warning } : cloned;
 }
 
@@ -115,13 +115,28 @@ async function inspectClone(folder: string): Promise<PickedProject> {
 
 /** Whether the user runs their own ssh for a repository in `folder`. Their
  *  settings can depend on where it is or its address (includeIf), and git
- *  only reads those inside a repository, so it is one for a moment. */
+ *  only reads those inside a repository, so it is one for a moment. Where git
+ *  won't take it for one (a drive with no owners), their settings for every
+ *  repository are read: the clone itself works there. */
 async function hasOwnSsh(folder: string, url: string): Promise<boolean> {
   await git(['init', '--quiet'], folder);
-  await git(['config', 'remote.origin.url', url], folder);
+  await git(['config', 'remote.origin.url', url], folder).catch((e: unknown) => {
+    logger.warn(`Git won't use ${folder} as a repository yet:`, e);
+  });
   const { sshCommand } = await readSubmoduleConfig(folder);
   await fs.rm(path.join(folder, '.git'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   return sshCommand;
+}
+
+/** What to tell the user when git left the clone's submodules as empty
+ *  folders: it only fetches them when asked, and they can be large or need a
+ *  sign-in of their own. */
+async function emptySubmodules(folder: string): Promise<string | null> {
+  if (!(await hasSubmodules(folder))) return null;
+  // A line that starts with a dash is one that isn't checked out.
+  const status = await git(['submodule', 'status'], folder).catch(() => '-');
+  if (!/^-/m.test(status)) return null;
+  return `This project has submodules, and their folders are still empty. To download them, run this in ${folder}:\ngit submodule update --init --recursive`;
 }
 
 /** A clone with nothing checked out: a repository that is still empty gets
@@ -217,6 +232,11 @@ function withHint(message: string): string {
   }
   if (/Host key verification failed/i.test(message)) {
     return `${message}\nThis computer hasn't connected to that server before. Connect to it once with ssh in a terminal, then try again.`;
+  }
+  // A key that works in a terminal can have a passphrase, which ssh asks for
+  // there.
+  if (/Permission denied \([^)]*publickey/i.test(message)) {
+    return `${message}\nIf your SSH key has a passphrase, Git can't ask for it here. Add the key to ssh-agent first (ssh-add in a terminal), or clone the https address instead.`;
   }
   return message;
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildCatchUpPrompt, buildConflictsPrompt, inLinkedProject, buildCreatePrPrompt, buildFixCiPrompt, buildAddressReviewsPrompt, buildReviewPrPrompt } from './pr-prompt.js';
+import { buildCatchUpPrompt, buildConflictsPrompt, inLinkedProject, buildCreatePrPrompt, buildFixCiPrompt, buildAddressReviewsPrompt, buildReviewPrPrompt, commentsThatFit } from './pr-prompt.js';
 import type { PrInfo, PrReviewComment } from '../../shared/types.js';
 
 describe('buildCreatePrPrompt()', () => {
@@ -14,7 +14,13 @@ describe('buildCreatePrPrompt()', () => {
     expect(prompt).toContain('uncommitted changes');
     expect(prompt).toContain('upstream tracking');
     expect(prompt).toContain('gh pr create');
-    expect(prompt).toContain('already exists');
+    expect(prompt).toContain('an open PR already exists');
+  });
+
+  it("says the branch's last PR doesn't count once it is merged or closed", () => {
+    expect(buildCreatePrPrompt('feat/thing', 'main', { number: 7, state: 'MERGED' })).toContain("PR #7 for this branch is merged, so it doesn't count");
+    expect(buildCreatePrPrompt('feat/thing', 'main', { number: 7, state: 'CLOSED' })).toContain("PR #7 for this branch is closed, so it doesn't count");
+    expect(buildCreatePrPrompt('feat/thing', 'main')).not.toContain('PR #');
   });
 });
 
@@ -30,6 +36,9 @@ describe('the other turns the PR tab asks for', () => {
     const prompt = buildCatchUpPrompt('feat/thing', { ahead: 2, behind: 1 });
     expect(prompt).toContain("has 1 commit it doesn't, and it has 2 of its own");
     expect(prompt).toContain("Don't do it yet");
+    // The other way round: rewritten on GitHub, by Update branch say.
+    expect(prompt).toContain("rewritten on GitHub");
+    expect(prompt).toContain("Move the branch to origin's copy and replay only the commits that are new here");
   });
 
   it('only brings GitHub\'s commits in when there is nothing to push', () => {
@@ -132,9 +141,44 @@ describe('buildAddressReviewsPrompt()', () => {
 
   it('truncates long bodies and caps the comment count', () => {
     const many = Array.from({ length: 40 }, (_, i) => comment({ id: `c${i}`, body: 'x'.repeat(600) }));
-    const prompt = buildAddressReviewsPrompt(1, 'b', many);
+    const prompt = buildAddressReviewsPrompt(1, 'b', many, { later: 10 });
     expect(prompt).toContain('…');
-    expect(prompt).toContain('10 more comments');
+    expect(prompt.match(/^- alice: /gm)).toHaveLength(30);
+    expect(prompt).toContain('10 more comments are for another turn');
+  });
+
+  it('says which comments are cut short, and how to read all of each without what it hides', () => {
+    const at = (id: string, host = 'github.com') => comment({ id, body: 'x'.repeat(5000), url: `https://${host}/o/r/pull/7#x` });
+    const prompt = buildAddressReviewsPrompt(7, 'b', [at('comment-9'), at('review-5'), at('discussion-21', 'ghe.corp.io'), comment({ id: 'comment-10', body: 'Short' })]);
+    expect(prompt.match(/… \[cut short, \d\]/g)).toEqual(['… [cut short, 1]', '… [cut short, 2]', '… [cut short, 3]']);
+    const text = '-H "Accept: application/vnd.github.text+json"';
+    expect(prompt).toContain(`Read all of each before you act on it:\n  - 1: \`gh api ${text} repos/o/r/pulls/comments/9 --jq .body_text\`\n  - 2: \`gh api ${text} repos/o/r/pulls/7/reviews/5 --jq .body_text\`\n  - 3: \`gh api --hostname ghe.corp.io ${text} repos/o/r/issues/comments/21 --jq .body_text\`\n`);
+    expect(buildAddressReviewsPrompt(7, 'b', [comment()])).not.toContain('cut short');
+  });
+
+  it('says which comments are on code that has changed since', () => {
+    const prompt = buildAddressReviewsPrompt(7, 'b', [comment({ path: 'a.ts', line: 3, outdated: true }), comment({ id: 'c2', path: 'b.ts', line: 4 })]);
+    expect(prompt).toContain('- a.ts:3 (outdated) — alice: Fix this\n- b.ts:4 — alice: Fix this');
+    expect(prompt).toContain('its line may have moved');
+    expect(buildAddressReviewsPrompt(7, 'b', [comment({ path: 'b.ts' })])).not.toContain('outdated');
+  });
+
+  it('holds the comments of the lowest rank, in the order they came', () => {
+    const many = Array.from({ length: 40 }, (_, i) => comment({ id: `c${i}` }));
+    const held = commentsThatFit(many, (c) => (c.id === 'c39' ? 0 : 1)).map((c) => c.id);
+    expect(held).toEqual([...many.slice(0, 29).map((c) => c.id), 'c39']);
+  });
+
+  it('holds whole threads, the ones last written in first, and the start and newest of one too long', () => {
+    const at = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString();
+    const old = Array.from({ length: 40 }, (_, i) => comment({ id: `c${i}`, createdAt: at(i) }));
+    const reply = comment({ id: 'reply', replyTo: 'c0', createdAt: at(100) });
+    const held = commentsThatFit([...old, reply]).map((c) => c.id);
+    expect(held).toEqual(['c0', ...old.slice(12).map((c) => c.id), 'reply']);
+
+    const long = [comment({ id: 'c0', createdAt: at(0) }), ...Array.from({ length: 40 }, (_, i) => comment({ id: `r${i + 1}`, replyTo: 'c0', createdAt: at(i + 1) }))];
+    expect(commentsThatFit(long).map((c) => c.id)).toEqual(['c0', ...Array.from({ length: 29 }, (_, i) => `r${i + 12}`)]);
+    expect(commentsThatFit(long, (c) => (c.id === 'r1' ? 0 : 2)).map((c) => c.id).slice(0, 3)).toEqual(['c0', 'r1', 'r13']);
   });
 
   it('marks non-collaborator comments as external with a caution line', () => {

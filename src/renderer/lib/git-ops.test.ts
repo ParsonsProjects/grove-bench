@@ -46,6 +46,8 @@ describe('squashMessageFrom', () => {
 describe('describeOpResult', () => {
   it('formats success, conflicts and errors', () => {
     expect(describeOpResult({ success: true }, 'Rebase')).toEqual({ ok: true, text: 'Rebase complete.' });
+    expect(describeOpResult({ success: true, upToDate: true }, 'Rebase', 'main').text).toBe('Already up to date with main.');
+    expect(describeOpResult({ success: true, notFetched: true }, 'Rebase', 'main').text).toBe("Rebase complete. Couldn't fetch main from origin, so this used the copy from the last fetch, which may be behind.");
     const conflict = describeOpResult({ success: false, conflicts: ['a.ts', 'b.ts'] }, 'Rebase');
     expect(conflict.ok).toBe(false);
     expect(conflict.text).toContain('conflicts in a.ts, b.ts');

@@ -13,6 +13,7 @@ import { byFollowUpPriority, isFollowUpOpen, type FollowUp } from '../../shared/
 import { NO_GROUP } from '../../shared/sidebar-views.js';
 import type { BoardLaneField, BoardView } from '../../shared/board-views.js';
 import type { AgentSpriteState } from './agent-sprite.js';
+import { unseenBlock } from './ship-track.js';
 import { NO_BRANCH, fieldChoices, fieldValues, type ThreadFacts, type ViewContext } from './thread-views.js';
 
 export { BOARD_SORTS };
@@ -73,9 +74,10 @@ export function boardFollowUps(
 }
 
 /** The column a thread's card is in, from its status (the colour its
- *  character or square wears) and its primary PR. Null for a thread being
+ *  character or square wears) and its primary PR: done once that ended,
+ *  unless its branch has work from since (`more`). Null for a thread being
  *  removed: it has no card. */
-export function boardStage(state: AgentSpriteState, pr: Pick<PrInfo, 'state'> | null): BoardStage | null {
+export function boardStage(state: AgentSpriteState, pr: Pick<PrInfo, 'state'> | null, more = false): BoardStage | null {
   switch (state) {
     case 'removing':
       return null;
@@ -88,7 +90,7 @@ export function boardStage(state: AgentSpriteState, pr: Pick<PrInfo, 'state'> | 
     case 'error':
       return 'needs-you';
     default:
-      return pr?.state === 'MERGED' || pr?.state === 'CLOSED' ? 'done' : 'review';
+      return (pr?.state === 'MERGED' || pr?.state === 'CLOSED') && !more ? 'done' : 'review';
   }
 }
 
@@ -235,6 +237,7 @@ export function prSummary(pr: PrStanding): { label: string; tone: PrBadgeTone } 
   if (pr.reviewDecision === 'CHANGES_REQUESTED') return { label: 'Changes requested', tone: 'warning' };
   if (pr.checks && pr.checks.failed > 0) return { label: 'Checks failing', tone: 'danger' };
   if (pr.mergeState === 'dirty') return { label: 'Conflicts', tone: 'warning' };
+  if (unseenBlock(pr)) return { label: 'Blocked', tone: 'neutral' };
   if (pr.reviewDecision === 'APPROVED') return { label: 'Approved', tone: 'success' };
   if (pr.checks && pr.checks.pending > 0) return { label: 'Checks running', tone: 'info' };
   if (pr.checks && pr.checks.total > 0) return { label: 'Checks passing', tone: 'success' };

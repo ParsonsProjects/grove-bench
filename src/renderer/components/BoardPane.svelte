@@ -127,7 +127,7 @@
   const allThreads = $derived(sortBoardThreads(openThreads.flatMap((session): ThreadItem[] => {
     const pr = prStore.getPr(session.id);
     const state = sessionSpriteState(session);
-    const stage = boardStage(state, pr);
+    const stage = boardStage(state, pr, prStore.moreSinceEnded(session.id));
     if (!stage) return [];
     return [{
       kind: 'thread',

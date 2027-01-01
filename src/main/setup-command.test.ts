@@ -12,7 +12,7 @@ vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: v
 const own = vi.hoisted((): { projectSettings: Record<string, { setupCommand?: string }> } => ({ projectSettings: {} }));
 vi.mock('./settings.js', () => ({ getSettings: () => own }));
 
-import { CLOSE_WAIT_MS, runSetupCommand, SETUP_LIMIT_MS, setupCommand, setupCommandFailed } from './setup-command.js';
+import { CLOSE_WAIT_MS, leftRunningNote, runSetupCommand, SETUP_LIMIT_MS, setupCommand, setupCommandFailed } from './setup-command.js';
 
 const never = () => new AbortController().signal;
 const realPlatform = process.platform;
@@ -104,7 +104,7 @@ describe('runSetupCommand', () => {
 
   it('stops one that never ends, and says why', async () => {
     const { proc, sent } = fake();
-    const run = expect(runSetupCommand('npm run dev', '/wt', never())).rejects.toThrow("hadn't finished after 20 minutes, so it was stopped and the worktree may not be fully set up:\nlistening");
+    const run = expect(runSetupCommand('npm run dev', '/wt', never())).rejects.toThrow("hadn't finished after 20 minutes and was stopped, so the worktree may not be fully set up:\nlistening");
     proc.receive({ type: 'stdout', id: 1, data: 'listening\n' });
     await vi.advanceTimersByTimeAsync(SETUP_LIMIT_MS - 1);
     expect(sent).not.toContain('kill-tree');
@@ -116,15 +116,41 @@ describe('runSetupCommand', () => {
     await run;
   });
 
-  it("goes on when it has ended, though a program it left running keeps its output open", async () => {
+  it("goes on when it has ended and a program it left running keeps its output open, and says so", async () => {
     const { proc } = fake();
-    let done = false;
-    const run = runSetupCommand('start /b server', '/wt', never()).then(() => { done = true; });
+    let done: { leftRunning: boolean } | undefined;
+    const run = runSetupCommand('start /b server', '/wt', never()).then((how) => { done = how; });
     proc.receive({ type: 'exit', id: 1, code: 0, signal: null });
     await vi.advanceTimersByTimeAsync(CLOSE_WAIT_MS - 1);
-    expect(done).toBe(false);
+    expect(done).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     await run;
+    expect(done).toEqual({ leftRunning: true });
+    expect(leftRunningNote('api')).toMatch(/^api's setup command left a program running/);
+  });
+
+  it("doesn't say it was stopped when it couldn't be", async () => {
+    const { proc } = fake();
+    const run = expect(runSetupCommand('x', '/wt', never())).rejects.toThrow("hadn't finished after 20 minutes and couldn't be stopped, so it may still be running and the worktree");
+    await vi.advanceTimersByTimeAsync(SETUP_LIMIT_MS);
+    proc.receive({ type: 'tree-killed', id: 1, killed: false, failure: 'access denied' });
+    await vi.advanceTimersByTimeAsync(CLOSE_WAIT_MS);
+    await run;
+  });
+
+  it('stops for a thread that is closed, and runs nothing for one already closed', async () => {
+    const { proc, sent } = fake();
+    const closed = new AbortController();
+    const run = expect(runSetupCommand('npm run dev', '/wt', never(), closed.signal)).rejects.toThrow('was stopped when the thread was closed, so the worktree may not');
+    closed.abort();
+    expect(sent).toContain('kill-tree');
+    proc.receive({ type: 'tree-killed', id: 1, killed: true });
+    proc.receive({ type: 'exit', id: 1, code: 1, signal: null });
+    proc.receive({ type: 'close', id: 1 });
+    await run;
+    hosted.spawnProcess.mockClear();
+    await expect(runSetupCommand('x', '/wt', never(), closed.signal)).rejects.toThrow("wasn't run, as the thread was closed");
+    expect(hosted.spawnProcess).not.toHaveBeenCalled();
   });
 
   it("says when it couldn't start", async () => {

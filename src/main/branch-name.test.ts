@@ -168,17 +168,17 @@ describe('buildBranchNamePrompt()', () => {
 
 describe('uniqueBranchName()', () => {
   it('returns the name when it is free', async () => {
-    expect(await uniqueBranchName('/repo', 'feat/x')).toBe('feat/x');
+    expect(await uniqueBranchName(['/repo'], 'feat/x')).toBe('feat/x');
   });
 
   it('adds a number when the name is taken', async () => {
     mockExists.mockImplementation(async (_cwd, b) => b === 'feat/x' || b === 'feat/x-2');
-    expect(await uniqueBranchName('/repo', 'feat/x')).toBe('feat/x-3');
+    expect(await uniqueBranchName(['/repo'], 'feat/x')).toBe('feat/x-3');
   });
 
   it('gives up after nine tries', async () => {
     mockExists.mockResolvedValue(true);
-    expect(await uniqueBranchName('/repo', 'feat/x')).toBeNull();
+    expect(await uniqueBranchName(['/repo'], 'feat/x')).toBeNull();
   });
 });
 
@@ -225,5 +225,11 @@ describe('generateBranchName()', () => {
     mockExists.mockImplementation(async (_cwd, b) => b === 'feat/x');
     expect(await generateBranchName({ repoPath: '/r', cwd: '/w', task: 't' }, makeAdapter(async () => 'feat/x')))
       .toBe('feat/x-2');
+  });
+
+  it("picks one that is free in the thread's linked projects too", async () => {
+    mockExists.mockImplementation(async (repo, b) => (repo === '/linked' && b === 'feat/x') || (repo === '/r' && b === 'feat/x-2'));
+    const opts = { repoPath: '/r', linkedRepos: ['/other', '/linked'], cwd: '/w', task: 't' };
+    expect(await generateBranchName(opts, makeAdapter(async () => 'feat/x'))).toBe('feat/x-3');
   });
 });

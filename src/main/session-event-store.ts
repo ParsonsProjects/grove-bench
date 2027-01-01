@@ -116,6 +116,8 @@ export class SessionEventStore {
    *  memory auto-save finishing) is still written, but doesn't open the log
    *  again for good: nothing would close it. */
   private closedLogs = new WeakSet<LoggedSession>();
+  /** Logs deleteLog has deleted, or is deleting: nothing writes them back. */
+  private deletedLogs = new Set<string>();
   private searchIndexes = new SearchIndexCache(SEARCH_INDEX_BUDGET);
   /** Cross-conversation search sweeps in progress (see beginSearch). */
   private searchSweeps = 0;
@@ -190,7 +192,7 @@ export class SessionEventStore {
    */
   flushSync(session: LoggedSession): void {
     this.stopFlushTimer(session);
-    if (session.logBuffer.length === 0) return;
+    if (session.logBuffer.length === 0 || this.deletedLogs.has(session.eventLogPath)) return;
     // A log nothing was appended to yet may end half way through a line (see
     // appendTo).
     const start = !this.handles.has(session.eventLogPath) && endsMidLineSync(session.eventLogPath) ? '\n' : '';
@@ -286,6 +288,7 @@ export class SessionEventStore {
    */
   private write(file: string, write: (label: (name: string) => void) => Promise<void>): Promise<void> {
     const run = async () => {
+      if (this.deletedLogs.has(file)) return;
       const start = performance.now();
       const noted: { name?: string } = {};
       try {
@@ -300,6 +303,26 @@ export class SessionEventStore {
       if (this.writes.get(file) === next) this.writes.delete(file);
     });
     return next;
+  }
+
+  /** Delete a deleted thread's log, once the writes queued for it are done.
+   *  A line that comes later (a memory auto-save finishing) goes nowhere.
+   *  False when the file can't be deleted now. */
+  async deleteLog(id: string): Promise<boolean> {
+    const file = eventLogPath(id);
+    await this.writes.get(file);
+    this.deletedLogs.add(file);
+    this.forget(id);
+    // One begun meanwhile, before the line above.
+    await this.writes.get(file);
+    await this.closeHandle(file);
+    try {
+      await fs.promises.rm(file, { force: true });
+      return true;
+    } catch (e) {
+      logger.warn(`Could not delete the event log of ${id}:`, e);
+      return false;
+    }
   }
 
   /** Empty a stopped conversation's log on disk, but for the events in `keep`. */

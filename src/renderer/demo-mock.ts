@@ -792,6 +792,7 @@ const api: Record<string, unknown> = {
   getConversationGoal: async (id: string) => demoGoal(id),
   getConversationGoals: async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, demoGoal(id)])),
   getDefaultBranch: async () => 'main',
+  getKnownDefaultBranch: async () => 'main',
   projectCopyFiles: async (_repo: string, patterns: string[] | null) => ({ patterns: patterns ?? ['.env', '.env.local', '.env.development', '.npmrc', '.nvmrc'], files: ['.env', ...(patterns?.some((p) => p.includes('*')) ? ['apps/web/.env', 'apps/api/.env'] : [])], tracked: 1, more: false, unignored: patterns?.some((p) => p.includes('*')) ? ['apps/api/.env'] : [] }),
   readAppLog: async () => {
     const t = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000).toISOString();
@@ -860,6 +861,7 @@ const api: Record<string, unknown> = {
   // Read as the window opens, by the notice about threads in the trash.
   getTrashedThreads: async () => [],
   trashedThreadsShown: async () => [],
+  takeKeptBranches: async () => [],
   // Read by the delete dialogs and Create PR; the Proxy's undefined isn't a result.
   getBranchCommits: async () => ({ commits: [] }),
   // The last file is uncommitted, the ones before it committed.
@@ -951,6 +953,7 @@ const api: Record<string, unknown> = {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     demoPublished = 'empty';
   },
+  stopPush: async () => false,
   pushBaseBranch: async () => {
     await new Promise((resolve) => setTimeout(resolve, 1500));
     demoPublished = undefined;

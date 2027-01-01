@@ -13,6 +13,11 @@ export function othersGoToo(names: readonly string[]): string {
   return `${nameList(names)} ${names.length === 1 ? 'works' : 'work'} in this folder too, so what ${names.length === 1 ? 'it' : 'they'} changed goes back as well.`;
 }
 
+/** The thread's linked projects, by name: a restore leaves their files. */
+export function linkedStay(names: readonly string[]): string {
+  return `Only this project's files go back. Changes in ${names.join(', ')} stay as they are.`;
+}
+
 /** An agent that can't fork its conversation at a point starts over. */
 export function startsAfresh(agentName: string): string {
   return `${agentName} can't forget part of a thread, so it starts afresh from there: it won't remember the earlier turns either.`;

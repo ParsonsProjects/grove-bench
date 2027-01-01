@@ -2,9 +2,11 @@
  * Files in a thread's worktree that the thread links to: images and links in
  * the agent's replies that name a local file, and the files it made in a turn.
  */
+import { ipcErrorText } from './mcp-errors.js';
 import { messageStore } from '../stores/messages.svelte.js';
 import { previewStore } from '../stores/preview.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
+import { store } from '../stores/sessions.svelte.js';
 
 /** Lines in a file, first to last (both 1-based, the same for one line). */
 export interface LineRange {
@@ -125,4 +127,10 @@ export async function openWorktreeFile(
     markdownPreviewStore.showCode(result.content, filePath, sessionId, lines);
   }
   return result.kind !== 'missing';
+}
+
+/** Open a file of the thread in the editor, and say why when it can't. */
+export function openFileInEditor(sessionId: string, filePath: string, opts?: { linkedRepo?: string }): void {
+  window.groveBench.openInEditor(sessionId, filePath, undefined, opts)
+    .catch((err: unknown) => store.setError(ipcErrorText(err)));
 }

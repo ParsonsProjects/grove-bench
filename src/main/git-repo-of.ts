@@ -118,6 +118,11 @@ export async function hasCommits(repoPath: string): Promise<boolean> {
   }
 }
 
+/** Whether the file is in a worktree of the repository, not its own folder. */
+export async function inOtherCheckout({ repoPath, folder }: FoundRepo): Promise<boolean> {
+  return folderKey(repoPath) !== folderKey(folder) && await real(repoPath) !== await real(folder);
+}
+
 /** Whether a folder is in the system's folder for temporary files, by either
  *  name (Windows may give the short one). */
 export async function inTempFolder(dir: string, temp = os.tmpdir()): Promise<boolean> {

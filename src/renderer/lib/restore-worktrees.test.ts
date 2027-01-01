@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { store } from '../stores/sessions.svelte.js';
-import { restoreWorktrees } from './restore-worktrees.js';
+import { restoreAddedProject, restoreWorktrees } from './restore-worktrees.js';
 import type { WorktreeInfo, SessionInfo } from '../../shared/types.js';
 
 function makeWorktree(overrides: Partial<WorktreeInfo> & { id: string; branch: string }): WorktreeInfo {
@@ -18,6 +18,27 @@ beforeEach(() => {
   store.activeSessionId = null;
   store.error = null;
   store.repos = [];
+});
+
+describe('restoreAddedProject', () => {
+  it('lists the threads main kept, open and unread as they were, and none twice', async () => {
+    store.repos = ['/repo'];
+    store.addSession({ id: 'listed', branch: 'a', repoPath: '/repo', status: 'running' }, false);
+    store.awayOpen = ['open', 'unread', 'elsewhere'];
+    store.awayUnread = ['unread'];
+    mockGroveBench.listWorktrees.mockResolvedValueOnce(['listed', 'open', 'unread', 'closed'].map((id) => makeWorktree({ id, branch: id })));
+    try {
+      await restoreAddedProject('/repo');
+      expect(store.sessions.map((s) => s.id)).toEqual(['listed', 'open', 'unread', 'closed']);
+      expect(store.sessions.filter((s) => store.isOpenTab(s)).map((s) => s.id)).toEqual(['listed', 'open', 'unread']);
+      expect(store.sessions.filter((s) => store.isUnread(s)).map((s) => s.id)).toEqual(['unread']);
+      expect([store.awayOpen, store.awayUnread]).toEqual([['elsewhere'], []]);
+    } finally {
+      store.awayOpen = [];
+      store.awayUnread = [];
+      for (const id of ['open', 'unread']) { store.clearDeferredResume(id); store.clearNeedsAttention(id); }
+    }
+  });
 });
 
 describe('restoreWorktrees', () => {

@@ -7,9 +7,9 @@ import { pathToFileURL } from 'node:url';
 
 // Real git against a folder that stands in for GitHub, which gh "makes".
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
-vi.mock('./process-host.js', async () => {
+vi.mock('./process-host.js', async (importOriginal) => {
   const { execa } = await import('execa');
-  return { runProcess: (file: string, args: string[], options: object) => execa(file, args, options), isSkipped: () => false };
+  return { ...(await importOriginal<object>()), runProcess: (file: string, args: string[], options: object) => execa(file, args, options), isSkipped: () => false };
 });
 vi.mock('./settings.js', () => ({ getSettings: vi.fn(() => ({})) }));
 vi.mock('./gh.js', () => ({
@@ -211,6 +211,22 @@ describe('readyToPush', { timeout: 30_000 }, () => {
     expect(await getDefaultBranch(repo)).toBe('trunk');
   });
 
+  it('can be stopped while origin is being asked, as when it waits for a sign-in', async () => {
+    onGithub('trunk', 'here');
+    const asked = path.join(tmp, 'asked');
+    const script = path.join(tmp, 'waits.sh');
+    fs.writeFileSync(script, `#!/bin/sh\necho x > "${asked.replace(/\\/g, '/')}"\nexec sleep 20\n`, { mode: 0o755 });
+    git(repo, 'config', 'remote.origin.uploadpack', script.replace(/\\/g, '/'));
+    const stop = new AbortController();
+    const pushed = readyToPush(repo, stop.signal);
+    pushed.catch(() => {});
+    await vi.waitFor(() => expect(fs.existsSync(asked)).toBe(true), { timeout: 10_000 });
+    const since = Date.now();
+    stop.abort(new Error('stopped'));
+    await expect(pushed).rejects.toThrow('stopped');
+    expect(Date.now() - since).toBeLessThan(10_000);
+  });
+
   it('pushes the base beside a branch that has nothing to do with it', async () => {
     onGithub('gh-pages', 'elsewhere');
     await readyToPush(repo);
@@ -245,8 +261,15 @@ describe('readyToPush', { timeout: 30_000 }, () => {
     expect(await unpublished(repo)).toBe('no-remote');
   });
 
-  it('leaves a project whose only remote has another name to git', async () => {
-    git(repo, 'remote', 'add', 'upstream', 'https://example.com/a.git');
+  it('says how to rename the remote of a project that has none called origin', async () => {
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', github]);
+    git(repo, 'remote', 'add', 'upstream', `${PAGE}.git`);
+    await expect(readyToPush(repo)).rejects.toThrow(/has only upstream\..*\ngit remote rename upstream origin$/);
+    git(repo, 'remote', 'add', 'work', 'https://example.com/a.git');
+    await expect(readyToPush(repo)).rejects.toThrow('has only upstream and work. To push to upstream,');
+    // The command does what it says.
+    git(repo, 'push', '-q', 'upstream', 'main');
+    git(repo, 'remote', 'rename', 'upstream', 'origin');
     await expect(readyToPush(repo)).resolves.toBeUndefined();
   });
 });

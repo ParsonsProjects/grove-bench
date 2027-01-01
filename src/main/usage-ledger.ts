@@ -185,8 +185,9 @@ export function summarize(
  * The turns in one thread's event log from before results were stamped,
  * read line by line (a log can be large) and parsed only where a line can
  * matter. `agent`: the thread's agent now, for turns before any switch.
+ * `wanted` picks others instead, by when their results were stamped.
  */
-export async function backfillThread(logPath: string, thread: Omit<BackfillSource, 'logPath'>): Promise<UsageRecord[]> {
+export async function backfillThread(logPath: string, thread: Omit<BackfillSource, 'logPath'>, wanted: (at: number | undefined) => boolean = (at) => at === undefined): Promise<UsageRecord[]> {
   const records: UsageRecord[] = [];
   /** Records from before the first agent switch, whose agent is the one
    *  it switched from. */
@@ -208,15 +209,17 @@ export async function backfillThread(logPath: string, thread: Omit<BackfillSourc
       if (beforeSwitch) for (const r of beforeSwitch) r.agent = event.from;
       beforeSwitch = null;
       agent = event.to;
-    } else if (event.type === 'result' && event.at === undefined) {
+    } else if (event.type === 'result' && wanted(event.at)) {
       const record = recordOf(event, { id: thread.id, agent: agent ?? '', repoPath: thread.repoPath, title: thread.title });
       if (!record) continue;
-      // The prompt's time stands in for the turn's end. Once only: a turn
-      // the agent started itself has no prompt of its own, and is better
-      // left undated than given an older prompt's day.
-      if (promptAt !== undefined) record.at = promptAt;
-      promptAt = undefined;
-      record.backfilled = true;
+      if (record.at === undefined) {
+        // The prompt's time stands in for the turn's end. Once only: a turn
+        // the agent started itself has no prompt of its own, and is better
+        // left undated than given an older prompt's day.
+        if (promptAt !== undefined) record.at = promptAt;
+        promptAt = undefined;
+        record.backfilled = true;
+      }
       records.push(record);
       beforeSwitch?.push(record);
     }
@@ -236,7 +239,7 @@ export interface BackfillSource {
 
 /** Every event log in `dir`, removed threads' included, with what
  *  `labels` knows of the thread each belongs to. */
-export async function eventLogSources(dir: string, labels: ReadonlyMap<string, ThreadLabel>): Promise<BackfillSource[]> {
+export async function eventLogSources(dir: string, labels: ReadonlyMap<string, Partial<ThreadLabel>>): Promise<BackfillSource[]> {
   let files: string[];
   try {
     files = await fs.promises.readdir(dir);
@@ -362,6 +365,33 @@ export class UsageLedger {
   async settled(): Promise<void> {
     await this.read();
     await this.backfill;
+  }
+
+  /** Whether every turn in a thread's event log is in the ledger, before the
+   *  log is deleted: one that isn't (its append failed when it ended) is
+   *  added now. False when that can't be told or written: try again later. */
+  async holds(source: BackfillSource): Promise<boolean> {
+    try {
+      await this.settled();
+      if (!this.backfilled) return false;
+      const mine = (this.records ?? []).filter((r) => r.thread === source.id);
+      const at = new Set(mine.map((r) => r.at));
+      const older = mine.some((r) => r.backfilled);
+      const missing = await backfillThread(source.logPath, source, (stamp) => (stamp === undefined ? !older : !at.has(stamp)))
+        .catch((e: NodeJS.ErrnoException) => {
+          if (e.code === 'ENOENT') return [];
+          throw e;
+        });
+      if (missing.length === 0) return true;
+      await this.enqueue(async () => {
+        await this.append(missing.map((r) => JSON.stringify(r) + '\n').join(''));
+        this.records?.push(...missing);
+      });
+      return true;
+    } catch (e) {
+      logger.warn(`[usage-ledger] could not check the turns of ${source.id}:`, e);
+      return false;
+    }
   }
 
   /** Run `work` after what is already queued. The returned promise

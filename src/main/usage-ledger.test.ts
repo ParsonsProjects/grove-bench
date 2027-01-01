@@ -241,6 +241,25 @@ describe('the ledger on disk', () => {
     expect(listed).toBe(1);
   });
 
+  it('holds a thread whose older turns were added once, without adding them again', async () => {
+    const file = path.join(dir, 'usage-ledger.jsonl');
+    const log = path.join(dir, 't1.jsonl');
+    fs.writeFileSync(log, line(costed(1, { durationMs: 5 })) + line(costed(2, { durationMs: 5, at: 50 })));
+    const source = { id: 't1', logPath: log, agent: 'claude-code' };
+    const ledger = new UsageLedger(() => file, async () => [source]);
+    void ledger.record(rec({ at: 50, usd: 2 }));
+    expect(await ledger.holds(source)).toBe(true);
+    expect((await ledger.read()).records.map((r) => r.usd)).toEqual([2, 1]);
+    expect(await ledger.holds({ id: 'none', logPath: path.join(dir, 'none.jsonl') })).toBe(true);
+  });
+
+  it('doesn\'t hold a thread while the older history isn\'t added', async () => {
+    const log = path.join(dir, 't1.jsonl');
+    fs.writeFileSync(log, '');
+    const ledger = new UsageLedger(() => path.join(dir, 'usage-ledger.jsonl'), async () => { throw new Error('locked'); });
+    expect(await ledger.holds({ id: 't1', logPath: log })).toBe(false);
+  });
+
   it('won\'t add older history over a ledger it couldn\'t read, and reads it again next time', async () => {
     const file = path.join(dir, 'usage-ledger.jsonl');
     // A folder where the file should be: reading fails, but not as missing.

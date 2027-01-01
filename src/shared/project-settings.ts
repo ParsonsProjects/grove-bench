@@ -1,10 +1,19 @@
+import { samePath } from './project-path.js';
 import { CONTROL_IDS, type GroveBenchSettings, type ProjectSettings } from './types.js';
 
 type Projects = Pick<GroveBenchSettings, 'projectSettings'>;
 
+/** The path a project's own settings are kept under: as it is given, else
+ *  one that only differs in letter case or slashes, which Windows takes for
+ *  the same folder. */
+export function settingsKey(all: Projects['projectSettings'] | undefined, repoPath: string): string {
+  if (!all || Object.hasOwn(all, repoPath)) return repoPath;
+  return Object.keys(all).find((p) => samePath(p, repoPath)) ?? repoPath;
+}
+
 /** What the user set for one project, or nothing. */
-export function projectSettings(settings: Projects, repoPath: string): ProjectSettings {
-  return settings.projectSettings?.[repoPath] ?? {};
+export function projectSettings({ projectSettings: all }: Projects, repoPath: string): ProjectSettings {
+  return all?.[settingsKey(all, repoPath)] ?? {};
 }
 
 /** The base branch the user chose for a project: its own, else the one for

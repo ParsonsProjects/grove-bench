@@ -4,6 +4,7 @@ import path from 'node:path';
 import { app } from 'electron';
 import type { MemoryEntry } from '../shared/types.js';
 import { FRONTMATTER, memoryPathProblem } from '../shared/memory-file.js';
+import { repoKey, samePath } from '../shared/project-path.js';
 import { withLockRetrySync, writeFileAtomicSync } from './json-file.js';
 import { logger } from './logger.js';
 
@@ -56,11 +57,6 @@ export function sanitizeRepoPath(repoPath: string): string {
     .replace(/^-+/, '')
     .replace(/-+/g, '-');
 }
-
-/** A project's path however it's spelled: letter case and slashes. */
-const repoKey = (repoPath: string) => repoPath.toLowerCase().replace(/[\\/]+/g, '/').replace(/\/$/, '');
-
-export const samePath = (a: string, b: string): boolean => repoKey(a) === repoKey(b);
 
 /** Each project's memory folder, once its _index.json has settled which. */
 const memoryDirs = new Map<string, string>();

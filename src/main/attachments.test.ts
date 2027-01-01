@@ -344,6 +344,10 @@ describe('protocol registration', () => {
       expect(res.status).toBe(200);
       expect(res.headers.get('Content-Type')).toBe('image/png');
       expect(Buffer.from(await res.arrayBuffer()).toString('base64')).toBe(PNG);
+      // Which of the thread's worktrees to look in goes by the path.
+      handleAttachmentProtocol((_id, filePath) => (filePath.startsWith(worktree) ? worktree : undefined));
+      const byPath = vi.mocked(protocol.handle).mock.calls.at(-1)![1];
+      expect((await byPath(new Request(worktreeFileUrl('abc123', path.join(worktree, 'shots', 'home.png'))))).status).toBe(200);
       // Another conversation has no such worktree.
       expect((await handler(new Request(worktreeFileUrl('other', 'shots/home.png')))).status).toBe(404);
     } finally {

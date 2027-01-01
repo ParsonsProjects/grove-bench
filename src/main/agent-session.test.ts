@@ -77,6 +77,8 @@ vi.mock('./worktree-manager.js', () => ({
     getContextUsage: vi.fn().mockResolvedValue(undefined),
     saveToldConventions: vi.fn().mockResolvedValue(undefined),
     getToldConventions: vi.fn().mockResolvedValue(undefined),
+    saveLinkNote: vi.fn().mockResolvedValue(undefined),
+    getLinkNote: vi.fn().mockResolvedValue(undefined),
     writeAgentSettings: vi.fn().mockResolvedValue(undefined),
     list: vi.fn().mockResolvedValue([]),
     getWorktreeOrManifest: vi.fn().mockResolvedValue(undefined),
@@ -229,13 +231,15 @@ vi.mock('./app-state.js', async (importOriginal) => {
 
 // ─── Mock Adapter ───
 
-const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}) }));
+const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}), underway: [] as { threadId: string; project: string }[], stopAll: vi.fn(async () => {}) }));
 vi.mock('./link-project.js', () => ({
   folderKey: (p: string) => path.resolve(p),
   otherGitProjects: async () => linkProject.others,
   linkProject: linkProject.make,
   isLinking: () => false,
   stopLinking: linkProject.stop,
+  linksUnderway: () => linkProject.underway,
+  stopAllLinking: linkProject.stopAll,
 }));
 
 interface MockQueryControl {
@@ -1840,6 +1844,79 @@ describe('AgentSessionManager linking a project part way through', () => {
   });
 });
 
+describe('AgentSessionManager: a project change the agent has not heard of yet', () => {
+  let kept = '';
+  beforeEach(() => {
+    kept = '';
+    vi.mocked(worktreeManager.saveLinkNote).mockImplementation(async (_id, note) => { kept = note; });
+    vi.mocked(worktreeManager.getLinkNote).mockImplementation(async () => kept || undefined);
+  });
+  afterEach(() => {
+    vi.mocked(worktreeManager.saveLinkNote).mockReset().mockResolvedValue(undefined);
+    vi.mocked(worktreeManager.getLinkNote).mockReset().mockResolvedValue(undefined);
+  });
+
+  const open = async (id: string, resumeSessionId?: string) => {
+    await sessionManager.createSession({ id, branch: 'feat', cwd: '/wt/a1', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', resumeSessionId });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 'mock-session-id', model: 'm', tools: [] });
+    await new Promise((r) => setTimeout(r, 50));
+  };
+  const sent = (id: string) => vi.mocked(sessionManager.getSession(id)!.queryHandle!.sendMessage).mock.calls.map(([m]) => m.text);
+
+  it('reaches it after the thread was closed first, and is kept until it replies', async () => {
+    await open('test-note-kept');
+    await sessionManager.setLinked('test-note-kept', [], 'Note: b is gone.\n');
+    await sessionManager.closeSession('test-note-kept');
+
+    await open('test-note-kept', 'mock-session-id');
+    await sessionManager.sendMessage('test-note-kept', 'Carry on');
+    expect(sent('test-note-kept').at(-1)).toBe('Note: b is gone.\nCarry on');
+    expect(kept).toBe('Note: b is gone.\n');
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(kept).toBe(''));
+    await sessionManager.sendMessage('test-note-kept', 'And the tests');
+    expect(sent('test-note-kept').at(-1)).toBe('And the tests');
+    await sessionManager.destroySession('test-note-kept');
+  });
+
+  it('is said again when the agent dropped the message that carried it', async () => {
+    await open('test-note-dropped');
+    await sessionManager.setLinked('test-note-dropped', [], 'Note: b is gone.\n');
+    await sessionManager.sendMessage('test-note-dropped', 'Carry on');
+    await sessionManager.setLinked('test-note-dropped', [], 'Note: c is gone.\n');
+    expect(kept).toBe('Note: b is gone.\nNote: c is gone.\n');
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'error', isError: true, promptDropped: true });
+    await vi.waitFor(() => expect(sessionManager.getSession('test-note-dropped')!.linkNote).toBe('Note: b is gone.\nNote: c is gone.\n'));
+    expect(kept).toBe('Note: b is gone.\nNote: c is gone.\n');
+    await sessionManager.destroySession('test-note-dropped');
+  });
+
+  it("is told once when its turn was stopped and the next message went before that turn's result", async () => {
+    await open('test-note-stopped');
+    await sessionManager.setLinked('test-note-stopped', [], 'Note: b is gone.\n');
+    await sessionManager.sendMessage('test-note-stopped', 'Carry on');
+    await sessionManager.interruptQuery('test-note-stopped');
+    await sessionManager.sendMessage('test-note-stopped', 'Something else');
+    // The stopped turn's, then the next one's.
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'error', isError: true });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(kept).toBe(''));
+    await sessionManager.closeSession('test-note-stopped');
+
+    await open('test-note-stopped', 'mock-session-id');
+    await sessionManager.sendMessage('test-note-stopped', 'Later');
+    expect(sent('test-note-stopped').at(-1)).toBe('Later');
+    await sessionManager.destroySession('test-note-stopped');
+  });
+
+  it('is kept for a thread closed while the project was added', async () => {
+    kept = 'Note: a is gone.\n';
+    await sessionManager.setLinked('test-note-closed', [], 'Note: b is linked.\n');
+    expect(kept).toBe('Note: a is gone.\nNote: b is linked.\n');
+  });
+});
+
 describe('AgentSessionManager: the agent asks to work in another project', () => {
   const b = { repoPath: path.resolve('/code/b'), path: path.resolve('/wt/b1'), branch: 'feat' };
 
@@ -1998,6 +2075,11 @@ describe('AgentSessionManager: the agent asks to work in another project', () =>
     const result = config.projectOperations!.link(other);
     await answer('test-any-repo', 'Add it to this thread');
     expect(await result).toContain(b.path);
+    // Linked now: its own folder isn't to be edited, but a scratch worktree of it there may be.
+    session.linked = [{ ...b, repoPath: other }];
+    git(other, 'worktree', 'add', '-q', path.join(root, 'scratch'));
+    expect(await edit(path.join(other, 'a.ts'))).toContain('make the edit there instead');
+    expect(await edit(path.join(root, 'scratch', 'a.ts'))).toBeNull();
     expect(linkProject.make).toHaveBeenCalledWith(expect.anything(), other, { anyRepo: true });
     await sessionManager.destroySession('test-any-repo');
     disk.rmSync(root, { recursive: true, force: true });
@@ -4171,6 +4253,21 @@ describe('AgentSessionManager close/destroy during setup', () => {
     expect(mockAdapter.lastHandle?.close).toHaveBeenCalled();
   });
 
+  it('tells a setup that its thread was closed, also in the step before it', async () => {
+    const id = 'test-close-setup-skip';
+    let checked!: () => void;
+    let made!: () => void;
+    const closes = [new AbortController(), new AbortController()];
+    sessionManager.trackPendingSetup(id, new Promise<void>((r) => { checked = r; }), new AbortController(), closes[0]);
+    const closing = sessionManager.closeSession(id);
+    expect(closes[0].signal.aborted).toBe(true);
+    sessionManager.trackPendingSetup(id, new Promise<void>((r) => { made = r; }), new AbortController(), closes[1]);
+    expect(closes[1].signal.aborted).toBe(true);
+    checked();
+    made();
+    await closing;
+  });
+
   /** Open the thread again after closing it, as SESSION_RESUME does. */
   function reopen(id: string) {
     const closing = sessionManager.waitingClose(id);
@@ -4365,6 +4462,27 @@ describe('AgentSessionManager close/destroy during setup', () => {
 });
 
 describe('AgentSessionManager.closeAll()', () => {
+  it('stops a project being added to a thread, waits for it, and says so in the thread', async () => {
+    const window = makeMockWindow();
+    await sessionManager.createSession({
+      id: 'test-quit-link', branch: 'main', cwd: '/repo', repoPath: '/repo', window, adapterType: 'mock',
+    });
+    linkProject.underway = [{ threadId: 'test-quit-link', project: 'web' }];
+    let stopped!: () => void;
+    linkProject.stopAll.mockImplementationOnce(() => new Promise<void>((r) => { stopped = r; }));
+    let closed = false;
+    try {
+      const closing = sessionManager.closeAll().then(() => { closed = true; });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(closed).toBe(false);
+      stopped();
+      await closing;
+    } finally {
+      linkProject.underway = [];
+    }
+    expect(window._send.mock.calls.map((call: unknown[]) => call[1])).toContainEqual({ type: 'status', level: 'warning', message: expect.stringMatching(/^Grove Bench closed while web was being added/) });
+  });
+
   it('stops new threads being set up and starts no agent, however many steps are left', async () => {
     const checks = new AbortController();
     const setup = new AbortController();
@@ -4424,6 +4542,10 @@ describe('AgentSessionManager.closeAll()', () => {
     const [file, line] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
     expect(String(file)).toContain('test-quit-note');
     expect(JSON.parse(String(line))).toMatchObject({ type: 'status', level: 'warning', message: expect.stringContaining('was being set up') });
+
+    sessionManager.noteSetupCutOff('test-quit-note', ['web', 'docs']);
+    const [, named] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
+    expect(JSON.parse(String(named)).message).toMatch(/doesn't work in web, docs yet: to add them, .* Add a project…$/);
   });
 
   it('stops every live agent on quit and keeps their checkpoints', async () => {

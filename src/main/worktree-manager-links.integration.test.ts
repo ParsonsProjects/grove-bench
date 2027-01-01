@@ -47,6 +47,9 @@ function makeRepo(name: string): string {
   return repo;
 }
 
+/** What this test's threads have in the trash, as the notice gets it. */
+const inTrash = (manager: WorktreeManager) => manager.trashedThreads().filter((t) => t.path?.startsWith(tmp));
+
 /** A thread in A on `branch`, linked to B. */
 async function linkedThread(manager: WorktreeManager, branch = 'feat', link: { useExisting?: boolean } = {}) {
   const thread = await manager.create({ repoPath: repoA, branchName: branch, id: ID });
@@ -113,6 +116,8 @@ describe('WorktreeManager.createLink, with real git', () => {
     await linkedThread(manager);
     expect(await manager.threadsLinking(repoB)).toEqual(['feat']);
     expect(await manager.threadsLinking(repoA)).toEqual([]);
+    // Out of sight with a removed project.
+    expect(await manager.threadsLinking(repoB, [repoA])).toEqual([]);
   });
 });
 
@@ -204,6 +209,15 @@ describe('WorktreeManager.unlinkProject', () => {
     await expect(manager.unlinkProject(ID, repoB, false)).rejects.toThrow("doesn't work in b");
   });
 
+  it("says it kept a branch it was asked to delete", async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    fs.rmSync(linked.path, { recursive: true });
+    await manager.unlinkProject(ID, repoB, true);
+    expect(manager.takeKeptBranches()).toEqual([{ branch: 'feat', repoPath: repoB, reason: 'unmerged' }]);
+  });
+
   it("keeps the project's other worktrees whose folders are away, as the sweep does", async () => {
     const mine = path.join(tmp, 'usb', 'mine');
     git(repoB, 'worktree', 'add', '-q', '-b', 'mine', mine);
@@ -221,6 +235,65 @@ describe('WorktreeManager.unlinkProject', () => {
 
     fs.renameSync(path.join(tmp, 'unplugged'), path.join(tmp, 'usb'));
     expect(git(mine, 'symbolic-ref', '--short', 'HEAD')).toBe('mine');
+  });
+
+  it("puts the worktree in the trash when the project's own folder is gone, as nothing could check it", async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    fs.writeFileSync(path.join(linked.path, 'mine.txt'), 'mine');
+    fs.renameSync(repoB, `${repoB}-moved`);
+
+    expect(await manager.unlinkProject(ID, repoB, true)).toEqual(linked);
+
+    expect(manager.getWorktree(ID)?.linked).toBeUndefined();
+    expect(readManifest()[ID]).not.toHaveProperty('linked');
+    // Not as a thread that is gone: this one isn't.
+    const [{ path: files, ...told }, ...more] = inTrash(manager);
+    expect([told, more]).toEqual([{ name: 'feat', repoPath: repoB, linked: true }, []]);
+    expect(fs.readFileSync(path.join(files!, 'mine.txt'), 'utf8')).toBe('mine');
+  });
+
+  it('removes the worktree of a bare repository, which has no .git folder, and its branch', async () => {
+    const bare = path.join(tmp, 'bare.git');
+    git(tmp, 'clone', '-q', '--bare', repoB, bare);
+    const manager = new WorktreeManager();
+    await manager.create({ repoPath: repoA, branchName: 'feat', id: ID });
+    const { path: linked } = await manager.createLink(ID, { repoPath: bare, branchName: 'feat' });
+
+    await manager.unlinkProject(ID, bare, true);
+
+    expect(fs.existsSync(linked)).toBe(false);
+    expect(worktreesOf(bare)).not.toContain(ID);
+    expect(git(bare, 'branch', '--list', 'feat')).toBe('');
+    expect(inTrash(manager)).toEqual([]);
+  });
+
+  it("puts the worktree in the trash when only the project's .git is gone, inside another repository or not", async () => {
+    // Git in the folder above answers for it, knowing nothing of the worktree.
+    git(tmp, 'init', '-q');
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    fs.writeFileSync(path.join(linked.path, 'mine.txt'), 'mine');
+    fs.renameSync(path.join(repoB, '.git'), path.join(tmp, 'git-off'));
+
+    await manager.unlinkProject(ID, repoB, true);
+
+    expect(fs.readFileSync(path.join(inTrash(manager)[0].path!, 'mine.txt'), 'utf8')).toBe('mine');
+  });
+
+  it("moves nothing when git can't read the project", async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    fs.writeFileSync(path.join(linked.path, 'mine.txt'), 'mine');
+    fs.renameSync(path.join(repoB, '.git', 'HEAD'), path.join(tmp, 'HEAD'));
+
+    await expect(manager.unlinkProject(ID, repoB, true)).rejects.toThrow("Git can't read");
+    expect(fs.readFileSync(path.join(linked.path, 'mine.txt'), 'utf8')).toBe('mine');
+    expect(manager.getWorktree(ID)?.linked).toEqual([linked]);
+
+    fs.renameSync(path.join(tmp, 'HEAD'), path.join(repoB, '.git', 'HEAD'));
+    await manager.unlinkProject(ID, repoB, true);
+    expect(fs.existsSync(linked.path)).toBe(false);
   });
 
   // Git on Windows is reported to delete what a junction points to.
@@ -293,6 +366,50 @@ describe('a linked worktree that cannot be removed at once', () => {
     expect(worktreesOf(repoB)).not.toContain(ID);
     expect(git(repoB, 'branch', '--list', 'feat')).toBe('');
   });
+
+  it("keeps its unmerged branch when its drive was away as the thread was deleted, as nobody could check it", async () => {
+    const drive = path.join(tmp, 'drive');
+    fs.mkdirSync(drive);
+    const manager = new WorktreeManager(() => path.join(drive, 'wt'));
+    fs.mkdirSync(path.join(drive, 'wt'));
+    const { linked } = await linkedThread(manager);
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    fs.renameSync(drive, `${drive}-away`);
+    await manager.remove(ID, true);
+
+    fs.renameSync(`${drive}-away`, drive);
+    expect(await manager.processPendingRemovals()).toBe(1);
+
+    expect(fs.existsSync(linked.path)).toBe(false);
+    expect(worktreesOf(repoB)).not.toContain(ID);
+    expect(git(repoB, 'log', '-1', '--format=%s', 'feat')).toBe('work in b');
+    expect(manager.takeKeptBranches()).toContainEqual({ branch: 'feat', repoPath: repoB, reason: 'unmerged' });
+  });
+
+  it('keeps the unmerged branch of one whose folder was deleted, and says so', async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    fs.rmSync(linked.path, { recursive: true });
+
+    expect(await manager.remove(ID, true)).toEqual([{ branch: 'feat', repoPath: repoB, reason: 'unmerged' }]);
+    expect(git(repoB, 'log', '-1', '--format=%s', 'feat')).toBe('work in b');
+  });
+
+  it('deletes the branch it was on when the thread was deleted, however late git lets go of the worktree', async () => {
+    const manager = new WorktreeManager();
+    const { linked } = await linkedThread(manager);
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    vi.spyOn(manager as unknown as { forgetWorktree(): Promise<boolean> }, 'forgetWorktree').mockRejectedValueOnce(new Error('locked'));
+    await manager.remove(ID, true);
+    await manager.backgroundRemovalsDone();
+    expect(fs.existsSync(linked.path)).toBe(false);
+
+    await manager.processPendingRemovals();
+
+    expect(readManifest()[ID]).toBeUndefined();
+    expect(git(repoB, 'branch', '--list', 'feat')).toBe('');
+  });
 });
 
 describe('the sweep with linked projects', () => {
@@ -343,6 +460,8 @@ describe('the sweep with linked projects', () => {
     expect(readManifest()[ID]).toBeUndefined();
     expect(fs.existsSync(linked.path)).toBe(false);
     expect(fs.readdirSync(path.join(root, '.trash')).some((name) => name.endsWith(`${hash(repoB)}-${ID}`))).toBe(true);
+    // The thread is gone, so it is told as that.
+    expect(inTrash(manager)).toEqual([expect.not.objectContaining({ linked: true })]);
     expect(worktreesOf(repoB)).not.toContain(ID);
   });
 
@@ -352,6 +471,87 @@ describe('the sweep with linked projects', () => {
     await manager.sweepStaleWorktrees();
     expect(fs.existsSync(linked.path)).toBe(true);
     expect(readManifest()[ID].linked).toHaveLength(1);
+  });
+});
+
+describe('a linked worktree Grove Bench stopped while making', () => {
+  /** A thread whose link to B was cut off: its folder has only some files,
+   *  and git hadn't written the index yet. */
+  async function cutOffLink(files: Record<string, string> = {}) {
+    for (const name of ['one.txt', 'two.txt']) fs.writeFileSync(path.join(repoB, name), name);
+    git(repoB, 'add', '.');
+    git(repoB, 'commit', '-q', '-m', 'files');
+    const { linked } = await linkedThread(new WorktreeManager());
+    const manifest = readManifest();
+    (manifest[ID].linked as Record<string, unknown>[])[0].making = true;
+    fs.writeFileSync(path.join(root, 'manifest.json'), JSON.stringify(manifest));
+    fs.rmSync(path.join(path.resolve(linked.path, git(linked.path, 'rev-parse', '--git-dir')), 'index'));
+    fs.rmSync(path.join(linked.path, 'two.txt'));
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(linked.path, name), text);
+    return { linked, manager: new WorktreeManager() };
+  }
+
+  it('is written down before git makes it', async () => {
+    const seen = path.join(tmp, 'seen.json');
+    const slashed = (p: string) => p.split(path.sep).join('/');
+    fs.writeFileSync(path.join(repoB, '.git', 'hooks', 'post-checkout'), `#!/bin/sh\ncp '${slashed(path.join(root, 'manifest.json'))}' '${slashed(seen)}'\n`, { mode: 0o755 });
+    const { linked } = await linkedThread(new WorktreeManager());
+    const during = (JSON.parse(fs.readFileSync(seen, 'utf8')) as Record<string, { linked?: unknown[] }>)[ID].linked;
+    expect(during).toEqual([expect.objectContaining({ ...linked, making: true })]);
+    expect(readManifest()[ID].linked).toEqual([expect.not.objectContaining({ making: true })]);
+  });
+
+  it("isn't one of the thread's, and the sweep clears it away with its branch", async () => {
+    const { linked, manager } = await cutOffLink();
+    expect((await manager.getWorktreeOrManifest(ID))?.linked).toBeUndefined();
+    await expect(manager.unlinkProject(ID, repoB, false)).rejects.toThrow("doesn't work in b");
+
+    expect(await manager.sweepStaleWorktrees()).toBe(1);
+    expect(fs.existsSync(linked.path)).toBe(false);
+    expect(worktreesOf(repoB)).not.toContain(ID);
+    expect(git(repoB, 'branch', '--list', 'feat')).toBe('');
+    expect(readManifest()[ID].linked).toBeUndefined();
+  });
+
+  it('is cleared away when the project is added again, and made afresh', async () => {
+    const { linked, manager } = await cutOffLink();
+    manager.register((await manager.list(repoA))[0]);
+    expect(await manager.clearHalfMadeLinks(ID)).toBe(1);
+    expect(await manager.createLink(ID, { repoPath: repoB, branchName: 'feat' })).toEqual(linked);
+    expect(fs.readdirSync(linked.path).sort()).toEqual(['.git', 'one.txt', 'two.txt']);
+  });
+
+  it("goes to the trash when it holds something git didn't check out, and its commits stay", async () => {
+    const { linked, manager } = await cutOffLink({ 'one.txt': 'mine' });
+    git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+    await manager.sweepStaleWorktrees();
+    expect(fs.existsSync(linked.path)).toBe(false);
+    const trash = path.join(root, '.trash');
+    const [moved] = fs.readdirSync(trash);
+    expect(fs.readFileSync(path.join(trash, moved, 'one.txt'), 'utf8')).toBe('mine');
+    expect(inTrash(manager)).toEqual([expect.objectContaining({ repoPath: repoB, linked: true })]);
+    expect(git(repoB, 'log', '-1', '--format=%s', 'feat')).toBe('work in b');
+  });
+
+  it('waits while its project is away', async () => {
+    const { linked, manager } = await cutOffLink();
+    fs.renameSync(repoB, `${repoB}-moved`);
+    await manager.sweepStaleWorktrees();
+    expect(fs.existsSync(path.join(linked.path, 'one.txt'))).toBe(true);
+    expect(readManifest()[ID].linked).toHaveLength(1);
+  });
+
+  it("leaves no record when git refuses, nor touches a branch or folder that isn't Grove's", async () => {
+    git(repoB, 'branch', 'feat');
+    const manager = new WorktreeManager();
+    await expect(linkedThread(manager)).rejects.toThrow('already exists');
+    expect(git(repoB, 'branch', '--list', 'feat')).toContain('feat');
+    const there = path.join(root, hash(repoB), ID);
+    fs.mkdirSync(there, { recursive: true });
+    fs.writeFileSync(path.join(there, 'mine.txt'), 'mine');
+    await expect(manager.createLink(ID, { repoPath: repoB, branchName: 'feat', useExisting: true })).rejects.toThrow('already exists');
+    expect(fs.readFileSync(path.join(there, 'mine.txt'), 'utf8')).toBe('mine');
+    expect(readManifest()[ID].linked).toBeUndefined();
   });
 });
 

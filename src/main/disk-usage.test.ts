@@ -7,7 +7,15 @@ import { execFileSync } from 'node:child_process';
 
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
-import { measureTree, refilledFolders } from './disk-usage.js';
+
+/** Stands in for git's list of what it ignores when a test sets it. */
+const lsIgnored = vi.hoisted(() => vi.fn<() => Promise<string> | undefined>());
+vi.mock('./git.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./git.js')>();
+  return { ...actual, git: (...args: Parameters<typeof actual.git>) => (args[0].includes('--ignored') && lsIgnored()) || actual.git(...args) };
+});
+
+import { ignoredFiles, measureTree, refilledFolders } from './disk-usage.js';
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -26,7 +34,55 @@ beforeEach(() => {
   fs.mkdirSync(root);
   git('init', '-q');
 });
+afterEach(() => lsIgnored.mockReset());
 afterEach(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+
+describe('ignoredFiles', () => {
+  const project = () => path.join(tmp, 'project');
+  const inProject = (file: string, content: string) => {
+    fs.mkdirSync(path.dirname(path.join(project(), file)), { recursive: true });
+    fs.writeFileSync(path.join(project(), file), content);
+  };
+
+  it('names what goes, without packages, what Grove wrote and copies still the same', async () => {
+    write('.gitignore', 'node_modules\n.env*\ndist/\ncerts/\nsecrets/*.key\n.claude/settings.local.json\n');
+    for (const file of ['node_modules/a/.env', 'web/node_modules/a/f', 'dist/result.csv', 'dist/more.csv', 'secrets/own.key', '.claude/settings.local.json', 'shown.txt']) write(file);
+    write('.env', 'KEY=1');
+    inProject('.env', 'KEY=1');
+    write('.env.local', 'KEY=mine');
+    inProject('.env.local', 'KEY=1');
+    write('certs/dev.pem', 'pem');
+    inProject('certs/dev.pem', 'pem');
+    const patterns = ['.env', '.env.local', 'certs/*'];
+
+    expect(await ignoredFiles(root, project(), patterns)).toEqual({
+      ignored: ['.env.local', 'dist/', 'secrets/own.key'],
+      changedCopies: ['.env.local'],
+    });
+
+    // A file the project never had, and one next to a copy.
+    fs.rmSync(path.join(project(), '.env'));
+    write('certs/own.pem');
+    expect(await ignoredFiles(root, project(), ['.env', '.env.local', 'certs/dev.pem'])).toEqual({
+      ignored: ['.env', '.env.local', 'certs/', 'dist/', 'secrets/own.key'],
+      changedCopies: ['.env', '.env.local'],
+    });
+  });
+
+  it('names thousands of folders without freezing the app, and not the one they are all in, in any order', async () => {
+    const folders = Array.from({ length: 10_000 }, (_, i) => `logs/t${i}/out/`);
+    lsIgnored.mockResolvedValue([...folders, 'logs/'].join('\0'));
+    const from = performance.now();
+    const { ignored } = await ignoredFiles(root, project(), []);
+
+    expect(ignored).toEqual(folders);
+    // Comparing each with every other took seconds.
+    expect(performance.now() - from).toBeLessThan(1500);
+
+    lsIgnored.mockResolvedValue(['logs/', ...folders].join('\0'));
+    expect((await ignoredFiles(root, project(), [])).ignored).toEqual(folders);
+  });
+});
 
 describe('refilledFolders', () => {
   it('lists packages and caches that git ignores, wherever they are', async () => {

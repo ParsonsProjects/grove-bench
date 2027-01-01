@@ -3,6 +3,7 @@
   import { Button } from '$lib/components/ui/button/index.js';
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import type { ToolView } from '../../shared/tool-view.js';
+  import { openFileInEditor } from '$lib/worktree-files.js';
 
   let {
     sessionId,
@@ -30,7 +31,7 @@
 
   function openInEditor() {
     if (isFileRead && view.path) {
-      window.groveBench.openInEditor(sessionId, view.path).catch(() => {});
+      openFileInEditor(sessionId, view.path);
     }
   }
 

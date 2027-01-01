@@ -1,13 +1,16 @@
 import type { FailingJob, FailingRun, MergeMethod, PrActionOptions, PrActionResult, PrInfo, PrRef, PrUpdateResult, GitSyncStatus, SyncPr, PrCreateOpts, PrReviewComment, PrReviewSubmit, PrReviewSubmitResult } from '../../shared/types.js';
+import { PUSH_STOPPED } from '../../shared/types.js';
 import type { PublishOpts } from '../../shared/publish.js';
 import { CI_RERUN_UNANSWERED, type CiLogTail } from '../../shared/ci-log.js';
 import { errorMessage } from '../../shared/error-message.js';
+import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 import { messageStore } from './messages.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { linkedStore } from './linked.svelte.js';
-import { buildAddressReviewsPrompt, buildCatchUpPrompt, buildConflictsPrompt, buildCreatePrPrompt, buildFixCiPrompt, inLinkedProject } from '../lib/pr-prompt.js';
+import { buildAddressReviewsPrompt, buildCatchUpPrompt, buildConflictsPrompt, buildCreatePrPrompt, buildFixCiPrompt, commentsThatFit, inLinkedProject } from '../lib/pr-prompt.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
+import { chosenBaseBranch, projectSettings } from '../../shared/project-settings.js';
 import { checkoutId, parseCheckoutId, threadOf } from '../../shared/checkout-id.js';
 import { notifyOs } from '../lib/os-notify.js';
 import { detectPrEvents, newPrWatchState } from '../lib/pr-watch.js';
@@ -15,7 +18,7 @@ import { isTrustedAssociation } from '../../shared/author-association.js';
 import type { PrWatchState, PrWatchEvent } from '../lib/pr-watch.js';
 import { commentThreads, commentVersion, shownComments, threadMarked, threadsToSend } from '../lib/pr-comments.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
-import { shipTrack, type ShipTrack } from '../lib/ship-track.js';
+import { isBranchPr, moreWork, shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { threadWorking } from '../lib/thread-working.js';
@@ -98,25 +101,43 @@ interface PendingAuto {
 }
 
 /** The Auto toggles are kept per conversation in localStorage, so a restart
- *  keeps them (the key is dropped when both are off, or the conversation is
- *  deleted). */
+ *  keeps them, with the PR followed (the key is dropped when both are off and
+ *  none is, or the conversation is deleted). */
 const AUTO_STORAGE_PREFIX = 'grove-bench:pr-auto:';
 
-function loadAuto(sessionId: string): PrAutoConfig {
+interface SavedAuto {
+  auto: PrAutoConfig;
+  /** While addressReviews is on: automatic turns are for comments written
+   *  from here on. When it was ticked, or later (commentsFromNow). */
+  commentsSince?: number;
+  /** The PR followed in place of the branch's own. */
+  follow?: number;
+}
+
+function loadAuto(sessionId: string): SavedAuto {
   try {
     const raw = localStorage.getItem(AUTO_STORAGE_PREFIX + sessionId);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<PrAutoConfig>;
-      return { fixCi: parsed.fixCi === true, addressReviews: parsed.addressReviews === true };
+      const parsed = JSON.parse(raw) as Partial<PrAutoConfig & Omit<SavedAuto, 'auto'>>;
+      const saved: SavedAuto = { auto: { fixCi: parsed.fixCi === true, addressReviews: parsed.addressReviews === true } };
+      if (typeof parsed.follow === 'number') saved.follow = parsed.follow;
+      if (saved.auto.addressReviews) {
+        // An older version didn't say when it was ticked. Counted from now,
+        // so what has piled up by then isn't all sent.
+        const known = typeof parsed.commentsSince === 'number';
+        saved.commentsSince = known ? parsed.commentsSince : Date.now();
+        if (!known) persistAuto(sessionId, saved);
+      }
+      return saved;
     }
   } catch { /* storage unavailable or corrupt: start with both off */ }
-  return AUTO_OFF;
+  return { auto: AUTO_OFF };
 }
 
-function persistAuto(sessionId: string, auto: PrAutoConfig): void {
+function persistAuto(sessionId: string, { auto, ...rest }: SavedAuto): void {
   try {
-    if (!auto.fixCi && !auto.addressReviews) localStorage.removeItem(AUTO_STORAGE_PREFIX + sessionId);
-    else localStorage.setItem(AUTO_STORAGE_PREFIX + sessionId, JSON.stringify(auto));
+    if (!auto.fixCi && !auto.addressReviews && rest.follow === undefined) localStorage.removeItem(AUTO_STORAGE_PREFIX + sessionId);
+    else localStorage.setItem(AUTO_STORAGE_PREFIX + sessionId, JSON.stringify({ ...auto, ...rest }));
   } catch { /* best-effort */ }
 }
 
@@ -299,8 +320,9 @@ function writeMergeMethod(repoPath: string, method: MergeMethod): void {
 
 class PrStore {
   prsBySession = $state<Record<string, PrInfo[]>>({});
-  /** User-chosen primary PR number per session; falls back to the list head
-   *  when unset or no longer in the list. */
+  /** User-chosen primary PR number per session, once chosen in this run
+   *  (chosenPr); falls back to the list head when unset or no longer in the
+   *  list. */
   primaryBySession = $state<Record<string, number>>({});
   syncBySession = $state<Record<string, GitSyncStatus>>({});
   alertsBySession = $state<Record<string, PrAlert[]>>({});
@@ -308,6 +330,9 @@ class PrStore {
   /** True after the gh fetch fails — the displayed PR data may be stale. A
    *  local sync failure doesn't count: the PR data didn't come from it. */
   fetchFailedBySession = $state<Record<string, boolean>>({});
+  /** Checkouts of projects whose remotes are on no GitHub host gh knows: no
+   *  PRs to list or open there. */
+  offGithubBySession = $state<Record<string, true>>({});
   /** The last failed push per session, whichever button started it (the
    *  status bar's ↑N or the Changes tab's "& Push"), so both agree. */
   pushErrorBySession = $state<Record<string, PushError>>({});
@@ -325,9 +350,13 @@ class PrStore {
   private loadedMarks = new Map<string, CommentMarks>();
   private rerunTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  /** Auto toggles read from storage but not changed since. Kept outside the
-   *  reactive record so a read from inside a $derived never mutates state. */
-  private loadedAuto = new Map<string, PrAutoConfig>();
+  /** What is saved in storage of the auto toggles and the PR followed. Kept
+   *  outside the reactive records so a read from inside a $derived never
+   *  mutates state. */
+  private loadedAuto = new Map<string, SavedAuto>();
+  /** Each project's default branch, by its folder, once looked up. Null when
+   *  the repository doesn't say. */
+  private defaultBranches = $state<Record<string, string | null>>({});
   /** Sync fetches started so far, across sessions (see PushError.afterFetch). */
   private syncFetches = 0;
   /** Per checkout, the last fetch whose PRs, whose branch position and whose
@@ -419,15 +448,52 @@ class PrStore {
     return this.prsBySession[sessionId] ?? [];
   }
 
-  /** The primary PR — the one alerts and automation act on. */
+  /** The primary PR — the one alerts and automation act on: the one you
+   *  follow, else the branch's own. One from another branch the thread used
+   *  isn't this one's, so it is only followed when picked. But back on the
+   *  base branch, with none open, the thread's last one is still its PR. */
   getPr(sessionId: string): PrInfo | null {
     const prs = this.getPrs(sessionId);
-    const chosen = this.primaryBySession[sessionId];
+    const chosen = this.chosenPr(sessionId);
     if (chosen !== undefined) {
       const match = prs.find((pr) => pr.number === chosen);
       if (match) return match;
     }
-    return prs[0] ?? null;
+    const branch = this.branchOf(sessionId);
+    const own = prs.find((pr) => isBranchPr(pr, branch));
+    if (own) return own;
+    const ended = prs.every((pr) => pr.state === 'MERGED' || pr.state === 'CLOSED');
+    return ended && this.onBaseBranch(sessionId) ? prs[0] ?? null : null;
+  }
+
+  /** The PR picked to follow, now or before a restart, in the list or not. */
+  private chosenPr(sessionId: string): number | undefined {
+    return this.primaryBySession[sessionId] ?? this.savedAuto(sessionId).follow;
+  }
+
+  /** The PR shown was picked, rather than being the branch's own. */
+  isFollowing(sessionId: string): boolean {
+    const chosen = this.chosenPr(sessionId);
+    return chosen !== undefined && this.getPr(sessionId)?.number === chosen;
+  }
+
+  /** The branch checked out is one that others are merged into: the base set
+   *  for the project (a linked one goes by its own, as in gitStatusStore), or
+   *  its default branch. */
+  private onBaseBranch(id: string): boolean {
+    const branch = this.branchOf(id);
+    const repo = this.repoOf(id);
+    const base = parseCheckoutId(id).linkedRepo === null
+      ? chosenBaseBranch(settingsStore.current, repo)
+      : projectSettings(settingsStore.current, repo).baseBranch?.trim();
+    return !!branch && (branch === base || branch === this.defaultBranches[repo]);
+  }
+
+  /** Looked up once for each project: the same for all its threads. */
+  private async findDefaultBranch(repo: string): Promise<void> {
+    if (!repo || repo in this.defaultBranches) return;
+    const found = await window.groveBench.getKnownDefaultBranch(repo);
+    this.defaultBranches = { ...this.defaultBranches, [repo]: found };
   }
 
   /** The open PR whose head is the branch checked out now: the one the
@@ -445,9 +511,20 @@ class PrStore {
   /** Make one of the session's PRs the primary. Ignored for unknown numbers. */
   setPrimary(sessionId: string, prNumber: number): void {
     if (!this.getPrs(sessionId).some((pr) => pr.number === prNumber)) return;
+    // What its reviewers said before you turned to it isn't news.
+    if (this.getPr(sessionId)?.number !== prNumber) this.commentsFromNow(sessionId);
     this.primaryBySession = { ...this.primaryBySession, [sessionId]: prNumber };
+    this.saveAuto(sessionId, { follow: prNumber });
     // The newly primary PR seeds its own baseline on the next fetch; run
     // detection now so a PR already fetched doesn't wait a poll interval.
+    this.handleDetection(sessionId);
+  }
+
+  /** Go back to the branch's own PR, after following another. */
+  followBranch(sessionId: string): void {
+    const { [sessionId]: _chosen, ...rest } = this.primaryBySession;
+    this.primaryBySession = rest;
+    this.saveAuto(sessionId, { follow: undefined });
     this.handleDetection(sessionId);
   }
 
@@ -461,17 +538,26 @@ class PrStore {
     return this.getSync(id).ahead;
   }
 
+  /** The thread's own PR ended, and its branch (or the base branch it is back
+   *  on) has work from since: the PR being merged isn't the end of it. As the
+   *  Branch tab's next step says. */
+  moreSinceEnded(id: string): boolean {
+    const pr = this.getPr(id);
+    return (pr?.state === 'MERGED' || pr?.state === 'CLOSED') && (isBranchPr(pr, this.branchOf(id)) || !this.isFollowing(id)) && moreWork(this.getSync(id));
+  }
+
   /** Of these PRs, the one from the branch checked out there, which says
    *  where GitHub has the branch. */
   private branchPr(id: string, prs: PrInfo[]): SyncPr | undefined {
     const branch = this.branchOf(id);
     const own = prs.filter((pr) => pr.headSha && branch && pr.headRefName === branch);
-    const pr = own.find((p) => p.number === this.primaryBySession[id]) ?? own[0];
+    const pr = own.find((p) => p.number === this.chosenPr(id)) ?? own[0];
     return pr && {
       headSha: pr.headSha!,
       headRefName: branch,
       ...(pr.state === 'MERGED' || pr.state === 'CLOSED' ? { over: true as const } : {}),
       ...(pr.state === 'MERGED' && pr.baseRefName ? { mergedInto: pr.baseRefName } : {}),
+      ...(pr.closedAt ? { endedAt: pr.closedAt } : {}),
       ...(pr.headRepo ? { fork: true as const } : {}),
     };
   }
@@ -481,13 +567,15 @@ class PrStore {
     return this.getSync(id).unpublished === 'no-remote' && sessionStore.prerequisites?.gh?.available === true;
   }
 
-  /** A PR can be created from here: gh is installed, the project is on a
-   *  server, the thread is on a branch, and none of its PRs is open (none yet, or the last one was
-   *  merged or closed, so more work on the branch needs a new one). */
+  /** A PR can be created from here: gh is installed, the project is on
+   *  GitHub, the thread is on a branch, and that has no open PR (none yet, or the last one was
+   *  merged or closed, so more work on the branch needs a new one). One open
+   *  from another branch of the thread is no reason against it. Never from
+   *  the branch PRs go into. */
   canCreatePr(sessionId: string): boolean {
     const branch = this.branchOf(sessionId);
-    const noOpenPr = !this.getPrs(sessionId).some((p) => p.state === 'OPEN' || !p.state);
-    return noOpenPr && !!branch && !this.getSync(sessionId).unpublished && sessionStore.prerequisites?.gh?.available === true;
+    const noOpenPr = !this.getPrs(sessionId).some((p) => (p.state === 'OPEN' || !p.state) && isBranchPr(p, branch));
+    return noOpenPr && !this.onBaseBranch(sessionId) && !this.offGithubBySession[sessionId] && !!branch && !this.getSync(sessionId).unpublished && sessionStore.prerequisites?.gh?.available === true;
   }
 
   /** The branch's icon and its words, for the header's PR button
@@ -523,6 +611,10 @@ class PrStore {
   getAuto(sessionId: string): PrAutoConfig {
     const live = this.autoBySession[sessionId];
     if (live) return live;
+    return this.savedAuto(sessionId).auto;
+  }
+
+  private savedAuto(sessionId: string): SavedAuto {
     let saved = this.loadedAuto.get(sessionId);
     if (!saved) {
       saved = loadAuto(sessionId);
@@ -531,12 +623,24 @@ class PrStore {
     return saved;
   }
 
+  private saveAuto(sessionId: string, patch: Partial<SavedAuto>): void {
+    const next = { ...this.savedAuto(sessionId), ...patch };
+    this.loadedAuto.set(sessionId, next);
+    persistAuto(sessionId, next);
+  }
+
+  /** Comments there are now are no longer for an automatic turn: only those
+   *  still to come. */
+  private commentsFromNow(sessionId: string): void {
+    if (this.getAuto(sessionId).addressReviews) this.saveAuto(sessionId, { commentsSince: Date.now() });
+  }
+
   setAuto(sessionId: string, patch: Partial<PrAutoConfig>): void {
     const before = this.getAuto(sessionId);
     const next = { ...before, ...patch };
-    this.loadedAuto.set(sessionId, next);
     this.autoBySession = { ...this.autoBySession, [sessionId]: next };
-    persistAuto(sessionId, next);
+    this.saveAuto(sessionId, { auto: next, ...(next.addressReviews ? {} : { commentsSince: undefined }) });
+    if (!before.addressReviews) this.commentsFromNow(sessionId);
     if (!next.fixCi) this.dropPending(sessionId, 'fix');
     if (!next.addressReviews) this.dropPending(sessionId, 'comments');
     if (next.fixCi && !before.fixCi) {
@@ -601,6 +705,16 @@ class PrStore {
     this.clearAlerts(sessionId, 'new_comments');
   }
 
+  /** The PRs, none for a project that isn't on GitHub. */
+  private async listPrs(id: string): Promise<{ prs: PrInfo[]; offGithub?: true }> {
+    try {
+      return { prs: await window.groveBench.getPrs(id) };
+    } catch (e) {
+      if (errorMessage(e) !== NOT_ON_GITHUB) throw e;
+      return { prs: [], offGithub: true };
+    }
+  }
+
   async refresh(sessionId: string, force = false): Promise<void> {
     const now = Date.now();
     const last = this.lastFetch.get(sessionId) ?? 0;
@@ -618,12 +732,13 @@ class PrStore {
     const fetchNo = ++this.syncFetches;
     const against = this.branchPr(sessionId, this.getPrs(sessionId));
     const [pr, firstSync] = await Promise.allSettled([
-      window.groveBench.getPrs(sessionId),
+      this.listPrs(sessionId),
       window.groveBench.getGitSyncStatus(sessionId, against),
+      this.findDefaultBranch(this.repoOf(sessionId)),
     ]);
     // The PR was made, pushed to or merged since the last refresh: counted
     // against where it is now, before either is shown.
-    const moved = pr.status === 'fulfilled' ? this.branchPr(sessionId, pr.value) : against;
+    const moved = pr.status === 'fulfilled' ? this.branchPr(sessionId, pr.value.prs) : against;
     const again = fetchNo > this.takenOf(sessionId).prs && JSON.stringify(moved) !== JSON.stringify(against);
     const syncNo = again ? ++this.syncFetches : fetchNo;
     const [sync] = again ? await Promise.allSettled([window.groveBench.getGitSyncStatus(sessionId, moved)]) : [firstSync];
@@ -634,7 +749,9 @@ class PrStore {
     this.taken.set(sessionId, { ...taken, prs: newPrs ? fetchNo : taken.prs, outcome: Math.max(fetchNo, taken.outcome) });
     if (newPrs) {
       const baseBefore = this.reviewablePr(sessionId)?.baseRefName;
-      this.prsBySession = { ...this.prsBySession, [sessionId]: pr.value };
+      this.prsBySession = { ...this.prsBySession, [sessionId]: pr.value.prs };
+      const { [sessionId]: _was, ...others } = this.offGithubBySession;
+      this.offGithubBySession = pr.value.offGithub ? { ...others, [sessionId]: true } : others;
       this.pruneReruns(sessionId);
       if (this.reviewablePr(sessionId)?.baseRefName !== baseBefore) this.prBaseChanged(sessionId);
     }
@@ -819,53 +936,78 @@ class PrStore {
   /** The same for its Publish to GitHub dialog. */
   publishingFor = $state<string | null>(null);
 
-  /** What the Branch tab started and is waiting for, by checkout: a push, or
-   *  an ask to the agent whose comments or base branch are being read. Here,
+  /** What the Branch tab started and is waiting for, by checkout: a push, the
+   *  making of a PR (a push too, until the PR is there), or an ask to the
+   *  agent whose comments or base branch are being read. Here,
    *  not in the tab, which can close and open again meanwhile. */
   private underWay = $state<Record<string, true>>({});
 
-  isUnderWay(id: string, what: 'push' | 'ask'): boolean {
+  isUnderWay(id: string, what: 'push' | 'ask' | 'create'): boolean {
     return !!this.underWay[`${what} ${id}`];
   }
 
   /** Run one of those, unless the same one is under way: then undefined. */
-  async runOnce<T>(id: string, what: 'push' | 'ask', run: () => Promise<T>): Promise<T | undefined> {
+  async runOnce<T>(id: string, what: 'push' | 'ask' | 'create', run: () => Promise<T>): Promise<T | undefined> {
     if (this.isUnderWay(id, what)) return undefined;
     this.underWay[`${what} ${id}`] = true;
     try {
       return await run();
     } finally {
       delete this.underWay[`${what} ${id}`];
+      if (what === 'push') delete this.pushStops[id];
     }
   }
 
+  /** The pushes under way asked to stop, by checkout. `late`: the push was
+   *  done by then. */
+  private pushStops = $state<Record<string, 'asked' | 'late'>>({});
+
+  pushStop(id: string): 'asked' | 'late' | undefined {
+    return this.pushStops[id];
+  }
+
+  /** Stop the push under way there, which ends once it has. */
+  async stopPush(id: string): Promise<void> {
+    if (!this.isUnderWay(id, 'push') || this.pushStops[id]) return;
+    this.pushStops[id] = 'asked';
+    const stopped = await window.groveBench.stopPush(id).catch(() => false);
+    if (!stopped && this.pushStops[id]) this.pushStops[id] = 'late';
+  }
+
   /** Push the session branch to origin (sets upstream on first push). A
-   *  failure is kept for the status bar (see getPushError) and rethrown. */
+   *  failure is kept for the status bar (see getPushError) and rethrown. One
+   *  the user stopped is no failure. */
   async push(sessionId: string): Promise<void> {
     await this.pushing(sessionId, () => window.groveBench.push(sessionId));
     await this.refresh(sessionId, true);
   }
 
-  private async pushing(sessionId: string, run: () => Promise<void>): Promise<void> {
+  private async pushing(sessionId: string, run: () => Promise<void>, what?: string): Promise<void> {
     const branch = this.branchOf(sessionId);
     this.dismissPushError(sessionId);
     try {
       await run();
     } catch (e) {
       const message = stripIpcErrorPrefix(e instanceof Error ? e.message : String(e ?? '')) || 'Push failed';
-      // Whether the project itself has yet to be pushed, which it may have
-      // been on the way to this failure, or not have been read.
-      const sync = this.syncBySession[sessionId];
-      if (!sync || sync.unpublished) await this.readPosition(sessionId);
+      // It may have got there first: every caller reads where it stands now.
+      if (message === PUSH_STOPPED) return;
+      // The project itself may have been pushed on the way to this failure,
+      // and a refused push fetched what origin has.
+      await this.readPosition(sessionId);
       const unpublished = !!this.getSync(sessionId).unpublished;
       this.pushErrorBySession = { ...this.pushErrorBySession, [sessionId]: { message, branch, afterFetch: this.syncFetches, unpublished } };
+      // The Branch tab shows it only under the branch it was pushed from. The
+      // end says the most: what a hook said can be long.
+      if (this.branchOf(sessionId) !== branch) {
+        sessionStore.setError(`Pushing ${what ?? branch} failed: ${message.length > 300 ? `…${message.slice(-300)}` : message}`);
+      }
       throw e;
     }
   }
 
   /** Push the project's base branch to an origin with nothing on it. */
   async pushBase(id: string): Promise<void> {
-    await this.pushing(id, () => window.groveBench.pushBaseBranch(id));
+    await this.pushing(id, () => window.groveBench.pushBaseBranch(id), 'the base branch');
     await this.refreshProject(id);
   }
 
@@ -921,6 +1063,9 @@ class PrStore {
     } catch (e) {
       const error = prActionError(e, label);
       settle({ from, busy: null, error, note: null });
+      // Why it was refused may be news here, and one that got no answer in
+      // time may have gone through.
+      void this.refresh(sessionId, true);
       if (left()) sessionStore.setError(`#${number}: ${error}`);
       return false;
     }
@@ -1039,9 +1184,23 @@ class PrStore {
     return pr;
   }
 
-  /** Push the branch and open a PR via the gh CLI (manual dialog path). */
-  async createPr(sessionId: string, opts: PrCreateOpts): Promise<PrInfo> {
-    const pr = await window.groveBench.createPr(sessionId, opts);
+  /** What was typed for a PR that wasn't made once its dialog was closed, by
+   *  checkout, for the dialog to open with again. */
+  readonly unmadePrs = new Map<string, { branch: string; opts: PrCreateOpts; error: string }>();
+
+  /** Push the branch and open a PR via the gh CLI (manual dialog path). Null
+   *  when the user stopped the push. */
+  async createPr(sessionId: string, opts: PrCreateOpts): Promise<PrInfo | null> {
+    let pr: PrInfo | undefined;
+    try {
+      pr = await this.runOnce(sessionId, 'push', () => this.runOnce(sessionId, 'create', () => window.groveBench.createPr(sessionId, opts)));
+    } catch (e) {
+      // The push may have gone through, and the PR may have been made.
+      void this.refresh(sessionId, true);
+      if (stripIpcErrorPrefix(errorMessage(e, '')) === PUSH_STOPPED) return null;
+      throw e;
+    }
+    if (!pr) throw new Error('This branch is being pushed already. Wait for that to end, or stop it in the Branch tab.');
     // The new PR becomes primary: it goes to the head of the list and any
     // user override is dropped in its favour.
     const rest = this.getPrs(sessionId).filter((p) => p.number !== pr.number);
@@ -1050,6 +1209,7 @@ class PrStore {
     this.taken.set(sessionId, { ...this.takenOf(sessionId), prs: this.syncFetches });
     const { [sessionId]: _chosen, ...restPrimary } = this.primaryBySession;
     this.primaryBySession = restPrimary;
+    this.saveAuto(sessionId, { follow: undefined });
     this.prBaseChanged(sessionId);
     void this.refresh(sessionId, true);
     return pr;
@@ -1203,13 +1363,18 @@ class PrStore {
   /** Ask the agent to bring in what origin's copy of the branch has and this
    *  one lacks, so it can be pushed. */
   catchUpWithAgent(id: string): 'sent' | 'queued' | false {
-    return this.ask(id, buildCatchUpPrompt(this.branchOf(id), this.getSync(id), this.getPr(id)?.headRepo), ['catch-up']);
+    const branch = this.branchOf(id);
+    const pr = this.getPr(id);
+    return this.ask(id, buildCatchUpPrompt(branch, this.getSync(id), pr && isBranchPr(pr, branch) ? pr.headRepo : undefined), ['catch-up']);
   }
 
   /** Ask the agent to commit, push and open a PR. */
   async createPrWithAgent(id: string): Promise<'sent' | 'queued' | false> {
     const base = await resolveBaseBranch(this.repoOf(id));
-    return this.ask(id, buildCreatePrPrompt(this.branchOf(id), base), ['create-pr']);
+    const branch = this.branchOf(id);
+    const last = this.getPr(id);
+    const ended = last && last.headRefName === branch && (last.state === 'MERGED' || last.state === 'CLOSED') ? last : undefined;
+    return this.ask(id, buildCreatePrPrompt(branch, base, ended), ['create-pr']);
   }
 
   /** The primary PR's review comments, as last read. */
@@ -1300,15 +1465,41 @@ class PrStore {
     this.setMarks(id, { ...marks, dismissed: dismissed ? [...others, ...commentIds] : others, versions: this.versionsWith(id, now) });
   }
 
-  /** Ask the agent to address these comments. `someHidden`: some may be
+  /** What a turn is for, lowest first: a comment the agent never had, one
+   *  edited since, and then one it has (or will, once its turn comes) or your
+   *  own. */
+  private commentRank(id: string, comments: readonly PrReviewComment[]): (c: PrReviewComment) => number {
+    const handled = this.handledComments(id, comments);
+    const { versions } = this.marksOf(id);
+    return (c) => (c.mine || handled.has(c.id) ? 2 : c.id in versions ? 1 : 0);
+  }
+
+  /** commentRank for an automatic turn, which is for what came since the box
+   *  was ticked. What was there before stays for you to send, and goes with a
+   *  new reply to it only so the agent can follow that, as does what you
+   *  dismissed. */
+  private autoRank(id: string, comments: readonly PrReviewComment[]): (c: PrReviewComment) => number {
+    const rank = this.commentRank(id, comments);
+    const dismissed = new Set(this.getDismissedComments(id));
+    const since = this.savedAuto(id).commentsSince ?? 0;
+    // GitHub's times are in whole seconds, rounded down.
+    const before = (c: PrReviewComment) => !!c.createdAt && Date.parse(c.createdAt) + 1000 <= since;
+    return (c) => (dismissed.has(c.id) || (rank(c) === 0 && before(c)) ? 2 : rank(c));
+  }
+
+  /** Ask the agent to address these comments, as many as one turn holds: the
+   *  others stay to send. `someHidden`: some may be
    *  hidden on GitHub, as when the tab's own couldn't be checked. */
   sendComments(
     sessionId: string, comments: PrReviewComment[], pr = this.getPr(sessionId), someHidden = this.getComments(sessionId)?.hidden === null,
+    rank = this.commentRank(sessionId, comments),
   ): 'sent' | 'queued' | false {
     if (!pr || comments.length === 0) return false;
-    const went = this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), comments, { someHidden }), comments.map((c) => `comment:${c.id}` as const));
+    const held = commentsThatFit(comments, rank);
+    const later = comments.filter((c) => rank(c) < 2 && !held.includes(c)).length;
+    const went = this.ask(sessionId, buildAddressReviewsPrompt(pr.number, this.branchOfPr(sessionId, pr), held, { someHidden, later }), held.map((c) => `comment:${c.id}` as const));
     // Marked as sent once the agent has them (onAsked), as they are here.
-    if (went) this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, comments) });
+    if (went) this.setMarks(sessionId, { ...this.marksOf(sessionId), versions: this.versionsWith(sessionId, held) });
     return went;
   }
 
@@ -1317,7 +1508,9 @@ class PrStore {
    *  those sent or queued already, while there are others.
    *  auto (auto mode) drops comments from non-collaborators, and sends only
    *  while the agent is idle: it waits on its own terms (PendingAuto). It
-   *  sends nothing when there is only what the agent had before, edited or not.
+   *  sends the threads with a comment that is new since the box was ticked
+   *  (autoRank), and with them those edited since the agent had them, but
+   *  nothing when there is only the latter.
    *  Returns why nothing was sent so callers can surface it instead of failing silently. */
   async addressReviewsWithAgent(sessionId: string, opts: { auto?: boolean } = {}): Promise<'sent' | 'queued' | 'empty' | 'busy'> {
     const pr = this.getPr(sessionId);
@@ -1336,19 +1529,22 @@ class PrStore {
       else this.reviewFetches.delete(sessionId);
     }
     const dismissed = new Set(this.getDismissedComments(sessionId));
+    const trusted = all.filter((c) => !c.resolved && isTrustedAssociation(c.authorAssociation));
+    const rank = opts.auto ? this.autoRank(sessionId, trusted) : this.commentRank(sessionId, all);
     const comments = opts.auto
-      ? all.filter((c) => !c.resolved && !dismissed.has(c.id) && isTrustedAssociation(c.authorAssociation))
+      ? commentThreads(trusted).filter((t) => t.comments.some((c) => rank(c) < 2)).flatMap((t) => t.comments)
       : threadsToSend(all, this.handledComments(sessionId, all), dismissed).flatMap((t) => t.comments);
     if (comments.length === 0) return 'empty';
-    if (opts.auto) {
-      const { sent, versions } = this.marksOf(sessionId);
-      if (comments.every((c) => c.mine || sent.includes(c.id) || c.id in versions)) return 'empty';
-    }
+    const isNews = (c: PrReviewComment) => rank(c) === 0;
+    if (opts.auto && !comments.some(isNews)) return 'empty';
+    const held = new Set(commentsThatFit(comments, rank));
     // May have changed during the fetch.
-    const went = canGo() && this.sendComments(sessionId, comments, pr, someHidden);
+    const went = canGo() && this.sendComments(sessionId, comments, pr, someHidden, rank);
     if (!went) return 'busy';
     this.clearAlerts(sessionId, 'new_comments');
-    this.dropPending(sessionId, 'comments');
+    // Each turn leaves fewer that are news, so this ends.
+    if (!comments.some((c) => isNews(c) && !held.has(c))) this.dropPending(sessionId, 'comments');
+    else if (opts.auto) this.queueAuto(sessionId, pr.number, { comments: true });
     return went;
   }
 
@@ -1400,8 +1596,14 @@ class PrStore {
       state = newPrWatchState();
       states.set(pr.number, state);
     }
+    const firstLook = !state.seeded;
     for (const event of detectPrEvents(state, pr)) {
       this.handleEvent(sessionId, pr, event);
+    }
+    // The first look takes what is there as seen, but some of it can be from
+    // after the box was ticked: the app was closed, or the PR only found now.
+    if (firstLook && state.seeded && state.seenComments.size > 0 && this.getAuto(sessionId).addressReviews) {
+      this.queueAuto(sessionId, pr.number, { comments: true });
     }
     this.runPendingAuto(sessionId, pr);
   }
@@ -1516,7 +1718,10 @@ class PrStore {
     const pending = this.pendingAuto.get(sessionId);
     if (!pending) return;
     // The user pressed Stop since: they took over, and ask again if they want it.
-    if (pending.stops !== messageStore.userStopCount(threadOf(sessionId)) || pr.number !== pending.prNumber || pr.state !== 'OPEN') {
+    const stopped = pending.stops !== messageStore.userStopCount(threadOf(sessionId));
+    if (stopped || pr.number !== pending.prNumber || pr.state !== 'OPEN') {
+      // Nor does a restart bring back the comments it was for.
+      if (stopped && pending.comments) this.commentsFromNow(sessionId);
       this.dropPending(sessionId);
       return;
     }
@@ -1649,9 +1854,11 @@ class PrStore {
     const { [sessionId]: _c, ...restAuto } = this.autoBySession;
     this.autoBySession = restAuto;
     this.loadedAuto.delete(sessionId);
-    persistAuto(sessionId, AUTO_OFF); // drops the saved toggles
+    persistAuto(sessionId, { auto: AUTO_OFF }); // drops what is saved
     const { [sessionId]: _f, ...restFailed } = this.fetchFailedBySession;
     this.fetchFailedBySession = restFailed;
+    const { [sessionId]: _og, ...restOffGithub } = this.offGithubBySession;
+    this.offGithubBySession = restOffGithub;
     const { [sessionId]: _o, ...restOptions } = this.actionOptionsBySession;
     this.actionOptionsBySession = restOptions;
     const { [sessionId]: _ac, ...restActions } = this.prActionBySession;

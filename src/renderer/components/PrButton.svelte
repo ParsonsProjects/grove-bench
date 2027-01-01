@@ -62,7 +62,7 @@
 
   // ── The ship track ──
   let prAuto = $derived(prStore.getAuto(sessionId));
-  let otherPrCount = $derived(prInfo ? prStore.getPrs(sessionId).filter((p) => p.number !== prInfo.number).length : 0);
+  let otherPrCount = $derived(prStore.getPrs(sessionId).filter((p) => p.number !== prInfo?.number).length);
   /** The same icon and words as the sidebar's row for this thread. */
   let ship = $derived(prStore.branchShip(sessionId));
   let track = $derived(ship.track);
@@ -82,7 +82,7 @@
     // Saved across restarts, so say when it is on rather than leave it hidden.
     const auto = [prAuto.fixCi && 'fix CI', prAuto.addressReviews && 'address reviews'].filter(Boolean);
     if (prInfo?.state === 'OPEN' && auto.length > 0) parts.push(`auto: ${auto.join(' + ')}`);
-    if (otherPrCount > 0) parts.push(`+${otherPrCount} more PR${otherPrCount === 1 ? '' : 's'} in this thread`);
+    if (otherPrCount > 0) parts.push(`${prInfo ? `+${otherPrCount} more` : otherPrCount} PR${otherPrCount === 1 ? '' : 's'} ${prInfo ? 'in this thread' : 'from other branches'}`);
     parts.push(...linked.flatMap((l) => (l.ship.track.actionable && l.ship.track.next ? [`${l.name}: ${l.ship.track.next.headline}`] : [])));
     return `Branch (Alt+6). ${parts.join(', ')}`;
   });

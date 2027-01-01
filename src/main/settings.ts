@@ -10,6 +10,8 @@ import { isRecord, migrateRaw, stampSchemaVersion, type Migration, type RawRecor
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
 import { logger, setLogLevel } from './logger.js';
 import { withAgentIds } from './adapters/acp/agent-ids.js';
+import { samePath } from '../shared/project-path.js';
+import { settingsKey } from '../shared/project-settings.js';
 import { PLAIN_MODEL_JOBS, PLAIN_MODEL_PROVIDERS } from '../shared/plain-model.js';
 
 const DEFAULT_SETTINGS: GroveBenchSettings = {
@@ -619,8 +621,9 @@ export function saveSettings(settings: GroveBenchSettings): void {
  *  what is left, or null when it had none. */
 export function forgetProjectSettings(repoPath: string): GroveBenchSettings['projectSettings'] | null {
   const settings = getSettings();
-  const { [repoPath]: gone, ...rest } = settings.projectSettings;
-  if (!gone) return null;
+  const kept = Object.entries(settings.projectSettings).filter(([p]) => !samePath(p, repoPath));
+  if (kept.length === Object.keys(settings.projectSettings).length) return null;
+  const rest = Object.fromEntries(kept);
   saveSettings({ ...settings, projectSettings: rest });
   return rest;
 }
@@ -629,8 +632,8 @@ export function forgetProjectSettings(repoPath: string): GroveBenchSettings['pro
  *  now. Returns them all, or null when nothing moved. */
 export function moveProjectSettings(from: string, to: string): void {
   const settings = getSettings();
-  const { [from]: moving, ...rest } = settings.projectSettings;
-  if (!moving || rest[to]) return;
+  const { [settingsKey(settings.projectSettings, from)]: moving, ...rest } = settings.projectSettings;
+  if (!moving || rest[settingsKey(rest, to)]) return;
   saveSettings({ ...settings, projectSettings: { ...rest, [to]: moving } });
 }
 

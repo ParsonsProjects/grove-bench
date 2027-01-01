@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { isReadOnly } from './process-host.js';
 import { runInAgentHost } from './process-host-run.js';
 import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrDetails, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewComments, PrReviewer, PrReviewEvent } from '../shared/types.js';
+import { PR_MADE_UNREAD } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
-import { ownPrs } from './pr-heads.js';
+import { ownPrs, remoteHost, withoutEarlierPrs } from './pr-heads.js';
 import { HIDDEN_MARK } from '../shared/comment-signature.js';
 import { isTrustedAssociation } from '../shared/author-association.js';
 import { CI_RERUN_UNANSWERED, tailCiLog, type CiLogTail } from '../shared/ci-log.js';
@@ -59,7 +60,37 @@ export const GH_OFFLINE_COOLDOWN_MS = 60_000;
  *  per sweep is what fills the log when the network drops. */
 export const GH_OFFLINE_MESSAGE = 'GitHub is unreachable, retrying shortly';
 
-let offlineUntil = 0;
+/** The host gh asks when nothing says which. */
+const GITHUB = 'github.com';
+
+/** What holds calls to one host back. Apart, as an Enterprise host behind a
+ *  VPN that is off says nothing about github.com. */
+interface Resting { offlineUntil: number; rateLimitedUntil: number; /** Rate-limit hits in a row, for the doubling. */ strikes: number }
+/** By host. A success takes a host out. */
+const resting = new Map<string, Resting>();
+
+/** The host each project's PRs are on, as their own addresses say. */
+const prHosts = new Map<string, string>();
+
+function notePrHost(repoPath: string, prUrl: unknown): string | undefined {
+  const host = typeof prUrl === 'string' ? parsePrUrl(prUrl)?.host.toLowerCase() : undefined;
+  if (host) prHosts.set(repoPath, host);
+  return host;
+}
+
+/** For `gh api`, which fills in {owner}/{repo} from the folder but asks
+ *  github.com whatever host they are on, once gh is signed in to several. */
+function hostArgs(repoPath: string): string[] {
+  const host = prHosts.get(repoPath);
+  return host ? ['--hostname', host] : [];
+}
+
+/** The host a gh call goes to. */
+async function hostOfCall(args: string[], cwd?: string): Promise<string> {
+  const named = args.indexOf('--hostname');
+  if (named >= 0) return args[named + 1].toLowerCase();
+  return (cwd && (prHosts.get(cwd) ?? await remoteHost(cwd))) || GITHUB;
+}
 
 /** First back-off after GitHub rate-limits us. gh does not say when the limit
  *  resets, so each further hit doubles the wait, up to the max. Without it,
@@ -71,10 +102,6 @@ export const GH_RATE_LIMIT_MAX_COOLDOWN_MS = 30 * 60_000;
  *  GH_OFFLINE_MESSAGE. */
 export const GH_RATE_LIMITED_MESSAGE = 'GitHub rate limit reached, retrying later';
 
-let rateLimitedUntil = 0;
-/** Rate-limit hits in a row, for the doubling. A success resets it. */
-let rateLimitStrikes = 0;
-
 /** gh failing because it could not reach GitHub (DNS, connection, TLS, or our
  *  own timeout), as opposed to an auth, no-PR, or bad-argument failure. Only
  *  the former is worth backing off from; the rest stay broken until something
@@ -82,7 +109,10 @@ let rateLimitStrikes = 0;
 export function isNetworkError(e: unknown): boolean {
   const err = e as { stderr?: unknown; message?: unknown; code?: unknown; timedOut?: unknown } | null;
   if (err?.timedOut === true) return true;
-  const parts = [err?.stderr, err?.message, err?.code].filter((v) => typeof v === 'string');
+  // The message also holds the command line, and so what the user wrote: a
+  // repository's description may well mention a connection that timed out.
+  const said = typeof err?.stderr === 'string' && err.stderr.trim() ? err.stderr : err?.message;
+  const parts = [said, err?.code].filter((v) => typeof v === 'string');
   // GH_OFFLINE_MESSAGE is in the list so a short-circuited call still reads as
   // a network failure once a caller has wrapped it in its own message.
   return /error connecting to|timed out|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|dial tcp|connection refused|TLS handshake|network is unreachable|GitHub is unreachable/i.test(parts.join('\n'));
@@ -101,19 +131,18 @@ export function isRateLimitError(e: unknown): boolean {
 }
 
 /** True while a recent network failure's cooldown still holds. */
-export function ghOffline(): boolean {
-  return Date.now() < offlineUntil;
+export function ghOffline(host = GITHUB): boolean {
+  return Date.now() < (resting.get(host)?.offlineUntil ?? 0);
 }
 
 /** True while the back-off after a rate-limit hit still holds. */
-export function ghRateLimited(): boolean {
-  return Date.now() < rateLimitedUntil;
+export function ghRateLimited(host = GITHUB): boolean {
+  return Date.now() < (resting.get(host)?.rateLimitedUntil ?? 0);
 }
 
 export function resetGhOfflineCooldownForTests(): void {
-  offlineUntil = 0;
-  rateLimitedUntil = 0;
-  rateLimitStrikes = 0;
+  resting.clear();
+  prHosts.clear();
 }
 
 /** gh for calls that need GitHub itself. Fails in microseconds while the
@@ -123,23 +152,28 @@ export function resetGhOfflineCooldownForTests(): void {
  *  usually just noticed (and maybe fixed) the connection, so they always get
  *  a real attempt. */
 async function ghOnline(args: string[], cwd?: string, opts?: { bypassCooldown?: boolean; input?: string }): Promise<string> {
-  if (!opts?.bypassCooldown) {
-    if (ghOffline()) throw new Error(GH_OFFLINE_MESSAGE);
-    if (ghRateLimited()) throw new Error(GH_RATE_LIMITED_MESSAGE);
+  // Which host it is only matters, and is only looked up, while one rests.
+  if (!opts?.bypassCooldown && resting.size > 0) {
+    const host = await hostOfCall(args, cwd);
+    if (ghOffline(host)) throw new Error(GH_OFFLINE_MESSAGE);
+    if (ghRateLimited(host)) throw new Error(GH_RATE_LIMITED_MESSAGE);
   }
   try {
     const out = await gh(args, cwd, opts?.input);
-    offlineUntil = 0;
-    rateLimitedUntil = 0;
-    rateLimitStrikes = 0;
+    if (resting.size > 0) resting.delete(await hostOfCall(args, cwd));
     return out;
   } catch (e) {
-    if (isRateLimitError(e)) {
-      rateLimitStrikes++;
-      const wait = Math.min(GH_RATE_LIMIT_COOLDOWN_MS * 2 ** (rateLimitStrikes - 1), GH_RATE_LIMIT_MAX_COOLDOWN_MS);
-      rateLimitedUntil = Date.now() + wait;
-    } else if (isNetworkError(e)) {
-      offlineUntil = Date.now() + GH_OFFLINE_COOLDOWN_MS;
+    const rateLimited = isRateLimitError(e);
+    if (rateLimited || isNetworkError(e)) {
+      const host = await hostOfCall(args, cwd);
+      const rest = resting.get(host) ?? { offlineUntil: 0, rateLimitedUntil: 0, strikes: 0 };
+      if (rateLimited) {
+        rest.strikes++;
+        rest.rateLimitedUntil = Date.now() + Math.min(GH_RATE_LIMIT_COOLDOWN_MS * 2 ** (rest.strikes - 1), GH_RATE_LIMIT_MAX_COOLDOWN_MS);
+      } else {
+        rest.offlineUntil = Date.now() + GH_OFFLINE_COOLDOWN_MS;
+      }
+      resting.set(host, rest);
     }
     throw e;
   }
@@ -172,27 +206,55 @@ export async function ghAuthenticated(): Promise<boolean> {
   }
 }
 
-let cachedLogin: string | null = null;
+/** How long an account is taken as the one gh uses: `gh auth switch` in a
+ *  terminal changes it. */
+export const GH_LOGIN_FRESH_MS = 5 * 60_000;
 
-/** The gh-authenticated user's login, cached after the first success.
- *  Failures (not authenticated, offline) return null without caching, so a
- *  later login is picked up. */
-export async function ghLogin(): Promise<string | null> {
-  if (cachedLogin) return cachedLogin;
+/** The account gh uses on each host ('' for the one it picks itself). */
+const logins = new Map<string, { login: string; readAt: number }>();
+/** Every account gh was seen to use on each host. What the agent wrote as the
+ *  one before a switch is still no news. The same name on another host can be
+ *  somebody else. */
+const ownLogins = new Map<string, Set<string>>();
+
+/** The gh-authenticated user's login on a host, kept for GH_LOGIN_FRESH_MS.
+ *  When it can't be read, the last one known, or null, and the next call
+ *  asks again. */
+export async function ghLogin(host?: string): Promise<string | null> {
+  const key = host?.toLowerCase() ?? '';
+  const known = logins.get(key);
+  if (known && Date.now() - known.readAt < GH_LOGIN_FRESH_MS) return known.login;
   try {
-    const login = at(JSON.parse(await ghOnline(['api', 'user'])), 'login');
-    if (typeof login === 'string' && login) cachedLogin = login;
+    const login = at(JSON.parse(await ghOnline(['api', ...(host ? ['--hostname', host] : []), 'user'])), 'login');
+    if (typeof login !== 'string' || !login) return known?.login ?? null;
+    logins.set(key, { login, readAt: Date.now() });
+    const own = key || GITHUB;
+    ownLogins.set(own, (ownLogins.get(own) ?? new Set()).add(login));
+    return login;
   } catch {
-    return null;
+    return known?.login ?? null;
   }
-  return cachedLogin;
+}
+
+/** Ask for the account again when it is next needed: the user is back in the
+ *  window, perhaps from switching it in a terminal. */
+export function recheckGhLogin(): void {
+  for (const known of logins.values()) known.readAt = 0;
 }
 
 export function resetGhLoginCacheForTests(): void {
-  cachedLogin = null;
+  logins.clear();
+  ownLogins.clear();
 }
 
-const PR_BASE_FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author';
+/** The gh account: its login, or how to ask for it once the PRs say which
+ *  host they are on (ghLogin). */
+export type SelfLogin = string | null | undefined | ((host?: string) => Promise<string | null>);
+
+const loginOn = async (self: SelfLogin, host: string | undefined): Promise<string | null | undefined> =>
+  typeof self === 'function' ? self(host) : self;
+
+const PR_BASE_FIELDS = 'number,url,state,isDraft,title,reviewDecision,statusCheckRollup,headRefOid,comments,reviews,headRefName,baseRefName,author,closedAt';
 /** What the PR tab shows of merging and reviewing, and which repository the
  *  PR's branch is in. Fields a gh too old to know them would refuse the
  *  whole call over ("Unknown JSON field"), so prFields drops them once one
@@ -399,6 +461,9 @@ function editMark(comment: unknown): string {
   return `#${createHash('sha1').update(body).digest('hex').slice(0, 12)}`;
 }
 
+const isOwn = (login: unknown, selfLogin: string | null | undefined, host = GITHUB) =>
+  typeof login === 'string' && ((!!selfLogin && login === selfLogin) || !!ownLogins.get(host)?.has(login));
+
 /** Ids for conversation comments + submitted reviews, for new-feedback
  *  detection, each with its editMark after a `#`, or HIDDEN_MARK for a comment
  *  hidden on GitHub, which the PR tab doesn't show. gh doesn't say it of a
@@ -406,12 +471,12 @@ function editMark(comment: unknown): string {
  *  ignoreLogin drops entries authored by that user (the gh-authenticated account):
  *  the agent replying on the PR must not read as new feedback, or auto
  *  address-reviews mode would answer its own replies in a loop. */
-export function commentSignature(comments: unknown, reviews: unknown, ignoreLogin?: string | null): string[] {
+export function commentSignature(comments: unknown, reviews: unknown, ignoreLogin?: string | null, host?: string): string[] {
   const sig: string[] = [];
   if (Array.isArray(comments)) {
     for (const c of comments as unknown[]) {
       const author = at(c, 'author', 'login');
-      if (ignoreLogin && author === ignoreLogin) continue;
+      if (isOwn(author, ignoreLogin, host)) continue;
       sig.push(`c:${String(at(c, 'id') ?? `${author}@${at(c, 'createdAt')}`)}${at(c, 'isMinimized') === true ? HIDDEN_MARK : editMark(c)}`);
     }
   }
@@ -419,7 +484,7 @@ export function commentSignature(comments: unknown, reviews: unknown, ignoreLogi
     for (const r of reviews as unknown[]) {
       if (String(at(r, 'state')).toUpperCase() === 'PENDING') continue;
       const author = at(r, 'author', 'login');
-      if (ignoreLogin && author === ignoreLogin) continue;
+      if (isOwn(author, ignoreLogin, host)) continue;
       sig.push(`r:${String(at(r, 'id') ?? `${author}@${at(r, 'submittedAt')}`)}${editMark(r)}`);
     }
   }
@@ -455,6 +520,7 @@ interface GhPrJson {
   title?: string;
   reviewDecision?: string;
   headRefOid?: string;
+  closedAt?: string | null;
   headRefName?: string;
   baseRefName?: string;
   statusCheckRollup?: unknown;
@@ -550,10 +616,11 @@ function parsePr(json: unknown, selfLogin?: string | null): PrInfo | null {
     reviewDecision: reviewers.some((r) => r.state === 'changes_requested') ? 'CHANGES_REQUESTED' : (data.reviewDecision ?? ''),
     checks: summarize(checks),
     headSha: data.headRefOid,
+    ...(typeof data.closedAt === 'string' && data.closedAt ? { closedAt: data.closedAt } : {}),
     failingChecks: checks.filter((item) => FAILED_VERDICTS.has(checkVerdict(item))).map(checkName),
     ...(failingRuns.length > 0 ? { failingRuns } : {}),
     ...(failingRuns.length > 0 && otherFailingChecks.length > 0 ? { otherFailingChecks } : {}),
-    commentSignature: commentSignature(data.comments, data.reviews, selfLogin),
+    commentSignature: commentSignature(data.comments, data.reviews, selfLogin, parsePrUrl(data.url)?.host.toLowerCase()),
     ...(typeof data.headRefName === 'string' && data.headRefName ? { headRefName: data.headRefName } : {}),
     ...(typeof data.baseRefName === 'string' && data.baseRefName ? { baseRefName: data.baseRefName } : {}),
     ...(headRepo !== undefined ? { headRepo } : {}),
@@ -595,7 +662,7 @@ export async function prStatus(repoPath: string, branch: string, selfLogin?: str
 
 /** Every PR (open, merged, or closed) whose head is `branch`. Empty when
  *  none exist; throws on any gh failure, like prStatus. */
-export async function prList(repoPath: string, branch: string, selfLogin?: string | null): Promise<PrInfo[]> {
+export async function prList(repoPath: string, branch: string, self?: SelfLogin): Promise<PrInfo[]> {
   let stdout: string;
   try {
     stdout = await ghPrJson(['pr', 'list', '--head', branch, '--state', 'all', '--limit', String(PR_LIST_LIMIT)], repoPath);
@@ -609,8 +676,27 @@ export async function prList(repoPath: string, branch: string, selfLogin?: strin
   } catch {
     return [];
   }
-  if (!Array.isArray(data)) return [];
-  return data.map((item) => parsePr(item, selfLogin)).filter((pr): pr is PrInfo => pr !== null);
+  if (!Array.isArray(data) || data.length === 0) return [];
+  const host = notePrHost(repoPath, at(data[0], 'url'));
+  const selfLogin = await loginOn(self, host);
+  const prs: (PrInfo | null)[] = [];
+  for (const item of data as unknown[]) prs.push(parsePr(await wholePr(repoPath, item), selfLogin));
+  return prs.filter((pr): pr is PrInfo => pr !== null);
+}
+
+/** The most `gh pr list` gives of a PR's checks, comments and reviews each.
+ *  `gh pr view` reads them all. */
+const LISTED_OF_EACH = 100;
+
+/** An open PR as listed, read by itself when the list may have cut it short:
+ *  a check that failed, a review or the newest comments can be past that. */
+async function wholePr(repoPath: string, listed: unknown): Promise<unknown> {
+  if (!isRecord(listed) || listed.state !== 'OPEN' || typeof listed.number !== 'number') return listed;
+  const full = [listed.statusCheckRollup, listed.comments, listed.reviews].some((list) => Array.isArray(list) && list.length >= LISTED_OF_EACH);
+  if (!full) return listed;
+  // A failure throws, as the list's own does: comments missing from one
+  // answer would be news in the next.
+  return JSON.parse(await ghPrJson(['pr', 'view', String(listed.number)], repoPath)) as unknown;
 }
 
 /** One PR by its number, or null when the repo has none by it (an issue's
@@ -628,6 +714,7 @@ export async function prDetails(repoPath: string, prNumber: number): Promise<PrD
     throw e;
   }
   const pr = JSON.parse(stdout) as Omit<PrDetails, 'author' | 'files'> & { author?: { login?: string } | null; files?: PrDetails['files'] | null };
+  notePrHost(repoPath, pr.url);
   return { ...pr, author: pr.author?.login ?? '', files: pr.files ?? [] };
 }
 
@@ -708,13 +795,15 @@ async function repoFullName(repoPath: string, host: string, repo: string): Promi
 }
 
 /** All PRs for a set of head branches (deduplicated by number), those from
- *  other people's forks left out (ownPrs), sorted with sortPrs. One gh call per branch, in sequence, so a session with a few
+ *  other people's forks left out (ownPrs), and with `since`, when the thread
+ *  was made, those from before it (withoutEarlierPrs), sorted with sortPrs. One gh call per branch, in sequence, so a session with a few
  *  branches doesn't fan out into parallel gh processes. */
-export async function prsForBranches(repoPath: string, branches: string[], selfLogin?: string | null): Promise<PrInfo[]> {
+export async function prsForBranches(repoPath: string, branches: string[], self?: SelfLogin, since?: number): Promise<PrInfo[]> {
   const byNumber = new Map<number, PrInfo>();
   for (const branch of [...new Set(branches.filter(Boolean))]) {
-    const listed = await prList(repoPath, branch, selfLogin);
-    for (const pr of await ownPrs(repoPath, branch, listed, (host, repo) => repoFullName(repoPath, host, repo))) {
+    const listed = await prList(repoPath, branch, self);
+    const own = await ownPrs(repoPath, branch, listed, (host, repo) => repoFullName(repoPath, host, repo));
+    for (const pr of since === undefined ? own : await withoutEarlierPrs(repoPath, branch, own, since)) {
       if (!byNumber.has(pr.number)) byNumber.set(pr.number, pr);
     }
   }
@@ -751,6 +840,8 @@ interface GhApiComment {
   created_at?: string;
   /** A review's, in place of created_at. */
   submitted_at?: string;
+  /** The review a comment on a line came with. */
+  pull_request_review_id?: number | null;
 }
 
 /** The code a comment is on, from the diff GitHub sends with it, which ends
@@ -768,7 +859,7 @@ function hunkOf(c: GhApiComment): string | undefined {
 
 /** 100 of each kind a page, GitHub's most. */
 const MAX_STATE_PAGES = 10;
-const PAGE_AND_IDS = 'pageInfo { hasNextPage endCursor } nodes { fullDatabaseId isMinimized }';
+const PAGE_AND_IDS = 'totalCount pageInfo { hasNextPage endCursor } nodes { fullDatabaseId isMinimized }';
 const COMMENT_STATES_QUERY = `query($owner: String!, $repo: String!, $number: Int!, $threads: String, $reviews: String, $comments: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
@@ -784,13 +875,21 @@ const nodesOf = (list: unknown): unknown[] => {
   return Array.isArray(nodes) ? (nodes as unknown[]) : [];
 };
 
+interface CommentStates {
+  resolved: Set<string>;
+  hidden: Set<string>;
+  read: boolean;
+  /** How many reviews and comments on the PR as a whole there are. */
+  totals: { reviews?: number; comments?: number };
+}
+
 /** What REST doesn't say of a PR's comments: the first one of each review
  *  thread marked resolved, and those hidden on GitHub (as spam, off-topic,
  *  outdated, resolved and so on), by the ids PrReviewComment has. `read` is
  *  false when GitHub didn't answer for all of them: what it left out shows as
  *  open, as losing a comment would be worse. */
-async function commentStates(repoPath: string, prNumber: number): Promise<{ resolved: Set<string>; hidden: Set<string>; read: boolean }> {
-  const states = { resolved: new Set<string>(), hidden: new Set<string>(), read: false };
+async function commentStates(repoPath: string, prNumber: number): Promise<CommentStates> {
+  const states: CommentStates = { resolved: new Set<string>(), hidden: new Set<string>(), read: false, totals: {} };
   const noteHidden = (kind: string, nodes: unknown[]) => {
     for (const n of nodes) if (at(n, 'isMinimized') === true) states.hidden.add(`${kind}-${String(at(n, 'fullDatabaseId'))}`);
   };
@@ -798,7 +897,7 @@ async function commentStates(repoPath: string, prNumber: number): Promise<{ reso
   try {
     for (let page = 0; page < MAX_STATE_PAGES; page++) {
       const answer: unknown = JSON.parse(await ghOnline([
-        'api', 'graphql', '-F', 'owner={owner}', '-F', 'repo={repo}', '-F', `number=${prNumber}`,
+        'api', 'graphql', ...hostArgs(repoPath), '-F', 'owner={owner}', '-F', 'repo={repo}', '-F', `number=${prNumber}`,
         ...Object.entries(after).flatMap(([list, cursor]) => ['-f', `${list}=${cursor}`]), '-f', `query=${COMMENT_STATES_QUERY}`,
       ], repoPath));
       const pr = at(answer, 'data', 'repository', 'pullRequest');
@@ -807,6 +906,10 @@ async function commentStates(repoPath: string, prNumber: number): Promise<{ reso
         const comments = nodesOf(at(thread, 'comments'));
         if (at(thread, 'isResolved') === true && comments.length > 0) states.resolved.add(`comment-${String(at(comments[0], 'fullDatabaseId'))}`);
         noteHidden('comment', comments);
+      }
+      for (const kind of ['reviews', 'comments'] as const) {
+        const total = at(pr[kind], 'totalCount');
+        if (typeof total === 'number') states.totals[kind] = total;
       }
       noteHidden('review', nodesOf(pr.reviews));
       noteHidden('discussion', nodesOf(pr.comments));
@@ -829,6 +932,9 @@ async function commentStates(repoPath: string, prNumber: number): Promise<{ reso
 /** The most GitHub gives of each kind of comment at once. */
 const COMMENTS_PAGE = 100;
 
+/** Of a kind with more than a page, the pages of the newest read. */
+const NEWEST_PAGES = 2;
+
 /** The most pages read of each kind when all of them are asked for. */
 const MAX_COMMENT_PAGES = 10;
 
@@ -836,41 +942,79 @@ const MAX_COMMENT_PAGES = 10;
  *  flattened, for the PR tab and for prompting. Conversation comments must be included: new-feedback
  *  detection (commentSignature) counts them, so an alert can fire for a plain PR
  *  comment with no review activity at all.
- *  Capped at the first page of each, the oldest (`more` says one was full,
- *  whatever of it is left out here); the prompt tells the agent how to
- *  fetch the rest when more exist. `all` reads on, up to MAX_COMMENT_PAGES.
+ *  GitHub gives the oldest first. Of a kind that fills its first page, the
+ *  newest are read as well, as they are what there is to answer; `more` says
+ *  some between weren't. `all` reads every page, up to MAX_COMMENT_PAGES.
  *  Throws when a list can't be read, rather than pass off part of the
  *  feedback as all of it. Those hidden on GitHub are left out and counted.
- *  selfLogin marks the gh account's own (`mine`).
+ *  `self` marks the gh account's own (`mine`).
  *  gh substitutes {owner}/{repo} from the repo's origin remote. */
-export async function prReviewComments(repoPath: string, prNumber: number, selfLogin?: string | null, { all = false } = {}): Promise<PrReviewComments> {
+export async function prReviewComments(repoPath: string, prNumber: number, self?: SelfLogin, { all = false } = {}): Promise<PrReviewComments> {
   let more = false;
-  const fetchList = async (endpoint: string): Promise<unknown> => {
-    const items: unknown[] = [];
-    for (let page = 1; ; page++) {
-      const query = `per_page=${COMMENTS_PAGE}${page > 1 ? `&page=${page}` : ''}`;
-      const read: unknown = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?${query}`], repoPath));
-      if (!Array.isArray(read)) return items;
-      items.push(...(read as unknown[]));
-      if (read.length < COMMENTS_PAGE) return items;
-      if (!all || page >= MAX_COMMENT_PAGES) {
-        more = true;
-        return items;
-      }
-    }
+  const readPage = async (endpoint: string, page: number, order = ''): Promise<unknown[]> => {
+    const query = `per_page=${COMMENTS_PAGE}${order}${page > 1 ? `&page=${page}` : ''}`;
+    const read: unknown = JSON.parse(await ghOnline(['api', `repos/{owner}/{repo}/${endpoint}?${query}`, ...hostArgs(repoPath)], repoPath));
+    return Array.isArray(read) ? (read as unknown[]) : [];
   };
+  /** Pages `from` to `to`, or to the last one. */
+  const readOn = async (endpoint: string, from: number, to: number, order?: string) => {
+    const items: unknown[] = [];
+    for (let page = from; page <= to; page++) {
+      const read = await readPage(endpoint, page, order);
+      items.push(...read);
+      if (read.length < COMMENTS_PAGE) return { items, ended: true };
+    }
+    return { items, ended: false };
+  };
+  const idOf = (item: unknown) => at(item, 'id');
+  /** `total`: how many GitHub has, which says where the last page is. Null
+   *  for the one list it gives newest first when asked. */
+  const fetchList = async (endpoint: string, total: (() => Promise<number | undefined>) | null): Promise<unknown[]> => {
+    const first = await readPage(endpoint, 1);
+    if (first.length < COMMENTS_PAGE) return first;
+    let rest: unknown[];
+    let whole: boolean;
+    if (!all && total === null) {
+      const newest = (await readOn(endpoint, 1, NEWEST_PAGES, '&sort=created&direction=desc')).items;
+      const had = new Set(first.map(idOf));
+      whole = newest.length < COMMENTS_PAGE || newest.some((item) => had.has(idOf(item)));
+      rest = newest.reverse();
+    } else {
+      const count = all ? undefined : await total?.();
+      // A page past the last by that count, as one may have come since.
+      const last = count === undefined ? MAX_COMMENT_PAGES : Math.ceil(count / COMMENTS_PAGE) + 1;
+      const from = count === undefined ? 2 : Math.max(2, last - NEWEST_PAGES);
+      const read = await readOn(endpoint, from, last);
+      whole = from === 2 && read.ended;
+      rest = read.items;
+    }
+    if (!whole) more = true;
+    return [...new Map([...first, ...rest].map((item) => [idOf(item), item])).values()];
+  };
+  // Started after the lists, which wait for it only when one is long.
+  let asked: Promise<CommentStates> | undefined;
+  const askStates = () => asked ??= commentStates(repoPath, prNumber);
   const [inline, reviews, conversation, states] = await Promise.all([
-    fetchList(`pulls/${prNumber}/comments`),
-    fetchList(`pulls/${prNumber}/reviews`),
-    fetchList(`issues/${prNumber}/comments`),
-    commentStates(repoPath, prNumber),
+    fetchList(`pulls/${prNumber}/comments`, null),
+    fetchList(`pulls/${prNumber}/reviews`, async () => (await askStates()).totals.reviews),
+    fetchList(`issues/${prNumber}/comments`, async () => (await askStates()).totals.comments),
+    askStates(),
   ]);
+  const host = prHosts.get(repoPath);
+  const selfLogin = await loginOn(self, host);
+  /** When each review was sent. Its comments on lines were written before
+   *  that, maybe hours, and nobody else could see them until then. */
+  const sentAt = new Map((reviews as GhApiComment[]).map((r) => [r.id, r.submitted_at]));
+  const timeOf = (c: GhApiComment) => {
+    const sent = c.pull_request_review_id ? sentAt.get(c.pull_request_review_id) : undefined;
+    return sent && c.created_at && sent > c.created_at ? sent : c.created_at ?? c.submitted_at;
+  };
   const common = (c: GhApiComment) => ({
     author: c.user?.login ?? 'unknown',
     authorAssociation: c.author_association ?? 'NONE',
-    ...((c.created_at ?? c.submitted_at) ? { createdAt: c.created_at ?? c.submitted_at } : {}),
+    ...(timeOf(c) ? { createdAt: timeOf(c) } : {}),
     ...(c.html_url ? { url: c.html_url } : {}),
-    ...(selfLogin && c.user?.login === selfLogin ? { mine: true as const } : {}),
+    ...(isOwn(c.user?.login, selfLogin, host) ? { mine: true as const } : {}),
   });
 
   const result: PrReviewComment[] = [];
@@ -988,6 +1132,10 @@ export async function ghGitProtocol(host: string): Promise<'https' | 'ssh'> {
 /** gh's "this project has no remote", so it can have no PRs either. */
 export const isNoRemoteError = (e: unknown) => /no git remotes found/i.test(ghSaid(e));
 
+/** gh's "none of the git remotes configured for this repository point to a
+ *  known GitHub host". */
+export const isNotGithubError = (e: unknown) => /none of the git remotes .* point to a known GitHub host/i.test(ghSaid(e));
+
 /** Create a PR for an already-pushed branch and return its full status. */
 export async function prCreate(repoPath: string, branch: string, opts: PrCreateOpts): Promise<PrInfo> {
   const args = ['pr', 'create', '--head', branch, '--title', opts.title, '--body', opts.body];
@@ -1004,9 +1152,9 @@ export async function prCreate(repoPath: string, branch: string, opts: PrCreateO
     created = await prStatus(repoPath, branch);
   } catch (e) {
     const message = (e as { message?: string } | null)?.message;
-    throw new Error(`PR was created but could not be read back — check GitHub (${message ?? e})`, { cause: e });
+    throw new Error(`${PR_MADE_UNREAD} (${message ?? e})`, { cause: e });
   }
-  if (!created) throw new Error('PR was created but could not be read back — check GitHub');
+  if (!created) throw new Error(PR_MADE_UNREAD);
   // Opened with the gh account just now, from the branch pushed to origin.
   const { headRepo: _origin, ...pr } = created;
   return { ...pr, viewerIsAuthor: true };
@@ -1139,7 +1287,7 @@ export async function prFilePatches(repoPath: string, prNumber: number): Promise
     let stdout: string;
     try {
       stdout = await ghOnline(
-        ['api', `repos/{owner}/{repo}/pulls/${prNumber}/files?per_page=${PR_FILES_PER_PAGE}&page=${page}`],
+        ['api', ...hostArgs(repoPath), `repos/{owner}/{repo}/pulls/${prNumber}/files?per_page=${PR_FILES_PER_PAGE}&page=${page}`],
         repoPath,
         { bypassCooldown: true },
       );
@@ -1185,7 +1333,7 @@ export async function prSubmitReview(
   let stdout: string;
   try {
     stdout = await ghOnline(
-      ['api', '-X', 'POST', `repos/{owner}/{repo}/pulls/${prNumber}/reviews`, '--input', '-'],
+      ['api', ...hostArgs(repoPath), '-X', 'POST', `repos/{owner}/{repo}/pulls/${prNumber}/reviews`, '--input', '-'],
       repoPath,
       { bypassCooldown: true, input: JSON.stringify(payload) },
     );

@@ -34,7 +34,7 @@
   import { menuItem } from '$lib/components/ui/menu/index.js';
   import TerminalIcon from '@lucide/svelte/icons/terminal';
   import Link2Icon from '@lucide/svelte/icons/link-2';
-  import { linkedStore } from '../stores/linked.svelte.js';
+  import { linkedStore, linkUnread, linkBranchUnread } from '../stores/linked.svelte.js';
   import BookmarkIcon from '@lucide/svelte/icons/bookmark';
   import NotebookTextIcon from '@lucide/svelte/icons/notebook-text';
   import SearchIcon from '@lucide/svelte/icons/search';
@@ -91,6 +91,7 @@
   import { panelStore } from '../stores/panels.svelte.js';
   import type { LinkedProjectStatus, SessionStatus, PrInfo } from '../../shared/types.js';
   import { limitedQueue } from '../lib/limited-queue.js';
+  import { nameList } from '../lib/name-list.js';
   import { navFollow, navStep, numberedRows, type NavItem } from '../lib/thread-list-nav.js';
   import { focusLost, focusMessageBox, keepFocus } from '../lib/return-focus.js';
   import { modalOpen, parseThreadShortcut } from '../lib/keyboard-shortcuts.js';
@@ -102,6 +103,7 @@
   import { deriveSessionName } from '../../shared/session-name.js';
   import { onMount, untrack, tick } from 'svelte';
   import { errorMessage } from '../../shared/error-message.js';
+  import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 
   /** The draft's row: its first line, or for a skill run the name the
    *  thread will get ("triage: Fix the login bug"), not the line every one
@@ -352,8 +354,14 @@
   /** sessionId → commits on no branch, in its worktree and its linked
    *  projects': they go with it, so it is kept back as a dirty one is. */
   let cleanupLoose = $state<Record<string, number>>({});
-  /** The same for commits only their submodules have. */
+  /** The same for commits and stashes only their submodules, or other
+   *  repositories inside them, have. */
   let cleanupSubmodule = $state<Record<string, number>>({});
+  /** sessionId → ignored files copied from its projects (.env) that differ
+   *  from theirs now. They keep it back as changes do. `only`: it has no others. */
+  let cleanupCopies = $state<Record<string, { files: string[]; only: boolean }>>({});
+  /** And every ignored file and folder that goes with it. */
+  let cleanupIgnored = $state<Record<string, string[]>>({});
   const cleanupHasCommits = (id: string) => !!cleanupLoose[id] || !!cleanupSubmodule[id];
   /** sessionId → the session's primary PR (list head: open before merged or
    *  closed, newest first), null when it has none, 'unknown' when gh couldn't
@@ -367,7 +375,7 @@
    *  Delete dialog warns the same). Absent = not checked, or still checking. */
   /** `linked`: commits on its linked projects' branches that their default
    *  branches don't have, which go too when Grove made those branches. */
-  let cleanupUnmerged = $state<Record<string, { count: number; base: string; linked: number } | null>>({});
+  let cleanupUnmerged = $state<Record<string, { count: number; base: string; linked: number; mergedHeads: string[] } | null>>({});
   /** Candidates whose checks have started this dialog session (not reactive:
    *  read inside the effect without becoming a dependency). */
   const cleanupCheckedIds = new Set<string>();
@@ -469,6 +477,8 @@
     cleanupStatusUnknown = {};
     cleanupLoose = {};
     cleanupSubmodule = {};
+    cleanupCopies = {};
+    cleanupIgnored = {};
     cleanupPr = {};
     cleanupUnmerged = {};
     cleanupSelection = {};
@@ -498,11 +508,13 @@
 
     // Each row is settled as its own check comes back, so one slow worktree
     // doesn't hold up the rest.
-    function settle(id: string, dirty: boolean, unknown: boolean, { loose, submodule } = { loose: 0, submodule: 0 }) {
+    function settle(id: string, dirty: boolean, unknown: boolean, { loose, submodule, ignored, changedCopies } = nothingAtRisk()) {
       if (generation !== cleanupGeneration) return;
       if (loose > 0) cleanupLoose = { ...cleanupLoose, [id]: loose };
       if (submodule > 0) cleanupSubmodule = { ...cleanupSubmodule, [id]: submodule };
-      cleanupDirty = { ...cleanupDirty, [id]: dirty };
+      if (changedCopies.length > 0) cleanupCopies = { ...cleanupCopies, [id]: { files: changedCopies, only: !dirty } };
+      if (ignored.length > 0) cleanupIgnored = { ...cleanupIgnored, [id]: ignored };
+      cleanupDirty = { ...cleanupDirty, [id]: dirty || changedCopies.length > 0 };
       if (unknown) cleanupStatusUnknown = { ...cleanupStatusUnknown, [id]: true };
       // Tick it unless it is kept back, or the user already decided about it.
       if (cleanupSelection[id] === undefined) cleanupSelection = { ...cleanupSelection, [id]: !cleanupKeptBack(id) };
@@ -513,7 +525,9 @@
         cleanupStatusQueue.add(async () => {
           let dirty: boolean;
           let unknown: boolean;
-          const commits = { loose: 0, submodule: 0 };
+          const atRisk = nothingAtRisk();
+          // Names the branch that would go: the one it is on now.
+          void store.syncBranch(s.id);
           try {
             const status = await window.groveBench.getGitStatus(s.id, { loose: true });
             // A status git couldn't read may hide changes: treat it as dirty.
@@ -523,12 +537,14 @@
             const links = await linkedAtRisk(s);
             if (links === null) unknown = true;
             dirty = dirty || links === null || links.dirty;
-            commits.loose = (status.loose ?? 0) + (links?.loose ?? 0);
-            commits.submodule = (status.submoduleCommits ?? 0) + (links?.submodule ?? 0);
+            atRisk.loose = (status.loose ?? 0) + (links?.loose ?? 0);
+            atRisk.submodule = (status.submoduleCommits ?? 0) + (links?.submodule ?? 0);
+            atRisk.ignored = [...status.ignored ?? [], ...links?.ignored ?? []];
+            atRisk.changedCopies = [...status.changedCopies ?? [], ...links?.changedCopies ?? []];
           } catch {
             dirty = unknown = true;
           }
-          settle(s.id, dirty, unknown, commits);
+          settle(s.id, dirty, unknown, atRisk);
         });
       }
 
@@ -539,8 +555,8 @@
           let result: PrInfo | null | 'unknown';
           try {
             result = (await window.groveBench.getPrs(s.id))[0] ?? null;
-          } catch {
-            result = 'unknown';
+          } catch (e) {
+            result = errorMessage(e) === NOT_ON_GITHUB ? null : 'unknown';
           }
           if (generation === cleanupGeneration) cleanupPr = { ...cleanupPr, [s.id]: result };
         });
@@ -571,14 +587,14 @@
     untrack(() => {
       for (const s of fresh) {
         cleanupCommitsQueue.add(async () => {
-          let answer: { count: number; base: string; linked: number } | null;
+          let answer: { count: number; base: string; linked: number; mergedHeads: string[] } | null;
           try {
             const base = await baseFor(s.repoPath);
-            const { count } = await withTimeout(unmergedCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS);
+            const { count, mergedHeads } = await withTimeout(unmergedCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS);
             // Its linked projects' branches go too: one that can't be
             // checked makes the whole answer unknown.
             const linked = await linkedUnmerged(s);
-            answer = linked === null ? null : { count, base, linked };
+            answer = linked === null ? null : { count, base, linked, mergedHeads };
           } catch {
             answer = null;
           }
@@ -641,7 +657,7 @@
         continue;
       }
       item.state = 'removing';
-      const removed = await destroySessionById(item.id, deleteBranches, (message) => { item.error = message; });
+      const removed = await destroySessionById(item.id, deleteBranches, { onError: (message) => { item.error = message; }, conversation: true, mergedHeads: cleanupUnmerged[item.id]?.mergedHeads });
       item.state = removed ? 'done' : 'failed';
     }
     cleanupStore.finish();
@@ -829,8 +845,10 @@
   /** Commits in its worktree that no branch has: they go with it, whether
    *  or not the branch does. */
   let destroyLoose = $state(0);
-  /** And those only its submodules have. */
+  /** And those, and stashes, only its submodules or other repositories inside it have. */
   let destroySubmodule = $state(0);
+  /** Files and folders git ignores that go with it. */
+  let destroyIgnored = $state<string[]>([]);
   let destroyUnmerged = $state<(UnmergedCommits & { base: string }) | null>(null);
   /** Delete waits for both checks, so a quick click can't skip a warning. */
   let destroyChecking = $state(false);
@@ -876,6 +894,7 @@
     destroyUncommitted = null;
     destroyLoose = 0;
     destroySubmodule = 0;
+    destroyIgnored = [];
     destroyUnmerged = null;
     destroyCheckFailed = { uncommitted: false, unmerged: false, linked: false, linkedUnmerged: false };
     destroyLinked = null;
@@ -898,6 +917,7 @@
         destroyUncommitted = unsavedFileCount(status.entries, agentsStore.generatedFiles());
         destroyLoose = status.loose ?? 0;
         destroySubmodule = status.submoduleCommits ?? 0;
+        destroyIgnored = status.ignored ?? [];
       })
       .catch(failed('uncommitted'));
     const unmerged = withTimeout(resolveBaseBranch(session.repoPath).then(async (base) => {
@@ -910,34 +930,41 @@
     }), DELETE_CHECK_GIVE_UP_MS)
       .then((answer) => { if (current()) destroyUnmerged = answer; })
       .catch(failed('unmerged'));
+    // The branch the worktree is on now is the one named, checked and
+    // deleted: the agent may have switched since the app last looked.
+    const named = withTimeout(store.syncBranch(id), DELETE_CHECK_GIVE_UP_MS).catch(() => {});
     // Linked projects' worktrees go too. A link that can't be read counts
     // as a failed check: it may hold changes.
     const linked = session.linkedRepos?.length
       ? withTimeout(window.groveBench.getLinkedStatus(id, { ...timeout, loose: true }), DELETE_CHECK_GIVE_UP_MS)
         .then((statuses) => {
-          if (statuses.some((l) => !l.missing && (l.uncommitted === null || l.loose === null || l.submoduleCommits === null))) throw new Error("couldn't read a linked worktree");
+          if (statuses.some(linkUnread)) throw new Error("couldn't read a linked worktree");
           if (!current()) return;
           destroyLinked = statuses;
           // Matters only when the branches go too, as for the thread's own.
-          if (statuses.some((l) => !l.missing && l.unmerged === null)) destroyCheckFailed = { ...destroyCheckFailed, linkedUnmerged: true };
+          if (statuses.some(linkBranchUnread)) destroyCheckFailed = { ...destroyCheckFailed, linkedUnmerged: true };
         })
         .catch(failed('linked'))
       : Promise.resolve();
-    void Promise.all([uncommitted, unmerged, linked]).then(() => { if (current()) destroyChecking = false; });
+    void Promise.all([uncommitted, unmerged, named, linked]).then(() => { if (current()) destroyChecking = false; });
   }
 
   /** What a thread's linked projects' worktrees, which go with it, would
    *  lose: whether any has uncommitted changes, their commits on no
-   *  branch, and those only their submodules have. Null when one couldn't be read (it may). */
-  async function linkedAtRisk(s: { id: string; linkedRepos?: string[] }): Promise<{ dirty: boolean; loose: number; submodule: number } | null> {
-    if (!s.linkedRepos?.length) return { dirty: false, loose: 0, submodule: 0 };
+   *  branch, those only their submodules have, and the ignored files that go
+   *  (see GitStatusResult). Null when one couldn't be read (it may). */
+  const nothingAtRisk = () => ({ dirty: false, loose: 0, submodule: 0, ignored: [] as string[], changedCopies: [] as string[] });
+  async function linkedAtRisk(s: { id: string; linkedRepos?: string[] }): Promise<ReturnType<typeof nothingAtRisk> | null> {
+    if (!s.linkedRepos?.length) return nothingAtRisk();
     try {
       const statuses = await withTimeout(window.groveBench.getLinkedStatus(s.id, { timeout: DELETE_CHECK_TIMEOUT_MS, loose: true }), DELETE_CHECK_GIVE_UP_MS);
-      if (statuses.some((l) => !l.missing && (l.uncommitted === null || l.loose === null || l.submoduleCommits === null))) return null;
+      if (statuses.some(linkUnread)) return null;
       return {
         dirty: statuses.some((l) => (l.uncommitted ?? 0) > 0),
         loose: statuses.reduce((n, l) => n + (l.loose ?? 0), 0),
         submodule: statuses.reduce((n, l) => n + (l.submoduleCommits ?? 0), 0),
+        ignored: statuses.flatMap((l) => l.ignored ?? []),
+        changedCopies: statuses.flatMap((l) => l.changedCopies ?? []),
       };
     } catch {
       return null;
@@ -952,7 +979,7 @@
     if (!s.linkedRepos?.length) return 0;
     try {
       const statuses = await withTimeout(window.groveBench.getLinkedStatus(s.id, { timeout: DELETE_CHECK_TIMEOUT_MS }), DELETE_CHECK_GIVE_UP_MS);
-      if (statuses.some((l) => !l.missing && l.unmerged === null)) return null;
+      if (statuses.some(linkBranchUnread)) return null;
       return statuses.reduce((n, l) => n + (l.unmerged ?? 0), 0);
     } catch {
       return null;
@@ -969,8 +996,11 @@
   /** Full teardown of one session: main-process destroy plus all per-session
    *  renderer state (see forgetConversation). Shared
    *  by the per-row destroy flow and the bulk clean-up dialog. A failure is
-   *  shown as the app's error unless `onError` takes it instead. */
-  async function destroySessionById(id: string, deleteBranch: boolean, onError: (message: string) => void = (m) => store.setError(m)): Promise<boolean> {
+   *  shown as the app's error unless `onError` takes it instead.
+   *  `conversation`: the user deleted the thread itself, so what was said in
+   *  it goes from the disk too. `mergedHeads`: what its commits check found
+   *  merged (UnmergedCommits), or the branch would be kept as unmerged. */
+  async function destroySessionById(id: string, deleteBranch: boolean, { onError = (m) => store.setError(m), conversation = false, mergedHeads = [] }: { onError?: (message: string) => void; conversation?: boolean; mergedHeads?: string[] } = {}): Promise<boolean> {
     store.deleting = new Set([...store.deleting, id]);
 
     // Mark stopped immediately so the tab closes right away, and not as one
@@ -982,7 +1012,10 @@
     if (store.activeSessionId === id) store.activeSessionId = null;
 
     try {
-      await window.groveBench.destroySession(id, deleteBranch);
+      const merged = deleteBranch && mergedHeads.length > 0 ? [$state.snapshot(mergedHeads)] : [];
+      const kept = await window.groveBench.destroySession(id, deleteBranch, ...(conversation || merged.length > 0 ? [conversation] : []), ...merged);
+      // CleanupToast says which, and why.
+      if (kept?.length) cleanupStore.kept = [...cleanupStore.kept, ...kept];
       trackEvent('session_destroyed');
       forgetConversation(id);
       return true;
@@ -1000,8 +1033,9 @@
     if (!confirmDestroyId) return;
     const id = confirmDestroyId;
     const deleteBranch = deleteBranchOnDestroy;
+    const mergedHeads = destroyUnmerged?.mergedHeads;
     confirmDestroyId = null;
-    await destroySessionById(id, deleteBranch);
+    await destroySessionById(id, deleteBranch, { conversation: true, mergedHeads });
   }
 
   /** The conversations the remove-project dialog checked and will delete.
@@ -1013,10 +1047,16 @@
   let removeRepoDirty = $state<number | null>(null);
   /** How many of its threads have commits on no branch, or only in a submodule. */
   let removeRepoLoose = $state(0);
+  /** How many have a file copied from the project (.env) that isn't the same
+   *  as its own, and every ignored file that goes with them. */
+  let removeRepoCopies = $state<{ threads: number; files: string[] }>({ threads: 0, files: [] });
+  let removeRepoIgnored = $state<string[]>([]);
   let removeRepoUnmerged = $state<{ count: number; base: string } | null>(null);
   /** How many of its threads have commits on a linked project's branch that
    *  its default branch doesn't, which go with the thread's branches. */
   let removeRepoLinkedUnmerged = $state(0);
+  /** By branch, what the commits check found merged (UnmergedCommits). */
+  let removeRepoMergedHeads = new Map<string, string[]>();
   /** Remove waits for both checks, as Delete does for one conversation. */
   let removeRepoChecking = $state(false);
   let removeRepoDeleteBranches = $state(false);
@@ -1053,8 +1093,11 @@
     removeRepoRechecked = false;
     removeRepoDirty = null;
     removeRepoLoose = 0;
+    removeRepoCopies = { threads: 0, files: [] };
+    removeRepoIgnored = [];
     removeRepoUnmerged = null;
     removeRepoLinkedUnmerged = 0;
+    removeRepoMergedHeads = new Map();
     removeRepoCheckFailed = { uncommitted: 0, unmerged: 0 };
     removeRepoMissingBase = null;
     removeRepoAnyway = false;
@@ -1081,6 +1124,8 @@
             return links && {
               dirty: links.dirty || unsavedFileCount(status.entries, agentsStore.generatedFiles()) > 0,
               commits: links.loose + links.submodule + (status.loose ?? 0) + (status.submoduleCommits ?? 0),
+              copies: [...status.changedCopies ?? [], ...links.changedCopies],
+              ignored: [...status.ignored ?? [], ...links.ignored],
             };
           })
           .catch(() => null),
@@ -1088,21 +1133,26 @@
       if (!current()) return;
       removeRepoDirty = atRisk.filter((r) => r?.dirty).length;
       removeRepoLoose = atRisk.filter((r) => r?.commits).length;
+      const copies = [...new Set(atRisk.flatMap((r) => r?.copies ?? []))];
+      removeRepoCopies = { threads: atRisk.filter((r) => r?.copies.length).length, files: copies };
+      // The copies are named on their own.
+      removeRepoIgnored = [...new Set(atRisk.flatMap((r) => r?.ignored ?? []))].filter((f) => !copies.includes(f));
       removeRepoCheckFailed = { ...removeRepoCheckFailed, uncommitted: atRisk.filter((r) => r === null).length };
       const base = await withTimeout(resolveBaseBranch(repo), DELETE_CHECK_GIVE_UP_MS).catch(() => null);
       const oneSessionPerBranch = [...new Map(worktreeSessions.map((s) => [s.branch, s])).values()];
-      const unknown = { count: null, missingBase: false };
+      const unknown = { count: null, missingBase: false, mergedHeads: [] as string[] };
       const answers = await mapLimit(oneSessionPerBranch, REMOVE_CHECK_CONCURRENCY, (s) =>
         base === null
           ? Promise.resolve(unknown)
           : withTimeout(unmergedCommits(s.id, base, timeout), DELETE_CHECK_GIVE_UP_MS)
-            .then(({ count }) => ({ count, missingBase: false }))
+            .then(({ count, mergedHeads }) => ({ count, missingBase: false, mergedHeads }))
             .catch((e: unknown) => ({ ...unknown, missingBase: e instanceof NoBaseBranch })),
       );
       // Their linked projects' branches go with theirs (when Grove made them).
       const linked = await mapLimit(worktreeSessions.filter((s) => s.linkedRepos?.length), REMOVE_CHECK_CONCURRENCY, (s) => linkedUnmerged(s));
       if (!current()) return;
       if (base !== null) removeRepoUnmerged = { count: answers.filter((a) => a.count !== null && a.count > 0).length, base };
+      removeRepoMergedHeads = new Map(oneSessionPerBranch.map((s, i) => [s.branch, answers[i].mergedHeads]));
       removeRepoLinkedUnmerged = linked.filter((n) => n !== null && n > 0).length;
       removeRepoMissingBase = base !== null && answers.some((a) => a.missingBase) ? base : null;
       removeRepoCheckFailed = { ...removeRepoCheckFailed, unmerged: answers.filter((a) => a.count === null).length + linked.filter((n) => n === null).length };
@@ -1130,8 +1180,9 @@
     // One at a time, as the clean-up does. Stop at the first failure (its
     // error is shown) so the project stays listed with what is left.
     for (const id of removeRepoIds) {
-      if (!store.sessions.some((s) => s.id === id)) continue; // already gone
-      if (!(await destroySessionById(id, deleteBranches))) {
+      const session = store.sessions.find((s) => s.id === id);
+      if (!session) continue; // already gone
+      if (!(await destroySessionById(id, deleteBranches, { mergedHeads: removeRepoMergedHeads.get(session.branch) }))) {
         removingRepo = false;
         confirmRemoveRepo = null;
         return;
@@ -2619,14 +2670,20 @@
                   {/if}
                   {#if cleanupStatusUnknown[session.id]}
                     <span class="text-amber-500 font-medium" title="Git couldn't read this worktree's status, so it may have uncommitted changes">· changes unknown</span>
-                  {:else if cleanupDirty[session.id]}
+                  {:else if cleanupDirty[session.id] && !cleanupCopies[session.id]?.only}
                     <span class="text-amber-500 font-medium">· uncommitted changes</span>
+                  {/if}
+                  {#if cleanupCopies[session.id]}
+                    <span class="text-amber-500 font-medium" title="Copied from the project, and not the same as there: it may have changed here or in the project. Git ignores {cleanupCopies[session.id].files.length === 1 ? 'it' : 'them'}, so no branch has what is here" data-testid="cleanup-copies-{session.id}">· {nameList(cleanupCopies[session.id].files)} {cleanupCopies[session.id].files.length === 1 ? 'differs' : 'differ'} from the project's</span>
+                  {/if}
+                  {#if cleanupIgnored[session.id]}
+                    <span title={cleanupIgnored[session.id].join('\n')} data-testid="cleanup-ignored-{session.id}">· ignored files go too: {nameList(cleanupIgnored[session.id])}</span>
                   {/if}
                   {#if cleanupLoose[session.id]}
                     <span class="text-amber-500 font-medium" title="Made while no branch was checked out. Removing the thread can lose them, even with its branch kept" data-testid="cleanup-loose-{session.id}">· {cleanupLoose[session.id]} {cleanupLoose[session.id] === 1 ? 'commit' : 'commits'} on no branch</span>
                   {/if}
                   {#if cleanupSubmodule[session.id]}
-                    <span class="text-amber-500 font-medium" title="Its submodules go with the thread. Unless you've pushed them, removing it can lose them, even with its branch kept" data-testid="cleanup-submodule-{session.id}">· {cleanupSubmodule[session.id]} {cleanupSubmodule[session.id] === 1 ? 'commit' : 'commits'} in submodules not pushed</span>
+                    <span class="text-amber-500 font-medium" title="Its submodules, and any other repositories inside it, go with the thread. Unless you've pushed them, removing it can lose them, even with its branch kept" data-testid="cleanup-submodule-{session.id}">· {cleanupSubmodule[session.id]} {cleanupSubmodule[session.id] === 1 ? 'commit or stash' : 'commits or stashes'} not pushed from a repository inside it</span>
                   {/if}
                   {#if cleanupDeleteBranches && !session.direct}
                     {@const unmerged = cleanupUnmerged[session.id]}
@@ -2686,6 +2743,7 @@
         <Dialog.Title>Remove Threads?</Dialog.Title>
         <Dialog.Description>
           Permanently remove {cleanupSelectedIds.length} {cleanupSelectedIds.length === 1 ? 'thread' : 'threads'} and {cleanupSelectedIds.length === 1 ? 'its worktree' : 'their worktrees'}{cleanupDeleteBranches ? ', and delete their branches' : ' (branches are kept)'}?
+          {cleanupSelectedIds.length === 1 ? 'Its conversation goes' : 'Their conversations go'} too, and can't be brought back.
           {#if cleanupSelectedDirtyCount > 0}
             <span class="text-amber-500 font-medium">
               {cleanupSelectedDirtyCount} of them {cleanupSelectedDirtyCount === 1 ? 'has' : 'have'} uncommitted changes that will be lost.
@@ -2693,7 +2751,7 @@
           {/if}
           {#if cleanupSelectedLooseCount > 0}
             <span class="text-amber-500 font-medium">
-              {cleanupSelectedLooseCount} of them {cleanupSelectedLooseCount === 1 ? 'has' : 'have'} commits on no branch, or not pushed from a submodule, which can be lost even when branches are kept.
+              {cleanupSelectedLooseCount} of them {cleanupSelectedLooseCount === 1 ? 'has' : 'have'} work on no branch, or not pushed from a repository inside {cleanupSelectedLooseCount === 1 ? 'it' : 'them'}, which can be lost even when branches are kept.
             </span>
           {/if}
           {#if cleanupSelectedTodoCount > 0}
@@ -2776,6 +2834,7 @@
             This removes {@render name()} and its copy of the project (the worktree for
             <span class="text-foreground font-medium">{branch}</span>).
           {/if}
+          Its conversation goes too, and can't be brought back.
         </Dialog.Description>
       </Dialog.Header>
       {#if !session?.direct}
@@ -2796,8 +2855,13 @@
         {/if}
         {#if destroySubmodule}
           <p class="text-xs text-amber-500 mt-2" role="alert" data-testid="destroy-submodule">
-            {destroySubmodule} {destroySubmodule === 1 ? "commit in its submodules isn't" : "commits in its submodules aren't"} pushed, so deleting the
-            thread can lose {destroySubmodule === 1 ? 'it' : 'them'} even if you keep {branch}. To keep {destroySubmodule === 1 ? 'it' : 'them'}, push from the submodule first.
+            {destroySubmodule} {destroySubmodule === 1 ? 'commit or stash' : 'commits or stashes'} in its submodules, or in other repositories inside it, {destroySubmodule === 1 ? "isn't" : "aren't"} pushed, so deleting the
+            thread can lose {destroySubmodule === 1 ? 'it' : 'them'} even if you keep {branch}. To keep {destroySubmodule === 1 ? 'it' : 'them'}, commit and push from there first.
+          </p>
+        {/if}
+        {#if destroyIgnored.length > 0}
+          <p class="text-xs text-muted-foreground mt-2" title={destroyIgnored.join('\n')} data-testid="destroy-ignored">
+            Files git ignores go too: {nameList(destroyIgnored)}.
           </p>
         {/if}
         <label class="flex items-center gap-2 text-sm text-muted-foreground mt-3 cursor-pointer">
@@ -2838,6 +2902,11 @@
           {/if}
           {#each destroyLinked as link (link.repoPath)}
             {@const name = store.repoDisplayName(link.repoPath)}
+            {#if link.missing}
+              <p class="text-xs text-muted-foreground mt-2" data-testid="destroy-linked-gone">
+                Its worktree of {name} was deleted already, so there are no files to lose there.{#if deleteBranchOnDestroy}{' '}The branch there only goes if it's merged.{/if}
+              </p>
+            {/if}
             {#if link.uncommitted}
               <p class="text-xs text-amber-500 mt-2" role="alert" data-testid="destroy-linked-uncommitted">
                 Its worktree of {name} goes too, and {link.uncommitted} {link.uncommitted === 1 ? 'file has' : 'files have'} uncommitted changes there that will be lost.
@@ -2850,7 +2919,12 @@
             {/if}
             {#if link.submoduleCommits}
               <p class="text-xs text-amber-500 mt-2" role="alert" data-testid="destroy-linked-submodule">
-                {link.submoduleCommits} {link.submoduleCommits === 1 ? 'commit' : 'commits'} in the submodules of its worktree of {name} {link.submoduleCommits === 1 ? "isn't" : "aren't"} pushed, so deleting the thread can lose {link.submoduleCommits === 1 ? 'it' : 'them'}.
+                {link.submoduleCommits} {link.submoduleCommits === 1 ? 'commit or stash' : 'commits or stashes'} in the submodules of its worktree of {name}, or in other repositories inside it, {link.submoduleCommits === 1 ? "isn't" : "aren't"} pushed, so deleting the thread can lose {link.submoduleCommits === 1 ? 'it' : 'them'}.
+              </p>
+            {/if}
+            {#if link.ignored?.length}
+              <p class="text-xs text-muted-foreground mt-2" title={link.ignored.join('\n')} data-testid="destroy-linked-ignored">
+                Files git ignores in its worktree of {name} go too: {nameList(link.ignored)}.
               </p>
             {/if}
             {#if deleteBranchOnDestroy && link.unmerged && link.base}
@@ -2899,7 +2973,7 @@
             This also deletes its {n} {n === 1 ? 'thread' : 'threads'}{hasWorktrees ? ' and their copies of the project (worktrees)' : ''}.
           {/if}
           {#if store.isMissingProject(confirmRemoveRepo)}
-            Its folder wasn't found when Grove Bench started, so its threads aren't listed. Those that run in the project folder are deleted too. To keep them, connect its drive and restart Grove Bench instead.
+            Its folder wasn't found when Grove Bench started, so its threads aren't listed. Those with their own copy of the project stay, and come back if you add the project again. Those that run in the project folder are deleted. To keep them too, connect its drive and restart Grove Bench instead.
           {/if}
           The project folder itself isn't touched.
         </Dialog.Description>
@@ -2926,7 +3000,18 @@
       {/if}
       {#if removeRepoLoose}
         <p class="text-xs text-amber-500 mt-3" role="alert" data-testid="remove-repo-loose">
-          {removeRepoLoose} {removeRepoLoose === 1 ? 'thread has' : 'threads have'} commits on no branch, or not pushed from a submodule, which can be lost even if you keep their branches.
+          {removeRepoLoose} {removeRepoLoose === 1 ? 'thread has' : 'threads have'} work on no branch, or not pushed from a repository inside {removeRepoLoose === 1 ? 'it' : 'them'}, which can be lost even if you keep their branches.
+        </p>
+      {/if}
+      {#if removeRepoCopies.threads}
+        {@const { threads, files } = removeRepoCopies}
+        <p class="text-xs text-amber-500 mt-3" role="alert" title={files.join('\n')} data-testid="remove-repo-copies">
+          {threads} {threads === 1 ? 'thread has' : 'threads have'} {files.length === 1 ? 'a file' : 'files'} copied from the project that {files.length === 1 ? "isn't" : "aren't"} the same as the project's: {nameList(files)}. {files.length === 1 ? 'It goes too, and no branch has it' : 'They go too, and no branch has them'}.
+        </p>
+      {/if}
+      {#if removeRepoIgnored.length > 0}
+        <p class="text-xs text-muted-foreground mt-3" title={removeRepoIgnored.join('\n')} data-testid="remove-repo-ignored">
+          Files git ignores go too: {nameList(removeRepoIgnored)}.
         </p>
       {/if}
       {#if removeRepoCheckFailed.uncommitted}

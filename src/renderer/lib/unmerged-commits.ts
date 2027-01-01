@@ -12,6 +12,9 @@ export interface UnmergedCommits {
   count: number;
   /** The merged PR that holds the others, if any. */
   mergedIn: number | null;
+  /** The heads of the merged PRs, for main to check the branch against when
+   *  it deletes it (destroySession). */
+  mergedHeads: string[];
 }
 
 /** The branch has no such base: the setting names one the project lacks. */
@@ -40,10 +43,11 @@ export async function unmergedCommits(sessionId: string, base: string, opts: { t
   const all = await window.groveBench.getBranchCommits(sessionId, base, opts);
   if (all.error) throw all.missingBase ? new NoBaseBranch(all.error) : new Error(all.error);
   const count = all.commits.length;
-  if (count === 0) return { count, mergedIn: null };
+  if (count === 0) return { count, mergedIn: null, mergedHeads: [] };
   const prs = await mergedPrs(sessionId, base);
-  if (prs.length === 0) return { count, mergedIn: null };
-  const rest = await window.groveBench.getBranchCommits(sessionId, base, { ...opts, merged: prs.map((pr) => pr.headSha!) });
-  if (rest.error || rest.commits.length === count) return { count, mergedIn: null };
-  return { count: rest.commits.length, mergedIn: prs[0].number };
+  if (prs.length === 0) return { count, mergedIn: null, mergedHeads: [] };
+  const mergedHeads = prs.map((pr) => pr.headSha!);
+  const rest = await window.groveBench.getBranchCommits(sessionId, base, { ...opts, merged: mergedHeads });
+  if (rest.error || rest.commits.length === count) return { count, mergedIn: null, mergedHeads: [] };
+  return { count: rest.commits.length, mergedIn: prs[0].number, mergedHeads };
 }

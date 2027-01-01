@@ -2680,7 +2680,8 @@ export class ClaudeCodeAdapter implements AgentAdapter {
           || (options.decisionReasonType === 'workingDir' && editsInsideWorktree(call.view, config.cwd, config.linkedWorktrees ?? []))),
         agentCheckedFolders: true,
         editMustAsk: mustAsk || options.decisionReasonType === 'mode' || ctx.planning,
-        linkedWorktrees: config.additionalDirectories,
+        linkedWorktrees: config.linkedWorktrees,
+        workingFolders: config.additionalDirectories,
         guard: () => sandboxDecision(toolName, config),
       });
       if (decision.behavior === 'deny') return { behavior: 'deny' as const, message: decision.message };
