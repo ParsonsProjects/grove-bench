@@ -145,6 +145,9 @@ describe('Cloning', () => {
     clone.fail('Repository not found.');
     expect(await screen.findByRole('alert')).toHaveTextContent('Repository not found.');
     expect(screen.getByLabelText('Address')).toHaveValue('sveltejs/svelt');
+    // The name was never typed, so it goes on following the address.
+    await type('Address', 'sveltejs/svelte');
+    expect(screen.getByLabelText('Folder name')).toHaveValue('svelte');
     // Read in the dialog, so closing it brings no toast.
     addProjectStore.close();
     expect(addProjectStore.failed).toBeNull();
