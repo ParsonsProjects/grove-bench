@@ -135,6 +135,29 @@ describe('MarkdownBlock tags in the text', () => {
     expect(shown('```\nif (a <b', { streaming: true }).text).toBe('if (a <b');
   });
 
+  it.each([
+    ['bullets', '- one\n- two'],
+    ['numbers', '1. one\n2. two'],
+    ['loose', '- one\n\n- two'],
+    ['nested', '- one\n  - deep\n    - two'],
+  ])('folds a <details> that ends right after a list (%s)', (_, list) => {
+    for (const tags of [undefined, 'file'] as const) {
+      const { el, text } = shown(`<details>\n<summary>More</summary>\n\n${list}\n</details>\n\nAfter`, { tags });
+      expect(el.querySelector('details li')).toHaveTextContent('one');
+      expect(text).not.toMatch(/[<>]/);
+      expect(el.querySelector('details ~ p')).toHaveTextContent('After');
+    }
+  });
+
+  it("draws a file's HTML with its optional closing tags left out, and its plain layout tags", () => {
+    const { el } = shown('<ul>\n<li>one\n<li>two\n</ul>\n\n<table>\n<tr><td>a<td>b\n</table>\n\n<p align="center">mid\n\n<center><font color="red">red</font> <span>span</span></center>\n\nx</br>y', { tags: 'file' });
+    expect(Array.from(el.querySelectorAll('li'), (li) => li.textContent!.trim())).toEqual(['one', 'two']);
+    expect(el.querySelectorAll('td')).toHaveLength(2);
+    expect(el.textContent).not.toMatch(/[<>]/);
+    // In a reply they are words.
+    expect(shown('Use <li>one and a <span>').text).toBe('Use <li>one and a <span>');
+  });
+
   it('lets nothing through that DOMPurify would drop', () => {
     const content = [
       '<img src=x onerror="alert(1)">', '<a href="javascript:alert(1)">x</a>', '<p onclick="alert(1)" style="position:fixed">y</p>',
