@@ -21,9 +21,9 @@ export type LocateResult =
   /** `selected` is set when the target was a <select> and the script chose
    *  the option itself. `sets`: the script puts the value in, for a <select>
    *  and fields that take no typing. `holds` is what the field holds now: a
-   *  password's length only, `loose` for an editor, whose spacing is its own.
-   *  `gotBy` is the element around it that gets the mouse in its place:
-   *  `control` when that is something to click. */
+   *  password's length only, `loose` for an editor, whose spacing is its own,
+   *  the shown option of a <select>. `gotBy` is the element around it that
+   *  gets the mouse in its place: `control` when that is something to click. */
   | { ok: true; x: number; y: number; description: string; matches: number; selected?: string; sets?: boolean; holds?: { value?: string; length: number; loose?: boolean }; gotBy?: { description: string; control: boolean } }
   | { ok: false; error: string };
 
@@ -44,8 +44,10 @@ export interface PageReadResult {
 }
 
 /** What finding an element is for. `look` is the first half of `type`: the
- *  same checks, with nothing changed in the page. */
-type LocatePurpose = 'click' | 'hover' | 'look' | 'type';
+ *  same checks, with nothing changed in the page. `typed` is the field the
+ *  last `type` was for, as the target may match another one by then, and
+ *  another page has none. */
+type LocatePurpose = 'click' | 'hover' | 'look' | 'type' | 'typed';
 
 /** Runs in the page. Kept as a real function so it is type-checked and can be
  *  unit-tested; toString() ships it. Must not reference anything outside. */
@@ -67,6 +69,23 @@ function locateInPage(spec: ElementTarget & { purpose: LocatePurpose; clear?: bo
     const s = getComputedStyle(el);
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
   };
+  const holdsNow = (el: HTMLElement) => {
+    if (el instanceof HTMLInputElement && el.type === 'password') return { length: el.value.length };
+    if (el instanceof HTMLSelectElement) {
+      const shown = el.selectedOptions[0]?.text.trim() ?? '';
+      return { value: shown, length: shown.length };
+    }
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return { value: el.value, length: el.value.length };
+    const value = el.innerText ?? el.textContent ?? '';
+    return { value, length: value.length, loose: true };
+  };
+  const page = window as { __grovePreviewField?: HTMLElement };
+  if (spec.purpose === 'typed') {
+    const field = page.__grovePreviewField;
+    delete page.__grovePreviewField;
+    if (!field?.isConnected) return { ok: false as const, error: 'The field is gone.' };
+    return { ok: true as const, x: 0, y: 0, description: describe(field), matches: 1, holds: holdsNow(field) };
+  }
   const FIELDS = 'input:not([type=hidden]), textarea, select, [contenteditable=""], [contenteditable="true"], [role=textbox], [role=combobox], [role=searchbox]';
   const CONTROLS = 'a, button, summary, label, option, input[type=button], input[type=submit], input[type=reset], input[type=checkbox], input[type=radio], [role=button], [role=link], [role=tab], [role=menuitem], [role=option], [role=checkbox], [role=switch], [onclick]';
   const CLICKABLE = `${CONTROLS}, [tabindex]`;
@@ -187,12 +206,7 @@ function locateInPage(spec: ElementTarget & { purpose: LocatePurpose; clear?: bo
   }
   const { x, y } = spot;
   const found = { ok: true as const, x, y, description: describe(el), matches: visible.length, ...(gotBy ? { gotBy } : {}) };
-  const holds = () => {
-    if (inputType === 'password') return { length: (el as HTMLInputElement).value.length };
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return { value: el.value, length: el.value.length };
-    const value = el.innerText ?? el.textContent ?? '';
-    return { value, length: value.length, loose: true };
-  };
+  if (spec.purpose === 'type') Object.defineProperty(page, '__grovePreviewField', { value: el, configurable: true });
 
   if (typing && el instanceof HTMLSelectElement) {
     // Typing can't pick an option, so choose it here by its text or value.
@@ -215,7 +229,7 @@ function locateInPage(spec: ElementTarget & { purpose: LocatePurpose; clear?: bo
     return { ...found, sets, selected };
   }
 
-  if (spec.purpose === 'look') return { ...found, sets, holds: holds() };
+  if (spec.purpose === 'look') return { ...found, sets, holds: holdsNow(el) };
 
   if (spec.purpose === 'type' && sets) {
     el.focus();
@@ -224,7 +238,7 @@ function locateInPage(spec: ElementTarget & { purpose: LocatePurpose; clear?: bo
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, spec.option ?? '');
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    return { ...found, sets, holds: holds() };
+    return { ...found, sets, holds: holdsNow(el) };
   }
 
   if (spec.purpose === 'type') {

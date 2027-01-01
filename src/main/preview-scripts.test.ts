@@ -207,6 +207,23 @@ describe('locateInPage', () => {
     expect(res).not.toHaveProperty('gotBy');
   });
 
+  it('looks afterwards at the field that was typed in, whatever the target matches by then', () => {
+    document.body.innerHTML = '<input class="empty" id="a"><input class="empty" value="other field"><select id="s"><option>A</option><option>B</option></select>';
+    expect(locateInPage({ selector: '.empty', purpose: 'typed' }).ok).toBe(false);
+    locateInPage({ selector: '.empty', purpose: 'type', option: 'hello' });
+    const field = document.getElementById('a') as HTMLInputElement;
+    field.value = 'hello';
+    field.className = '';
+    expect(locateInPage({ selector: '.empty', purpose: 'typed' })).toMatchObject({ ok: true, holds: { value: 'hello', length: 5 } });
+    // Nothing of it is left in the page.
+    expect(locateInPage({ selector: '.empty', purpose: 'typed' }).ok).toBe(false);
+
+    const select = document.getElementById('s') as HTMLSelectElement;
+    select.addEventListener('change', () => { select.value = 'A'; }, { once: true });
+    expect(locateInPage({ selector: '#s', purpose: 'type', option: 'B' })).toMatchObject({ ok: true, selected: 'B' });
+    expect(locateInPage({ selector: '#s', purpose: 'typed' })).toMatchObject({ ok: true, holds: { value: 'A' } });
+  });
+
   it('clicks a link over two lines on one of them, not on the text in the middle', () => {
     document.body.innerHTML = '<p id="p">Some text <a id="a" href="#">a long link</a> and more</p>';
     const link = document.getElementById('a')!;

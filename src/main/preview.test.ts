@@ -59,6 +59,7 @@ describe('PreviewManager tool calls', () => {
 describe('PreviewManager: what the agent\'s calls send to its page', () => {
   const LOOK = '"purpose":"look"';
   const TYPE = '"purpose":"type"';
+  const TYPED = '"purpose":"typed"';
 
   /** An open page whose scripts get `answer(expression)`; input just arrives. */
   function setUp(answer: (expression: string) => unknown) {
@@ -281,13 +282,44 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
     ['an editor with its own spacing', { value: 'hey\n\n', length: 5, loose: true }, {}, undefined],
     ['added to what was there', { value: 'oldhey', length: 6 }, { clear: false }, undefined],
   ])('says what a field holds after typing when it is not what was typed: %s', async (_name, holds, opts, note) => {
-    let looked = 0;
-    const { ops } = setUp((expression) => ({ ...spot, description: '<input>', holds: expression.includes(LOOK) && looked++ > 0 ? holds : { value: 'old', length: 3 }, matches: 2 }));
+    const { ops } = setUp((expression) => ({ ...spot, description: '<input>', holds: expression.includes(TYPED) ? holds : { value: 'old', length: 3 }, matches: 2 }));
     const type = ops.type({ label: 'Name' }, 'hey', opts);
     await vi.advanceTimersByTimeAsync(1000);
     const [said, next] = (await type).split('\n');
     expect(said).toBe('Typed "hey" into <input> (the first of 2 matches).');
     expect(next).toBe(note ?? 'Page: http://localhost:5173/');
+  });
+
+  it('says when a list no longer shows the option that was chosen', async () => {
+    let shown = 'Member';
+    const { ops } = setUp((expression) => ({ ...spot, description: '<select>', sets: true, ...(expression.includes(TYPED) ? { holds: { value: shown, length: shown.length } } : { selected: 'Member' }) }));
+    const choose = async () => {
+      const type = ops.type({ label: 'Role' }, 'Member', {});
+      await vi.advanceTimersByTimeAsync(1000);
+      return type;
+    };
+    expect(await choose()).toBe('Chose "Member" in <select>.\nPage: http://localhost:5173/');
+    shown = 'Admin';
+    expect(await choose()).toContain('Chose "Member" in <select>.\nThe field shows "Admin" now, so the page may have refused that');
+  });
+
+  it.each([true, false])('leaves the next page alone when a field sends itself off as it is filled in (submit: %s)', async (submit) => {
+    const { ops, wc, agent, sent } = setUp((expression) => (agent.goingTo ? new Promise(() => {}) : { ...spot, description: '<input>', holds: { value: expression.includes(TYPED) ? 'x' : '', length: 0 } }));
+    const send = wc.debugger.sendCommand.getMockImplementation()!;
+    wc.debugger.sendCommand.mockImplementation(async (method, params) => {
+      if (method === 'Input.insertText') {
+        agent.goingTo = 'http://localhost:5173/check';
+        agent.loadsStarted++;
+      }
+      return send(method, params);
+    });
+    const type = ops.type({ label: 'Code' }, '1234', { submit });
+    await vi.advanceTimersByTimeAsync(1000);
+    const said = await type;
+    expect(said).toContain('Typed "1234" into <input>.');
+    expect(said).not.toContain('The field');
+    expect(said.includes('so Enter was not pressed')).toBe(submit);
+    expect(sent).toEqual(['insertText 1234']);
   });
 
   it('opens the address in a new page when the old one is stuck and keeps it from coming up', async () => {

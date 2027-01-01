@@ -294,8 +294,13 @@ function firstOf(matches: number): string {
  *  a length limit, or an app that formats or refuses it. A password's value
  *  is never here, only its length. */
 function fieldHolds(before: LocateResult, after: LocateResult | null, clear: boolean, text: string): string {
-  if (!before.ok || !after?.ok || !after.holds || !before.holds) return '';
+  if (!before.ok || !after?.ok || !after.holds) return '';
   const { value, length, loose } = after.holds;
+  if (before.selected !== undefined) {
+    if (value === before.selected) return '';
+    return `The field shows ${value ? JSON.stringify(value) : 'no option'} now, so the page may have refused that, or taken it and reset the list.`;
+  }
+  if (!before.holds) return '';
   if (value === undefined) {
     const expected = text.length + (clear ? 0 : before.holds.length);
     return length === expected ? '' : `The field now holds ${length} ${length === 1 ? 'character' : 'characters'}, not ${expected}.`;
@@ -1460,9 +1465,9 @@ export class PreviewManager {
     const mark = page.log.lastSeq;
     const clear = opts.clear !== false;
     const before = this.loadMark(page);
-    const { what, holds } = await this.withDialogAnswer(call, page, opts.dialogs, async () => {
+    const { what, notes } = await this.withDialogAnswer(call, page, opts.dialogs, async () => {
       const typed = await this.withDebugger(call, page, async (send) => {
-        const locate = async (purpose: 'look' | 'type') => {
+        const locate = async (purpose: 'look' | 'type' | 'typed') => {
           const res = await runInPage<LocateResult>(send, locateScript(target, purpose, clear, text));
           if (!res.ok) throw new Error(res.error);
           return res;
@@ -1472,6 +1477,7 @@ export class PreviewManager {
         const field = await locate('look');
         const sets = field.sets === true;
         if (sets) call.sending('The text');
+        const loads = page.loadsStarted;
         const found = await locate('type');
         if (sets) {
           // The script already picked the option or set the value.
@@ -1487,19 +1493,29 @@ export class PreviewManager {
           : !text && clear ? 'Cleared'
             : `${sets ? 'Put' : 'Typed'} ${JSON.stringify(text.length > 80 ? text.slice(0, 80) + '…' : text)} into`;
         // Before Enter, which can take the field away.
-        const after = found.selected !== undefined ? null : await runInPage<LocateResult>(send, locateScript(target, 'look', clear, text)).catch(() => null);
+        const after = await locate('typed').catch(() => null);
         call.check();
-        if (opts.submit) {
+        // A field that submits itself (a sign-in code): Enter would land on
+        // the page it went to.
+        const left = page.loadsStarted !== loads;
+        const enter = !!opts.submit && !left;
+        if (enter) {
           call.sending('Enter');
           await this.pressKey(send, 'Enter', 13, '\r');
         }
-        return { what: `${verb} ${found.description}${firstOf(found.matches)}${opts.submit ? ' and pressed Enter' : ''}`, holds: fieldHolds(field, after, clear, text) };
+        return {
+          what: `${verb} ${found.description}${firstOf(found.matches)}${enter ? ' and pressed Enter' : ''}`,
+          notes: [
+            left ? '' : fieldHolds(field, after, clear, text),
+            opts.submit && left ? 'The page went to another address by itself once the field was filled in, so Enter was not pressed.' : '',
+          ],
+        };
       });
       this.noteAction(sessionId, typed.what);
       await this.settle(call, page, before);
       return typed;
     });
-    return [`${what}.`, holds, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
+    return [`${what}.`, ...notes, this.pageLine(page), this.newProblems(page, mark)].filter(Boolean).join('\n');
   }
 
   private async agentHover(sessionId: string, target: PreviewTarget, call: PreviewCall): Promise<string> {
