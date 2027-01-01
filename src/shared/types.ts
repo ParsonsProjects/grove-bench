@@ -1357,6 +1357,10 @@ export interface PrCreateOpts {
 /** What a push fails with when the user stopped it (stopPush). */
 export const PUSH_STOPPED = 'The push was stopped';
 
+/** How the failure starts when a pull request was made but couldn't be read
+ *  back (createPr): trying again would only be refused. */
+export const PR_MADE_UNREAD = "The pull request was made, but it couldn't be read back. Check it on GitHub.";
+
 /** Where the local branch stands against its copy on GitHub. */
 export interface GitSyncStatus {
   /** That copy, as git names it (`origin/feat`). Null: never pushed, or no

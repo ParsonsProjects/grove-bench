@@ -14,7 +14,7 @@ import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
-import { PUSH_STOPPED, type PrActionOptions, type PrInfo, type PrReviewComment } from '../../shared/types.js';
+import { PR_MADE_UNREAD, PUSH_STOPPED, type PrActionOptions, type PrInfo, type PrReviewComment } from '../../shared/types.js';
 import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 
 const ACTIVE = 's-active';
@@ -931,6 +931,29 @@ describe('The Branch button and tab', () => {
     render(CreatePrDialog, { props: { id: ACTIVE, onclose } });
     await waitFor(() => expect(screen.getByLabelText('Title')).toHaveValue('My PR'));
     expect(screen.getByText('2 tests failed')).toBeInTheDocument();
+  });
+
+  it.each(['open', 'closed'])("doesn't offer to make a PR again that was made but couldn't be read back, with the dialog %s", async (dialogIs) => {
+    vi.mocked(window.groveBench.getGitSyncStatus).mockResolvedValue({ upstream: 'origin/feat-a', ahead: 0, behind: 0 });
+    let fail!: (e: Error) => void;
+    vi.mocked(window.groveBench.createPr).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    renderButton();
+    await openBranch();
+    const onclose = vi.fn();
+    const first = render(CreatePrDialog, { props: { id: ACTIVE, onclose } });
+    const dialog = await screen.findByRole('dialog', { name: 'Create Pull Request' });
+    await waitFor(() => expect(within(dialog).getByLabelText('Title')).toHaveValue('Feat a'));
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Create PR' }));
+    await within(dialog).findByText(/You can close this\. It goes on/);
+    if (dialogIs === 'closed') first.unmount();
+    vi.mocked(window.groveBench.getPrs).mockClear();
+
+    fail(new Error(`Error invoking remote method 'pr:create': Error: ${PR_MADE_UNREAD} (timed out)`));
+    await waitFor(() => expect(store.error).toBe(`${PR_MADE_UNREAD} (timed out)`));
+    if (dialogIs === 'open') expect(onclose).toHaveBeenCalledOnce();
+    expect(prStore.unmadePrs.has(ACTIVE)).toBe(false);
+    await waitFor(() => expect(window.groveBench.getPrs).toHaveBeenCalled());
+    store.clearError();
   });
 
   it('stops the push from the Create PR dialog, and makes no PR', async () => {

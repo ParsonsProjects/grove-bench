@@ -13,7 +13,7 @@
   import { errorMessage } from '../../shared/error-message.js';
   import { store } from '../stores/sessions.svelte.js';
   import { plural } from '../lib/ship-track.js';
-  import type { PrCreateOpts } from '../../shared/types.js';
+  import { PR_MADE_UNREAD, type PrCreateOpts } from '../../shared/types.js';
   import PushUnderWay from './PushUnderWay.svelte';
 
   let { id, onclose }: {
@@ -115,7 +115,13 @@
       void window.groveBench.openExternal(pr.url);
     } catch (e) {
       const error = errorMessage(e);
-      if (closed) {
+      if (error.startsWith(PR_MADE_UNREAD)) {
+        // It's there: the Branch tab finds it, and nothing is left to do here.
+        store.setError(error);
+        if (closed) return;
+        open = false;
+        onclose();
+      } else if (closed) {
         prStore.unmadePrs.set(checkout, { branch: pushed, opts, error });
         store.setError(`The pull request for ${pushed} wasn't created: ${error}`);
       } else dialogError = error;

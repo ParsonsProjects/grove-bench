@@ -10,6 +10,7 @@ vi.mock('./pr-heads.js', async (importOriginal) => ({ ...(await importOriginal<t
 
 import { execa } from 'execa';
 import { runInAgentHost } from './process-host-run.js';
+import { PR_MADE_UNREAD } from '../shared/types.js';
 import type { ProcessResult } from './process-host-protocol.js';
 import { gh, ghVersion, ghAuthenticated, ghLogin, recheckGhLogin, resetGhLoginCacheForTests, resetGhOfflineCooldownForTests, ghOffline, ghRateLimited, isNetworkError, isRateLimitError, summarizeChecks, failingCheckNames, failingActionsRuns, latestChecks, resetPrFieldsForTests, commentSignature, prStatus, prList, prsForBranches, sortPrs, prCreate, ghCreateRepo, ghEmptyRepo, ghGitProtocol, ghRepoOwners, prReviewComments, prDetails, parseOpenPrs, openPrs, reviewRequestedPrs, prJobLog, prRerunFailed, prFilePatches, prSubmitReview, GH_LOGIN_FRESH_MS, GH_LOG_TIMEOUT_MS, GH_RERUN_TIMEOUT_MS, GH_TIMEOUT_MS, GH_OFFLINE_MESSAGE, GH_OFFLINE_COOLDOWN_MS, GH_RATE_LIMITED_MESSAGE, GH_RATE_LIMIT_COOLDOWN_MS, GH_RATE_LIMIT_MAX_COOLDOWN_MS } from './gh.js';
 
@@ -1099,7 +1100,7 @@ describe('prCreate()', () => {
       .mockResolvedValueOnce(printed(''))
       .mockRejectedValueOnce(new Error('boom'));
     await expect(prCreate('/repo', 'feat/x', { title: 'T', body: '', base: 'main' }))
-      .rejects.toThrow(/could not be read back/);
+      .rejects.toThrow(`${PR_MADE_UNREAD} (gh pr view failed: boom)`);
   });
 });
 

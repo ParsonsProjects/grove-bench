@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isReadOnly } from './process-host.js';
 import { runInAgentHost } from './process-host-run.js';
 import type { FailingRun, OpenPrSummary, PrChecksSummary, PrCreateOpts, PrDetails, PrInfo, PrMergeState, PrPassedCheck, PrReviewComment, PrReviewComments, PrReviewer, PrReviewEvent } from '../shared/types.js';
+import { PR_MADE_UNREAD } from '../shared/types.js';
 import { isRecord } from './persisted-state.js';
 import { ghRepoArg, parseActionsLink, parsePrUrl, parseRepoArg, sameRepo } from '../shared/github-links.js';
 import { ownPrs, remoteHost, withoutEarlierPrs } from './pr-heads.js';
@@ -1139,9 +1140,9 @@ export async function prCreate(repoPath: string, branch: string, opts: PrCreateO
     created = await prStatus(repoPath, branch);
   } catch (e) {
     const message = (e as { message?: string } | null)?.message;
-    throw new Error(`PR was created but could not be read back — check GitHub (${message ?? e})`, { cause: e });
+    throw new Error(`${PR_MADE_UNREAD} (${message ?? e})`, { cause: e });
   }
-  if (!created) throw new Error('PR was created but could not be read back — check GitHub');
+  if (!created) throw new Error(PR_MADE_UNREAD);
   // Opened with the gh account just now, from the branch pushed to origin.
   const { headRepo: _origin, ...pr } = created;
   return { ...pr, viewerIsAuthor: true };
