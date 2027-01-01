@@ -250,6 +250,17 @@ describe('cloneProject', () => {
     await clone;
   });
 
+  it('says what to do when ssh could not ask for the passphrase of a key', async () => {
+    const proc = new HostedProcess('git');
+    hosted.spawnProcess.mockReturnValue(proc);
+    const clone = cloneProject({ address: 'git@github.com:a/private.git', parent, name: 'app' }, vi.fn());
+    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+    proc.receive({ type: 'stderr', id: 1, data: 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n' });
+    proc.receive({ type: 'exit', id: 1, code: 128, signal: null });
+    proc.receive({ type: 'close', id: 1 });
+    await expect(clone).rejects.toThrow(/Permission denied[^]*has a passphrase.*ssh-agent/);
+  });
+
   it('says how to sign in when git would have asked', async () => {
     const proc = new HostedProcess('git');
     hosted.spawnProcess.mockReturnValue(proc);

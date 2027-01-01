@@ -233,5 +233,10 @@ function withHint(message: string): string {
   if (/Host key verification failed/i.test(message)) {
     return `${message}\nThis computer hasn't connected to that server before. Connect to it once with ssh in a terminal, then try again.`;
   }
+  // A key that works in a terminal can have a passphrase, which ssh asks for
+  // there.
+  if (/Permission denied \([^)]*publickey/i.test(message)) {
+    return `${message}\nIf your SSH key has a passphrase, Git can't ask for it here. Add the key to ssh-agent first (ssh-add in a terminal), or clone the https address instead.`;
+  }
   return message;
 }
