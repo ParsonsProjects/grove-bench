@@ -94,6 +94,7 @@ vi.mock('./plain-model.js', () => plainModel);
 vi.mock('./background-tasks.js', () => ({ agentForProject: vi.fn(), recordedAgent: vi.fn(), backgroundModelFor: vi.fn(), namedBackgroundModel: vi.fn() }));
 vi.mock('./editor-launch.js', () => ({ launchEditor: vi.fn() }));
 vi.mock('./deps-install.js', () => ({ detectPackageManager: vi.fn(), installDependencies: vi.fn() }));
+vi.mock('./setup-command.js', async (original) => ({ ...await original<typeof import('./setup-command.js')>(), runSetupCommand: vi.fn(async () => {}) }));
 // hasSubmodules reads the worktree for real; reading git's config and the
 // setup itself are stand-ins.
 vi.mock('./worktree-submodules.js', async (importOriginal) => ({
@@ -155,6 +156,7 @@ import { generateBranchName } from './branch-name.js';
 import { generateGoal } from './session-goal.js';
 import { launchEditor } from './editor-launch.js';
 import { detectPackageManager, installDependencies } from './deps-install.js';
+import { runSetupCommand } from './setup-command.js';
 import { initSubmodules, readSubmoduleConfig, submoduleCommits } from './worktree-submodules.js';
 import { logRendererError } from './crash-handling.js';
 import * as prActions from './pr-actions.js';
@@ -857,6 +859,52 @@ describe('SESSION_CREATE', () => {
     );
     expect(order).toEqual(['submodules', 'copy', 'install']);
     expect(tabEvents(id).map((e) => (e as { message?: string }).message)).toContain('Setting up submodules…');
+  });
+
+  it("runs each project's setup command once its dependencies are in, and starts the thread when one fails", async () => {
+    m.settings.getSettings.mockReturnValue({
+      autoInstallDeps: true,
+      projectSettings: { '/repo': { setupCommand: 'npm run build' }, '/b': { setupCommand: 'make' } },
+    });
+    const dir = worktreeWith({ 'package.json': '{}' });
+    m.appState.listProjects.mockReturnValue(['/repo', '/b']);
+    m.worktreeManager.listRepos.mockResolvedValue([]);
+    m.worktreeManager.createLink.mockResolvedValue({ repoPath: '/b', path: '/wt/b', branch: 'feat' });
+    vi.mocked(git.branchExistsAnywhere).mockResolvedValue(false);
+    const order: string[] = [];
+    vi.mocked(detectPackageManager).mockResolvedValue('npm');
+    vi.mocked(installDependencies).mockImplementation(async () => { order.push('install'); });
+    vi.mocked(runSetupCommand).mockImplementation(async (command) => {
+      order.push(command);
+      if (command === 'make') throw new Error('failed with exit code 2, so it is not set up.');
+    });
+
+    const { id } = await create({ linkedRepos: ['/b'] });
+    const setup = lastSetup();
+    await setup.promise;
+
+    expect(order).toEqual(['install', 'npm run build', 'make']);
+    expect(runSetupCommand).toHaveBeenCalledWith('npm run build', dir, setup.abort!.signal);
+    expect(win.webContents.send).toHaveBeenCalledWith(IPC.SESSION_STATUS, id, 'installing');
+    const messages = tabEvents(id).map((e) => (e as { message?: string }).message);
+    expect(messages).toEqual(expect.arrayContaining(['Running the setup command…', "Running b's setup command…"]));
+    expect(tabEvents(id).filter((e) => e.type === 'error')).toEqual([
+      { type: 'error', message: "b's setup command failed with exit code 2, so it is not set up." },
+    ]);
+    expect(m.sessionManager.createSession).toHaveBeenCalled();
+  });
+
+  it('starts no agent when the thread is deleted during the setup command', async () => {
+    m.settings.getSettings.mockReturnValue({ projectSettings: { '/repo': { setupCommand: 'make' } } });
+    vi.mocked(runSetupCommand).mockImplementationOnce((_command, _dir, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason as Error));
+    }));
+    await create();
+    const setup = lastSetup();
+    await vi.waitFor(() => expect(runSetupCommand).toHaveBeenCalled());
+    setup.abort!.abort();
+    await setup.promise;
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
   });
 
   it("leaves submodules alone for a project without them, when turned off, and by default", async () => {

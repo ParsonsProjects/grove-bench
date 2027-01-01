@@ -450,6 +450,18 @@ describe('createSpawnRunner', () => {
     expect(calls).toEqual(['cmd.exe', 'C:\\app\\claude.exe']);
   });
 
+  it('passes arguments on as they are when asked', () => {
+    const calls: SpawnOptions[] = [];
+    const fakeSpawn = ((_file: string, _args: readonly string[], options: SpawnOptions) => {
+      calls.push(options);
+      throw new Error('not starting it');
+    }) as unknown as Parameters<typeof createSpawnRunner>[2];
+    const runner = createSpawnRunner(() => {}, noKill, fakeSpawn);
+    runner.handle({ type: 'spawn', id: 1, file: '/bin/x', args: ['"a b"'], verbatimArgs: true });
+    runner.handle({ type: 'spawn', id: 2, file: '/bin/x', args: ['a b'] });
+    expect(calls.map((o) => o.windowsVerbatimArguments)).toEqual([true, undefined]);
+  });
+
   it('runs a real command line in a shell', async () => {
     const events: SpawnEvent[] = [];
     await new Promise<void>((resolve) => {

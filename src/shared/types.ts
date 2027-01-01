@@ -160,6 +160,9 @@ export interface ProjectSettings {
   /** Files to copy into new worktrees: paths in the project, `*` allowed.
    *  Left out = Grove's own list; empty = none. */
   copyFiles?: string[];
+  /** A command line to run in each new worktree before the agent starts
+   *  (setup-command.ts). */
+  setupCommand?: string;
 }
 
 // ─── Session ───

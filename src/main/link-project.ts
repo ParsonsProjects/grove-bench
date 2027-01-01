@@ -17,6 +17,7 @@ import { branchExistsAnywhere, getDefaultBranch, worktreeBranches } from './git.
 import { logger } from './logger.js';
 import { projectKind } from './project-path.js';
 import * as settings from './settings.js';
+import { runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
 import { within } from './within.js';
 import { ThreadBranchMovedError, worktreeManager } from './worktree-manager.js';
 import { commandLine, hasSubmodules, initSubmodules, readSubmoduleConfig, submoduleArgs, submoduleEnv } from './worktree-submodules.js';
@@ -99,14 +100,34 @@ export async function planLinks(repoPath: string, linkedRepos: unknown, branch: 
   return plans;
 }
 
-/** A project's untracked files (.env, ...) copied into its new worktree and
- *  its dependencies installed, as Settings ask. What didn't work, or null. */
-async function setUpLink(link: LinkedCheckout, project: string, signal: AbortSignal): Promise<string | null> {
+/** A project's untracked files (.env, ...) copied into its new worktree, its
+ *  dependencies installed and its setup command run, as Settings ask. What
+ *  didn't work. */
+async function setUpLink(link: LinkedCheckout, project: string, signal: AbortSignal): Promise<(string | null)[]> {
   try {
     await worktreeManager.copyConfigFiles(link.repoPath, link.path);
   } catch (e) {
     logger.warn(`Failed to copy untracked files to ${link.path}:`, e);
   }
+  return [await installLink(link, project, signal), await runLinkSetup(link, project, signal)];
+}
+
+/** Run a linked project's setup command. What to say if it failed, or null. */
+async function runLinkSetup(link: LinkedCheckout, project: string, signal: AbortSignal): Promise<string | null> {
+  const command = setupCommand(link.repoPath);
+  if (!command) return null;
+  try {
+    await runSetupCommand(command, link.path, signal);
+    return null;
+  } catch (e) {
+    if (signal.aborted) throw e;
+    logger.warn(`The setup command of ${link.repoPath} didn't work in ${link.path}:`, e);
+    return setupCommandFailed(e, project);
+  }
+}
+
+/** Install a linked project's dependencies. What to say if it failed, or null. */
+async function installLink(link: LinkedCheckout, project: string, signal: AbortSignal): Promise<string | null> {
   if (!settings.getSettings().autoInstallDeps) return null;
   let manager: PackageManager = 'npm';
   try {
@@ -194,7 +215,7 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
     notice,
     hookError && linkHookFailed(project, hookError),
     await linkSubmodules(link.path, project, signal),
-    await setUpLink(link, project, signal),
+    ...await setUpLink(link, project, signal),
   ].filter(Boolean).join('\n\n');
   signal.throwIfAborted();
   logger.info(`Linked ${link.repoPath} to thread ${thread.id} at ${link.path}`);

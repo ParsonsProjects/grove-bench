@@ -470,7 +470,7 @@ describe('validateSettings', () => {
 
 describe("a project's own settings", () => {
   it('are kept with what a newer version added, and one that is damaged is left out alone and named', () => {
-    const good = { baseBranch: 'dev', permissionModes: { 'claude-code': 'plan' }, copyFiles: [], later: 1 };
+    const good = { baseBranch: 'dev', permissionModes: { 'claude-code': 'plan' }, copyFiles: [], setupCommand: 'npm ci', later: 1 };
     const { settings, leftOut } = upgradeSettings({ schemaVersion: SETTINGS_SCHEMA_VERSION, projectSettings: { '/a': good, '/b': { copyFiles: '.env' } } });
     expect(settings.projectSettings).toEqual({ '/a': good });
     expect(leftOut).toEqual(['settings of the project /b']);

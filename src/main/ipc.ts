@@ -7,6 +7,7 @@ import { parseCheckoutId } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, PluginPlace, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
 import { linkedProjectNotes } from './linked-projects.js';
+import { runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
 import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
 import { linkChangeNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
@@ -743,6 +744,25 @@ export function registerHandlers() {
         const autoInstall = settings.getSettings().autoInstallDeps;
         if (autoInstall) await installDeps(worktree.path, null);
 
+        // The project's own setup command, once what it may need is there.
+        // One that fails is said, and the thread still starts.
+        const runSetup = async (dir: string, repoPath: string, project?: string) => {
+          const command = setupCommand(repoPath);
+          if (!command) return;
+          if (!project && !win.isDestroyed()) win.webContents.send(IPC.SESSION_STATUS, worktree.id, 'installing');
+          emitPrelaunch({ type: 'status', message: `Running ${project ? `${project}'s` : 'the'} setup command…` });
+          try {
+            await runSetupCommand(command, dir, signal);
+            perfSteps.step(id, project ? `${project} setup command` : 'setup command');
+          } catch (e) {
+            if (signal.aborted) throw e;
+            perfSteps.step(id, project ? `${project} setup command (failed)` : 'setup command (failed)');
+            logger.warn(`The setup command of ${repoPath} didn't work in ${dir}:`, e);
+            emitPrelaunch({ type: 'error', message: setupCommandFailed(e, project) });
+          }
+        };
+        await runSetup(worktree.path, opts.repoPath);
+
         // Linked projects' worktrees, on the same branch name. One that
         // fails is said and left out: the thread still starts.
         for (const plan of links) {
@@ -764,6 +784,7 @@ export function registerHandlers() {
               logger.warn(`Failed to copy untracked files to ${link.path}:`, e);
             }
             if (autoInstall) await installDeps(link.path, project);
+            await runSetup(link.path, plan.repoPath, project);
           } catch (e) {
             if (signal.aborted) throw e;
             logger.warn(`Could not link ${plan.repoPath} to ${id}:`, e);

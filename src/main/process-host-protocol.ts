@@ -136,6 +136,10 @@ export interface SpawnRequest {
    *  `shell: true` does: `file` and `args` joined with spaces, unquoted, so
    *  the caller quotes them. */
   shell?: boolean;
+  /** On Windows, hand the program its arguments as they are, joined with
+   *  spaces (Node's windowsVerbatimArguments): cmd.exe reads a command line
+   *  its own way, not with the quoting Node adds. */
+  verbatimArgs?: boolean;
 }
 
 /** 'kill-tree': kill the process and everything it started, from where it
@@ -294,7 +298,8 @@ export function isSpawnRequest(value: unknown): value is SpawnRequest {
     && (r.env === undefined || (typeof r.env === 'object' && r.env !== null))
     && (r.findCommand === undefined || typeof r.findCommand === 'boolean')
     && (r.stdout === undefined || r.stdout === 'pipe' || r.stdout === 'ignore')
-    && (r.shell === undefined || typeof r.shell === 'boolean');
+    && (r.shell === undefined || typeof r.shell === 'boolean')
+    && (r.verbatimArgs === undefined || typeof r.verbatimArgs === 'boolean');
 }
 
 /** Whether `value` is input for, or a request to stop, a spawned process. */

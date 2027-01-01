@@ -249,7 +249,7 @@ export const AGENT_SPRITES: Record<AgentSpriteState, AgentSprite> = {
   sleeping: sprite('Sleeping', 'text-neutral-500', [withSymbol(ASLEEP, ZZZ)]),
   error: sprite('Error', 'text-status-error', [withSymbol(SIT, BANG)]),
   starting: sprite('Starting', 'text-status-working', [WALK_A, WALK_B], { frameSeconds: 0.35 }),
-  installing: sprite('Installing dependencies', 'text-status-working', [WALK_A, WALK_B], { frameSeconds: 0.35 }),
+  installing: sprite('Setting up the worktree', 'text-status-working', [WALK_A, WALK_B], { frameSeconds: 0.35 }),
   removing: sprite('Removing', 'text-muted-foreground', [ASLEEP], { fade: true }),
   allowed: sprite('Allowed', 'text-green-400', [withSymbol(SIT, CHECK)]),
   denied: sprite('Denied', 'text-destructive', [withSymbol(SIT, CROSS)]),

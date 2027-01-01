@@ -97,6 +97,8 @@ export interface SpawnProcessOptions {
   stdout?: 'pipe' | 'ignore';
   /** Run `file` and `args` as one command line in a shell (SpawnRequest). */
   shell?: boolean;
+  /** Windows: its arguments as they are, with no quoting added (SpawnRequest). */
+  verbatimArgs?: boolean;
   /** false: its output isn't an agent's (the commands runInAgentHost runs:
    *  gh, typeperf, the claude CLI's calls), so it is handed on without
    *  timeOutput, and the health line's "agent output" leaves it out. Kept in

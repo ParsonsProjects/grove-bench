@@ -195,49 +195,66 @@
     </SettingsGroup>
   {/if}
 
-  {#if hasGit && copyFiles}
+  {#if hasGit}
     <SettingsGroup title="New worktrees">
-      <ListSetting
-        setting="project-copy-files"
-        label="Files to copy"
-        items={copyFiles}
-        placeholder="e.g. apps/*/.env"
-        removeLabel="Don't copy"
-        check={(value: string) => {
-          const error = copyPatternError(value);
-          return error ? { error } : null;
-        }}
-        onadd={(value: string) => setCopyFiles([...new Set([...copyFiles, copyPattern(value)])])}
-        onremove={(index: number) => setCopyFiles(copyFiles.filter((_, i) => i !== index))}
+      {#if copyFiles}
+        <ListSetting
+          setting="project-copy-files"
+          label="Files to copy"
+          items={copyFiles}
+          placeholder="e.g. apps/*/.env"
+          removeLabel="Don't copy"
+          check={(value: string) => {
+            const error = copyPatternError(value);
+            return error ? { error } : null;
+          }}
+          onadd={(value: string) => setCopyFiles([...new Set([...copyFiles, copyPattern(value)])])}
+          onremove={(index: number) => setCopyFiles(copyFiles.filter((_, i) => i !== index))}
+        >
+          {#snippet help()}
+            Files that aren't in git, copied from the project folder. <code>*</code> matches any name and <code>**</code> any folders.
+          {/snippet}
+        </ListSetting>
+        <div class="flex flex-col items-start gap-1 text-xs text-muted-foreground" aria-live="polite" data-copy-match>
+          {#if match?.error}
+            <p class="text-destructive">Couldn't look for the files: {match.error}</p>
+          {:else if match && match.files.length > 0}
+            <p>
+              {match.more ? `Only the first ${match.files.length} are copied, as more match. ` : ''}Copied now:
+              {named(match.files)}.
+            </p>
+          {:else if match}
+            <p>{copyFiles.length > 0 ? 'The project has none of these to copy now.' : 'Nothing is copied.'}</p>
+          {/if}
+          {#if match?.tracked}
+            <p>{match.tracked} more {match.tracked === 1 ? 'is' : 'are'} in git, so already there.</p>
+          {/if}
+          {#if match && match.unignored.length > 0}
+            <Notice tone="warning" class="max-w-xl"><p>
+              Git doesn't ignore {named(match.unignored)}, so {match.unignored.length === 1 ? 'it shows' : 'they show'} as a change in
+              new worktrees and an agent can commit {match.unignored.length === 1 ? 'it' : 'them'}. Add {match.unignored.length === 1 ? 'it' : 'them'} to .gitignore to prevent that.
+            </p></Notice>
+          {/if}
+          {#if own.copyFiles}
+            <Button variant="link" size="inline" class="text-xs" onclick={() => setCopyFiles(undefined)}>Use Grove's list</Button>
+          {/if}
+        </div>
+      {/if}
+      <SettingRow
+        setting="project-setup-command"
+        label="Setup command"
+        for="settings-project-setup"
+        description="Runs in each new worktree before the agent starts, in Command Prompt. The thread waits for it, so it has to finish by itself."
       >
-        {#snippet help()}
-          Files that aren't in git, copied from the project folder. <code>*</code> matches any name and <code>**</code> any folders.
-        {/snippet}
-      </ListSetting>
-      <div class="flex flex-col items-start gap-1 text-xs text-muted-foreground" aria-live="polite" data-copy-match>
-        {#if match?.error}
-          <p class="text-destructive">Couldn't look for the files: {match.error}</p>
-        {:else if match && match.files.length > 0}
-          <p>
-            {match.more ? `Only the first ${match.files.length} are copied, as more match. ` : ''}Copied now:
-            {named(match.files)}.
-          </p>
-        {:else if match}
-          <p>{copyFiles.length > 0 ? 'The project has none of these to copy now.' : 'Nothing is copied.'}</p>
-        {/if}
-        {#if match?.tracked}
-          <p>{match.tracked} more {match.tracked === 1 ? 'is' : 'are'} in git, so already there.</p>
-        {/if}
-        {#if match && match.unignored.length > 0}
-          <Notice tone="warning" class="max-w-xl"><p>
-            Git doesn't ignore {named(match.unignored)}, so {match.unignored.length === 1 ? 'it shows' : 'they show'} as a change in
-            new worktrees and an agent can commit {match.unignored.length === 1 ? 'it' : 'them'}. Add {match.unignored.length === 1 ? 'it' : 'them'} to .gitignore to prevent that.
-          </p></Notice>
-        {/if}
-        {#if own.copyFiles}
-          <Button variant="link" size="inline" class="text-xs" onclick={() => setCopyFiles(undefined)}>Use Grove's list</Button>
-        {/if}
-      </div>
+        <Input
+          id="settings-project-setup"
+          type="text"
+          class="max-w-xl font-mono"
+          spellcheck={false}
+          placeholder="e.g. npm ci && npm run build"
+          bind:value={() => own.setupCommand ?? '', (v: string) => projectSettingsStore.set(repo, 'setupCommand', v || undefined)}
+        />
+      </SettingRow>
     </SettingsGroup>
   {/if}
 {/if}
