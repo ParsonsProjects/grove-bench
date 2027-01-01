@@ -2859,6 +2859,64 @@ describe('pull requests', () => {
       expect(await invoke(IPC.GIT_PUSH_STOP, 's1')).toBe(false);
     });
 
+    it.each([['its own', 's1'], ["a linked project's", checkoutId('s1', '/b')]])('ends with its thread: %s', async (_what, id) => {
+      m.worktreeManager.getWorktree.mockImplementation(() => ({ ...wtInfo(), linked: [{ repoPath: '/b', path: '/wt/b/s1', branch: 'feat' }] }));
+      let kill!: () => void;
+      vi.mocked(git.push).mockImplementationOnce((_cwd, _branch, signal) => new Promise((_resolve, reject) => { kill = () => reject(signal!.reason as Error); }));
+      const ended = expect(invoke(IPC.PR_CREATE, id, { title: 't', body: 'b' })).rejects.toThrow(PUSH_STOPPED);
+      await started();
+      const deleted = invoke(IPC.SESSION_DESTROY, 's1', true);
+      await flush();
+      // Nothing is removed under it, and no other one starts.
+      expect(m.sessionManager.destroySession).not.toHaveBeenCalled();
+      await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('being deleted');
+      kill();
+      await Promise.all([ended, deleted]);
+      expect(m.worktreeManager.remove).toHaveBeenCalledWith('s1', true);
+      expect(gh.prCreate).not.toHaveBeenCalled();
+      // Its worktree is going: no time is spent on where the branch stands.
+      expect(git.fetchAfterStop).not.toHaveBeenCalled();
+    });
+
+    it("doesn't keep a thread from being deleted when it won't end, and makes no PR once it does", async () => {
+      vi.useFakeTimers();
+      try {
+        let finish!: () => void;
+        vi.mocked(git.push).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+        const ended = expect(invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' })).rejects.toThrow(PUSH_STOPPED);
+        await vi.advanceTimersByTimeAsync(0);
+        const deleted = invoke(IPC.SESSION_DESTROY, 's1', false);
+        await vi.advanceTimersByTimeAsync(14_000);
+        expect(m.worktreeManager.remove).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(2000);
+        await deleted;
+        expect(m.worktreeManager.remove).toHaveBeenCalled();
+        finish();
+        await ended;
+        expect(gh.prCreate).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('ends before its project is unlinked, and only that one', async () => {
+      const info = { ...wtInfo(), linked: [{ repoPath: '/b', path: '/wt/b/s1', branch: 'feat' }] };
+      m.worktreeManager.getWorktree.mockImplementation(() => info);
+      m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(info);
+      m.sessionManager.getSession.mockReturnValue({ id: 's1', status: 'running' });
+      const endOwn = slowPush();
+      const own = invoke(IPC.GIT_PUSH, 's1');
+      await started();
+      slowPush();
+      const linked = expect(invoke(IPC.GIT_PUSH, checkoutId('s1', '/b'))).rejects.toThrow(PUSH_STOPPED);
+      await vi.waitFor(() => expect(git.push).toHaveBeenCalledTimes(2));
+      await invoke(IPC.SESSION_UNLINK_PROJECT, 's1', '/b', false);
+      await linked;
+      expect(m.sessionManager.unlinkStopped).toHaveBeenCalled();
+      endOwn();
+      await expect(own).resolves.toBeUndefined();
+    });
+
     it("stops the base branch's", async () => {
       vi.mocked(publish.pushBase).mockImplementationOnce((_repo, signal) => new Promise((_resolve, reject) => {
         signal?.addEventListener('abort', () => reject(signal.reason as Error));

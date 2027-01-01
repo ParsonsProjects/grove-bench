@@ -3,7 +3,7 @@ import { isSkipped } from './process-host.js';
 import { inBackground } from './background-work.js';
 import { IPC, isPermissionMode, PUSH_STOPPED } from '../shared/types.js';
 import { commandFor } from '../shared/shell-command.js';
-import { parseCheckoutId } from '../shared/checkout-id.js';
+import { parseCheckoutId, threadOf } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, PluginPlace, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
 import { NOT_ON_GITHUB } from '../shared/github-links.js';
@@ -93,6 +93,8 @@ import { replaceMisspelling, addWordToDictionary } from './spellcheck.js';
 import crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { pathExists } from './fs-utils.js';
+import { within } from './within.js';
+import { samePath } from '../shared/project-path.js';
 import { isPathInside } from './agent-utils.js';
 import { isMarkdownFile } from '../shared/attachments.js';
 import * as path from 'node:path';
@@ -996,6 +998,7 @@ export function registerHandlers() {
   ipcMain.handle(IPC.SESSION_UNLINK_PROJECT, async (_event, sessionId: unknown, repoPath: unknown, deleteBranch: unknown) => {
     await linkableThread(sessionId, repoPath, 'Remove');
     const id = sessionId as string;
+    await endPushes((p) => threadOf(p) === id && samePath(parseCheckoutId(p).linkedRepo ?? '', repoPath as string));
     // With the agent stopped, so nothing it runs holds files there.
     await sessionManager.unlinkStopped(id, async () => {
       const unlinked = await worktreeManager.unlinkProject(id, repoPath as string, deleteBranch === true);
@@ -1017,6 +1020,7 @@ export function registerHandlers() {
     const label = deleteConversation === true ? (await worktreeManager.threadLabels()).get(id) : undefined;
     try {
       previewManager.close(id);
+      await endPushes((p) => threadOf(p) === id);
       await terminalManager.killAllForSession(id);
       await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
       kept = await worktreeManager.remove(id, deleteBranch);
@@ -2274,9 +2278,10 @@ export function registerHandlers() {
       : `No branch is checked out, so nothing was pushed. Commits made like this are on no branch: make a branch to keep them, or switch back to ${checkout.branch}.`);
   }
 
-  /** The pushes under way, each until the PR it is for is made too. `stop`
-   *  while it can still be stopped: making the PR can't be. */
-  const pushes = new Set<{ id: string; path: string; stop?: AbortController }>();
+  /** A push under way, until the PR it is for is made too. `stop` while it
+   *  can still be stopped: making the PR can't be. */
+  interface RunningPush { id: string; path: string; stop?: AbortController; ended: Promise<void> }
+  const pushes = new Set<RunningPush>();
   /** The automatic branch renames under way, which a push waits for. */
   const autoRenames = new Set<Promise<unknown>>();
 
@@ -2291,13 +2296,32 @@ export function registerHandlers() {
   /** Run a push from `path` that stopPush can stop, until it says it has
    *  `pushed`. */
   async function whilePushing<T>(id: string, path: string, run: (signal: AbortSignal, pushed: () => void) => Promise<T>): Promise<T> {
+    refuseIfDeleting(threadOf(id));
     const stop = new AbortController();
-    const entry: { id: string; path: string; stop?: AbortController } = { id, path, stop };
+    let end!: () => void;
+    const entry: RunningPush = { id, path, stop, ended: new Promise((resolve) => { end = resolve; }) };
     pushes.add(entry);
     try {
       return await run(stop.signal, () => { delete entry.stop; });
     } finally {
       pushes.delete(entry);
+      end();
+    }
+  }
+
+  /** Why a push is stopped when its worktree is about to be deleted. */
+  const WORKTREE_GOING = new Error(PUSH_STOPPED);
+  /** The longest to wait for such a push: one that won't end must not keep
+   *  the thread from being deleted. */
+  const PUSH_END_WAIT_MS = 15_000;
+
+  /** Stop the pushes from these checkouts, and wait until they have ended: on
+   *  Windows git and its hooks hold the worktree they run in. */
+  async function endPushes(isGoing: (checkout: string) => boolean): Promise<void> {
+    const running = [...pushes].filter((p) => isGoing(p.id));
+    for (const { stop } of running) stop?.abort(WORKTREE_GOING);
+    if (running.length > 0 && !(await within(Promise.all(running.map((p) => p.ended)), PUSH_END_WAIT_MS))) {
+      logger.warn(`A push from ${running.map((p) => p.path).join(', ')} hasn't ended, though its worktree is being deleted`);
     }
   }
 
@@ -2315,6 +2339,7 @@ export function registerHandlers() {
       } catch (e) {
         // So where the branch stands can be read again: origin has commits
         // never fetched here, or may have got these before the stop.
+        if (signal.reason === WORKTREE_GOING) throw e;
         if (signal.aborted) await fetchAfterStop(checkout.path, branch);
         else if (isPushRefused(e)) await worktreeManager.fetchBranch(checkout.repoPath, branch);
         throw e;
