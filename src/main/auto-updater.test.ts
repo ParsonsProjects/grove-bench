@@ -237,6 +237,23 @@ describe('auto-updater', () => {
     expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
   });
 
+  it('has the installer open the app again when it was started while closing, if an update is ready', async () => {
+    await init();
+    expect(mod.reopenWithUpdate()).toBe(false);
+    nextCheck([['checking-for-update'], ['update-available', RELEASE], ['update-downloaded', RELEASE]]);
+    await mod.checkForUpdate();
+    expect(mod.reopenWithUpdate()).toBe(true);
+    expect(updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+  });
+
+  it('leaves opening the app again to the caller when the installer has gone', async () => {
+    await init();
+    nextCheck([['checking-for-update'], ['update-available', RELEASE], ['update-downloaded', { ...RELEASE, downloadedFile: '/gone/setup.exe' }]]);
+    await mod.checkForUpdate();
+    expect(mod.reopenWithUpdate()).toBe(false);
+    expect(updater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
   it('does not restart before an update is downloaded', async () => {
     await init();
     await mod.restartToUpdate();
