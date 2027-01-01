@@ -1469,7 +1469,8 @@ export class PreviewManager {
       const focused = await this.withDebugger(call, wc, async (send) => {
         const where = await runInPage<string>(send, focusedScript());
         call.sending('The key press');
-        for (const event of keyPressEvents(press)) await send('Input.dispatchKeyEvent', event);
+        // Together, so a call that ends early can't leave a key held down.
+        await Promise.all(keyPressEvents(press).map((event) => send('Input.dispatchKeyEvent', event)));
         return where;
       });
       this.noteAction(sessionId, `Pressed ${press.label}`);
@@ -1589,8 +1590,10 @@ export class PreviewManager {
 
   private async pressKey(send: (method: string, params?: object) => Promise<unknown>, key: string, keyCode: number, text?: string): Promise<void> {
     const base = { key, code: key, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
-    await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+    await Promise.all([
+      send('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) }),
+      send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }),
+    ]);
   }
 
   /** Real (trusted) input goes through the DevTools protocol, which works on

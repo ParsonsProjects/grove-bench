@@ -154,6 +154,25 @@ describe('PreviewManager: what the agent\'s calls send to its page', () => {
     expect(sent).toEqual(CLICK);
   });
 
+  it('lets go of every key when a key press ends early', async () => {
+    const { ops, wc, sent } = setUp(() => '<input>');
+    wc.debugger.sendCommand.mockImplementation((method, params) => {
+      if (method === 'Runtime.evaluate') return Promise.resolve({ result: { value: { ...spot, holds: { value: '', length: 0 } } } });
+      sent.push(`${params.type} ${(params as { key?: string }).key}`);
+      return new Promise(() => {});
+    });
+    const pressed = expect(ops.pressKey('Control+A')).rejects.toThrow('The key press was sent to the page');
+    await vi.advanceTimersByTimeAsync(45_000);
+    await pressed;
+    expect(sent).toEqual(['rawKeyDown Control', 'rawKeyDown a', 'keyUp a', 'keyUp Control']);
+
+    sent.length = 0;
+    const cleared = expect(ops.type({ label: 'Name' }, '', {})).rejects.toThrow('The text was sent to the page');
+    await vi.advanceTimersByTimeAsync(45_000);
+    await cleared;
+    expect(sent).toEqual(['keyDown Backspace', 'keyUp Backspace']);
+  });
+
   it('still waits for a page the action itself opened', async () => {
     const { ops, wc, agent } = setUp(() => spot);
     let done = false;
