@@ -3200,6 +3200,43 @@ describe('pagination — loadOlderUntil', () => {
     expect(messageStore.isLoadingOlder(SID)).toBe(false);
   });
 
+  it('brings answers that come during a jump to what it has read already', async () => {
+    const page = (startIndex: number, events: import('../../shared/types.js').AgentEvent[]): import('../../shared/types.js').EventHistoryPage => ({
+      events, totalCount: 5000, startIndex, turn: { ...IDLE_TURN, pendingPromptIds: ['r1', 'e1'] },
+    });
+    const asks: import('../../shared/types.js').AgentEvent[] = [
+      { type: 'assistant_tool_use', toolName: 'Read', toolInput: {}, toolUseId: 't0', uuid: 'a0' },
+      { type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId: 't1', uuid: 'a1' },
+      { type: 'permission_request', toolName: 'Bash', toolInput: {}, toolUseId: 't1', requestId: 'r1' },
+      { type: 'elicitation_request', requestId: 'e1', request: { serverName: 'srv', message: 'Which one?', mode: 'form', requestedSchema: { type: 'object' } } },
+    ];
+    messageStore.setIsRunning(SID, true);
+    messageStore.messagesBySession[SID] = [{ kind: 'text', id: 'm1', text: 'newest', uuid: 'a9' }];
+    messageStore.setPagination(SID, 5000, 4000);
+    let answer!: (p: import('../../shared/types.js').EventHistoryPage) => void;
+    let fail!: (e: Error) => void;
+    mockGroveBench.getEventHistoryPage
+      .mockResolvedValueOnce(page(3000, asks))
+      .mockImplementationOnce(() => new Promise((r) => { answer = r; }))
+      .mockImplementationOnce(() => new Promise((_, r) => { fail = r; }));
+
+    const jump = messageStore.loadOlderUntil(SID, 1500);
+    await vi.waitFor(() => expect(mockGroveBench.getEventHistoryPage).toHaveBeenCalledTimes(2));
+    messageStore.ingestEvent(SID, { type: 'tool_result', toolUseId: 't0', content: 'the file' });
+    messageStore.ingestEvent(SID, { type: 'permission_resolved', toolUseId: 't1', requestId: 'r1', decision: 'allow' });
+    // An older call with the same id isn't the one it is for.
+    answer(page(2000, [{ type: 'assistant_tool_use', toolName: 'Read', toolInput: {}, toolUseId: 't0', uuid: 'b0' }]));
+    await vi.waitFor(() => expect(mockGroveBench.getEventHistoryPage).toHaveBeenCalledTimes(3));
+    messageStore.ingestEvent(SID, { type: 'elicitation_resolved', requestId: 'e1', action: 'accept' });
+    fail(new Error('disk error'));
+    await expect(jump).rejects.toThrow('disk error');
+
+    const msgs = messageStore.getMessages(SID) as unknown as Record<string, unknown>[];
+    expect(msgs.filter((m) => m.toolUseId === 't0').map((m) => m.result)).toEqual([undefined, 'the file']);
+    expect(msgs.find((m) => m.kind === 'permission')).toMatchObject({ resolved: true, decision: 'allow' });
+    expect(msgs.find((m) => m.kind === 'elicitation')).toMatchObject({ resolved: true });
+  });
+
   it('does nothing when the target is already loaded', async () => {
     messageStore.setPagination(SID, 500, 100);
     await messageStore.loadOlderUntil(SID, 100);

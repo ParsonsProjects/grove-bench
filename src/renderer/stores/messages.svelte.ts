@@ -909,6 +909,7 @@ class MessageStore {
       do {
         const page = await window.groveBench.getEventHistoryPage(sessionId, Math.max(pageSize, Math.min(from - until, JUMP_PAGE_EVENTS)), from);
         if (!fits()) return;
+        older = this.answerOrphans(sessionId, older);
 
         const scratch = new MessageStore(false);
         scratch._replayBuffer = [];
@@ -949,10 +950,27 @@ class MessageStore {
       // Ensure loading is cleared even on error, keeping the pages read
       // before it.
       if (fits()) {
+        older = this.answerOrphans(sessionId, older);
         if (older.length > 0) this.messagesBySession[sessionId] = [...older, ...this.getMessages(sessionId)];
         this.paginationBySession[sessionId] = { totalCount: p.totalCount, loadedFromIndex: from, loading: false };
       }
     }
+  }
+
+  /** Results and answers that came while a jump read on, for the messages it
+   *  had read by then: those aren't in the thread yet, where they were looked
+   *  for. The rest wait for the next page. */
+  private answerOrphans(sessionId: string, older: ChatMessage[]): ChatMessage[] {
+    const orphans = this.orphanReplayEvents.get(sessionId);
+    if (!orphans || older.length === 0) return older;
+    const scratch = new MessageStore(false);
+    scratch._replayBuffer = older;
+    scratch._replaySessionId = sessionId;
+    for (const event of orphans) scratch.ingestEvent(sessionId, event);
+    const rest = scratch.orphanReplayEvents.get(sessionId);
+    if (rest) this.orphanReplayEvents.set(sessionId, rest);
+    else this.orphanReplayEvents.delete(sessionId);
+    return scratch._replayBuffer;
   }
 
   /**
