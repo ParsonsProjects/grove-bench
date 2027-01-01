@@ -289,8 +289,8 @@ export class TurnFiles {
 
   /**
    * Stop watching, and return the files the turn made: still there, not
-   * empty, and written since it began (watchers also report files only
-   * read). A web page counts only when it is new this turn and wasn't
+   * empty, and written or created since it began (watchers also report files
+   * only read). A web page counts only when it is new this turn and wasn't
    * edited in place, so editing a site's pages doesn't list them. Nor do
    * files git wrote, not the agent (see broughtIn). Images come first, then
    * by path; past MAX_LISTED they're counted in `more`.
@@ -304,7 +304,8 @@ export class TurnFiles {
       const kind = madeFileKind(rel);
       try {
         const st = await this.stat(absPath);
-        if (!kind || !st.isFile() || st.size === 0 || st.mtimeMs < since) return;
+        // A copy, or a file out of an archive, can keep the date of the original.
+        if (!kind || !st.isFile() || st.size === 0 || Math.max(st.mtimeMs, st.birthtimeMs) < since) return;
         if (kind === 'html' && (this.edited.has(this.caseKey(absPath)) || !(st.birthtimeMs >= since))) return;
         found.push({ path: rel.split(path.sep).join('/'), absPath, kind, size: st.size });
       } catch { /* gone again: a temp file */ }

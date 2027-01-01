@@ -105,7 +105,7 @@ describe('TurnFiles', () => {
 
   it('leaves out files only read during the turn, gone again, empty, or not files', async () => {
     const { t, change } = turn({
-      'read.png': { mtimeMs: START - 60_000 },
+      'read.png': { mtimeMs: START - 60_000, birthtimeMs: START - 60_000 },
       'empty.png': { size: 0 },
       'folder.png': { dir: true },
       'kept.png': {},
@@ -115,8 +115,15 @@ describe('TurnFiles', () => {
     expect((await t.finish()).files.map((f) => f.path)).toEqual(['kept.png']);
   });
 
+  it('lists a copy that kept the date of its original', async () => {
+    const { t, change } = turn({ 'copied.png': { mtimeMs: START - 86_400_000 }, 'unknown.png': { mtimeMs: START - 60_000, birthtimeMs: 0 } });
+    change('copied.png');
+    change('unknown.png');
+    expect((await t.finish()).files.map((f) => f.path)).toEqual(['copied.png']);
+  });
+
   it('allows for file times that trail the clock', async () => {
-    const { t, change } = turn({ 'shot.png': { mtimeMs: START - 1500 } });
+    const { t, change } = turn({ 'shot.png': { mtimeMs: START - 1500, birthtimeMs: START - 1500 } });
     change('shot.png');
     expect((await t.finish()).files).toHaveLength(1);
   });
@@ -418,6 +425,18 @@ describe('TurnFiles in a git repository', () => {
     }, '[merged].png', 'new.png', 'base.png', 'committed.png')).toEqual(['base.png', 'committed.png', 'new.png']);
     run('checkout', '-q', '--', '.');
     expect(await made(() => run('checkout', '-q', 'other'), 'switched.png')).toEqual([]);
+  });
+
+  it('leaves out files a checkout or a stash writes again, whatever their date, and keeps a copy', async () => {
+    const old = new Date(Date.now() - 86_400_000);
+    expect(await made(() => {
+      fs.rmSync(path.join(dir, 'base.png'));
+      run('checkout', '-q', '--', 'base.png');
+      save('mine.png', 'drawn again');
+      run('stash', '-q');
+      save('copied.png');
+      for (const rel of ['base.png', 'mine.png', 'copied.png']) fs.utimesSync(path.join(dir, rel), old, old);
+    }, 'base.png', 'mine.png', 'copied.png')).toEqual(['copied.png']);
   });
 
   it('keeps one the agent added to an earlier commit, and leaves out those a rebase wrote again', async () => {
