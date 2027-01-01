@@ -1339,8 +1339,8 @@ export interface PrReviewComment {
   resolved?: true;
   /** The line it was on has changed since. */
   outdated?: true;
-  /** On the comment that started a thread on a line of code: GitHub's id of
-   *  the thread, and what the gh account may do to it. */
+  /** For one on a line of code: GitHub's id of its thread, and what the gh
+   *  account may do to that. */
   thread?: { id: string; canReply?: true; /** Or reopen it, when resolved. */ canResolve?: true };
 }
 

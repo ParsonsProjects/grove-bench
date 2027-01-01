@@ -1446,12 +1446,15 @@ class PrStore {
   }
 
   /** Mark a thread resolved on GitHub, or open it again. Whether it did. */
-  setThreadResolved(id: string, thread: PrCommentThread, resolved: boolean): Promise<boolean> {
-    return this.changeThread(id, thread, 'resolve', async (pr) => {
+  async setThreadResolved(id: string, thread: PrCommentThread, resolved: boolean): Promise<boolean> {
+    const done = await this.changeThread(id, thread, 'resolve', async (pr) => {
       if (!thread.github) throw new Error("GitHub didn't say which thread this is");
       await window.groveBench.setPrThreadResolved(id, pr, thread.github.id, resolved);
       return (list) => list.map((c) => ((c.replyTo ?? c.id) === thread.id ? { ...c, resolved: resolved ? true as const : undefined } : c));
     });
+    // A merge can wait for every conversation to be resolved.
+    if (done) void this.refresh(id, true);
+    return done;
   }
 
   /** Change a thread on GitHub, then the comments here in the same way, so

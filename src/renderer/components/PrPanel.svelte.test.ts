@@ -518,6 +518,23 @@ describe('The Branch button and tab', () => {
         expect(cards()).toHaveLength(3);
       });
 
+      it('asks again whether the PR can merge, which can wait for resolved threads', async () => {
+        vi.mocked(window.groveBench.getPrs).mockClear();
+        await fireEvent.click(button(/^Resolve: alice/));
+        await waitFor(() => expect(window.groveBench.getPrs).toHaveBeenCalledWith(ACTIVE));
+      });
+
+      it('keeps the keyboard on a dismissed comment you resolve, not on the button of another', async () => {
+        vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: ['a', 'b', 'c'].map((n) =>
+          comment({ id: `comment-${n}`, author: n, thread: { ...on, id: `T${n}` } })), more: false });
+        await prStore.loadComments(ACTIVE, true);
+        await fireEvent.click(button(/^Dismiss: c/));
+        await fireEvent.click(button(/^Show 1 dismissed/));
+        button(/^Resolve: c/).focus();
+        await fireEvent.click(button(/^Resolve: c/));
+        await waitFor(() => expect(button(/^Unresolve: c/)).toHaveFocus());
+      });
+
       it('reads the comments again when a read was under way as it changed', async () => {
         const old = await window.groveBench.getPrReviewComments(ACTIVE, 42);
         let answer!: () => void;

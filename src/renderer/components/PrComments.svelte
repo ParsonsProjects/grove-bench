@@ -95,15 +95,17 @@
    *  goes to the other list: the keyboard goes on to the same button of the
    *  card that takes its place, or the last one, so you can go down the list. */
   function dismiss(thread: PrCommentThread, on: boolean) {
-    const next = buttonsAfter(thread, on, '[data-put-away]');
+    const next = buttonsAfter(thread, '[data-put-away]');
     prStore.setDismissed(id, thread.comments.map((c) => c.id), on);
     void keepFocus(...next);
   }
 
-  /** `from`: the thread leaves the open list, rather than the other one. */
-  function buttonsAfter(thread: PrCommentThread, from: boolean, button: string) {
-    const at = (from ? open : settled).findIndex((t) => t.id === thread.id);
-    const buttons = () => [...((from ? openList : settledList)?.children ?? [])].map((card) => card.querySelector(button));
+  /** Where the keyboard goes once `thread` has changed: its own card when it
+   *  stays in its list, as one dismissed and then resolved does. */
+  function buttonsAfter(thread: PrCommentThread, button: string) {
+    const inOpen = open.some((t) => t.id === thread.id);
+    const at = (inOpen ? open : settled).findIndex((t) => t.id === thread.id);
+    const buttons = () => [...((inOpen ? openList : settledList)?.children ?? [])].map((card) => card.querySelector(button));
     return [
       () => buttons().slice(at).find((b) => b !== null),
       () => buttons().findLast((b) => b !== null),
@@ -113,7 +115,7 @@
   }
 
   async function resolve(thread: PrCommentThread, on: boolean) {
-    const next = buttonsAfter(thread, on, '[data-resolve]');
+    const next = buttonsAfter(thread, '[data-resolve]');
     if (await prStore.setThreadResolved(id, thread, on)) void keepFocus(...next);
   }
 

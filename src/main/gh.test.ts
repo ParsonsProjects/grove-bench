@@ -915,19 +915,22 @@ describe('prReviewComments()', () => {
     expect(query[1]).toEqual(expect.arrayContaining(['owner={owner}', 'repo={repo}', 'number=42']));
   });
 
-  it("gives each thread's id with what this account may do to it, on the comment that started it", async () => {
+  it("gives each thread's id with what this account may do to it, also once the comment that started it was deleted", async () => {
     const may = { viewerCanReply: true, viewerCanResolve: true, viewerCanUnresolve: false };
     mockRun.mockImplementation(async (_cmd, args) => printed(
       args.includes('graphql') ? JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [
         { id: 'T1', isResolved: false, ...may, comments: { nodes: [{ fullDatabaseId: '1' }, { fullDatabaseId: '2' }] } },
         { id: 'T3', isResolved: true, ...may, comments: { nodes: [{ fullDatabaseId: '3' }] } },
+        { id: 'T4', isResolved: true, ...may, viewerCanUnresolve: true, comments: { nodes: [{ fullDatabaseId: '5' }] } },
       ] } } } } })
-        : args[1].includes('pulls/42/comments') ? JSON.stringify([{ id: 1, body: 'a' }, { id: 2, body: 'b', in_reply_to_id: 1 }, { id: 3, body: 'c' }])
+        : args[1].includes('pulls/42/comments') ? JSON.stringify([{ id: 1, body: 'a' }, { id: 2, body: 'b', in_reply_to_id: 1 }, { id: 3, body: 'c' }, { id: 5, body: 'e', in_reply_to_id: 4 }])
         : '[]',
     ));
-    expect((await prReviewComments('/repo', 42)).list.map((c) => c.thread)).toEqual([
-      { id: 'T1', canReply: true, canResolve: true }, undefined, { id: 'T3', canReply: true },
-    ]);
+    const { list } = await prReviewComments('/repo', 42);
+    const first = { id: 'T1', canReply: true, canResolve: true };
+    // GitHub has no way to reply to the last one, whose first comment is gone.
+    expect(list.map((c) => c.thread)).toEqual([first, first, { id: 'T3', canReply: true }, { id: 'T4', canResolve: true }]);
+    expect(list.map((c) => !!c.resolved)).toEqual([false, false, true, true]);
   });
 
   it('dates a comment on a line by when its review was sent, and a reply by itself', async () => {
