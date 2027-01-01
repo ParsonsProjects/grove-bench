@@ -77,19 +77,23 @@ export function popupCovers(bounds: PreviewBounds, doc: Document): boolean {
 }
 
 const NOTICE_GAP = 8;
+/** The least of the page worth showing beside a notice, in pixels. */
+const LEAST_HEIGHT = 100;
 
 /**
  * The box with its bottom above any notice (`data-notice`) in it. A notice
  * comes by itself, so the page makes room for it and stays usable: hiding it
- * would take the keyboard from someone typing in it. Hence never empty.
+ * would take the keyboard from someone typing in it. Null when that leaves too
+ * little of the page to use (a small window, a stack of notices).
  */
-export function aboveNotices(box: PreviewBounds, doc: Document): PreviewBounds {
+export function aboveNotices(box: PreviewBounds, doc: Document): PreviewBounds | null {
   let bottom = box.y + box.height;
   for (const el of Array.from(doc.querySelectorAll('[data-notice]'))) {
     const r = el.getBoundingClientRect();
     if (r.width > 0 && r.height > 0 && overlaps(box, r)) bottom = Math.min(bottom, Math.floor(r.top) - NOTICE_GAP);
   }
-  return { ...box, height: Math.max(1, bottom - box.y) };
+  const height = bottom - box.y;
+  return height < Math.min(box.height, LEAST_HEIGHT) ? null : { ...box, height };
 }
 
 /** True when two boxes share any area. */

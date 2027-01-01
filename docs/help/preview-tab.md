@@ -87,4 +87,4 @@ Ask for it in plain words, for example "start the dev server and check the signu
 
 Turn the agent's browser off under **Settings → Agents (Grovekeepers) → Let the agent use the Preview browser**. The change applies to agents started after it.
 
-Pages show on screen only while the Preview tab is open. When a Grove Bench menu or dialog opens over your page, a still picture of the page stands in until it closes. The page gets the keyboard back then, unless you pressed something in Grove Bench in between. For a notice, the page gets shorter so you can see both.
+Pages show on screen only while the Preview tab is open. When a Grove Bench menu or dialog opens over your page, a still picture of the page stands in until it closes. The page gets the keyboard back then, unless you pressed something in Grove Bench in between. For a notice, the page gets shorter so you can see both. In a small window that can leave too little of the page, and then the picture stands in until the notice goes.

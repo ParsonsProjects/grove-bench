@@ -171,6 +171,22 @@ describe('PreviewPanel', () => {
       expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1');
     });
 
+    it('goes into your page with Go to page once it shows, when the button\'s own tooltip hid it', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      const go = screen.getByRole('button', { name: 'Go to page' });
+      go.focus();
+      const tip = document.createElement('div');
+      tip.setAttribute('role', 'tooltip');
+      document.body.append(tip);
+      mockGroveBench.previewFocus.mockResolvedValueOnce(false);
+      await fireEvent.click(go);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      expect(mockGroveBench.previewFocus).toHaveBeenCalledOnce();
+      tip.remove();
+      await waitFor(() => expect(mockGroveBench.previewFocus).toHaveBeenCalledTimes(2));
+    });
+
     it('goes from the address into the page once it is on screen', async () => {
       render(PreviewPanel, { sessionId: 's1', active: true });
       await open('localhost:5173');
@@ -232,14 +248,55 @@ describe('PreviewPanel', () => {
       expect(mockGroveBench.previewSetViewport).not.toHaveBeenCalledWith('s1', null);
     });
 
+    it('hides the page when a notice leaves too little of it, and gives the keyboard back though you typed on', async () => {
+      previewStore.applyState('s1', 'user', page());
+      render(PreviewPanel, { sessionId: 's1', active: true });
+      const notice = document.createElement('div');
+      notice.dataset.notice = '';
+      notice.getBoundingClientRect = () => new DOMRect(200, 100, 300, 40);
+      try {
+        for (const movedOn of [false, true]) {
+          await waitFor(() => expect(lastViewport()?.[1]).toMatchObject({ height: 400 }));
+          document.body.append(notice);
+          await waitFor(() => expect(lastViewport()).toEqual(['s1', null]));
+          leftPage();
+          expect(screen.getByRole('button', { name: 'Go to page' })).toHaveFocus();
+          await fireEvent.keyDown(document.activeElement!, { key: 'h' });
+          if (movedOn) address().focus();
+          notice.remove();
+          await waitFor(() => expect(lastViewport()).toEqual(['s1', expect.objectContaining({ height: 400 }), !movedOn]));
+        }
+      } finally {
+        notice.remove();
+      }
+    });
+
     it('goes on into the page from Try again', async () => {
       previewStore.applyState('s1', 'user', page({ error: { code: -102, description: 'ERR_CONNECTION_REFUSED', url: 'http://localhost:5173/' } }));
       render(PreviewPanel, { sessionId: 's1', active: true });
       leftPage();
       expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
       await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      // You went to another app meanwhile: once you're back.
+      const inFront = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
       previewStore.applyState('s1', 'user', page());
+      await waitFor(() => expect(lastViewport()?.[1]).toMatchObject({ width: 600 }));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      expect(mockGroveBench.previewFocus).not.toHaveBeenCalled();
+      inFront.mockReturnValue(true);
       await waitFor(() => expect(mockGroveBench.previewFocus).toHaveBeenCalledWith('s1'));
+      expect(mockGroveBench.previewFocus).toHaveBeenCalledOnce();
+
+      // Back by a click somewhere in Grove: the keyboard stays there.
+      inFront.mockReturnValue(false);
+      previewStore.applyState('s1', 'user', page({ error: { code: -102, description: 'ERR_CONNECTION_REFUSED', url: 'http://localhost:5173/' } }));
+      await fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+      previewStore.applyState('s1', 'user', page());
+      await fireEvent.pointerDown(address());
+      inFront.mockRestore();
+      address().focus();
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      expect(mockGroveBench.previewFocus).toHaveBeenCalledOnce();
     });
 
     it('goes to a name and password the page asks for, and back into the page after', async () => {

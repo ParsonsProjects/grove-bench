@@ -97,12 +97,16 @@ describe('popupCovers and aboveNotices', () => {
     expect(popupCovers(page, document)).toBe(false);
   });
 
-  it('ends the page above a notice, and never hides it for one', () => {
+  it('ends the page above a notice, unless that leaves too little of it', () => {
     place('<div data-notice class="bg-popover">Closed</div>', [736, 666, 348, 38]);
     expect(popupCovers(page, document)).toBe(false);
     expect(aboveNotices(page, document)).toEqual({ ...page, height: 558 });
-    place('<div data-notice>Closed</div>', [736, 90, 348, 38]);
-    expect(aboveNotices(page, document)).toEqual({ ...page, height: 1 });
+    for (const top of [90, 207]) {
+      place('<div data-notice>Closed</div>', [736, top, 348, 38]);
+      expect(aboveNotices(page, document)).toBeNull();
+    }
+    place('<div data-notice>Closed</div>', [736, 208, 348, 38]);
+    expect(aboveNotices(page, document)).toEqual({ ...page, height: 100 });
   });
 
   it('leaves the page alone for a notice beside it, or an empty stack', () => {
@@ -110,6 +114,8 @@ describe('popupCovers and aboveNotices', () => {
     expect(aboveNotices(page, document)).toEqual(page);
     place('<div data-notice></div>', [736, 790, 348, 0]);
     expect(aboveNotices(page, document)).toEqual(page);
+    // A page that is small by itself isn't squeezed.
+    expect(aboveNotices({ ...page, height: 50 }, document)).toEqual({ ...page, height: 50 });
   });
 });
 

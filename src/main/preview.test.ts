@@ -452,8 +452,8 @@ describe('PreviewManager: the keyboard and your page', () => {
     return { m, wc, win, grove, send, press };
   }
 
-  it('goes into the page only while it is on screen', () => {
-    const { m, wc } = setUp();
+  it('goes into the page only while it is on screen and Grove is in front', () => {
+    const { m, wc, win } = setUp();
     expect(m.focusPage('s1')).toBe(false);
     m.setViewport('s1', { x: 0, y: 0, width: 100, height: 100 });
     expect(m.focusPage('s1')).toBe(true);
@@ -466,6 +466,9 @@ describe('PreviewManager: the keyboard and your page', () => {
     wc.isDestroyed.mockReturnValue(true);
     expect(m.focusPage('s1')).toBe(false);
     expect(wc.focus).toHaveBeenCalledOnce();
+    // That would bring Grove over the app you went to.
+    win.isFocused.mockReturnValueOnce(false);
+    expect(m.focusPage('s1')).toBe(false);
   });
 
   it('goes back into the page shown again after Grove hid it, if it was there and nothing in Grove took it', () => {

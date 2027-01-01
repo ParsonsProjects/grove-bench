@@ -1026,10 +1026,11 @@ export class PreviewManager {
 
   /** Put the keyboard in your page: it is a view of its own, which Tab in
    *  Grove never reaches. Only while it's on screen, so typing can't go to a
-   *  hidden page; false says it stayed in Grove. */
+   *  hidden page, and not while another app is in front, as in applyViewport.
+   *  False says it stayed in Grove. */
   focusPage(sessionId: string): boolean {
     const page = this.entries.get(sessionId)?.user;
-    if (!page?.visible || page.view.webContents.isDestroyed()) return false;
+    if (!page?.visible || page.view.webContents.isDestroyed() || !this.window?.isFocused()) return false;
     page.view.webContents.focus();
     return true;
   }

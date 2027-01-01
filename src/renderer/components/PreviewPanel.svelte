@@ -62,7 +62,7 @@
   let usernameEl = $state<HTMLInputElement | null>(null);
   /** An address was opened with Enter, tried again or signed in to: the
    *  keyboard goes on into the page once it is on screen, unless you do
-   *  something else first. */
+   *  something else first, or come back out of the page. */
   let enterWhenShown = false;
   let navError = $state('');
   /** Shown for a few seconds after Clear sign-ins. */
@@ -75,6 +75,8 @@
   let snapshotHeight = $state(0);
   /** Whether nothing was pressed in Grove since your page was last hidden. */
   let untouched: (() => boolean) | null = null;
+  /** What in Grove got the keyboard when it last left your page. */
+  let leftAt: Element | null = null;
   let agentFrame = $state<string | null>(null);
   /** Re-render "3s ago" labels. */
   let now = $state(Date.now());
@@ -100,14 +102,17 @@
   });
 
   $effect(() => previewStore.onFocusAddress(sessionId, () => {
+    enterWhenShown = false;
     addressEl?.focus();
     addressEl?.select();
   }));
 
   // As the keyboard leaves your page it lands here: on the way back in.
   $effect(() => previewStore.onLeavePage(sessionId, () => {
+    enterWhenShown = false;
     // A dialog that opened by itself keeps it.
     if (!panelEl?.contains(document.activeElement) && !modalOpen()) (enterEl ?? usernameEl ?? retryEl ?? addressEl)?.focus();
+    leftAt = document.activeElement;
   }));
 
   keepPanelFocus(
@@ -135,6 +140,8 @@
     let bounds: PreviewBounds | null = null;
     let hiding = false;
     let covered = false;
+    /** A notice left too little room for the page. */
+    let crowded = false;
     let coverDirty = true;
     let lastCoverCheck = 0;
 
@@ -146,7 +153,9 @@
     });
 
     const hide = () => {
-      if (shown) untouched = notPressedSince();
+      // A notice can hide the page while you type in it. What you typed on
+      // went nowhere, so it only counts if the keyboard moved since.
+      if (shown) untouched = crowded ? () => document.activeElement === leftAt : notPressedSince();
       window.groveBench.previewSetViewport(sessionId, null);
       shown = null;
     };
@@ -174,7 +183,8 @@
     const frame = (time: number) => {
       raf = requestAnimationFrame(frame);
       if (hiding) return;
-      if (enterWhenShown && shown) {
+      // With another app in front, it waits until you're back.
+      if (enterWhenShown && shown && document.hasFocus()) {
         enterWhenShown = false;
         if (panelEl?.contains(document.activeElement)) enterPage();
       }
@@ -183,8 +193,10 @@
       lastBox = box;
       if (!box) bounds = null;
       else if (moved || (coverDirty && time - lastCoverCheck > 60)) {
-        bounds = aboveNotices(box, document);
-        covered = isCovered(bounds, host, (x, y) => document.elementFromPoint(x, y)) || popupCovers(bounds, document) || tooltipCovers(bounds, document);
+        const room = aboveNotices(box, document);
+        crowded = !room;
+        bounds = room ?? box;
+        covered = crowded || isCovered(bounds, host, (x, y) => document.elementFromPoint(x, y)) || popupCovers(bounds, document) || tooltipCovers(bounds, document);
         coverDirty = false;
         lastCoverCheck = time;
       }
@@ -290,6 +302,15 @@
     window.groveBench.previewFocus(sessionId).catch(() => { /* page may be gone */ });
   }
 
+  /** Go to page: its own tooltip may still hide the page, so then once it shows. */
+  function goToPage() {
+    window.groveBench.previewFocus(sessionId).then((there) => {
+      if (there) return;
+      enterWhenShown = true;
+      untouched = null;
+    }, () => { /* page may be gone */ });
+  }
+
   // ─── Find (Ctrl+F) in your page ───
 
   let findOpen = $state(false);
@@ -316,7 +337,10 @@
     if (findFrom) void keepFocus(() => findFrom, () => enterEl);
     else enterPage();
   }
-  $effect(() => previewStore.onFind(sessionId, () => void openFind(null)));
+  $effect(() => previewStore.onFind(sessionId, () => {
+    enterWhenShown = false;
+    void openFind(null);
+  }));
 
   function setMode(next: PreviewMode) {
     previewStore.setMode(sessionId, next);
@@ -420,7 +444,7 @@
   }
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={handleWindowKeydown} onpointerdown={() => { enterWhenShown = false; }} />
 
 {#snippet seenAddresses(urls: string[])}
   <SectionLabel class="mb-2">Seen in this thread</SectionLabel>
@@ -521,7 +545,7 @@
     </form>
 
     {#if showUserView}
-      <Button bind:ref={enterEl} size="icon-xs" variant="quiet" onclick={enterPage} data-region-focus title="Put the keyboard in the page. F6 leaves it, and Ctrl+L goes to the address" aria-label="Go to page">
+      <Button bind:ref={enterEl} size="icon-xs" variant="quiet" onclick={goToPage} data-region-focus title="Put the keyboard in the page. F6 leaves it, and Ctrl+L goes to the address" aria-label="Go to page">
         <KeyboardIcon />
       </Button>
     {/if}
