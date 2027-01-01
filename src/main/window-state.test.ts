@@ -1,8 +1,30 @@
-import { describe, it, expect } from 'vitest';
-import { keepOnScreen } from './window-state.js';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import type { BrowserWindow } from 'electron';
+import { keepOnScreen, trackWindowState } from './window-state.js';
 
 const primary = { x: 0, y: 0, width: 1920, height: 1040 };
 const right = { x: 1920, y: 0, width: 2560, height: 1400 };
+
+describe('trackWindowState', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('leaves what was saved when the window is closed while minimised', () => {
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {});
+    let minimized = true;
+    const win = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false, isMinimized: () => minimized, isMaximized: () => false,
+      getBounds: () => ({ x: -32000, y: -32000, width: 160, height: 28 }),
+    });
+    trackWindowState(win as unknown as BrowserWindow);
+    win.emit('close');
+    expect(write).not.toHaveBeenCalled();
+    minimized = false;
+    win.emit('close');
+    expect(write).toHaveBeenCalledOnce();
+  });
+});
 
 describe('keepOnScreen', () => {
   it('keeps a position that is on a display', () => {

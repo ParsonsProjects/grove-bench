@@ -69,7 +69,9 @@ export function trackWindowState(win: BrowserWindow): void {
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const save = () => {
-    if (win.isDestroyed()) return;
+    // Minimised, it is neither maximised nor anywhere on screen: what was
+    // saved before stands.
+    if (win.isDestroyed() || win.isMinimized()) return;
 
     const state: WindowState = {
       isMaximized: win.isMaximized(),
