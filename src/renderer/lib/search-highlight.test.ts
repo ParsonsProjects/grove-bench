@@ -25,6 +25,7 @@ describe('highlightSegments', () => {
   it('marks what the search finds without its accents or quote marks', () => {
     expect(marked('the cafe\u0301 and the Café', 'cafe')).toEqual(['cafe\u0301', 'Café']);
     expect(marked('it\u2019s done', "it's")).toEqual(['it\u2019s']);
+    expect(marked('Go to İstanbul now', 'istanbul')).toEqual(['İstanbul']);
   });
 
   it('marks each word separately in words mode', () => {

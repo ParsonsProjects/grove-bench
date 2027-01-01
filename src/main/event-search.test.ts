@@ -201,6 +201,13 @@ describe('searchEvents', () => {
     expect(searchEvents(events, "it's done")[0]?.snippet).toBe('it\u2019s done');
   });
 
+  it('finds İ and accents that compose with no letter, typed or left out', () => {
+    const events: AgentEvent[] = ['Go to İstanbul', 'ọ́bẹ̀ tútù', 'бе́лый'].map((text, i) => ({ type: 'assistant_text', text, uuid: `a${i}` }));
+    for (const [query, index] of [['İstanbul', 0], ['istanbul', 0], ['ọ́bẹ̀', 1], ['obe tutu', 1], ['бе́лый', 2], ['белый', 2]] as const) {
+      expect(searchEvents(events, query).map((h) => h.eventIndex)).toEqual([index]);
+    }
+  });
+
   it('treats regex characters in the query literally', () => {
     const code: AgentEvent[] = [{ type: 'tool_result', toolUseId: 't', content: 'call foo(bar) in a.ts' }];
     expect(searchEvents(code, 'foo(bar)')).toHaveLength(1);

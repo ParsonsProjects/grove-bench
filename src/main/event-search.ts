@@ -222,7 +222,7 @@ export interface EventSearchOptions {
 }
 
 function compileTerm(text: string): Term {
-  const literal = searchPattern(text, { composed: true });
+  const literal = searchPattern(text);
   return { raw: new RegExp(literal.replace(/ /g, '\\s+'), 'i'), normalized: new RegExp(literal, 'i') };
 }
 
@@ -265,8 +265,8 @@ function makeHit(text: string, terms: readonly Term[], eventIndex: number, kind:
   return { eventIndex, kind, snippet: makeSnippet(normalized, from, to, lead) };
 }
 
-/** An event's text, as an index keeps it: in Unicode's composed form, which
- *  compileTerm counts on. */
+/** An event's text, as an index keeps it: in Unicode's composed form,
+ *  so a letter is the same however it was written. */
 interface IndexedText {
   text: string;
   /** Its words without their Markdown (plainText), when that differs. */
