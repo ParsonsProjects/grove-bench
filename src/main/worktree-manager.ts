@@ -131,6 +131,9 @@ interface ManifestEntry {
   /** Which of the project's conventions its agent was last told in its
    *  conversation (memory.conventionsDigest). */
   toldConventions?: string;
+  /** What its agent is still to be told of projects linked or unlinked
+   *  (linkChangeNote), ahead of the thread's next message. */
+  linkNote?: string;
   /** One-line goal pinned at the top of the Thread tab (see session-goal). */
   goal?: string;
   /** Who wrote the goal. Absent until one is generated or typed, which is
@@ -1081,6 +1084,22 @@ export class WorktreeManager {
 
   async getToldConventions(worktreeId: string): Promise<string | undefined> {
     return (await this.loadManifest())[worktreeId]?.toldConventions;
+  }
+
+  /** Keep what a thread's agent is still to be told of its linked projects
+   *  (ManifestEntry.linkNote), or '' for nothing. */
+  async saveLinkNote(worktreeId: string, note: string): Promise<void> {
+    await this.withManifest((manifest) => {
+      const entry = manifest[worktreeId];
+      if (!entry || (entry.linkNote ?? '') === note) return false;
+      if (note) entry.linkNote = note;
+      else delete entry.linkNote;
+      return true;
+    }, (written) => written);
+  }
+
+  async getLinkNote(worktreeId: string): Promise<string | undefined> {
+    return (await this.loadManifest())[worktreeId]?.linkNote;
   }
 
   /** The agent a session runs, or undefined for an unknown session. */

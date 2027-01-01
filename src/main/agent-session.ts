@@ -624,6 +624,12 @@ class AgentSessionManager {
       logger.warn(`Couldn't list the projects ${id} could also work in:`, e);
       return null;
     });
+    // A project added or removed that its agent wasn't told of before the
+    // thread was closed.
+    const linkNote = await worktreeManager.getLinkNote(id).catch((e: unknown) => {
+      logger.warn(`Couldn't read what ${id}'s agent is to be told of its projects:`, e);
+      return undefined;
+    });
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
       threadId: id,
@@ -656,6 +662,7 @@ class AgentSessionManager {
       projectLinks: new SessionProjectLinks(eventHistory),
       runConfig: null,
       takenLinks: new Set(),
+      linkNote,
       repoPath,
       status: 'starting',
       agentType: adapterType,
@@ -1483,6 +1490,7 @@ class AgentSessionManager {
     const stopped = late || session.interrupting;
     session.stoppedTurn = null;
     if (!late) this.markTranscript(session, handle, event);
+    if (!late && session.promptBehindTurn !== handle) this.settleLinkNote(session, event.promptDropped);
     let logged!: () => void;
     const logging = new Promise<void>((resolve) => { logged = resolve; });
     session.resultLogging = logging;
@@ -2866,7 +2874,12 @@ class AgentSessionManager {
    */
   async setLinked(id: string, linked: LinkedCheckout[], note: string): Promise<void> {
     const session = this.sessions.get(id);
-    if (!session || session.destroying) return;
+    if (!session) {
+      // Closed meanwhile: its agent hears of it once the thread is opened.
+      await this.saveLinkNote(id, `${await worktreeManager.getLinkNote(id).catch(() => undefined) ?? ''}${note}`);
+      return;
+    }
+    if (session.destroying) return;
     this.applyLinks(session, linked, note);
     if (session.status === 'stopped' || session.status === 'error') return;
     if (this.isWorking(id)) {
@@ -2951,7 +2964,8 @@ class AgentSessionManager {
     const session = this.sessions.get(id);
     if (!session || session.destroying || session.status === 'stopped' || session.status === 'error') {
       const { linked, note } = await remove();
-      if (session && !session.destroying) this.applyLinks(session, linked, note);
+      if (!session) await this.saveLinkNote(id, `${await worktreeManager.getLinkNote(id).catch(() => undefined) ?? ''}${note}`);
+      else if (!session.destroying) this.applyLinks(session, linked, note);
       return;
     }
     let failure: unknown = null;
@@ -2974,6 +2988,29 @@ class AgentSessionManager {
     session.turnLinkNote = null;
   }
 
+  /** Keep with the thread what its agent is to be told of its projects, so
+   *  that closing the thread first doesn't lose it. */
+  private saveLinkNote(id: string, note: string): Promise<void> {
+    return worktreeManager.saveLinkNote(id, note).catch((e: unknown) => {
+      logger.warn(`Failed to keep what ${id}'s agent is to be told of its projects:`, e);
+    });
+  }
+
+  /** As saveLinkNote, for an open thread: what its last prompt said too, as
+   *  long as no reply shows the agent has it. */
+  private keepLinkNote(session: ManagedSession): void {
+    void this.saveLinkNote(session.id, `${session.turnLinkNote ?? ''}${session.linkNote ?? ''}`);
+  }
+
+  /** The turn ended: the agent has what its prompt said of its projects,
+   *  unless it `dropped` that prompt. */
+  private settleLinkNote(session: ManagedSession, dropped?: boolean): void {
+    if (!session.turnLinkNote) return;
+    if (dropped) this.returnLinkNote(session);
+    else session.turnLinkNote = null;
+    this.keepLinkNote(session);
+  }
+
   /** The agent's conversation was cleared or cut to a summary, and only that
    *  held the projects it was given as it ran: the next message has them. */
   private sayTakenLinks(session: ManagedSession): void {
@@ -2982,6 +3019,7 @@ class AgentSessionManager {
       const note = linkChangeNote({ linked });
       if (!session.linkNote?.includes(note)) session.linkNote = `${note}${session.linkNote ?? ''}`;
     }
+    if (taken.length > 0) this.keepLinkNote(session);
   }
 
   /** Take the thread's linked projects as they are now: the running agent's
@@ -2991,6 +3029,7 @@ class AgentSessionManager {
     if (session.runConfig) Object.assign(session.runConfig, folderConfig(session));
     this.rebuildAppendPrompt(session);
     session.linkNote = `${session.linkNote ?? ''}${note}`;
+    this.keepLinkNote(session);
   }
 
   /**

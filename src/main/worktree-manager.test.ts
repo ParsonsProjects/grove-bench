@@ -127,6 +127,21 @@ describe('saveToldConventions / getToldConventions', () => {
   });
 });
 
+describe('saveLinkNote / getLinkNote', () => {
+  it('keeps what an agent is still to be told of its projects, writing only when that changes', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
+    await manager.saveLinkNote('wt-1', 'b is gone');
+    expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000, linkNote: 'b is gone' } });
+    expect(await manager.getLinkNote('wt-1')).toBe('b is gone');
+    await manager.saveLinkNote('wt-1', '');
+    expect(await manager.getLinkNote('wt-1')).toBeUndefined();
+    mockFs.writeFile.mockClear();
+    await manager.saveLinkNote('wt-1', '');
+    await manager.saveLinkNote('gone', 'b is gone');
+    expect(mockFs.writeFile).not.toHaveBeenCalled();
+  });
+});
+
 describe('saveContextUsage / getContextUsage', () => {
   it('records how full a thread\'s context is, reads it back, and forgets it', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
