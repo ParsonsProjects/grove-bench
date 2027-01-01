@@ -247,6 +247,7 @@
     const id = row?.dataset.msgId ?? row?.querySelector<HTMLElement>('[data-msg-id]')?.dataset.msgId;
     const before = row ? placeOf(row, id).getBoundingClientRect().top : 0;
     const hadKeyboard = !!el?.contains(document.activeElement);
+    const from = el?.scrollTop ?? 0;
     change();
     await tick();
     // The "Load older" button may have gone, with the keyboard on it.
@@ -256,6 +257,8 @@
     if (!now) return;
     const moved = placeOf(now, id).getBoundingClientRect().top - before;
     if (Math.abs(moved) >= 1) el.scrollTop += moved;
+    // Further down than it was, but not by the reader (handleScroll).
+    last.top += el.scrollTop - from;
   }
 
   /** Where the reader sees a row's message `id`: the row itself, for a
@@ -520,6 +523,9 @@
   let jumpScrolling = false;
   /** Where the jump under way scrolls to (-1: it hasn't begun to). */
   let jumpTop = -1;
+  /** Counts the jumps, the places kept (keepPlaceInView) and the reader's own
+   *  moves, so that one knows when another has taken the view over. */
+  let viewTaken = 0;
 
   async function loadOlderOnScroll() {
     if (jumpScrolling || renderCap !== Infinity || held) return;
@@ -651,6 +657,7 @@
   }
 
   function endJumpScroll() {
+    viewTaken++;
     jumpScrolling = false;
   }
 
@@ -660,6 +667,7 @@
     const el = scrollContainer;
     if (!el) return;
     shouldAutoScroll = false;
+    viewTaken++;
     jumpScrolling = true;
     const row = target instanceof Element;
     const { top, height } = target.getBoundingClientRect();
@@ -675,15 +683,20 @@
   }
 
   /** A jump has got where it was going. At the very end, new output is
-   *  followed again. */
+   *  followed again, but not with the gap in view: then the end is only near
+   *  for as long as the messages before it are left out. */
   function jumpOver() {
     endJumpScroll();
+    const el = scrollContainer;
+    const gapRow = el?.querySelector('[data-gap]');
+    const gapInView = !!el && !!gapRow && gapRow.getBoundingClientRect().bottom > el.getBoundingClientRect().top;
+    if (el && el.clientHeight > 0 && !gapInView && el.scrollHeight - el.scrollTop - el.clientHeight < 2) shouldAutoScroll = true;
     handleScroll();
   }
 
   function handleScrollEnd() {
-    // Not the end of a scroll from before the jump.
-    if (jumpScrolling && scrollContainer && Math.abs(scrollContainer.scrollTop - jumpTop) < 2) jumpOver();
+    // Not the end of a scroll from before the jump, nor before it began to.
+    if (jumpScrolling && jumpTop >= 0 && scrollContainer && Math.abs(scrollContainer.scrollTop - jumpTop) < 2) jumpOver();
   }
 
   /** The lowest scrollTop since a key or the wheel scrolled up while
@@ -717,12 +730,17 @@
     atEnd = { drawn: messages, streamed: streamingText };
   }
 
-  /** The reader goes down with the end still far off, though no output has
-   *  come since the view was there: through something they opened at the end,
-   *  which made the thread longer with no scroll to tell of it. */
+  /** The reader goes down. At the very end no scroll comes to say so, so new
+   *  output is followed from here. With the end still far off, though no
+   *  output has come since the view was there, they go through something they
+   *  opened at the end, which made the thread longer with no scroll to tell
+   *  of it. */
   function readerScrollsDown(el: HTMLElement) {
     const below = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (below >= FOLLOW_PX && messages === atEnd.drawn && streamingText === atEnd.streamed) shouldAutoScroll = false;
+    if (below < 2) {
+      movedUpTo = null;
+      shouldAutoScroll = true;
+    } else if (below >= FOLLOW_PX && messages === atEnd.drawn && streamingText === atEnd.streamed) shouldAutoScroll = false;
   }
 
   function readerScrollsUp(el: HTMLElement) {
@@ -745,9 +763,7 @@
     if (!el || e.ctrlKey || e.shiftKey || e.deltaY === 0) return;
     if (e.deltaY > 0) {
       movedUpTo = null;
-      // At the very end, where no scroll comes to say so.
-      if (el.scrollHeight - el.scrollTop - el.clientHeight < 2) shouldAutoScroll = true;
-      else readerScrollsDown(el);
+      readerScrollsDown(el);
     }
     else if (shouldAutoScroll && !scrollsUpInside(e.target, el)) readerScrollsUp(el);
   }
@@ -883,6 +899,7 @@
     currentMatchId = id;
     // Not following new output, nor drawing above, from here to the scroll.
     shouldAutoScroll = false;
+    viewTaken++;
     jumpScrolling = true;
     jumpTop = -1;
     requestAnimationFrame(() => void (async () => {
@@ -1387,32 +1404,52 @@
   async function keepPlaceInView() {
     const el = scrollContainer;
     if (!el || el.clientHeight === 0) return;
+    endJumpScroll();
     if (shouldAutoScroll) {
       await tick();
       if (shouldAutoScroll) toEnd(el);
       return;
     }
     const viewTop = el.getBoundingClientRect().top;
-    const seen = [...el.querySelectorAll<HTMLElement>('[data-msg-id]')].find((m) => m.getBoundingClientRect().bottom > viewTop);
+    // One in a closed fold is where the fold is, not where it would be open.
+    const rowOf = (m: HTMLElement) => m.closest<HTMLElement>('details[data-notes]:not([open])') ?? m;
+    const seen = [...el.querySelectorAll<HTMLElement>('[data-msg-id]')].find((m) => rowOf(m).getBoundingClientRect().bottom > viewTop);
     const at = seen ? thread.findIndex((m) => m.id === seen.dataset.msgId) : -1;
     if (!seen || at < 0) return;
-    const before = seen.getBoundingClientRect().top - viewTop;
+    const before = rowOf(seen).getBoundingClientRect().top - viewTop;
     // The view may leave the message out: the last one before it, then.
     const upTo = new Set(thread.slice(0, at + 1).map((m) => m.id));
     const nearest = Math.max(0, filteredMessages.findLastIndex((m) => upTo.has(m.id)));
     drawAll();
     drawFrom(nearest, filteredMessages.length - PAGE_SIZE);
+    // Until it's in its place, a scroll isn't the reader's: the browser makes
+    // one when the thread gets shorter.
+    const taken = ++viewTaken;
+    jumpScrolling = true;
+    jumpTop = -1;
     await tick();
-    // Nor is all of it drawn: a turn's steps are folded.
-    const rows = new Map([...el.querySelectorAll<HTMLElement>('[data-msg-id]')].map((m) => [m.dataset.msgId, m]));
-    const shown = filteredMessages.slice(0, nearest + 1).findLast((m) => rows.has(m.id));
-    const message = rows.get(shown?.id);
-    const row = message?.closest<HTMLElement>('details[data-notes]:not([open])') ?? message;
-    if (!row) return;
-    const { top, height } = row.getBoundingClientRect();
-    // As far down as it was, if it's the same one, with some of it in view.
-    const to = shown?.id === seen.dataset.msgId ? Math.max(before, Math.min(0, FOLLOW_PX - height)) : 0;
-    el.scrollTop += top - viewTop - to;
+    while (viewTaken === taken && el.clientHeight > 0) {
+      // Nor is all of it drawn: a turn's steps are folded.
+      const rows = new Map([...el.querySelectorAll<HTMLElement>('[data-msg-id]')].map((m) => [m.dataset.msgId, m]));
+      const shown = filteredMessages.findLast((m) => upTo.has(m.id) && rows.has(m.id));
+      const message = rows.get(shown?.id);
+      const row = message && rowOf(message);
+      if (!row) break;
+      const { top, height } = row.getBoundingClientRect();
+      // As far down as it was, if it's the same one, with some of it in view.
+      const to = shown?.id === seen.dataset.msgId ? Math.max(before, Math.min(0, FOLLOW_PX - height)) : 0;
+      const place = el.scrollTop + top - viewTop - to;
+      el.scrollTop = place;
+      // Folded, a page of messages can be a few lines, with too little under
+      // the place to scroll to it: draw on into the gap until there is enough.
+      if (!gapRange || (place - el.scrollTop < 1 && el.scrollHeight > el.clientHeight)) break;
+      setGap(gapRange.from + PAGE_SIZE, gapRange.to);
+      await new Promise(requestAnimationFrame);
+    }
+    if (viewTaken !== taken) return;
+    endJumpScroll();
+    last = { top: el.scrollTop, height: el.scrollHeight, drawn: messages };
+    if (gap) void drawIntoGap();
   }
 
   $effect(() => {
@@ -1534,10 +1571,11 @@
     // Only the reader's scroll stops it, up, or down through something they
     // opened (readerScrollsDown), and getting to the end starts it. Not how
     // far off the end is: when much comes at once, the scroll to where the
-    // end was finds the new end far below.
+    // end was finds the new end far below. Nor the end coming up to the view
+    // as the thread gets shorter (another view, something folded).
     if (movedUpTo !== null) shouldAutoScroll = false;
     else if (below < 2 || (moved > 0 && below < FOLLOW_PX)) {
-      shouldAutoScroll = true;
+      if (moved > 0) shouldAutoScroll = true;
       noteAtEnd();
     } else if (moved <= -1 && (sameThread || dragging)) shouldAutoScroll = false;
     else if (moved >= 1 && (sameThread || dragging)) readerScrollsDown(scrollContainer);

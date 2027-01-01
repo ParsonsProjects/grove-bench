@@ -52,10 +52,11 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-/** jsdom has no layout. Lays the chat out with each row (a message, or a
- *  fold of notes) drawn `rowHeight` tall, one under another, in a scroller
- *  500px tall, and returns it. A Summary turn is as tall as the messages
- *  drawn in it. With no scroll anchoring, as Chromium at the very top. */
+/** jsdom has no layout. Lays the chat out with each row (a message, a fold
+ *  of notes or the gap a jump left) drawn `rowHeight` tall, one under
+ *  another, in a scroller 500px tall, and returns it. A Summary turn is as
+ *  tall as the messages drawn in it. With no scroll anchoring, as Chromium
+ *  at the very top. */
 function layOut(container: HTMLElement, rowHeight = 100): HTMLElement {
   const el = container.querySelector<HTMLElement>('.overflow-y-auto')!;
   const inTurn = (turn: Element) =>
@@ -63,7 +64,7 @@ function layOut(container: HTMLElement, rowHeight = 100): HTMLElement {
   const rows = () => [...el.children].flatMap((child) => {
     if (!(child instanceof HTMLElement)) return [];
     if (child.dataset.turnRow !== undefined) return inTurn(child);
-    return child.matches('[data-msg-id], details[data-notes]') ? [child] : [];
+    return child.matches('[data-msg-id], details[data-notes], [data-gap]') ? [child] : [];
   });
   Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => rows().length * rowHeight });
   Object.defineProperty(el, 'clientHeight', { configurable: true, value: 500 });
@@ -74,6 +75,9 @@ function layOut(container: HTMLElement, rowHeight = 100): HTMLElement {
     // A turn: from its first row to its last.
     const held = i < 0 && this !== el ? all.map((r, k) => (this.contains(r) ? k : -1)).filter((k) => k >= 0) : [];
     if (held.length) { i = held[0]; span = held.length; }
+    // In a closed fold: where it would be open, as Chromium says.
+    const fold = i < 0 ? this.closest<HTMLElement>('details[data-notes]') : null;
+    if (fold) i = all.indexOf(fold) + 1 + [...fold.querySelectorAll('[data-msg-id]')].indexOf(this);
     const top = i < 0 ? 0 : i * rowHeight - el.scrollTop;
     const height = this === el ? 500 : rowHeight * span;
     return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top, toJSON: () => ({}) };
@@ -1328,10 +1332,10 @@ describe('OutputPanel: another view', () => {
   ] as ChatMessage[]).flat();
   const topOf = (el: HTMLElement, id: string) => el.querySelector(`[data-msg-id="${id}"]`)!.getBoundingClientRect().top;
 
-  async function readingAt(id: string, mode: 'detailed' | 'summary' | 'focus') {
+  async function readingAt(id: string, mode: 'detailed' | 'summary' | 'focus', messages = turns()) {
     store.activeSessionId = SID;
     messageStore.setViewMode(SID, mode);
-    messageStore.messagesBySession = { [SID]: turns() };
+    messageStore.messagesBySession = { [SID]: messages };
     const { container } = render(OutputPanel, { sessionId: SID });
     await vi.waitFor(() => expect(container.querySelector('[data-msg-id="a25"]')).not.toBeNull());
     // The older ones too.
@@ -1360,6 +1364,13 @@ describe('OutputPanel: another view', () => {
     }
   });
 
+  it('is not put off by the messages in the closed folds above it', async () => {
+    const el = await readingAt('a12', 'focus', turns().map((m) => (/-[02]$/.test(m.id) ? { kind: 'text', id: m.id, text: 'note', uuid: `u${m.id}` } : m)));
+    expect(el.querySelector('details[data-notes]')).not.toBeNull();
+    await show('detailed');
+    expect(topOf(el, 'a12')).toBe(-20);
+  });
+
   it('goes to the last message before one it leaves out', async () => {
     const el = await readingAt('t12-2', 'detailed');
     await show('summary');
@@ -1373,6 +1384,78 @@ describe('OutputPanel: another view', () => {
     await tick();
     await show('detailed');
     expect(el.scrollTop).toBeGreaterThanOrEqual(el.scrollHeight - 500);
+  });
+
+  /** Scrolls `el` as a browser does: never past its end, with a scroll event
+   *  for each change, whoever made it. Returns how to let frames go by. */
+  function scrollsLikeABrowser(el: HTMLElement) {
+    let at = el.scrollTop;
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => (at = Math.max(0, Math.min(at, el.scrollHeight - el.clientHeight))),
+      set: (top: number) => { at = Math.max(0, Math.min(top, el.scrollHeight - el.clientHeight)); },
+    });
+    let told = el.scrollTop;
+    return async (frames: number) => {
+      for (let i = 0; i < frames; i++) {
+        await new Promise((r) => requestAnimationFrame(r));
+        if (el.scrollTop !== told) {
+          told = el.scrollTop;
+          el.dispatchEvent(new Event('scroll'));
+        }
+        await tick();
+      }
+    };
+  }
+  const following = () => screen.queryByTitle('Scroll to bottom') === null;
+
+  it('stays in place when Focus folds the messages around it into a few lines, and follows from the end again', async () => {
+    const notes = (t: number) => Array.from({ length: 60 }, (_, i) => [
+      { kind: 'text', id: `n${t}-${i}`, text: 'note', uuid: `un${t}-${i}` },
+      { kind: 'tool_call', id: `t${t}-${i}`, toolName: 'Read', toolInput: { file_path: 'a.ts' }, toolUseId: `tu${t}-${i}`, uuid: '', pending: false, result: 'x' },
+    ]).flat();
+    store.activeSessionId = SID;
+    messageStore.setViewMode(SID, 'detailed');
+    messageStore.messagesBySession = { [SID]: Array.from({ length: 10 }, (_, t) => [
+      { kind: 'user', id: `u${t}`, text: `prompt ${t}`, uuid: `uu${t}` }, ...notes(t), { kind: 'text', id: `a${t}`, text: `answer ${t}`, uuid: `ua${t}` },
+    ] as ChatMessage[]).flat() };
+    vi.spyOn(messageStore, 'loadOlderUntil').mockResolvedValue();
+    vi.spyOn(messageStore, 'findMessageForEvent').mockResolvedValue('a2');
+    Element.prototype.scrollIntoView = () => {};
+    const { container } = render(OutputPanel, { sessionId: SID });
+    messageStore.requestJump(SID, { eventIndex: 1, uuid: null, bookmarkId: '' });
+    await vi.waitFor(() => expect(container.querySelector('[data-msg-id="a2"]')).not.toBeNull());
+    const el = layOut(container);
+    // Taller than what is drawn in Focus at first.
+    Object.defineProperty(el, 'clientHeight', { configurable: true, value: 900 });
+    const frames = scrollsLikeABrowser(el);
+    await frames(20);
+    await fireEvent.wheel(el, { deltaY: -1 });
+    el.scrollTop += topOf(el, 'a2');
+    await frames(10);
+    expect(topOf(el, 'a2')).toBe(0);
+    expect(following()).toBe(false);
+
+    messageStore.setViewMode(SID, 'focus');
+    await frames(20);
+    expect(topOf(el, 'a2')).toBe(0);
+    expect(following()).toBe(false);
+
+    await fireEvent.wheel(el, { deltaY: 1 });
+    el.scrollTop = el.scrollHeight;
+    await frames(1);
+    expect(following()).toBe(true);
+  });
+
+  it("doesn't follow because the thread got shorter, until the reader goes on down from its end", async () => {
+    const el = await readingAt('a27', 'detailed');
+    const frames = scrollsLikeABrowser(el);
+    messageStore.messagesBySession[SID] = messageStore.getMessages(SID).slice(0, 27 * 6);
+    await frames(2);
+    expect(el.scrollTop).toBe(el.scrollHeight - 500);
+    expect(following()).toBe(false);
+    await fireEvent.keyDown(el, { key: 'PageDown' });
+    expect(following()).toBe(true);
   });
 });
 
