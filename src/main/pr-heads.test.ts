@@ -81,7 +81,7 @@ describe('a PR of an earlier branch of the same name', () => {
     run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', message);
     return run('rev-parse', 'HEAD');
   };
-  const over = (number: number, headRefOid: string, closedAt: string | null, state = 'MERGED') => pr(number, 'acme/app', { state, headRefOid, closedAt });
+  const over = (number: number, headRefOid: string, closedAt: string | null, state = 'MERGED') => pr(number, 'acme/app', { state, headRefOid, closedAt, baseRefName: 'main' });
   const kept = async () => (await prsForBranches(repo, ['patch-1'], null, MADE)).map((p) => p.number);
   let old: string;
 
@@ -119,6 +119,46 @@ describe('a PR of an earlier branch of the same name', () => {
     commit('more of it');
     run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '-q', '-m', 'bring main in', 'main');
     expect(await kept()).toEqual([4]);
+  });
+
+  it("is the thread's when only its last commits, made on GitHub, were never fetched, or aren't in the copy here", async () => {
+    const written = (at: string) => { run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--amend', '--allow-empty', '--no-edit', '--date', at); };
+    written('2026-05-30T12:00:00Z');
+    listed = [over(4, 'a'.repeat(40), BEFORE)];
+    expect(await kept()).toEqual([4]);
+
+    // Update branch, then merged with a merge commit, which was fetched.
+    const tip = run('rev-parse', 'HEAD');
+    const head = commit('Update branch');
+    run('reset', '-q', '--hard', tip);
+    run('checkout', '-q', 'main');
+    run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'merge', '-q', '--no-ff', '-m', 'merge #4', head);
+    listed = [over(4, head, BEFORE)];
+    expect(await kept()).toEqual([4]);
+
+    // A new one from the base has none of it.
+    run('checkout', '-q', '-B', 'patch-1', 'main');
+    listed = [over(4, 'a'.repeat(40), BEFORE)];
+    expect(await kept()).toEqual([]);
+  });
+
+  it('is only worked out once while the branch stays where it is', async () => {
+    listed = Array.from({ length: 5 }, (_, i) => over(i + 1, old, `2026-06-0${i + 1}T12:00:00Z`));
+    const traced = async () => {
+      const log = path.join(repo, '.git', 'calls.log');
+      fs.rmSync(log, { force: true });
+      vi.stubEnv('GIT_TRACE', log);
+      try {
+        expect(await kept()).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      return (fs.readFileSync(log, 'utf8').match(/built-in: git (merge-base|rev-list|cat-file|log)/g) ?? []).length;
+    };
+    expect(await traced()).toBeGreaterThan(4);
+    expect(await traced()).toBe(0);
+    run('checkout', '-q', '-B', 'patch-1', old);
+    expect((await kept()).length).toBe(5);
   });
 
   it("is the thread's own if it ended since, though its branch was started over after a squash", async () => {
