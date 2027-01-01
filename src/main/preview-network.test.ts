@@ -47,6 +47,66 @@ describe('PreviewNetwork', () => {
     expect(network.get('3')).toMatchObject({ state: 'failed', error: 'blocked (inspector)' });
   });
 
+  describe('the cookies, which Chromium reports on their own', () => {
+    const wireRequest = (network: PreviewNetwork, id: string, headers: Record<string, string>) =>
+      network.handle('Network.requestWillBeSentExtraInfo', { requestId: id, headers });
+    const wireResponse = (network: PreviewNetwork, id: string, headers: Record<string, string>) =>
+      network.handle('Network.responseReceivedExtraInfo', { requestId: id, statusCode: 200, headers });
+    const shown = (network: PreviewNetwork, id: string) =>
+      formatRequest(network.get(id)!, { request: { kind: 'none' }, response: { kind: 'none' } });
+
+    it.each(['before', 'after'])('shows their names, never their values, when they come %s the request', (when) => {
+      const network = new PreviewNetwork();
+      const wire = () => {
+        wireRequest(network, 'a', { Cookie: 'sid=abc; theme=dark', accept: 'x' });
+        wireResponse(network, 'a', { 'set-cookie': 'sid=def; HttpOnly', 'content-type': 'x' });
+      };
+      if (when === 'before') wire();
+      sent(network, 'a', 'http://localhost:5173/api/login');
+      finished(network, 'a', 200);
+      if (when === 'after') wire();
+      const text = shown(network, '1');
+      expect(text).toContain('Cookie: sid, theme (values hidden)');
+      expect(text).toContain('set-cookie: sid=(hidden); HttpOnly');
+      expect(text).not.toMatch(/abc|def/);
+      // What both events have is shown once.
+      expect(text.match(/accept:/gi)).toHaveLength(1);
+    });
+
+    it('matches them to the hops of a redirect, past one that came from the cache', () => {
+      const network = new PreviewNetwork();
+      const hop = (to: string, redirectHasExtraInfo: boolean) => sent(network, 'a', `http://localhost:5173/${to}`, { redirectResponse: { status: 302, headers: {} }, redirectHasExtraInfo });
+      wireRequest(network, 'a', { Cookie: 'first=1' });
+      sent(network, 'a', 'http://localhost:5173/one');
+      wireResponse(network, 'a', { 'Set-Cookie': 'from1=1' });
+      hop('cached', true);
+      // The third one's come before the second says it has none.
+      wireRequest(network, 'a', { Cookie: 'third=1' });
+      hop('three', false);
+      wireResponse(network, 'a', { 'Set-Cookie': 'from3=1' });
+      network.handle('Network.responseReceived', { requestId: 'a', hasExtraInfo: true, response: { status: 200, headers: {} } });
+      expect(shown(network, '1')).toMatch(/Cookie: first \(values hidden\)[^]*Set-Cookie: from1=/);
+      expect(shown(network, '2')).not.toMatch(/cookie/i);
+      expect(shown(network, '3')).toMatch(/Cookie: third \(values hidden\)[^]*Set-Cookie: from3=/);
+    });
+  });
+
+  it('calls a WebSocket that never connected failed, not pending', () => {
+    const network = new PreviewNetwork();
+    const open = (id: string) => network.handle('Network.webSocketCreated', { requestId: id, url: 'ws://localhost:1/x' });
+    open('refused');
+    network.handle('Network.webSocketFrameError', { requestId: 'refused', timestamp: 1, errorMessage: 'net::ERR_CONNECTION_REFUSED' });
+    network.handle('Network.webSocketClosed', { requestId: 'refused', timestamp: 1 });
+    open('dropped');
+    network.handle('Network.webSocketClosed', { requestId: 'dropped', timestamp: 1 });
+    open('used');
+    network.handle('Network.webSocketHandshakeResponseReceived', { requestId: 'used', response: { status: 101 } });
+    network.handle('Network.webSocketClosed', { requestId: 'used', timestamp: 1 });
+    expect(network.get('1')).toMatchObject({ state: 'failed', error: 'net::ERR_CONNECTION_REFUSED' });
+    expect(network.get('2')).toMatchObject({ state: 'failed', error: 'closed before it connected' });
+    expect(network.get('3')).toMatchObject({ state: 'done', status: 101 });
+  });
+
   it('keeps each hop of a redirect, and only the last holds the body', () => {
     const network = new PreviewNetwork();
     sent(network, 'doc', 'http://localhost:5173/redir', { type: 'Document' });
@@ -168,6 +228,8 @@ describe('formatRequestList', () => {
     // The filter leaves out the script and the stylesheet, so nothing it matched is hidden.
     expect(text).not.toContain('hidden');
     expect(formatRequestList(network.list(), { pageUrl: '' })).toContain('2 script, style, image or other file requests are hidden');
+    expect(formatRequestList(network.list({ filter: '/nope' }), { pageUrl: '', filter: '/nope' }))
+      .toBe('No requests matching "/nope" yet. Ones that web workers and service workers make themselves aren\'t listed.');
   });
 });
 

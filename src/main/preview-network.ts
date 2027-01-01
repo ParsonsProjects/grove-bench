@@ -52,6 +52,22 @@ export interface NetworkRequest {
   state: 'pending' | 'done' | 'failed';
   error?: string;
   redirectedTo?: string;
+  /** Whether Chromium sends this one's headers as they went over the wire.
+   *  Unknown until its response. */
+  hasWire?: boolean;
+  wireRequest?: Record<string, string>;
+  wireResponse?: Record<string, string>;
+}
+
+/** A request's or a response's headers as they went over the wire, with the
+ *  cookies, which the other events leave out. They come in events of their
+ *  own, before or after the request's, and every hop of a redirect has the
+ *  same requestId: so they're kept in order and matched to the hops that have
+ *  them. */
+interface WireHeaders {
+  hops: NetworkRequest[];
+  request: Array<Record<string, string>>;
+  response: Array<Record<string, string>>;
 }
 
 /** The fields read from the protocol's Network events. */
@@ -82,7 +98,12 @@ interface CdpEvent {
   type?: string;
   request?: CdpRequest;
   redirectResponse?: CdpResponse;
+  redirectHasExtraInfo?: boolean;
   response?: CdpResponse;
+  hasExtraInfo?: boolean;
+  /** The ExtraInfo events'. */
+  headers?: Record<string, string>;
+  errorMessage?: string;
   encodedDataLength?: number;
   errorText?: string;
   canceled?: boolean;
@@ -94,6 +115,7 @@ export class PreviewNetwork {
   private requests: NetworkRequest[] = [];
   /** The newest request for each protocol requestId. */
   private byCdpId = new Map<string, NetworkRequest>();
+  private wire = new Map<string, WireHeaders>();
   private seq = 0;
 
   constructor(private readonly limit = 300) {}
@@ -113,6 +135,7 @@ export class PreviewNetwork {
           req.state = 'done';
           req.endTs = p.timestamp;
           req.redirectedTo = p.request.url;
+          req.hasWire = p.redirectHasExtraInfo;
         }
         this.add({
           cdpId,
@@ -127,8 +150,17 @@ export class PreviewNetwork {
           hasPostData: !!p.request.hasPostData || p.request.postData !== undefined,
           state: 'pending',
         });
+        this.matchWire(cdpId);
         return;
       }
+      case 'Network.requestWillBeSentExtraInfo':
+        this.wireFor(cdpId).request.push(p.headers ?? {});
+        this.matchWire(cdpId);
+        return;
+      case 'Network.responseReceivedExtraInfo':
+        this.wireFor(cdpId).response.push(p.headers ?? {});
+        this.matchWire(cdpId);
+        return;
       case 'Network.requestServedFromCache':
         if (req) req.fromCache = true;
         return;
@@ -136,6 +168,8 @@ export class PreviewNetwork {
         if (req && p.response) {
           this.respond(req, p.response);
           if (p.type) req.type = p.type;
+          req.hasWire = p.hasExtraInfo;
+          this.matchWire(cdpId);
         }
         return;
       case 'Network.loadingFinished':
@@ -160,9 +194,14 @@ export class PreviewNetwork {
       case 'Network.webSocketHandshakeResponseReceived':
         if (req && p.response) this.respond(req, p.response);
         return;
+      case 'Network.webSocketFrameError':
+        if (req) req.error = p.errorMessage;
+        return;
       case 'Network.webSocketClosed':
         if (req) {
-          req.state = 'done';
+          // Without an answer it never opened.
+          req.state = req.status === undefined ? 'failed' : 'done';
+          if (req.state === 'failed') req.error ??= 'closed before it connected';
           req.endTs = p.timestamp;
         }
         return;
@@ -173,10 +212,41 @@ export class PreviewNetwork {
     const req: NetworkRequest = { id: String(++this.seq), ...fields };
     this.requests.push(req);
     this.byCdpId.set(req.cdpId, req);
+    this.wireFor(req.cdpId).hops.push(req);
     if (this.requests.length > this.limit) {
       for (const old of this.requests.splice(0, this.requests.length - this.limit)) {
-        if (this.byCdpId.get(old.cdpId) === old) this.byCdpId.delete(old.cdpId);
+        if (this.byCdpId.get(old.cdpId) === old) {
+          this.byCdpId.delete(old.cdpId);
+          this.wire.delete(old.cdpId);
+        }
       }
+    }
+  }
+
+  private wireFor(cdpId: string): WireHeaders {
+    let wire = this.wire.get(cdpId);
+    if (!wire) {
+      wire = { hops: [], request: [], response: [] };
+      this.wire.set(cdpId, wire);
+      // Ones whose request never shows here go, oldest first.
+      if (this.wire.size > this.limit * 2) {
+        for (const [id, { hops }] of this.wire) {
+          if (hops.length === 0 && id !== cdpId) { this.wire.delete(id); break; }
+        }
+      }
+    }
+    return wire;
+  }
+
+  /** Give each hop its headers as they went over the wire. Done again on every
+   *  event, as what came early may belong to a hop that isn't here yet. */
+  private matchWire(cdpId: string): void {
+    const { hops, request, response } = this.wireFor(cdpId);
+    let i = 0;
+    for (const hop of hops) {
+      const at = hop.hasWire === false ? -1 : i++;
+      hop.wireRequest = request[at];
+      hop.wireResponse = response[at];
     }
   }
 
@@ -273,7 +343,8 @@ export function formatRequestList(result: ReturnType<PreviewNetwork['list']>, op
   const hiddenFiles = `${hidden} script, style, image or other file ${hidden === 1 ? 'request is' : 'requests are'} hidden`;
   if (shown.length === 0) {
     const more = hidden > 0 ? ` ${hiddenFiles}: pass include "all" to list them.` : '';
-    return `No requests${what} yet.${more}`;
+    const workers = opts.filter ? ' Ones that web workers and service workers make themselves aren\'t listed.' : '';
+    return `No requests${what} yet.${more}${workers}`;
   }
   const head = matched > shown.length
     ? `The last ${shown.length} of ${matched} requests${what}, oldest first:`
@@ -335,8 +406,11 @@ export function headerValue(name: string, value: string): string {
   return secret ? `${scheme} (hidden, ${secret.length} characters)` : `(hidden, ${value.length} characters)`;
 }
 
-function formatHeaders(headers: Record<string, string> | undefined): string[] {
+function formatHeaders(headers: Record<string, string> | undefined, wire?: Record<string, string>): string[] {
   const entries = Object.entries(headers ?? {});
+  const names = new Set(entries.map(([name]) => name.toLowerCase()));
+  // The names of HTTP/2's own fields aren't headers.
+  entries.push(...Object.entries(wire ?? {}).filter(([name]) => !names.has(name.toLowerCase()) && !name.startsWith(':')));
   if (entries.length === 0) return ['  (none)'];
   return entries.map(([name, value]) => `  ${name}: ${headerValue(name, value)}`);
 }
@@ -372,9 +446,9 @@ export function formatRequest(r: NetworkRequest, bodies: { request: BodyResult; 
     r.size !== undefined && r.state === 'done' && !r.redirectedTo ? `${formatBytes(r.size)} received` : null,
     r.fromCache ? 'from the cache' : null,
   ].filter(Boolean).join(', ');
-  lines.push(timing, '', 'Request headers:', ...formatHeaders(r.requestHeaders));
+  lines.push(timing, '', 'Request headers:', ...formatHeaders(r.requestHeaders, r.wireRequest));
   lines.push(...formatBody('Request body', bodies.request));
-  if (r.responseHeaders) lines.push('', 'Response headers:', ...formatHeaders(r.responseHeaders));
+  if (r.responseHeaders || r.wireResponse) lines.push('', 'Response headers:', ...formatHeaders(r.responseHeaders, r.wireResponse));
   lines.push(...formatBody('Response body', bodies.response, r.mimeType));
   return lines.join('\n');
 }

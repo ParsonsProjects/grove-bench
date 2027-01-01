@@ -669,7 +669,7 @@ export function previewServer(ops: PreviewOperations): GroveServer {
         description: 'The network requests of the page open in your Preview browser, oldest first: method, URL, status, type, size and time. '
           + 'Lists page loads, fetch/XHR, WebSocket and EventSource requests and anything that failed; include "all" adds scripts, styles, images and fonts. '
           + 'Pass id to see one request in full: request and response headers and bodies (sign-in, key and token headers and cookie values are hidden). '
-          + 'Use it to check what the app sent to its API and what came back. It keeps the last 300 requests.',
+          + 'Use it to check what the app sent to its API and what came back. It keeps the last 300 requests. Ones that web workers and service workers make themselves aren\'t listed.',
         shape: {
           id: z.string().optional().describe('A request\'s number from the list, e.g. "12", to see it in full.'),
           filter: z.string().optional().describe('Only requests whose URL contains this, e.g. "/api/".'),
