@@ -87,7 +87,7 @@ Two links under it are always there. **All usage** opens cost, tokens and time a
 
 ## What next?
 
-Once the agent has finished, a row above the message box offers what usually comes next: **Look at N changed files**, which opens Changes beside the thread, and the branch's next step, such as **Create a pull request…**, which opens the Branch tab below. It goes while the agent works or waits for you.
+Once the agent has finished, a row above the message box offers what usually comes next: **Look at N changed files**, linked projects' included, which opens Changes beside the thread on a project that has some, and the branch's next step, such as **Create a pull request…**, which opens the Branch tab below. It goes while the agent works or waits for you.
 
 ## Branch
 
