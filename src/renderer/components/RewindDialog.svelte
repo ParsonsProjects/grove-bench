@@ -28,6 +28,7 @@
 
   /** Files don't go back unseen: with no preview, only the thread can. */
   let filesUnseen = $derived(previewError !== null && !conversationOnly);
+  let previewPending = $derived(loadingDiff && !conversationOnly);
 
   let rewindPoints = $derived(messageStore.getRewindPoints(sessionId));
   let target = $derived(messageStore.getRewindDialogTarget(sessionId));
@@ -234,7 +235,7 @@
       <Button
         variant="destructive"
         busy={rewinding}
-        disabled={!selectedId || filesUnseen}
+        disabled={!selectedId || filesUnseen || previewPending}
         onclick={handleRewind}
       >
         {rewinding ? 'Rewinding…' : 'Rewind'}
