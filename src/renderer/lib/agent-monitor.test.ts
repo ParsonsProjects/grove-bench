@@ -195,8 +195,21 @@ describe('keepFinished', () => {
 
   it('has one that runs again as running', () => {
     const before = [thread('a'), thread('b')];
-    const kept = keepFinished(before, [before[0]], before, 1000);
+    const ready = thread('b', { isRunning: false, state: 'ready' });
+    const kept = keepFinished(before, [before[0]], [before[0], ready], 1000);
+    expect(ids(kept)).toEqual(['a', 'b finished']);
     expect(ids(keepFinished(kept, before, before, 2000))).toEqual(['a', 'b']);
+  });
+
+  it('keeps one that only left the filter as running, until it finishes', () => {
+    const before = [thread('a'), thread('b')];
+    const kept = keepFinished(before, [before[0]], before, 1000);
+    expect(ids(kept)).toEqual(['a', 'b']);
+    expect(kept[1]).toMatchObject({ turnRunning: true, leftAt: 1000 });
+    const ready = thread('b', { isRunning: false, state: 'ready' });
+    expect(ids(keepFinished(kept, [before[0]], [before[0], ready], 2000))).toEqual(['a', 'b finished']);
+    expect(ids(keepFinished(kept, [before[0]], before, 1000 + FINISHED_KEEP_MS))).toEqual(['a']);
+    expect(keepFinished(kept, before, before, 2000)[1].leftAt).toBeUndefined();
   });
 
   it('shows one that was closed as closed, with nothing left to stop', () => {

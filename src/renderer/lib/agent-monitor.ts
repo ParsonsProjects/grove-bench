@@ -94,6 +94,8 @@ export interface MonitorThread {
   subagents: MonitorSubagent[];
   shells: MonitorShell[];
   finishedAt?: number;
+  /** It runs on but no longer matches the filter, and its row stays a while. */
+  leftAt?: number;
 }
 
 /** Everything about one thread the monitor reads, gathered from the stores. */
@@ -285,37 +287,41 @@ export function isActive(t: MonitorThread): boolean {
     || t.turnRunning || t.doing.kind === 'waiting' || t.subagents.length > 0 || t.shells.length > 0;
 }
 
-/** How long a finished row stays at most. */
+/** How long a row that has finished, or left the filter, stays at most. */
 export const FINISHED_KEEP_MS = 10_000;
 
 /** `now` with the ones of `before` that have gone since, each after the one
- *  it came after. */
-function withGone<T extends { finishedAt?: number }>(before: readonly T[], now: readonly T[], key: (row: T) => string, at: number, last: (row: T) => T): T[] {
+ *  it came after. `last`: such a row as it is now, gone since `at`. */
+function withGone<T extends { finishedAt?: number; leftAt?: number }>(before: readonly T[], now: readonly T[], key: (row: T) => string, at: number, last: (row: T, at: number) => T): T[] {
   const out = [...now];
   let place = -1;
   for (const row of before) {
     const here = out.findIndex((r) => key(r) === key(row));
-    const finishedAt = row.finishedAt ?? at;
+    const goneAt = row.finishedAt ?? row.leftAt ?? at;
     if (here >= 0) place = here;
-    else if (at - finishedAt < FINISHED_KEEP_MS) out.splice(++place, 0, { ...last(row), finishedAt });
+    else if (at - goneAt < FINISHED_KEEP_MS) out.splice(++place, 0, last(row, goneAt));
   }
   return out;
 }
 
 /**
  * The rows to draw while you are at the list: `shown`, and for a while the
- * ones of `before` (what was drawn last) that have finished, so the rest
- * don't move up as you go to press one. `all` has each thread as it is now,
- * shown or not.
+ * ones of `before` (what was drawn last) that have finished or left the
+ * filter, so the rest don't move up as you go to press one. `all` has each
+ * thread as it is now, shown or not: one that runs on can still be stopped.
  */
 export function keepFinished(before: readonly MonitorThread[], shown: readonly MonitorThread[], all: readonly MonitorThread[], at: number): MonitorThread[] {
   const drawn = new Map(before.map((t) => [t.id, t]));
-  const closed = (t: MonitorThread): MonitorThread => ({ ...t, state: 'stopped', turnRunning: false, doing: { kind: 'idle' }, subagents: [], shells: [] });
-  return withGone(before, shown, (t) => t.id, at, (t) => all.find((x) => x.id === t.id) ?? closed(t)).map((t) => {
+  const gone = (t: MonitorThread, goneAt: number): MonitorThread => {
+    const is = all.find((x) => x.id === t.id);
+    if (is && isActive(is)) return { ...is, leftAt: goneAt };
+    return { ...(is ?? { ...t, state: 'stopped', turnRunning: false, doing: { kind: 'idle' }, subagents: [], shells: [] }), finishedAt: goneAt };
+  };
+  return withGone(before, shown, (t) => t.id, at, gone).map((t) => {
     const was = drawn.get(t.id);
     if (!was) return t;
-    const subagents = withGone(was.subagents, t.subagents, (a) => a.toolUseId, at, (a): MonitorSubagent => ({ ...a, doing: { kind: 'idle' } }));
-    const shells = withGone(was.shells, t.shells, (sh) => sh.taskId, at, (sh) => sh);
+    const subagents = withGone(was.subagents, t.subagents, (a) => a.toolUseId, at, (a, finishedAt): MonitorSubagent => ({ ...a, doing: { kind: 'idle' }, finishedAt }));
+    const shells = withGone(was.shells, t.shells, (sh) => sh.taskId, at, (sh, finishedAt) => ({ ...sh, finishedAt }));
     return subagents.length === t.subagents.length && shells.length === t.shells.length ? t : { ...t, subagents, shells };
   });
 }

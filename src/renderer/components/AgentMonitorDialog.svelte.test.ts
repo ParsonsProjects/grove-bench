@@ -172,6 +172,20 @@ describe('AgentMonitorDialog', () => {
     expect(within(dialog).getAllByTestId('monitor-thread')).toHaveLength(1);
   });
 
+  it('still stops a thread that no longer matches the filter as you go to press it', async () => {
+    const dialog = await openMonitor();
+    await fireEvent.input(within(dialog).getByRole('textbox', { name: 'Filter' }), { target: { value: 'npm test' } });
+    await fireEvent.pointerEnter(within(dialog).getByTestId('monitor-thread').closest('section')!.parentElement!);
+    messageStore.activityBySession = { work: { activity: 'tool_starting', toolName: 'Edit', toolSummary: 'src/a.ts' } };
+    agentMonitorStore.refresh();
+    await tick();
+    expect(within(dialog).getByTestId('monitor-thread')).toHaveTextContent('Edit src/a.ts');
+    const stop = within(dialog).getByRole('button', { name: 'Interrupt the turn in Sidebar revamp' });
+    expect(stop).not.toHaveAttribute('aria-disabled');
+    await fireEvent.click(stop);
+    expect(mockGroveBench.stopSession).toHaveBeenCalledWith('work');
+  });
+
   it('stays on the thread it opened with in the side pane, until you pick another', async () => {
     const dialog = await openMonitor();
     const details = within(dialog).getByRole('complementary', { name: 'Details' });

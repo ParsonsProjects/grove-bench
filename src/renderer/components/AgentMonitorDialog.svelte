@@ -55,9 +55,9 @@
   let listEl = $state<HTMLDivElement | null>(null);
   let pointerInList = false;
   let drawn: { filter: string; rows: MonitorThread[] } = { filter: '', rows: [] };
-  /** `shown`, with what has finished while the pointer or the keyboard is in
-   *  the list. Not what a new filter leaves out. Looked at again with each
-   *  refresh, so that is when they go. */
+  /** `shown`, with what has finished or stopped matching the filter while the
+   *  pointer or the keyboard is in the list. Not what a new filter leaves
+   *  out. Looked at again with each refresh, so that is when they go. */
   let rows = $derived.by(() => {
     const filter = `${monitor.show} ${q}`;
     const inList = pointerInList || !!listEl?.contains(document.activeElement);
