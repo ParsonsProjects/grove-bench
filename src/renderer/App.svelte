@@ -151,7 +151,9 @@
     const el = mainEl;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => { dockRoom = Math.round(el.parentElement!.getBoundingClientRect().right - el.getBoundingClientRect().left); });
-    observer.observe(el);
+    // What is around main too: once the dock has all the room, main has no
+    // width left to change as the window or the sidebar takes some.
+    for (const box of [el, el.parentElement, el.previousElementSibling]) if (box) observer.observe(box);
     return () => observer.disconnect();
   });
 

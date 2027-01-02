@@ -1489,6 +1489,45 @@ describe('App: Follow-ups with no thread open', () => {
       vi.stubGlobal('ResizeObserver', observer);
     }
   });
+
+  it('goes on following the window, and the sidebar, once the room is all its own', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    // jsdom has no layout: the sidebar, then the dock up to the window's edge,
+    // and nothing left for the page between them.
+    let sidebar = 320;
+    let edge = 560;
+    const observer = globalThis.ResizeObserver;
+    const rect = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect')!;
+    const observed: { el: Element; cb: () => void }[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private cb: () => void) {}
+      observe(el: Element) { observed.push({ el, cb: this.cb }); }
+      unobserve() {}
+      disconnect() {}
+    });
+    Object.defineProperty(Element.prototype, 'getBoundingClientRect', { ...rect, value: () => ({ left: sidebar, right: edge, top: 0, bottom: 0, width: 0, height: 0 }) });
+    const resized = (el: Element | null) => { for (const o of observed) if (o.el === el) o.cb(); };
+    const width = () => document.querySelector<HTMLElement>('[data-dock="followups"]')?.style.width;
+    try {
+      render(App);
+      followUpsStore.toggleDrawer(true);
+      const main = document.querySelector('main')!;
+      await vi.waitFor(() => expect(document.querySelector('[data-dock="followups"]')).not.toBeNull(), { timeout: 5000 });
+      resized(main);
+      await vi.waitFor(() => expect(width()).toBe('240px'), { timeout: 5000 });
+      // The page has no width to lose, so only what is around it changes size.
+      edge = 512;
+      resized(main.parentElement);
+      await vi.waitFor(() => expect(width()).toBe('192px'), { timeout: 5000 });
+      sidebar = 360;
+      resized(main.previousElementSibling);
+      await vi.waitFor(() => expect(width()).toBe('152px'), { timeout: 5000 });
+    } finally {
+      followUpsStore.toggleDrawer(false);
+      Object.defineProperty(Element.prototype, 'getBoundingClientRect', rect);
+      vi.stubGlobal('ResizeObserver', observer);
+    }
+  });
 });
 
 describe('App: threads out of sight', () => {
