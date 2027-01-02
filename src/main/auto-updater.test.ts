@@ -46,10 +46,20 @@ function sent(): UpdateStatus[] {
   return win.webContents.send.mock.calls.map(([, status]) => status as UpdateStatus);
 }
 
+/** What electron-updater emits when a check fails: the second argument is all
+ *  that tells it from a failed download. */
+function checkFails(message: string) {
+  const error = new Error(message);
+  updater.emit('error', error, `Cannot check for updates: ${error.stack}`);
+}
+
 /** Make the next checkForUpdates() emit these events, then resolve. */
 function nextCheck(events: Array<[string, unknown?]>) {
   updater.checkForUpdates.mockImplementationOnce(async () => {
-    for (const [event, arg] of events) updater.emit(event, arg);
+    for (const [event, arg] of events) {
+      if (event === 'check-fails') checkFails(String(arg));
+      else updater.emit(event, arg);
+    }
     return {};
   });
 }
@@ -89,12 +99,12 @@ describe('auto-updater', () => {
     await init({ autoDownload: false });
     nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
     await mod.checkForUpdate();
-    nextCheck([['checking-for-update'], ['error', new Error('offline')]]);
+    nextCheck([['checking-for-update'], ['check-fails', 'offline']]);
     expect(await mod.checkForUpdate()).toEqual({ state: 'available', info: INFO, checkError: 'offline' });
     await mod.downloadUpdate();
     updater.emit('update-downloaded', { ...RELEASE, downloadedFile: process.execPath });
 
-    nextCheck([['checking-for-update'], ['error', new Error('offline')]]);
+    nextCheck([['checking-for-update'], ['check-fails', 'offline']]);
     expect(await mod.checkForUpdate()).toEqual({ state: 'downloaded', info: INFO, checkError: 'offline' });
     nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
     expect(await mod.checkForUpdate()).toEqual({ state: 'downloaded', info: INFO });
@@ -206,7 +216,7 @@ describe('auto-updater', () => {
     await init();
     updater.checkForUpdates.mockImplementationOnce(async () => {
       updater.emit('checking-for-update');
-      updater.emit('error', new Error('offline'));
+      checkFails('offline');
       throw new Error('offline');
     });
     await expect(mod.checkForUpdate()).resolves.toEqual({ state: 'error', message: 'offline', during: 'check', manual: true });
@@ -214,6 +224,58 @@ describe('auto-updater', () => {
     nextCheck([['checking-for-update'], ['update-available', RELEASE], ['error', new Error('disk full')]]);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(mod.getUpdateState().status).toEqual({ state: 'error', message: 'disk full', during: 'download', manual: false });
+  });
+
+  it('goes back to the download under way after a check made meanwhile, whatever it finds', async () => {
+    await init();
+    nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    updater.emit('download-progress', { percent: 40 });
+    const download = { state: 'downloading', info: INFO, percent: 40, manual: false };
+
+    const checks: Array<[string, unknown]> = [
+      ['check-fails', 'offline'],
+      ['update-not-available', RELEASE],
+      ['update-available', RELEASE],
+      ['update-available', { ...RELEASE, version: '1.3.0' }],
+    ];
+    for (const result of checks) {
+      nextCheck([['checking-for-update'], result]);
+      expect(await mod.checkForUpdate(), result[0]).toEqual(download);
+    }
+    updater.emit('download-progress', { percent: 50 });
+    expect(mod.getUpdateState().status).toEqual({ ...download, percent: 50 });
+    updater.emit('update-downloaded', RELEASE);
+    expect(mod.getUpdateState().status).toEqual({ state: 'downloaded', info: INFO });
+  });
+
+  it('blames the download for its own failure, also after or during a check', async () => {
+    await init();
+    nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    nextCheck([['checking-for-update'], ['check-fails', 'offline']]);
+    await mod.checkForUpdate();
+    updater.emit('error', new Error('disk full'), 'Error: disk full');
+    const failed = { state: 'error', message: 'disk full', during: 'download', manual: false };
+    expect(mod.getUpdateState().status).toEqual(failed);
+
+    nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
+    await mod.checkForUpdate();
+    nextCheck([['checking-for-update'], ['error', new Error('disk full')], ['check-fails', 'offline']]);
+    // No download is left to go back to.
+    expect(await mod.checkForUpdate()).toEqual({ state: 'error', message: 'offline', during: 'check', manual: true });
+    expect(sent()).toContainEqual({ ...failed, manual: true });
+  });
+
+  it('keeps showing a clicked download in the title bar after a check', async () => {
+    await init({ autoDownload: false });
+    nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
+    await mod.checkForUpdate();
+    await mod.downloadUpdate();
+    nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
+    await mod.checkForUpdate();
+    updater.emit('download-progress', { percent: 50 });
+    expect(mod.getUpdateState().status).toEqual({ state: 'downloading', info: INFO, percent: 50, manual: true });
   });
 
   it('starts the download when automatic download is turned on with an update waiting', async () => {

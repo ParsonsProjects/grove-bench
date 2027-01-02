@@ -30,8 +30,9 @@ let found: UpdateInfo | null = null;
 let standing: Extract<UpdateStatus, { state: 'available' | 'downloaded' }> | null = null;
 /** The installer downloaded. */
 let installer: string | null = null;
-/** What an 'error' event belongs to, and whether the user asked for it. */
-let phase: 'check' | 'download' = 'check';
+/** The download under way, which a check made meanwhile goes back to. */
+let download: Extract<UpdateStatus, { state: 'downloading' }> | null = null;
+/** Whether the user asked for the check, and for the latest download. */
 let manualCheck = false;
 let manualDownload = false;
 let restarting = false;
@@ -45,6 +46,7 @@ function setStatus(next: UpdateStatus) {
   status = next;
   if (next.state === 'available' || next.state === 'downloaded') standing = { state: next.state, info: next.info };
   else if (next.state === 'downloading' || next.state === 'not-available') standing = null;
+  if (next.state === 'downloading') download = next;
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(IPC.UPDATE_STATUS, next);
   }
@@ -72,7 +74,6 @@ function listen() {
   };
 
   autoUpdater.on('checking-for-update', () => {
-    phase = 'check';
     // Background checks stay quiet until they find something.
     if (manualCheck) setStatus({ state: 'checking', manual: true });
   });
@@ -84,12 +85,13 @@ function listen() {
     // app quit before its end. The newer one comes after the restart.
     const ready = standing?.state === 'downloaded' && !installerGone() ? standing : null;
     // electron-updater reads this after the event.
-    autoUpdater.autoDownload = downloadByItself && !ready;
-    if (ready) {
+    autoUpdater.autoDownload = downloadByItself && !ready && !download;
+    if (download) {
+      setStatus(download);
+    } else if (ready) {
       setStatus(ready);
     } else if (autoUpdater.autoDownload) {
       // electron-updater starts the download itself.
-      phase = 'download';
       manualDownload = manualCheck;
       setStatus({ state: 'downloading', info: found, percent: 0, manual: manualDownload });
     } else {
@@ -98,31 +100,34 @@ function listen() {
   });
 
   autoUpdater.on('update-not-available', () => {
-    // One downloaded already goes in all the same.
-    setStatus(standing?.state === 'downloaded' ? standing : { state: 'not-available', manual: manualCheck });
+    // One downloaded already, or on its way, goes in all the same.
+    setStatus(download ?? (standing?.state === 'downloaded' ? standing : { state: 'not-available', manual: manualCheck }));
   });
 
   autoUpdater.on('download-progress', (progress) => {
-    if (found && phase === 'download') setStatus({ state: 'downloading', info: found, percent: progress.percent, manual: manualDownload });
+    if (download) setStatus({ ...download, percent: progress.percent });
   });
 
   autoUpdater.on('update-downloaded', (info) => {
     found = extractInfo(info);
+    download = null;
     installer = info.downloadedFile;
     setStatus({ state: 'downloaded', info: found });
   });
 
-  autoUpdater.on('error', (err) => {
-    if (phase === 'check' && standing) {
+  autoUpdater.on('error', (err, details) => {
+    // Checks and downloads share this event, and can run at the same time.
+    // Only the details say which one failed (AppUpdater.checkForUpdates).
+    if (!details?.startsWith('Cannot check for updates')) {
+      download = null;
+      setStatus({ state: 'error', message: err.message, during: 'download', manual: manualDownload });
+    } else if (download) {
+      setStatus(download);
+    } else if (standing) {
       setStatus(manualCheck ? { ...standing, checkError: err.message } : standing);
-      return;
+    } else {
+      setStatus({ state: 'error', message: err.message, during: 'check', manual: manualCheck });
     }
-    setStatus({
-      state: 'error',
-      message: err.message,
-      during: phase,
-      manual: phase === 'download' ? manualDownload : manualCheck,
-    });
   });
 }
 
@@ -183,7 +188,6 @@ export function checkForUpdate(): Promise<UpdateStatus | null> {
 
 async function startDownload(manual: boolean): Promise<void> {
   if (!app.isPackaged) return;
-  phase = 'download';
   manualDownload = manual;
   if (found) setStatus({ state: 'downloading', info: found, percent: 0, manual });
   try {
