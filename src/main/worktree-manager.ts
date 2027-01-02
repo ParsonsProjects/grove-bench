@@ -135,6 +135,10 @@ interface ManifestEntry {
   /** What its agent is still to be told of projects linked or unlinked
    *  (linkChangeNote), ahead of the thread's next message. */
   linkNote?: string;
+  /** Folders of the projects the user said the thread is not to work in
+   *  (session-project-links.ts), which its history loses to a rewind or
+   *  a /clear. */
+  refusedProjects?: string[];
   /** What is being set up now: the thread's own worktree as '', other
    *  projects by name. Still there when the thread is next opened: a crash
    *  cut it off. */
@@ -1199,6 +1203,23 @@ export class WorktreeManager {
 
   async getLinkNote(worktreeId: string): Promise<string | undefined> {
     return (await this.loadManifest())[worktreeId]?.linkNote;
+  }
+
+  /** Note that the user keeps a thread out of these projects
+   *  (ManifestEntry.refusedProjects). */
+  async saveRefusedProjects(worktreeId: string, repoPaths: readonly string[]): Promise<void> {
+    await this.withManifest((manifest) => {
+      const entry = manifest[worktreeId];
+      const had = entry?.refusedProjects ?? [];
+      const fresh = repoPaths.filter((p) => !had.some((h) => samePath(h, p)));
+      if (!entry || fresh.length === 0) return false;
+      entry.refusedProjects = [...had, ...fresh];
+      return true;
+    }, (written) => written);
+  }
+
+  async getRefusedProjects(worktreeId: string): Promise<string[]> {
+    return (await this.loadManifest())[worktreeId]?.refusedProjects ?? [];
   }
 
   /** Note that setting up `what` (see ManifestEntry.settingUp) began, or has

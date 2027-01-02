@@ -74,17 +74,17 @@ interface Asker {
   signal?: AbortSignal;
 }
 
-/** The projects the user kept out of a thread, from its history: they aren't
- *  asked again when it is opened later. */
-function keptOut(history: readonly AgentEvent[]): Set<string> {
+/** The folders of the projects the user kept out of a thread, from its
+ *  history: threads from before those were saved have them only there. */
+function keptOut(history: readonly AgentEvent[]): string[] {
   const asked = new Map<string, string>();
-  const out = new Set<string>();
+  const out: string[] = [];
   for (const event of history) {
     if (event.type === 'permission_request' && event.toolName === QUESTION) {
-      asked.set(event.requestId, folderKey(String((event.toolInput as { path?: unknown }).path)));
+      asked.set(event.requestId, String((event.toolInput as { path?: unknown }).path));
     } else if (event.type === 'permission_resolved' && event.message === LEAVE_IT) {
       const project = asked.get(event.requestId);
-      if (project) out.add(project);
+      if (project) out.push(project);
     }
   }
   return out;
@@ -130,8 +130,13 @@ export class SessionProjectLinks {
   /** Not answered, and the turn that asked: that turn doesn't ask again. */
   private readonly unanswered = new Map<string, object>();
 
-  constructor(history: readonly AgentEvent[]) {
-    this.refused = keptOut(history);
+  /** `saved`: the projects the user kept out of the thread before, which
+   *  aren't asked about again. `save` keeps ones not among them. */
+  constructor(history: readonly AgentEvent[], saved: readonly string[] = [], private readonly save: (repoPaths: string[]) => void = () => {}) {
+    this.refused = new Set(saved.map(folderKey));
+    const unsaved = keptOut(history).filter((p) => !this.refused.has(folderKey(p)));
+    for (const p of unsaved) this.refused.add(folderKey(p));
+    if (unsaved.length > 0) save(unsaved);
   }
 
   /** project_link (ProjectOperations.link). */
@@ -258,6 +263,7 @@ export class SessionProjectLinks {
       const answer = response.behavior === 'deny' ? response.message : '';
       if (answer === LEAVE_IT) {
         this.refused.add(key);
+        this.save([repoPath]);
         return { refusal: keptOutMessage(name) };
       }
       if (answer !== LINK_IT) {

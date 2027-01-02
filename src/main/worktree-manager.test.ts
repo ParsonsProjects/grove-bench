@@ -146,6 +146,20 @@ describe('saveLinkNote / getLinkNote', () => {
   });
 });
 
+describe('saveRefusedProjects / getRefusedProjects', () => {
+  it('keeps each project the user said no to once', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
+    expect(await manager.getRefusedProjects('wt-1')).toEqual([]);
+    await manager.saveRefusedProjects('wt-1', ['/api']);
+    await manager.saveRefusedProjects('wt-1', ['/api', '/web']);
+    expect(await manager.getRefusedProjects('wt-1')).toEqual(['/api', '/web']);
+    mockFs.writeFile.mockClear();
+    await manager.saveRefusedProjects('wt-1', ['/web']);
+    await manager.saveRefusedProjects('gone', ['/api']);
+    expect(mockFs.writeFile).not.toHaveBeenCalled();
+  });
+});
+
 describe('saveSettingUp / getSettingUp', () => {
   it('keeps what is being set up until each has ended', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));

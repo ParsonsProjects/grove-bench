@@ -677,6 +677,10 @@ class AgentSessionManager {
       logger.warn(`Couldn't read what ${id}'s agent is to be told of its projects:`, e);
       return undefined;
     });
+    const refusedProjects = await worktreeManager.getRefusedProjects(id).catch((e: unknown) => {
+      logger.warn(`Couldn't read which projects ${id} is kept out of:`, e);
+      return [];
+    });
     // Setup nothing finished: Grove Bench crashed or was killed during it. Not
     // that of a project still being added, as when only the agent died.
     const beingAdded = new Set(linksUnderway().filter((l) => l.threadId === id).map((l) => l.project));
@@ -721,7 +725,9 @@ class AgentSessionManager {
       worktreePath: cwd,
       linked: opts.linked ?? [],
       otherProjects,
-      projectLinks: new SessionProjectLinks(eventHistory),
+      projectLinks: new SessionProjectLinks(eventHistory, refusedProjects, (repoPaths) => {
+        worktreeManager.saveRefusedProjects(id, repoPaths).catch((e) => logger.warn(`Failed to save which projects ${id} is kept out of:`, e));
+      }),
       runConfig: null,
       takenLinks: new Set(),
       linkNote,

@@ -90,6 +90,8 @@ vi.mock('./worktree-manager.js', () => ({
     getToldConventions: vi.fn().mockResolvedValue(undefined),
     saveLinkNote: vi.fn().mockResolvedValue(undefined),
     getLinkNote: vi.fn().mockResolvedValue(undefined),
+    saveRefusedProjects: vi.fn().mockResolvedValue(undefined),
+    getRefusedProjects: vi.fn().mockResolvedValue([]),
     saveSettingUp: vi.fn().mockResolvedValue(undefined),
     getSettingUp: vi.fn().mockResolvedValue([]),
     writeAgentSettings: vi.fn().mockResolvedValue(undefined),
@@ -2103,7 +2105,11 @@ describe('AgentSessionManager: the agent asks to work in another project', () =>
     await answer('test-ask-no', 'Not in this thread');
     await refused;
     expect(linkProject.make).not.toHaveBeenCalled();
+    expect(worktreeManager.saveRefusedProjects).toHaveBeenCalledWith('test-ask-no', [b.repoPath]);
     await sessionManager.destroySession('test-ask-no');
+    vi.mocked(worktreeManager.getRefusedProjects).mockResolvedValueOnce([b.repoPath]);
+    await expect((await working('test-ask-no-later')).config.projectOperations!.link('b')).rejects.toThrow("doesn't want");
+    await sessionManager.destroySession('test-ask-no-later');
 
     linkProject.make.mockRejectedValue(new Error('feat is checked out in b.'));
     const second = await working('test-ask-fail');
