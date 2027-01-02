@@ -139,14 +139,39 @@ function shownDefault(inputType: TextInputType, text: string): string {
   return `${String(at.getFullYear()).padStart(4, '0')}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}${seconds}`;
 }
 
+/** What a server takes for an email address (ajv-formats, which the MCP SDK
+ *  checks with). */
+const EMAIL = /^[\w!#$%&'*+/=?^`{|}~-]+(?:\.[\w!#$%&'*+/=?^`{|}~-]+)*@(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z\d](?:[a-z\d-]*[a-z\d])?$/i;
+/** And for an address: only these characters, the rest as %XX. */
+const URI = /^[a-z][a-z\d+.-]*:(?:\/\/(?:(?:[\w.~!$&'()*+,;=:-]|%[\da-f]{2})*@)?(?:\[[\da-f:.]+\](?::\d*)?|(?:[\w.~!$&'()*+,;=:-]|%[\da-f]{2})*)(?=[/?#]|$)|(?=[^?#]))(?:[\w.~!$&'()*+,;=:@/-]|%[\da-f]{2})*(?:\?(?:[\w.~!$&'()*+,;=:@/?-]|%[\da-f]{2})*)?(?:#(?:[\w.~!$&'()*+,;=:@/?-]|%[\da-f]{2})*)?$/i;
+
+/** An address as a server takes it, for the same page: as typed when it can
+ *  be, else as a browser sends it, with what that leaves written out too.
+ *  Null for what isn't one, a Windows path among it. */
+function asUri(text: string): string | null {
+  if (/\s|^[a-z]:\\/i.test(text) || !URL.canParse(text)) return null;
+  if (URI.test(text)) return text;
+  const [, host, page, part] = /^([^/?#]*(?:\/\/[^/?#]*)?)([^#]*)(?:#(.*))?$/.exec(new URL(text).href) ?? [];
+  const escaped = (s: string) => s.replace(/%(?![\da-f]{2})|[^\w.~!$&'()*+,;=:@/?%-]/gi, encodeURIComponent);
+  const uri = `${host}${escaped(page)}${part === undefined ? '' : `#${escaped(part)}`}`;
+  return URI.test(uri) ? uri : null;
+}
+
 /** A typed answer in the format the server asked for, which it checks. */
 function formatted(inputType: TextInputType, text: string): { text: string } | { error: string } {
-  if (inputType === 'email' && !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(text)) return { error: 'Enter an email address' };
-  if (inputType === 'url' && (/\s/.test(text) || !URL.canParse(text))) return { error: 'Enter a full address, such as https://example.com' };
+  if (inputType === 'email' && !EMAIL.test(text)) {
+    return { error: /[^\p{ASCII}]/u.test(text) ? 'Enter an email address with only plain letters, without accents' : 'Enter an email address' };
+  }
+  if (inputType === 'url') {
+    const uri = asUri(text);
+    return uri === null ? { error: 'Enter a full address, such as https://example.com' } : { text: uri };
+  }
+  // Both boxes take years of five digits and more.
+  if (inputType === 'date' && !/^\d{4}-\d\d-\d\d$/.test(text)) return { error: 'Enter a date' };
   if (inputType === 'datetime-local') {
     // The box gives the time here without a time zone, which the format needs.
     const at = new Date(text);
-    return Number.isNaN(at.getTime()) ? { error: 'Enter a date and time' } : { text: at.toISOString() };
+    return Number.isNaN(at.getTime()) || at.getUTCFullYear() > 9999 ? { error: 'Enter a date and time' } : { text: at.toISOString() };
   }
   return { text };
 }
@@ -191,8 +216,8 @@ export function elicitationContent(fields: ElicitationField[], values: Elicitati
     }
     const answer = formatted(f.inputType, text);
     if ('error' in answer) errors[f.key] = answer.error;
-    else if (f.minLength !== undefined && text.length < f.minLength) errors[f.key] = `At least ${f.minLength} characters`;
-    else if (f.maxLength !== undefined && text.length > f.maxLength) errors[f.key] = `At most ${f.maxLength} characters`;
+    else if (f.minLength !== undefined && answer.text.length < f.minLength) errors[f.key] = `At least ${f.minLength} characters`;
+    else if (f.maxLength !== undefined && answer.text.length > f.maxLength) errors[f.key] = `At most ${f.maxLength} characters`;
     else content[f.key] = answer.text;
   }
   return Object.keys(errors).length > 0 ? { errors } : { content };

@@ -103,6 +103,41 @@ describe('fields with a format', () => {
     expect(elicitationContent(fields, { at: 'soon' })).toEqual({ errors: { at: 'Enter a date and time' } });
   });
 
+  it('sends an address as typed when it is one, else in the form a server takes, opening the same page', () => {
+    const sent = (link: string) => {
+      const result = elicitationContent(fields, { link });
+      if (!('content' in result)) throw new Error(`refused ${link}`);
+      expect(accepts(result.content).valid, link).toBe(true);
+      return result.content.link as string;
+    };
+    for (const link of ['https://work.example', 'HTTPS://Work.example/a%20b?q=%7B1%7D#top', 'mailto:me@work.example', 'urn:isbn:0451450523', 'http://[::1]:80/a', 'file:///C:/work/a.txt']) {
+      expect(sent(link)).toBe(link);
+    }
+    expect(sent('https://münchen.de/a')).toBe('https://xn--mnchen-3ya.de/a');
+    expect(sent('https://de.wikipedia.org/wiki/Größe')).toBe('https://de.wikipedia.org/wiki/Gr%C3%B6%C3%9Fe');
+    expect(sent('https://x.example/a|b[1]/50%?q={a}&r=\\#c#d')).toBe('https://x.example/a%7Cb%5B1%5D/50%25?q=%7Ba%7D&r=%5C#c%23d');
+    // The limits are on what is sent.
+    const short = elicitationFields({ properties: { link: { type: 'string', format: 'uri', maxLength: 30 } } }).fields;
+    expect(elicitationContent(short, { link: 'https://x.example/Größe/Größe' })).toEqual({ errors: { link: 'At most 30 characters' } });
+  });
+
+  it('refuses what a server would, rather than have the answer come back', () => {
+    for (const link of ['C:\\work', '50%', 'x:']) {
+      expect(accepts({ link }).valid, link).toBe(false);
+      expect(elicitationContent(fields, { link })).toEqual({ errors: { link: 'Enter a full address, such as https://example.com' } });
+    }
+    for (const [email, error] of [['a..b@c.example', 'Enter an email address'], ['.a@b.example', 'Enter an email address'], ['a,b@c.example', 'Enter an email address'],
+      ['jörg@web.example', 'Enter an email address with only plain letters, without accents'], ['me@münchen.example', 'Enter an email address with only plain letters, without accents']]) {
+      expect(accepts({ email }).valid, email).toBe(false);
+      expect(elicitationContent(fields, { email })).toEqual({ errors: { email: error } });
+    }
+    for (const email of ["o'neil+tag@mail.work.example", 'A_b-c@x.example']) {
+      expect(accepts({ email }).valid, email).toBe(true);
+      expect(elicitationContent(fields, { email })).toEqual({ content: { email } });
+    }
+    expect(elicitationContent(fields, { day: '12026-01-02', at: '12026-01-02T10:00' })).toEqual({ errors: { day: 'Enter a date', at: 'Enter a date and time' } });
+  });
+
   it('shows a default date and time as the time here, and sends the same moment back', () => {
     for (const given of ['2026-01-02T10:00:00Z', '2026-07-02T10:00:05+02:00']) {
       const field = elicitationFields({ properties: { at: { type: 'string', format: 'date-time', default: given } } }).fields;
