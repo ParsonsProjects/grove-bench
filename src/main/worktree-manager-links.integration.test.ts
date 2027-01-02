@@ -208,6 +208,17 @@ describe("branches an agent names itself in a thread's projects", () => {
     expect(on(linked.path)).toBe(TEMP);
   });
 
+  it("doesn't give it one made elsewhere since the thread began, which the thread only switched to", async () => {
+    const manager = new WorktreeManager();
+    const { thread, linked } = await linkedThread(manager, TEMP);
+    // By the user, a while after the thread began.
+    execFileSync('git', ['branch', 'colleague-work'], { cwd: repoA, env: { ...process.env, GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) + 60} +0000` } });
+    git(thread.path, 'switch', '-q', 'colleague-work');
+    await manager.syncBranch(ID);
+    expect(await manager.nameLinks(ID)).toEqual([]);
+    expect(on(linked.path)).toBe(TEMP);
+  });
+
   it('records a branch the agent checks out there, and deletes only the one Grove made without it being merged', async () => {
     git(repoB, 'branch', 'theirs');
     const manager = new WorktreeManager();

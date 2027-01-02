@@ -2124,14 +2124,18 @@ export class WorktreeManager {
   }
 
   /** Whether the branch a thread is on is its placeholder renamed, or was
-   *  made since the thread began, as git's log of the branch says. */
+   *  made in its worktree, as git's logs say: made, and checked out there, by
+   *  one command. Another thread or the user may have made one since, which
+   *  this one only switched to. */
   private async madeForThread(info: WorktreeInfo, placeholder: string): Promise<boolean> {
     const log = await git(['reflog', 'show', '--date=unix', '--format=%gd%x09%gs', localRef(info.branch)], info.path).catch(() => '');
     const lines = log.split(/\r?\n/).filter(Boolean);
     if (lines.some((line) => line.includes(`renamed ${localRef(placeholder)} to `))) return true;
     const first = /@\{(\d+)\}\tbranch: Created from (.*)$/.exec(lines.at(-1) ?? '');
     // From origin's of the same name: it was there already.
-    return first !== null && Number(first[1]) >= Math.floor(info.createdAt / 1000) && !first[2].endsWith(`/${info.branch}`);
+    if (!first || Number(first[1]) < Math.floor(info.createdAt / 1000) || first[2].endsWith(`/${info.branch}`)) return false;
+    const here = await git(['reflog', 'show', '--date=unix', '--format=%gd%x09%gs', 'HEAD'], info.path).catch(() => '');
+    return here.split(/\r?\n/).some((line) => line.includes(`@{${first[1]}}\tcheckout: moving from `));
   }
 
   /** Ids of every conversation on `id`'s checkout: itself, direct
