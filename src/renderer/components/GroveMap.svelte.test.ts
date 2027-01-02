@@ -55,6 +55,17 @@ describe('GroveMap', () => {
     expect(screen.queryByRole('button', { name: /feat-d/ })).toBeNull();
   });
 
+  it("keeps a long project name's sign within its room, the name whole in its title", () => {
+    seed();
+    const name = 'platform-services-notifications-and-billing-monorepo';
+    store.sessions = store.sessions.map((s) => ({ ...s, repoPath: `/code/${name}` }));
+    render(GroveMap);
+    const heading = within(screen.getByRole('region', { name })).getByRole('heading', { name });
+    expect(heading).toHaveClass('truncate');
+    expect(heading).toHaveAttribute('title', name);
+    expect(heading.parentElement).toHaveClass('max-w-full');
+  });
+
   it('puts a banner over threads that need you or failed', () => {
     seed();
     render(GroveMap);
