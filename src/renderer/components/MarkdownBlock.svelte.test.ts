@@ -257,6 +257,34 @@ describe('MarkdownBlock links', () => {
     expect(inside.querySelector('a [title]')).toBeNull();
   });
 
+  it('asks before it opens one whose words are another address', async () => {
+    const openExternal = vi.mocked(window.groveBench.openExternal);
+    openExternal.mockClear();
+    const { container } = render(MarkdownBlock, { content: 'Sign in at [https://github.com/login](https://x.example/login), see [the docs](https://x.example/docs)' });
+    const [asks, opens] = container.querySelectorAll('a');
+
+    await fireEvent.click(opens);
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://x.example/docs');
+
+    await fireEvent.click(asks);
+    expect(screen.getByRole('alert')).toHaveTextContent('This link goes to https://x.example/login');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(asks).toHaveFocus(), { timeout: 5000 });
+    expect(openExternal).toHaveBeenCalledOnce();
+
+    await fireEvent.click(asks);
+    await fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(openExternal).toHaveBeenLastCalledWith('https://x.example/login');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // The middle button too. Not handled, it goes to the system browser.
+    expect(await fireEvent(opens, new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }))).toBe(true);
+    expect(await fireEvent(asks, new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }))).toBe(false);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+  });
+
   it('does not follow links that would navigate the app window', async () => {
     const { container } = render(MarkdownBlock, { content: '[same page](?reload) and [relative](index.html)' });
     expect(container.querySelectorAll('a')).toHaveLength(2);

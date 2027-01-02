@@ -3,6 +3,9 @@
   import hljs from '../lib/hljs.js';
   import { sanitizeComment } from '$lib/comment-text.js';
   import { OWN_MARK, sanitizeRendered } from '$lib/own-html.js';
+  import { linkQuestion, saysAnotherAddress, webAddress } from '$lib/link-address.js';
+  import { keepFocus } from '$lib/return-focus.js';
+  import { Confirm } from '$lib/components/ui/confirm/index.js';
   import { openLink } from '$lib/preview-links.js';
   import { splitStreamingMarkdown } from '$lib/markdown-stream.js';
   import { tagRules, type TagRules } from '$lib/markdown-tags.js';
@@ -192,6 +195,26 @@
     } catch { /* ignore */ }
   }
 
+  /** A link whose words say another address, waiting for you to see where it
+   *  goes. As the terminal asks. */
+  let asked = $state.raw<{ address: string; anchor: HTMLAnchorElement; ctrlKey: boolean; metaKey: boolean } | null>(null);
+
+  /** Ask about a link, if its words say another address. */
+  function ask(anchor: HTMLAnchorElement, { ctrlKey, metaKey }: { ctrlKey: boolean; metaKey: boolean }): boolean {
+    const address = webAddress(anchor.getAttribute('href') ?? '');
+    if (!address || !saysAnotherAddress(anchor.textContent ?? '', address)) return false;
+    asked = { address, anchor, ctrlKey, metaKey };
+    return true;
+  }
+
+  function answer(open: boolean) {
+    const link = asked;
+    asked = null;
+    if (!link) return;
+    if (open) openLink(link.address, link);
+    void keepFocus(() => link.anchor);
+  }
+
   // One listener for the whole block, so content that re-renders (or grows
   // while streaming) needs nothing re-attached.
   $effect(() => {
@@ -216,7 +239,7 @@
       e.preventDefault();
       const href = anchor.getAttribute('href');
       if (href && /^https?:\/\//i.test(href)) {
-        openLink(href, e);
+        if (!ask(anchor, e)) openLink(href, e);
         return;
       }
       const local = localFileTarget(anchor.dataset.localHref ?? href);
@@ -237,10 +260,17 @@
       note.textContent = `Image not found: ${img.dataset.localSrc}`;
       img.replaceWith(note);
     };
+    // The middle button opens a link in the system browser (main/window-guard.ts), as Ctrl+click does.
+    const onAuxClick = (e: MouseEvent) => {
+      const anchor = e.button === 1 ? (e.target as HTMLElement).closest('a') : null;
+      if (anchor && ask(anchor, { ctrlKey: true, metaKey: false })) e.preventDefault();
+    };
     container.addEventListener('click', onClick);
+    container.addEventListener('auxclick', onAuxClick);
     container.addEventListener('error', onError, true);
     return () => {
       container.removeEventListener('click', onClick);
+      container.removeEventListener('auxclick', onAuxClick);
       container.removeEventListener('error', onError, true);
     };
   });
@@ -282,6 +312,18 @@
     {@html html}
   {/if}
 </div>
+{#if asked}
+  <!-- In view wherever the link is in a long message. -->
+  <Confirm
+    class="sticky bottom-0 z-10 border border-border bg-background px-3 py-2 wrap-anywhere"
+    message={linkQuestion(asked.address)}
+    confirm="Open"
+    variant="subtle-primary"
+    onkeydown={(e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); answer(false); } }}
+    oncancel={() => answer(false)}
+    onconfirm={() => answer(true)}
+  />
+{/if}
 
 <style>
   .markdown-content {
