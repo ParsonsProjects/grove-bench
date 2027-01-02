@@ -387,6 +387,70 @@ describe('A comment and the code it was written on', () => {
       expect(reviewStore.getComments(SID)).toEqual([]);
     });
 
+    describe('in a file edited while you looked at another', () => {
+      const files = (a: GitStatusEntry) => [a, ...['b.ts', 'c.ts', 'd.ts'].map((f) => entry(f))];
+      async function awayFrom(now: FileDiffResult | Error) {
+        const view = await openAt(files(entry('a.ts')));
+        await view.type('Only the inactive ones');
+        await view.add();
+        await fireEvent.click(view.row('d.ts:false'));
+        await view.shows('new d.ts');
+        await view.rerender({ entries: files(edited('a.ts')) });
+        view.loadDiff.mockImplementation((e) => (now instanceof Error ? Promise.reject(now) : Promise.resolve(e.filePath === 'a.ts' ? now : before)));
+        return view;
+      }
+      const lineOf = (text: string) => /^### (.*)$/m.exec(text)?.[1];
+
+      it.each(['Send to agent', 'To prompt'])('goes with its lines as they are now: %s', async (name) => {
+        const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+        const append = vi.spyOn(messageStore, 'appendToPrompt').mockImplementation(() => {});
+        const took = () => submit.mock.calls.map(([, m]) => m.outgoing).concat(append.mock.calls.map(([, text]) => text)).map(lineOf);
+        try {
+          const { getByRole } = await awayFrom(pushedDown);
+          await fireEvent.click(getByRole('button', { name }));
+          await waitFor(() => expect(took()).toEqual(['a.ts:3']));
+          expect(reviewStore.getComments(SID)).toEqual([]);
+        } finally {
+          submit.mockRestore();
+          append.mockRestore();
+        }
+      });
+
+      it.each([
+        ['its line has gone', rewritten, 'a.ts:2 (outdated: the code changed since this comment)'],
+        ["git can't say", new Error('index locked'), "a.ts:2 (line numbers from when this was written: the file's changes can't be read now)"],
+        ['it has no lines any more', { kind: 'binary' } as const, "a.ts:2 (line numbers from when this was written: the file's changes can't be read now)"],
+      ])('says so when %s', async (_why, now, line) => {
+        const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+        try {
+          const { getByRole } = await awayFrom(now);
+          await fireEvent.click(getByRole('button', { name: 'Send to agent' }));
+          await waitFor(() => expect(submit.mock.calls.map(([, m]) => lineOf(m.outgoing))).toEqual([line]));
+        } finally {
+          submit.mockRestore();
+        }
+      });
+
+      it('goes once, without a comment added while its diff is read', async () => {
+        const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+        try {
+          const { getByRole, loadDiff } = await awayFrom(pushedDown);
+          let read = (_: FileDiffResult) => {};
+          loadDiff.mockImplementation(() => new Promise((resolve) => { read = resolve; }));
+          await fireEvent.click(getByRole('button', { name: 'Send to agent' }));
+          await fireEvent.click(getByRole('button', { name: 'To prompt' }));
+          const { id: _id, createdAt: _made, ...comment } = reviewStore.getComments(SID)[0];
+          reviewStore.addComment(SID, { ...comment, filePath: 'd.ts', body: 'Another' });
+          read(pushedDown);
+          await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+          expect(submit.mock.calls[0][1].outgoing).not.toContain('Another');
+          expect(reviewStore.getComments(SID).map((c) => c.body)).toEqual(['Another']);
+        } finally {
+          submit.mockRestore();
+        }
+      });
+    });
+
     it("is not on the file's staged part, until that is all there is", async () => {
       const { diffs, rerender, row, shows, container } = await commented();
       diffs['a.ts:true'] = before;

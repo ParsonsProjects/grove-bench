@@ -11,7 +11,7 @@
   import type { CommentActions, CommentAnchor, CommentPlace, ContextGap, DiffLine, Placed, ReviewComment, ReviewDraft } from '../lib/diff-types.js';
   import { diffSize, editSize, hunkLineIndices, isLargeDiff } from '../lib/diff-highlight.js';
   import { withExpandableContext, reveal, expansionFor, type RevealedRanges } from '../lib/diff-context.js';
-  import { buildReviewPrompt } from '../lib/review-prompt.js';
+  import { buildReviewPrompt, type SentComment } from '../lib/review-prompt.js';
   import { diffNotes } from '../lib/diff-notes.js';
   import { visibleCode } from '../lib/visible-text.js';
   import { commentLines, placer } from '../lib/comment-lines.js';
@@ -915,40 +915,82 @@
     },
   };
 
-  /** The prompt for the comments, each with its lines as they're numbered
-   *  now. A file whose diff hasn't been read since is as it was, as far as
-   *  the comment knows. */
-  function reviewPrompt(): string {
-    return buildReviewPrompt(comments.map((c) => {
-      const entry = entries.find((e) => isOn(c, e));
-      const key = entry && fileKey(entry);
-      const diff = key === undefined ? undefined : fileDiffs[key];
-      if (diff?.kind !== 'text' || !diff.patch) return c;
-      const place = key === selectedKey ? placeOf(c) : placer(parseDiffLines(diff.patch))(c);
-      if (place.at === 'here') return { ...c, startLine: place.startLine, endLine: place.endLine };
-      return place.at === 'changed' ? { ...c, outdated: true } : c;
-    }));
+  /** A comment with its lines as they're numbered in this diff. */
+  function asNumberedIn(c: ReviewComment, diff: FileDiffResult | null, place: typeof placeOf): SentComment {
+    if (diff?.kind !== 'text' || !diff.patch) return { ...c, unchecked: "the file's changes can't be read now" };
+    const now = place(c);
+    if (now.at === 'here') return { ...c, startLine: now.startLine, endLine: now.endLine };
+    return now.at === 'changed' ? { ...c, outdated: true } : { ...c, unchecked: "the diff doesn't show them now" };
   }
 
+  /** How long a comment waits for its file's diff before it's sent. */
+  const DIFF_WAIT_MS = 10_000;
   let sendingReview = $state(false);
-  function sendReview() {
-    if (comments.length === 0 || sendingReview) return;
+  /** Hand over the prompt for the comments, each with its lines as they're
+   *  numbered now, and take them out of the bar. Waits only when a file was
+   *  edited since its diff was read, as those not selected often were. */
+  async function takeReview(hand: (prompt: string) => void) {
+    const key = reviewKey;
+    const taken = comments;
+    if (taken.length === 0 || sendingReview) return;
     sendingReview = true;
     try {
-      const prompt = reviewPrompt();
-      messageStore.submitMessage(sessionId, { displayText: prompt, outgoing: prompt });
-      reviewStore.clearComments(reviewKey);
-      messageStore.showThread(sessionId);
-      keepInPanel();
+      const on = new Map<string, GitStatusEntry>();
+      for (const c of taken) {
+        const entry = entries.find((e) => isOn(c, e));
+        if (entry) on.set(c.id, entry);
+      }
+      const diffs = new Map<string, FileDiffResult | null>();
+      const unread: GitStatusEntry[] = [];
+      for (const entry of new Set(on.values())) {
+        const file = fileKey(entry);
+        const isCurrent = !(file in diffErrors) && !diffInFlight.has(file) && diffSigByKey.get(file) === entrySig(entry);
+        if (isCurrent && fileDiffs[file]) diffs.set(file, fileDiffs[file]);
+        else unread.push(entry);
+      }
+      if (unread.length > 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), DIFF_WAIT_MS); });
+        await Promise.all(unread.map(async (entry) => {
+          diffs.set(fileKey(entry), await Promise.race([fetchDiff(entry).catch(() => null), late]));
+        }));
+        clearTimeout(timer);
+      }
+      // Without those deleted meanwhile.
+      const sent = reviewStore.getComments(key).filter((c) => taken.some((t) => t.id === c.id));
+      if (sent.length === 0) return;
+      const placers = new Map<string, typeof placeOf>();
+      const prompt = buildReviewPrompt(sent.map((c) => {
+        const entry = on.get(c.id);
+        if (!entry) return { ...c, unchecked: "the file isn't in the list now" };
+        const file = fileKey(entry);
+        const diff = diffs.get(file) ?? null;
+        // The lines shown, opened ones too, for the file on screen.
+        const shown = file === selectedKey && diff === fileDiffs[file];
+        const place = placers.get(file) ?? (shown ? placeOf : placer(diff?.kind === 'text' ? parseDiffLines(diff.patch) : []));
+        placers.set(file, place);
+        return asNumberedIn(c, diff, place);
+      }));
+      hand(prompt);
+      reviewStore.removeComments(key, sent.map((c) => c.id));
     } finally {
       sendingReview = false;
     }
   }
+  function sendReview() {
+    const id = sessionId;
+    return takeReview((prompt) => {
+      messageStore.submitMessage(id, { displayText: prompt, outgoing: prompt });
+      messageStore.showThread(id);
+      keepInPanel();
+    });
+  }
   function reviewToPrompt() {
-    if (comments.length === 0) return;
-    messageStore.appendToPrompt(sessionId, reviewPrompt());
-    reviewStore.clearComments(reviewKey);
-    focusMessageBox(sessionId);
+    const id = sessionId;
+    return takeReview((prompt) => {
+      messageStore.appendToPrompt(id, prompt);
+      focusMessageBox(id);
+    });
   }
   function discardReview() {
     if (!confirm('Discard all review comments?')) return;
@@ -1624,7 +1666,7 @@
           <div class="ml-auto flex flex-wrap items-center gap-1.5">
             {#if reviewBarActions}{@render reviewBarActions()}{/if}
             <Button size="2xs" variant="outline-destructive" onclick={discardReview}>Discard</Button>
-            <Button size="2xs" variant="subtle" onclick={reviewToPrompt} title="Put the batched comments into the prompt so you can edit before sending">To prompt</Button>
+            <Button size="2xs" variant="subtle" onclick={reviewToPrompt} disabled={sendingReview} title="Put the batched comments into the prompt so you can edit before sending">To prompt</Button>
             <Button size="2xs" onclick={sendReview} disabled={sendingReview} title="Send all comments to the agent as one prompt (queued if it is busy)">
               Send to agent
             </Button>
