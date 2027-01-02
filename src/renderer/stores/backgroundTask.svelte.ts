@@ -12,6 +12,8 @@ export interface BackgroundTask {
   summary?: string;
   lastToolName?: string;
   status: 'running' | 'completed' | 'failed' | 'stopped';
+  /** The turn waits on it, or did until it ended. */
+  foreground?: true;
   /** A stop request is in flight; cleared when the task ends or the request fails. */
   stopping?: boolean;
   totalTokens: number;
@@ -197,14 +199,14 @@ class BackgroundTaskStore {
     return this.shellsBySession[sessionId] ?? NO_SHELLS;
   }
 
-  /** The tasks the status bar lists as background tasks: every one but a
-   *  running shell or monitor the agent's live list doesn't hold, which is a
-   *  foreground one the turn waits on (or an observer's), so it agrees with
-   *  the sidebar. */
+  /** The tasks the status bar lists as background tasks: every one but those
+   *  the turn waits on, and a running shell or monitor the agent's live list
+   *  doesn't hold, which is a foreground one too (or an observer's), so it
+   *  agrees with the sidebar. */
   listed(sessionId: string): BackgroundTask[] {
     const shells = this.runningShells(sessionId);
-    return this.get(sessionId).filter((t) =>
-      t.status !== 'running' || !isShellType(t.taskType) || shells.some((s) => s.taskId === t.taskId));
+    return this.get(sessionId).filter((t) => !t.foreground && (
+      t.status !== 'running' || !isShellType(t.taskType) || shells.some((s) => s.taskId === t.taskId)));
   }
 
   /** Take the agent's live list of its background tasks (replace semantics):
@@ -217,13 +219,14 @@ class BackgroundTaskStore {
   }
 
   /** `tasks` with the ones in the agent's live list that it doesn't have yet,
-   *  and the names and types only that list gives. */
+   *  and the names and types only that list gives. None of them is one the
+   *  turn waits on (any more). */
   private withLive(tasks: Record<string, BackgroundTask>, live: readonly LiveBackgroundTask[]): Record<string, BackgroundTask> {
     const next = { ...tasks };
     for (const { taskId, description, taskType } of live) {
       const task = next[taskId];
       if (!task) next[taskId] = { taskId, description, taskType, status: 'running', totalTokens: 0, toolUses: 0, durationMs: 0 };
-      else if (!task.taskType || !task.description) next[taskId] = { ...task, taskType: task.taskType ?? taskType, description: task.description || description };
+      else if (!task.taskType || !task.description || task.foreground) next[taskId] = { ...task, foreground: undefined, taskType: task.taskType ?? taskType, description: task.description || description };
     }
     return next;
   }
@@ -262,6 +265,7 @@ class BackgroundTaskStore {
       // The live list can come first, and may be the one that has the type.
       taskType: event.taskType ?? tasks[event.taskId]?.taskType,
       status: 'running',
+      ...(event.foreground ? { foreground: true } : {}),
       totalTokens: 0,
       toolUses: 0,
       durationMs: 0,

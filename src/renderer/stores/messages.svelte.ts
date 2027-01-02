@@ -777,6 +777,10 @@ class MessageStore {
    *  (see onModeSync). */
   private askedWhileStopping: Record<string, LiveEvent[]> = {};
 
+  /** The running tasks the turn waits on, by task id: not background ones,
+   *  so the thread doesn't announce them. */
+  private foregroundTasks: Record<string, Set<string>> = {};
+
   /** Threads whose agent ended in the middle of a turn, or with a background
    *  agent at work. App reads it once main says the agent has gone. */
   private endedAtWork: Record<string, boolean> = {};
@@ -3564,11 +3568,12 @@ class MessageStore {
         // A call that waited for another one is running now.
         if (event.toolUseId && this._replayBuffer === null && !this.toolProgressBySession[sessionId]?.[event.toolUseId]
           && this.findToolCall(sessionId, event.toolUseId)?.pending) this.countToolFrom(sessionId, event.toolUseId, Date.now());
-        this.pushMessage(sessionId, {
-          kind: 'system',
-          id: nextId(),
-          text: `Background task started: ${event.description}${event.taskType ? ` (${event.taskType})` : ''}`,
-        });
+        if (event.foreground) {
+          (this.foregroundTasks[sessionId] ??= new Set()).add(event.taskId);
+        } else {
+          this.foregroundTasks[sessionId]?.delete(event.taskId);
+          this.sayTaskStarted(sessionId, event);
+        }
         break;
 
       case 'task_progress':
@@ -3577,6 +3582,8 @@ class MessageStore {
 
       case 'background_tasks_changed':
         if (this.sideEffects) backgroundTaskStore.reconcile(sessionId, event);
+        // The turn no longer waits on these.
+        for (const t of event.tasks) if (this.foregroundTasks[sessionId]?.delete(t.taskId)) this.sayTaskStarted(sessionId, t);
         break;
 
       case 'task_notification':
@@ -4237,12 +4244,22 @@ class MessageStore {
     }
   }
 
+  private sayTaskStarted(sessionId: string, { description, taskType }: { description: string; taskType?: string }) {
+    this.pushMessage(sessionId, {
+      kind: 'system',
+      id: nextId(),
+      text: `Background task started: ${description}${taskType ? ` (${taskType})` : ''}`,
+    });
+  }
+
   private onTaskNotification(sessionId: string, event: Extract<AgentEvent, { type: 'task_notification' }>) {
     // The scratch store for an older page only needs the wording, not to
     // mark a long-finished task done again.
     const { label, text } = this.sideEffects
       ? backgroundTaskStore.notify(sessionId, event)
       : { label: event.taskStatus === 'completed' ? 'completed' : event.taskStatus === 'failed' ? 'failed' : 'stopped', text: event.summary || event.taskId };
+    // Its tool call's line says how one the turn waited on went.
+    if (this.foregroundTasks[sessionId]?.delete(event.taskId)) return;
     this.pushMessage(sessionId, {
       kind: 'system',
       id: nextId(),
@@ -4805,7 +4822,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.foregroundTasks, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 

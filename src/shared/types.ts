@@ -579,7 +579,9 @@ export type AgentEvent =
    *  billed as extra usage (overage). Present only when true. */
   | { type: 'rate_limit'; status: 'allowed' | 'allowed_warning' | 'rejected'; resetsAt?: number; utilization?: number; rateLimitType?: string; extraUsage?: boolean }
   // Background tasks (Agent tool sub-tasks)
-  | { type: 'task_started'; taskId: string; toolUseId?: string; description: string; taskType?: string }
+  /** `foreground`: the turn waits on it, a command that takes a while say. One
+   *  moved to the background later turns up in background_tasks_changed. */
+  | { type: 'task_started'; taskId: string; toolUseId?: string; description: string; taskType?: string; foreground?: true }
   | { type: 'task_progress'; taskId: string; toolUseId?: string; description: string; summary?: string; lastToolName?: string; totalTokens: number; toolUses: number; durationMs: number }
   | { type: 'task_notification'; taskId: string; toolUseId?: string; taskStatus: 'completed' | 'failed' | 'stopped'; summary: string; outputFile: string; totalTokens?: number; toolUses?: number; durationMs?: number }
   /** Authoritative list of every live background task (replace semantics).

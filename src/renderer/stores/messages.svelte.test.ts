@@ -1155,6 +1155,29 @@ describe('ingestEvent — background tasks', () => {
     expect(tasks[0].summary).toBe('Found 3 endpoints');
   });
 
+  it('says nothing of a task the turn waits on, unless it moves to the background', async () => {
+    const start: AgentEvent = { type: 'task_started', taskId: 'fg', toolUseId: 'tu', description: 'Run the tests', taskType: 'local_bash', foreground: true };
+    const end: AgentEvent = { type: 'task_notification', taskId: 'fg', taskStatus: 'completed', summary: 'Run the tests', outputFile: '' };
+    const moved: AgentEvent = { type: 'background_tasks_changed', tasks: [{ taskId: 'fg', taskType: 'local_bash', description: 'Run the tests' }] };
+    const notes = () => messageStore.getMessages(SID).flatMap((m) => (m.kind === 'system' ? [m.text] : []));
+    for (const e of [start, end]) messageStore.ingestEvent(SID, e);
+    expect(notes()).toEqual([]);
+    expect(backgroundTaskStore.listed(SID)).toEqual([]);
+
+    const both = ['Background task started: Run the tests (local_bash)', 'Background task completed: Run the tests'];
+    for (const e of [start, moved, end]) messageStore.ingestEvent(SID, e);
+    expect(notes()).toEqual(both);
+    expect(backgroundTaskStore.listed(SID)).toMatchObject([{ taskId: 'fg', status: 'completed' }]);
+    messageStore.destroySession(SID);
+
+    // An older page reads the same.
+    messageStore.replayEvents(SID, [{ type: 'user_message', text: 'Next', uuid: 'u9' }], undefined, 200);
+    messageStore.setPagination(SID, 206, 200);
+    mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({ events: [start, end, start, moved, end], totalCount: 206, startIndex: 0, turn: IDLE_TURN });
+    await messageStore.loadOlderEvents(SID);
+    expect(notes()).toEqual(both);
+  });
+
   it('keeps running tasks across a turn result (they outlive the turn and survive an interrupt)', () => {
     messageStore.setIsRunning(SID, true);
     messageStore.ingestEvent(SID, { type: 'task_started', taskId: 'bg-1', description: 'Long job' });

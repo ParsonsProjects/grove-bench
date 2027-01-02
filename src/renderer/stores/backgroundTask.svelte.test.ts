@@ -228,6 +228,14 @@ describe('backgroundTaskStore', () => {
     backgroundTaskStore.clear('other');
   });
 
+  it("listed leaves out a subagent the turn waits on until the agent's list holds it", () => {
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'a1', toolUseId: 'tu1', description: 'Explore', taskType: 'local_agent', foreground: true });
+    expect(backgroundTaskStore.listed(SID)).toEqual([]);
+    expect(backgroundTaskStore.isRunningFor(SID, 'tu1')).toBe(true);
+    backgroundTaskStore.reconcile(SID, { type: 'background_tasks_changed', tasks: [{ taskId: 'a1', taskType: 'local_agent', description: 'Explore' }] });
+    expect(backgroundTaskStore.listed(SID).map((t) => t.taskId)).toEqual(['a1']);
+  });
+
   it('listed leaves out a running shell the live list doesn\'t hold, as the sidebar does', () => {
     backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'fg', description: 'npm test', taskType: 'local_bash' });
     backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'bg', description: 'npm run dev', taskType: 'local_bash' });

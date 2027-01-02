@@ -642,6 +642,7 @@ export function transformMessage(
           toolUseId: m.tool_use_id,
           description: m.description ?? '',
           taskType: m.task_type,
+          ...(m.is_backgrounded === false ? { foreground: true } : {}),
         });
       } else if (message.subtype === 'task_progress') {
         const m = message;

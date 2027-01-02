@@ -965,6 +965,12 @@ describe('transformMessage()', () => {
         sdk({ type: 'system', subtype: 'task_started', task_id: 'a1', description: 'Explore', task_type: 'local_agent' }),
         makeCtx(),
       )).toEqual([{ type: 'task_started', taskId: 'a1', toolUseId: undefined, description: 'Explore', taskType: 'local_agent' }]);
+      const started = (is_backgrounded: boolean) => transformMessage(
+        sdk({ type: 'system', subtype: 'task_started', task_id: 'b1', tool_use_id: 'tu', description: 'Run the tests', task_type: 'local_bash', is_backgrounded }),
+        makeCtx(),
+      )[0];
+      expect(started(false)).toEqual({ type: 'task_started', taskId: 'b1', toolUseId: 'tu', description: 'Run the tests', taskType: 'local_bash', foreground: true });
+      expect(started(true)).not.toHaveProperty('foreground');
       const events = transformMessage(
         sdk({ type: 'system', subtype: 'task_notification', task_id: 'a1', status: 'stopped', summary: 'Stopped by user', output_file: '/tmp/o' }),
         makeCtx(),
