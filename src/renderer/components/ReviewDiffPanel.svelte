@@ -956,6 +956,7 @@
   async function takeReview(hand: (prompt: string) => void) {
     const key = reviewKey;
     const taken = comments;
+    const context = commentContext ?? '';
     if (taken.length === 0 || sendingReview) return;
     sendingReview = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1002,7 +1003,7 @@
       if (sent.length === 0) return;
       const prompt = buildReviewPrompt(sent.map((c) => {
         const entry = on.get(c.id);
-        if (!entry) return { ...c, unchecked: "the file isn't in the list now" };
+        if (!entry) return { ...c, unchecked: (c.context ?? '') === context ? "the file isn't in the list now" : 'on other changes than the ones listed now' };
         const file = fileKey(entry);
         return asNumberedIn(c, diffs.get(file) ?? null, placers.get(file) ?? placeOf);
       }));

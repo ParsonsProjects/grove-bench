@@ -376,6 +376,13 @@ describe('A comment and the code it was written on', () => {
       expect(sent(getByRole)).toContain('### a.ts:2 (outdated: the code changed since this comment)\n```ts\nremoveUsers();');
     });
 
+    it('says so when sent from another list of changes, though its file is in that too', async () => {
+      const { rerender, shows, getByRole } = await commented({ commentContext: 'branch vs main' });
+      await rerender({ commentContext: undefined, sourceKey: 'other' });
+      await shows('removeUsers');
+      expect(sent(getByRole)).toContain('### a.ts:2 (branch vs main) (line numbers from when this was written: on other changes than the ones listed now)');
+    });
+
     describe('when its diff no longer shows the line', () => {
       /** An edit further down, once the line was committed. */
       const elsewhere = patchOf('@@ -40,1 +40,2 @@', ' far();', '+other();');
