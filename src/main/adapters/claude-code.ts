@@ -1454,7 +1454,7 @@ export const CLAUDE_MCP_SUPPORT: McpSupport = {
   config: {
     scopes: [
       { value: 'user', label: 'User', description: 'Available in all projects on this machine' },
-      { value: 'project', label: 'Project', description: 'Shared with the team via .mcp.json in the project repository' },
+      { value: 'project', label: 'Project', description: 'Shared with the team via .mcp.json in the project folder. Threads in a worktree get it once that file is committed and on their branch, new ones in the project folder itself at once' },
       { value: 'local', label: 'Local', description: 'Only this machine, only the chosen project' },
     ],
     namePattern: CLAUDE_MCP_NAME_PATTERN,

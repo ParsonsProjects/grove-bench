@@ -23,8 +23,8 @@
     /** Select items for the projects to pick from. */
     projectItems: Snippet;
     onclose: () => void;
-    /** Names of the servers just added. */
-    onadded: (names: string) => void;
+    /** Names of the servers just added, and where they went. */
+    onadded: (names: string, scope: McpConfigScope) => void;
   } = $props();
 
   let open = $state(true);
@@ -50,7 +50,7 @@
   /** Scopes for an agent that doesn't describe its own. */
   const DEFAULT_SCOPES: { value: McpConfigScope; label: string; description: string }[] = [
     { value: 'user', label: 'User', description: 'Available in all projects on this machine' },
-    { value: 'project', label: 'Project', description: 'Shared with the team in the project repository' },
+    { value: 'project', label: 'Project', description: 'Shared with the team in the project folder. Threads in a worktree get it once it is committed and on their branch, new ones in the project folder itself at once' },
     { value: 'local', label: 'Local', description: 'Only this machine, only the chosen project' },
   ];
 
@@ -121,7 +121,7 @@
       scope,
       cwd: scope !== 'user' ? repo : undefined,
     })));
-    if (done.length > 0) onadded(done.join(', '));
+    if (done.length > 0) onadded(done.join(', '), scope);
     // Some failed: stay open with the error, and the config to fix.
     if (done.length === servers.length) close();
   }
@@ -155,7 +155,7 @@
       cwd: scope !== 'user' ? repo : undefined,
     });
     if (ok) {
-      onadded(serverName);
+      onadded(serverName, scope);
       close();
     }
   }
@@ -177,7 +177,7 @@
     <Dialog.Header>
       <Dialog.Title>Add MCP server</Dialog.Title>
       <Dialog.Description>
-        Adds it to {mcpAgent ? `${mcpAgent.displayName}'s` : "the agent's"} configuration. New and restarted threads pick it up.
+        Adds it to {mcpAgent ? `${mcpAgent.displayName}'s` : "the agent's"} configuration.{scope === 'project' ? '' : ' New and restarted threads pick it up.'}
       </Dialog.Description>
     </Dialog.Header>
 

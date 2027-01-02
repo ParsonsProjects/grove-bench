@@ -394,6 +394,13 @@ describe('parseMcpListOutput()', () => {
   });
 });
 
+describe('the scopes a server can be added in', () => {
+  it("says when a project's reaches a thread, as a worktree has only what is committed", () => {
+    const project = new ClaudeCodeAdapter().mcp.config?.scopes.find((s) => s.value === 'project');
+    expect(project?.description).toMatch(/committed and on their branch/);
+  });
+});
+
 describe('mcpToolServerKey()', () => {
   it('matches the server part of mcp__<server>__<tool> names', () => {
     expect(mcpToolServerKey('my-server_1')).toBe('my-server_1');

@@ -212,12 +212,12 @@ View the MCP servers configured for an agent and add new ones without leaving th
 - **Not checked** means Claude Code doesn't check servers in a project folder you haven't trusted in Claude Code itself. Threads still connect them. To see their status here, run `claude` once in the folder and say you trust it. It can also mean the check ran out of time, as servers that never answer hold up the others: the server's row says which it is, and you can remove any of them
 - **Add server** (top right of the section) opens a dialog to register a new server by name, transport (stdio command, HTTP, or SSE), and scope:
   - **User**: available in all projects on this machine
-  - **Project**: shared with your team via `.mcp.json` in the chosen project's repository
+  - **Project**: shared with your team via `.mcp.json` in the chosen project's folder. A worktree has only what's in git, so threads there get the server once you've committed that file and it is on their branch. New threads in the project folder itself get it at once
   - **Local**: only this machine, only the chosen project
 - stdio servers accept arguments and environment variables (one `KEY=value` per line). Put an argument with spaces in double quotes, such as `"C:\My Files"`; HTTP/SSE servers accept request headers (one per line). None of these can have a double quote or a percent sign in them: add such a server in a terminal, with `claude mcp add`
 - **Paste JSON** adds servers from a config you copied, such as a server's README or Claude Desktop's `mcpServers` block. It shows what it found before you add it
 - If adding fails, the error shows in the dialog and what you typed stays, so you can fix it and try again. Once a server is added the dialog closes and the section says what was added
-- New and restarted threads pick up added servers automatically; running threads must be restarted
+- New and restarted threads pick up added servers automatically, a project's as said above; running threads must be restarted
 
 ## Seed packets (Plugins)
 

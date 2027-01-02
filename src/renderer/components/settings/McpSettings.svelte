@@ -14,6 +14,7 @@
   import McpAddDialog from './McpAddDialog.svelte';
   import { keepFocus, moveFocus } from '../../lib/return-focus.js';
   import { heldFocus, nearestLeft, type HeldFocus } from '../../lib/list-focus.js';
+  import type { McpConfigScope } from '../../../shared/types.js';
   import PlusIcon from '@lucide/svelte/icons/plus';
 
   /** Agents whose MCP config Grove can edit, and the one the section shows
@@ -48,7 +49,7 @@
 
   /** The Add server dialog is open. */
   let adding = $state(false);
-  /** Servers just added, shown for a few seconds. */
+  /** What was just added, shown for a few seconds. */
   let added = $state<string | null>(null);
   /** Server whose Remove is waiting for a second click. */
   let confirmingRemove = $state<string | null>(null);
@@ -106,7 +107,11 @@
   /** Add errors show in the Add server dialog. */
   const listError = $derived(mcpConfigStore.errorKind !== 'add' ? mcpConfigStore.error : null);
 
-  function showAdded(label: string) {
+  function showAdded(names: string, scope: McpConfigScope) {
+    // A worktree has only what is committed, so a restart alone isn't enough.
+    const label = scope === 'project'
+      ? `Added ${names} to the project. Commit .mcp.json for threads in a worktree: they get it once it is on their branch. Restart threads in the project folder itself to connect.`
+      : `Added ${names}. Restart threads to connect.`;
     added = label;
     setTimeout(() => { if (added === label) added = null; }, 8000);
   }
@@ -141,7 +146,7 @@
       <div>
         <h4 class="text-sm font-semibold text-foreground">Configured servers</h4>
         <p class="text-xs text-muted-foreground leading-relaxed mt-1">
-          New and restarted threads pick them up.
+          New and restarted threads pick them up. A project's reach threads in a worktree once <code>.mcp.json</code> is committed and on their branch.
         </p>
       </div>
       <div class="flex items-center gap-1 shrink-0">
@@ -158,7 +163,7 @@
     </div>
 
     {#if added}
-      <p class="text-xs text-green-400" role="status">Added {added}. Restart threads to connect.</p>
+      <p class="text-xs text-green-400" role="status">{added}</p>
     {/if}
 
     <!-- Each agent keeps its own MCP configuration. -->
