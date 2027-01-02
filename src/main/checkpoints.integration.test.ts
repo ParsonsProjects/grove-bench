@@ -701,6 +701,28 @@ describe('checkpoints with real git', () => {
     expect(exists('lib/.git')).toBe(true);
   });
 
+  it('takes in the files of a folder that is no longer a repository of its own', async () => {
+    write("it's/demo/x.ts", 'one\n');
+    const demo = path.join(wt, "it's", 'demo');
+    initRepo(demo);
+    run(['add', '.'], demo);
+    run(['commit', '-qm', 'x'], demo);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    await mgr.history('s1', wt);
+    fs.rmSync(path.join(demo, '.git'), { recursive: true, maxRetries: 5, retryDelay: 200 });
+    write("it's/demo/x.ts", 'two\n');
+
+    expect((await mgr.files('s1', wt, 'u1', 'turn')).entries.map((e) => e.filePath)).toContain("it's/demo/x.ts");
+    await mgr.capture('s1', wt, 'u2');
+    write("it's/demo/x.ts", 'three\n');
+    write("it's/demo/new.ts", 'new\n');
+    expect((await mgr.files('s1', wt, 'u2', 'since')).entries.map((e) => e.filePath)).toEqual(["it's/demo/new.ts", "it's/demo/x.ts"]);
+    await mgr.restore('s1', wt, 'u2');
+    expect(read("it's/demo/x.ts")).toBe('two\n');
+    expect(exists("it's/demo/new.ts")).toBe(false);
+  });
+
   it('leaves the files of a folder that was a repository at the checkpoint', async () => {
     write('demo/x.ts', 'x\n');
     initRepo(path.join(wt, 'demo'));

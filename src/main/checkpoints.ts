@@ -112,6 +112,10 @@ async function fileStamp(file: string): Promise<string> {
  *  .gitignore. */
 const IGNORE_FILE_CHANGED = /(^|[/'])\.gitignore'\r?$/m;
 
+/** A line of `git add --verbose` taking in a repository inside the project: its
+ *  path, from the top of the worktree. */
+const REPO_ADDED = /^add '(.+)\/'\r?$/gm;
+
 /** Git's refusal, in `git add`, of a folder that is a repository with no
  *  commit yet (a `git init demo`): its path, from the top of the worktree. */
 const NO_COMMIT_REPO = /^error: '(.+)\/' does not have a commit checked out\r?$/gm;
@@ -223,6 +227,11 @@ async function addAll(cwd: string, env: Record<string, string>, kept: boolean): 
 /** `cwd` from the top of the worktree: '' there, else `folder/`. */
 async function prefixOf(cwd: string): Promise<string> {
   return (await git(['rev-parse', '--show-prefix'], cwd)).replace(/\r?\n$/, '');
+}
+
+/** The top of the worktree. */
+async function topOf(cwd: string): Promise<string> {
+  return path.join(cwd, (await prefixOf(cwd)).replace(/[^/]+/g, '..'));
 }
 
 /** What a snapshot left out, as its commit's subject has it: one word. */
@@ -551,6 +560,9 @@ interface SessionCheckpoints {
   snapshotSeed: string | null;
   /** The same for the index of the snapshots By turn shows. */
   viewSeed: string | null;
+  /** The repositories inside the project that snapshots took in, from its top.
+   *  One that no longer is one has files an index from before would miss. */
+  repos: { [seed in 'snapshotSeed' | 'viewSeed']: Set<string> };
   /** The environment that keeps what By turn writes out of the project, and
    *  when its folder started afresh: 0 for it to do so again. */
   view: { env: Promise<Record<string, string>>; at: number } | null;
@@ -589,7 +601,7 @@ export class CheckpointManager {
     if (!s) {
       s = {
         turnCount: 0, scanned: false, uuidToRef: new Map(), captureQueue: Promise.resolve(), numstatCache: new Map(), cameIn: new Map(), ownTrees: new Map(),
-        snapshotSeed: null, viewSeed: null, view: null, viewers: 0, snapshotQueue: Promise.resolve(),
+        snapshotSeed: null, viewSeed: null, repos: { snapshotSeed: new Set(), viewSeed: new Set() }, view: null, viewers: 0, snapshotQueue: Promise.resolve(),
       };
       this.sessions.set(sessionId, s);
     }
@@ -716,7 +728,8 @@ export class CheckpointManager {
    * The snapshot index starts afresh from the worktree's index on the
    * thread's first snapshot this run, and again when that index or the
    * exclude rules changed (a commit, a checkout, an exclude Grove added), or
-   * a .gitignore did (a file it took in while untracked may be ignored now).
+   * a .gitignore did (a file it took in while untracked may be ignored now),
+   * or a repository inside the project it took in no longer is one.
    * So it always holds what a fresh copy would. Falls back to a temp index
    * from HEAD, then to an empty one on a branch with no commits yet.
    *
@@ -745,16 +758,23 @@ export class CheckpointManager {
         const seed = `${await fileStamp(paths.realIndex)}|${await fileStamp(paths.exclude)}`;
         const startAfresh = async () => {
           s[seeded] = null;
+          s.repos[seeded].clear();
           await this.seedSnapshotIndex(sessionId, cwd, paths.realIndex, index);
           s[seeded] = seed;
         };
-        let fresh = s[seeded] !== seed;
-        if (fresh && view && s.snapshotSeed === seed) {
+        const gone = async (repos: ReadonlySet<string>) => {
+          if (repos.size === 0) return false;
+          const top = await topOf(cwd);
+          return (await filterFiles([...repos], (repo) => fs.promises.lstat(path.join(top, repo, '.git')).then(() => false, () => true))).length > 0;
+        };
+        let fresh = s[seeded] !== seed || await gone(s.repos[seeded]);
+        if (fresh && view && s.snapshotSeed === seed && !await gone(s.repos.snapshotSeed)) {
           // From the last checkpoint's, which knows the files as they were then.
           s.viewSeed = null;
           await removeTemp(`${index}.lock`);
           await copyIndex(paths.index, index);
           s.viewSeed = seed;
+          s.repos.viewSeed = new Set(s.repos.snapshotSeed);
           fresh = false;
         }
         if (fresh) await startAfresh();
@@ -763,6 +783,7 @@ export class CheckpointManager {
           await startAfresh();
           added = await addAll(cwd, env, false);
         }
+        for (const [, repo] of added.output.matchAll(REPO_ADDED)) s.repos[seeded].add(repo);
         return { tree: (await gitEnv(['write-tree'], cwd, env)).trim(), leftOut: added.leftOut };
       } catch (err) {
         s[seeded] = null;
@@ -1476,7 +1497,7 @@ export class CheckpointManager {
     const found = new Map(now.map((l) => [l.path, l]));
     const before = refs.flatMap((r) => r.leftOut).filter((l) => l.why !== 'no-commits' && !found.has(l.path));
     if (before.length === 0) return [...now];
-    const top = path.join(cwd, (await prefixOf(cwd)).replace(/[^/]+/g, '..'));
+    const top = await topOf(cwd);
     for (const l of before) {
       if (!found.has(l.path) && await fs.promises.lstat(path.join(top, l.path)).catch(() => null)) found.set(l.path, l);
     }
