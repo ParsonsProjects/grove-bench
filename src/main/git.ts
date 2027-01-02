@@ -1039,7 +1039,15 @@ async function hasLeftoverConflictMarkers(cwd: string, relPath: string): Promise
   if (!(await git(['ls-files', '--unmerged', '-z', '--', ...justThis(relPath)], cwd))) return false;
   // It exits 2 for whitespace errors as well, so the lines are read.
   const { stdout } = await runProcess('git', ['diff', '--check', '--', literal(relPath)], { cwd, reject: false });
-  return /: leftover conflict marker$/m.test(stdout);
+  if (/: leftover conflict marker$/m.test(stdout)) return true;
+  // It says nothing of a file .gitattributes gives no diff (`*.lock -diff`),
+  // which git still merges as text.
+  if (!/^-\t-\t/m.test(await git(['diff', '--numstat', '--', literal(relPath)], cwd))) return false;
+  const set = Number((await git(['check-attr', '-z', 'conflict-marker-size', '--', gitPath(relPath)], cwd)).split('\0')[2]);
+  const size = Number.isInteger(set) && set > 0 ? set : 7;
+  const isMarker = (line: string) => ['<', '>'].some((c) => line.startsWith(c.repeat(size)) && /^(\s|$)/.test(line.slice(size)));
+  const lines = textLines(await fs.readFile(path.join(cwd, relPath)).catch(() => Buffer.alloc(0)));
+  return !!lines?.some(isMarker);
 }
 
 /** Unstage a single path, leaving working-tree changes intact (git reset

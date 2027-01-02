@@ -406,6 +406,27 @@ describe('marking a conflict resolved', () => {
     expect(run('status', '--porcelain', '--', 'both.txt')).toBe('M  both.txt');
   });
 
+  it('is refused too where .gitattributes gives the file no diff', async () => {
+    fs.writeFileSync(path.join(repo, '.gitattributes'), '*.lock -diff\n*.snap -diff conflict-marker-size=12\n*.bin binary\n');
+    run('add', '.gitattributes');
+    run('commit', '-qm', 'attributes');
+    const files = ['a.lock', 'b.snap', 'c.bin'];
+    run('checkout', '-q', '-b', 'other');
+    for (const file of files) commit(file, 'theirs');
+    run('checkout', '-q', 'main');
+    for (const file of files) commit(file, 'ours');
+    expect(() => run('merge', '-q', 'other')).toThrow();
+
+    await expect(stageFile(repo, 'a.lock')).rejects.toThrow('a.lock still has conflict markers');
+    await expect(stageFile(repo, 'b.snap')).rejects.toThrow('b.snap still has conflict markers');
+    fs.writeFileSync(path.join(repo, 'a.lock'), 'merged\n');
+    await stageFile(repo, 'a.lock');
+    // Git puts no markers in a binary file, and leaves ours there.
+    await stageFile(repo, 'c.bin');
+
+    expect(run('status', '--porcelain')).toBe('M  a.lock\nAA b.snap');
+  });
+
   it('never refuses a file not in conflict, whatever its lines look like', async () => {
     // Tracked and edited: `git diff --check` would call these markers.
     commit('guide.md', 'guide');
