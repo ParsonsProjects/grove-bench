@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, waitFor, within } from '@testing-library/svelte';
-import { createRawSnippet } from 'svelte';
+import { createRawSnippet, tick } from 'svelte';
 
 import '../__mocks__/setup.js';
 import ReviewDiffPanel from './ReviewDiffPanel.svelte';
@@ -374,6 +374,50 @@ describe('A comment and the code it was written on', () => {
       expect(card(container)).toHaveTextContent('removeUsers();');
       expect(card(container)!.compareDocumentPosition(container.querySelector('[data-hunk]')!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
       expect(sent(getByRole)).toContain('### a.ts:2 (outdated: the code changed since this comment)\n```ts\nremoveUsers();');
+    });
+
+    describe('when its diff no longer shows the line', () => {
+      /** An edit further down, once the line was committed. */
+      const elsewhere = patchOf('@@ -40,1 +40,2 @@', ' far();', '+other();');
+      const committed = ['start();', 'removeUsers();', 'done();', 'end();'];
+      const was = '### a.ts:2 (line numbers from when this was written: the diff doesn\'t show them now)';
+      const gone = '### a.ts:2 (outdated: the code changed since this comment)';
+
+      it.each([
+        ['is not outdated while the file still has it', committed, was],
+        ['is outdated once the file has it no more', ['start();', 'end();'], gone],
+      ])('%s', async (_name, lines, heading) => {
+        const loadFileLines = vi.fn(() => Promise.resolve({ lines }));
+        const { diffs, rerender, shows, container, getByRole } = await commented({ loadFileLines });
+        expect(loadFileLines).not.toHaveBeenCalled();
+        diffs['a.ts:false'] = elsewhere;
+        await rerender({ entries: [edited('a.ts'), entry('b.ts')] });
+        await shows('other();');
+        await waitFor(() => expect(card(container)!.textContent!.includes('outdated')).toBe(heading === gone), { timeout: 5000 });
+        await waitFor(() => expect(loadFileLines).toHaveBeenCalledTimes(1), { timeout: 5000 });
+        await loadFileLines.mock.results[0].value;
+        await tick();
+        expect(sent(getByRole)).toContain(heading);
+      });
+
+      it.each([[committed, was], [['start();', 'end();'], gone]])('is checked in the file when sent from another one: %j', async (lines, heading) => {
+        const files = (a: GitStatusEntry) => [a, ...['b.ts', 'c.ts', 'd.ts'].map((f) => entry(f))];
+        const view = await openAt(files(entry('a.ts')), { loadFileLines: () => Promise.resolve({ lines }) });
+        await view.type('Only the inactive ones');
+        await view.add();
+        await fireEvent.click(view.row('d.ts:false'));
+        await view.shows('new d.ts');
+        view.diffs['a.ts:false'] = elsewhere;
+        await view.rerender({ entries: files(edited('a.ts')) });
+        const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+        try {
+          await fireEvent.click(view.getByRole('button', { name: 'Send to agent' }));
+          await waitFor(() => expect(submit.mock.calls.map(([, m]) => m.outgoing)).toEqual([expect.stringContaining(heading)]), { timeout: 5000 });
+          expect(reviewStore.getComments(SID)).toEqual([]);
+        } finally {
+          submit.mockRestore();
+        }
+      });
     });
 
     it('can still be sent or discarded when no files are left', async () => {

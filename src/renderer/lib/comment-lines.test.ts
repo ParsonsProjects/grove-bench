@@ -45,9 +45,24 @@ describe('placer', () => {
     const unchanged = commentLines(parseDiffLines('@@ -1,2 +1,3 @@\n keep();\n+more();\n last();\n'), on(3));
     const now = placer(parseDiffLines('@@ -40,1 +40,2 @@\n far();\n+other();\n'));
     expect(now(unchanged)).toEqual({ at: 'hidden' });
-    // An added line is in the diff for as long as it is there.
-    expect(placer(added('open();'))(commentLines(start, on(3)))).toEqual({ at: 'changed' });
-    expect(now(commentLines(start, on(3)))).toEqual({ at: 'changed' });
+    // An added one leaves the diff when it's committed or staged too.
+    expect(now(commentLines(start, on(3)))).toEqual({ at: 'hidden' });
+  });
+
+  it('asks the file, once it is read, whether lines the diff no longer shows are still there', () => {
+    const comment = commentLines(start, on(3));
+    const diff = parseDiffLines('@@ -40,1 +40,2 @@\n far();\n+other();\n');
+    expect(placer(diff, ['open();', 'removeUsers();', 'return x;\r', 'close();'])(comment)).toEqual({ at: 'hidden' });
+    expect(placer(diff, ['open();', 'removeUsers();', 'close();'])(comment)).toEqual({ at: 'changed' });
+  });
+
+  it('knows lines by what is around them in the file, when the diff has others at their number', () => {
+    const comment = commentLines(start, on(3));
+    const diff = parseDiffLines('@@ -1,1 +1,4 @@\n+a();\n+b();\n+c();\n open();\n');
+    expect(placer(diff)(comment)).toEqual({ at: 'changed' });
+    expect(placer(diff, ['a();', 'b();', 'c();', 'open();', 'removeUsers();', 'return x;', 'close();'])(comment)).toEqual({ at: 'hidden' });
+    // Rewritten, with the same in other code.
+    expect(placer(diff, ['a();', 'b();', 'c();', 'open();', 'removeUsers();', 'return y;', 'close();', 'more();', 'return x;'])(comment)).toEqual({ at: 'changed' });
   });
 
   it('reads the side the comment is on', () => {

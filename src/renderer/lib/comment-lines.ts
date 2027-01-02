@@ -115,9 +115,12 @@ export function commentLines(lines: DiffLine[], { side, startLine, endLine }: Co
   return { ...at, repeated: startsWhere(shown, wroteOf(at)).length > 1, around: surroundings(shown, startLine, endLine) };
 }
 
-/** Finds comments' lines in this diff. */
-export function placer(lines: DiffLine[]): (c: CommentLines) => CommentPlace {
+/** Finds comments' lines in this diff. `file`: all lines of its new side, if
+ *  read, which tell lines that have gone from those the diff just doesn't
+ *  show: an added line leaves it when it's committed or staged too. */
+export function placer(lines: DiffLine[], file?: readonly string[] | null): (c: CommentLines) => CommentPlace {
   const sides: Partial<Record<'old' | 'new', Shown>> = {};
+  let whole: Shown | undefined;
   return (c) => {
     const shown = (sides[c.side] ??= shownOn(c.side, lines));
     const wrote = wroteOf(c);
@@ -138,8 +141,14 @@ export function placer(lines: DiffLine[]): (c: CommentLines) => CommentPlace {
         return { at: 'here', startLine: starts[0], endLine };
       }
     }
-    // A diff shows every added line, so one it doesn't show has gone.
-    const gone = lines.length > 0 && c.side === 'new' && !!c.around && c.around.old === undefined;
-    return { at: same && !shown.ends.has(c.endLine) && !gone ? 'hidden' : 'changed' };
+    const hidden = same && !shown.ends.has(c.endLine);
+    if (!file || c.side !== 'new') return { at: hidden ? 'hidden' : 'changed' };
+    const inFile = (whole ??= { text: new Map(file.map((text, i) => [i + 1, text])), ends: new Set(), old: new Map() });
+    const starts = startsWhere(inFile, wrote);
+    // The diff shows other code at their number: what is around them has to
+    // say that these are the same lines.
+    const there = hidden ? starts.length > 0
+      : starts.some((n) => !!c.around && isSamePlace(c.around, surroundings(inFile, n, n + c.endLine - c.startLine)));
+    return { at: there ? 'hidden' : 'changed' };
   };
 }

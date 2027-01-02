@@ -733,19 +733,25 @@
     return withExpandableContext(selectedDiffLines, fileLinesByKey[key] ?? null, revealedByKey[key] ?? []);
   });
 
+  /** The lines of an entry's new side, or null when they can't be read. */
+  const readFileLines = (entry: GitStatusEntry) => fetchFileLines(entry).then((res) => res?.lines ?? null, () => null);
+  /** Read the selected file's lines into fileLinesByKey. */
+  async function loadFileLines(entry: GitStatusEntry) {
+    const key = fileKey(entry);
+    const gen = diffGen;
+    const patch = selectedPatch;
+    const lines = await readFileLines(entry);
+    // Now for another comparison's diff, or for the file as it was.
+    const diff = fileDiffs[key];
+    if (gen !== diffGen || diff?.kind !== 'text' || diff.patch !== patch) return;
+    fileLinesByKey = { ...fileLinesByKey, [key]: lines };
+  }
+
   async function expandContext(gap: ContextGap, dir: 'up' | 'down' | 'all') {
     const entry = selectedEntry;
     if (!entry) return;
     const key = fileKey(entry);
-    if (fileLinesByKey[key] === undefined) {
-      const gen = diffGen;
-      const patch = selectedPatch;
-      const lines = await fetchFileLines(entry).then((res) => res?.lines ?? null, () => null);
-      // Now for another comparison's diff, or for the file as it was.
-      const diff = fileDiffs[key];
-      if (gen !== diffGen || diff?.kind !== 'text' || diff.patch !== patch) return;
-      fileLinesByKey = { ...fileLinesByKey, [key]: lines };
-    }
+    if (fileLinesByKey[key] === undefined) await loadFileLines(entry);
     const lines = fileLinesByKey[key];
     if (!lines) return;
     // Clamp the gap to the real file length now that we know it.
@@ -758,7 +764,7 @@
   // ── Review comments in the selected file ──
   /** Whether the file's lines are drawn, for comments to go under. */
   let linesDrawn = $derived(selectedDiffLines.length > 0 && !diffHeldBack);
-  let placeOf = $derived(placer(displayLines));
+  let placeOf = $derived(placer(displayLines, selectedKey === null ? null : fileLinesByKey[selectedKey]));
   const placeHere = (c: ReviewComment | ReviewDraft): CommentPlace =>
     (linesDrawn && selectedEntry && isOn(c, selectedEntry) ? placeOf(c) : { at: 'hidden' });
   function placed<T extends ReviewComment | ReviewDraft>(items: T[]): Placed<T>[] {
@@ -768,6 +774,22 @@
   }
   let placedComments = $derived(placed(comments));
   let placedDrafts = $derived(placed(drafts));
+  /** Whether the file has to say if this comment's lines are still there. */
+  const asksFile = (c: ReviewComment | ReviewDraft, place: CommentPlace) => c.side === 'new' && place.at !== 'here';
+  /** The diff the file's lines were last asked for, to ask once for each. */
+  let linesAskedFor = '';
+  $effect(() => {
+    if (!active || !linesDrawn || ![...placedComments, ...placedDrafts].some(({ item, place }) => asksFile(item, place))) return;
+    const patch = selectedPatch;
+    untrack(() => {
+      const entry = selectedEntry;
+      if (!entry || fileLinesByKey[fileKey(entry)] !== undefined) return;
+      const asked = `${diffGen}\n${fileKey(entry)}\n${patch}`;
+      if (linesAskedFor === asked) return;
+      linesAskedFor = asked;
+      void loadFileLines(entry);
+    });
+  });
   /** Those whose lines aren't drawn, or not as they were: shown over the diff. */
   let looseNotes = $derived.by(() => {
     const changing = new Map(drafts.map((d) => [d.commentId, d]));
@@ -928,12 +950,15 @@
   let sendingReview = $state(false);
   /** Hand over the prompt for the comments, each with its lines as they're
    *  numbered now, and take them out of the bar. Waits only when a file was
-   *  edited since its diff was read, as those not selected often were. */
+   *  edited since its diff was read, as those not selected often were, or
+   *  when its diff doesn't show a comment's lines and the file has to say
+   *  whether they have gone. */
   async function takeReview(hand: (prompt: string) => void) {
     const key = reviewKey;
     const taken = comments;
     if (taken.length === 0 || sendingReview) return;
     sendingReview = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const on = new Map<string, GitStatusEntry>();
       for (const c of taken) {
@@ -948,32 +973,43 @@
         if (isCurrent && fileDiffs[file]) diffs.set(file, fileDiffs[file]);
         else unread.push(entry);
       }
+      const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), DIFF_WAIT_MS); });
       if (unread.length > 0) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), DIFF_WAIT_MS); });
         await Promise.all(unread.map(async (entry) => {
           diffs.set(fileKey(entry), await Promise.race([fetchDiff(entry).catch(() => null), late]));
         }));
-        clearTimeout(timer);
       }
-      // Without those deleted meanwhile.
-      const sent = reviewStore.getComments(key).filter((c) => taken.some((t) => t.id === c.id));
-      if (sent.length === 0) return;
       const placers = new Map<string, typeof placeOf>();
-      const prompt = buildReviewPrompt(sent.map((c) => {
-        const entry = on.get(c.id);
-        if (!entry) return { ...c, unchecked: "the file isn't in the list now" };
+      const unsure = new Map<string, { entry: GitStatusEntry; lines: DiffLine[] }>();
+      for (const [id, entry] of on) {
         const file = fileKey(entry);
         const diff = diffs.get(file) ?? null;
         // The lines shown, opened ones too, for the file on screen.
         const shown = file === selectedKey && diff === fileDiffs[file];
-        const place = placers.get(file) ?? (shown ? placeOf : placer(diff?.kind === 'text' ? parseDiffLines(diff.patch) : []));
+        const lines = shown ? displayLines : diff?.kind === 'text' ? parseDiffLines(diff.patch) : [];
+        const place = placers.get(file) ?? (shown ? placeOf : placer(lines));
         placers.set(file, place);
-        return asNumberedIn(c, diff, place);
+        const comment = taken.find((c) => c.id === id);
+        if (lines.length > 0 && !(shown && fileLinesByKey[file] !== undefined) && comment && asksFile(comment, place(comment))) unsure.set(file, { entry, lines });
+      }
+      if (unsure.size > 0) {
+        await Promise.all([...unsure].map(async ([file, { entry, lines }]) => {
+          placers.set(file, placer(lines, await Promise.race([readFileLines(entry), late])));
+        }));
+      }
+      // Without those deleted meanwhile.
+      const sent = reviewStore.getComments(key).filter((c) => taken.some((t) => t.id === c.id));
+      if (sent.length === 0) return;
+      const prompt = buildReviewPrompt(sent.map((c) => {
+        const entry = on.get(c.id);
+        if (!entry) return { ...c, unchecked: "the file isn't in the list now" };
+        const file = fileKey(entry);
+        return asNumberedIn(c, diffs.get(file) ?? null, placers.get(file) ?? placeOf);
       }));
       hand(prompt);
       reviewStore.removeComments(key, sent.map((c) => c.id));
     } finally {
+      clearTimeout(timer);
       sendingReview = false;
     }
   }
