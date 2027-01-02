@@ -29,6 +29,8 @@ Click a row to see more on the right:
 
 The right side stays on what you picked, or on the first row until you pick one, even when that has finished.
 
+With the keyboard, the list is one `Tab` stop: `Up`, `Down`, `Home` and `End` go through its rows, and the right side follows. From a row, `Tab` goes to its **■**, then to the buttons on the right.
+
 The monitor updates every second while it is open. While the pointer or the keyboard is in the list, a row that has finished stays for up to ten seconds, its **■** greyed out, so the others don't move as you go to press one.
 
 ## Stopping things

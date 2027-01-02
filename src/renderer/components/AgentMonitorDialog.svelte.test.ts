@@ -213,6 +213,28 @@ describe('AgentMonitorDialog', () => {
     }
   });
 
+  it('is one Tab stop with the arrow keys, the side pane following', async () => {
+    const dialog = await openMonitor();
+    const show = (name: string) => within(dialog).getByRole('button', { name: `Show ${name}` });
+    const stops = () => [...dialog.querySelectorAll<HTMLElement>('[data-monitor-row] button')].filter((b) => b.tabIndex === 0 && !b.hasAttribute('disabled')).map((b) => b.getAttribute('aria-label'));
+    expect(stops()).toEqual(['Show Sidebar revamp', 'Interrupt the turn in Sidebar revamp']);
+    show('Sidebar revamp').focus();
+    await fireEvent.keyDown(show('Sidebar revamp'), { key: 'ArrowDown' });
+    expect(show('Find the callers')).toHaveFocus();
+    expect(within(dialog).getByRole('complementary', { name: 'Details' })).toHaveTextContent('Find every caller of setActiveTab.');
+    await fireEvent.keyDown(show('Find the callers'), { key: 'End' });
+    expect(show('Fix OAuth refresh')).toHaveFocus();
+    expect(stops()).toEqual(['Show Fix OAuth refresh', 'Interrupt the turn in Fix OAuth refresh']);
+    // From a row's Stop too, to a row, never to another Stop.
+    const stop = within(dialog).getByRole('button', { name: 'Interrupt the turn in Fix OAuth refresh' });
+    stop.focus();
+    await fireEvent.keyDown(stop, { key: 'ArrowUp' });
+    expect(show('npm start')).toHaveFocus();
+    await fireEvent.keyDown(show('npm start'), { key: 'Home' });
+    expect(show('Sidebar revamp')).toHaveFocus();
+    expect(mockGroveBench.stopSession).not.toHaveBeenCalled();
+  });
+
   it("leaves room for what a subagent was asked, however long its kind's name", async () => {
     messageStore.messagesBySession = { work: [call('fg', 'Agent', { subagent_type: 'pr-review-toolkit:silent-failure-hunter', description: 'Check the errors', prompt: 'p' }, { pending: true })] };
     const dialog = await openMonitor();
