@@ -2,6 +2,10 @@ name: Deploy Landing Page
 
 # Pull requests that change the page build it, without deploying, so a
 # broken build (a dependency update, say) shows before it merges.
+#
+# Also runs weekly: GitHub starts no workflows for what another workflow
+# pushed, so the updates the Dependabot auto-merge workflow merges don't
+# deploy the page themselves. Dependabot opens them on Mondays.
 
 on:
   push:
@@ -29,6 +33,8 @@ on:
       - 'src/renderer/lib/context-grove.ts'
       - 'src/renderer/lib/usage-tone.ts'
       - '.github/workflows/deploy-landing.yml'
+  schedule:
+    - cron: '37 5 * * 2'
   workflow_dispatch:
 
 permissions:
