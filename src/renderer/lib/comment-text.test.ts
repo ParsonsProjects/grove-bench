@@ -159,8 +159,9 @@ describe('a comment that is slow or impossible to draw', () => {
     ['quotes in quotes', '> '],
     ['tags in tags', '<b>'],
     ['hidden notes', '<!-- -->a\n'],
-  ])('reads one of %s, as long as GitHub takes them', (_, piece) => {
-    const body = piece.repeat(65_536 / piece.length);
+    ['names in code after a bracket', '``a``, ', '['],
+  ])('reads one of %s, as long as GitHub takes them', (_, piece, before = '') => {
+    const body = before + piece.repeat(65_536 / piece.length);
     const from = performance.now();
     expect(typeof commentText(body)).toBe('string');
     commentSource(body);

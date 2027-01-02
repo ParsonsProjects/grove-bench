@@ -39,8 +39,109 @@ const LONG_WORD = new RegExp(String.raw`^[\w.!#$%&'*+/=?\x60{|}~-]{${MAX_WORD}}`
 const PART_OF_WORD = /^[^][^\\<![`*~_\s]*?(?=[\\<![`*~_\s]|https?:\/\/|ftp:\/\/|www\.|$)/i;
 const ADDRESS = new RegExp(`^[^\\s<]{0,${MAX_ADDRESS + 1}}`);
 const WEB_ADDRESS = /^(?:https?:\/\/|ftp:\/\/|www\.)/i;
-const LONG_GAP = new RegExp(` {${MAX_WORD},}`, 'g');
+const LONG_GAP = new RegExp(String.raw`\s{${MAX_WORD},}`, 'g');
 const ENDS_IN_LETTER = /[\p{L}\p{N}]$/u;
+
+/** marked's rules for the words of a link. They try each pair of marks two
+ *  ways, for each pair, so a line of them took it forever. */
+const LABEL = String.raw`((?:\[(?:\\[\s\S]|[^\[\]\\])*\]|\\[\s\S]|\x60+[^\x60]*?\x60+(?!\x60)|[^\[\]\\\x60])*?)`.replaceAll('\\x60', '`');
+/** One of marked's rules that start with such words (`link`, `reflink`,
+ *  `reflinkSearch`), which finds the same but reads on from each place once. */
+class LabelRule {
+  lastIndex = 0;
+  private start: RegExp;
+  private end: RegExp;
+  private other?: RegExp;
+  private global: boolean;
+  /** Places from which the rest is no link's. */
+  private dead = new Set<number>();
+  private onRead: (characters: number) => void;
+
+  /** `onRead`: told how many characters were read past what was found. */
+  constructor(rule: RegExp, onRead: (characters: number) => void) {
+    this.onRead = onRead;
+    const [start, rest] = rule.source.split(LABEL);
+    const [end, other] = rest.split('|!?\\[');
+    this.start = new RegExp(start.replace('^', ''), 'y');
+    this.end = new RegExp(end, 'y');
+    if (other) this.other = new RegExp(`!?\\[${other}`, 'y');
+    this.global = rule.global;
+  }
+
+  exec(src: string): RegExpExecArray | null {
+    if (!this.global) {
+      this.dead.clear();
+      return this.at(src, 0);
+    }
+    // What was found may be written over since, but not what comes after.
+    if (this.lastIndex === 0) this.dead.clear();
+    for (let open = src.indexOf('[', this.lastIndex); open >= 0; open = src.indexOf('[', open + 1)) {
+      const from = open > this.lastIndex && src[open - 1] === '!' ? open - 1 : open;
+      const found = this.at(src, from) ?? execAt(this.other, src, from);
+      if (found) {
+        this.lastIndex = from + found[0].length;
+        return found;
+      }
+    }
+    this.lastIndex = 0;
+    return null;
+  }
+
+  private at(src: string, from: number): RegExpExecArray | null {
+    const start = execAt(this.start, src, from)?.[0].length;
+    if (!start) return null;
+    /** Where to go on if it ends in nothing from here, the last first. */
+    const ways = [from + start];
+    let read = 0;
+    while (ways.length > 0) {
+      let at = ways.pop()!;
+      while (!this.dead.has(at)) {
+        this.dead.add(at);
+        if (src[at] === ']') {
+          const end = execAt(this.end, src, at);
+          if (!end) break;
+          const all = src.slice(from, at + end[0].length);
+          this.onRead(Math.max(0, read - all.length));
+          const groups: string[] = end.slice(1);
+          return Object.assign([all, src.slice(from + start, at), ...groups] as [string, ...string[]], { index: from, input: src });
+        }
+        const part = execAt(LABEL_PART, src, at)?.[0];
+        if (!part) break;
+        read += part.length;
+        at += part.length;
+        if (part[0] === '`') {
+          // Code up to the next marks, or marks with nothing in them.
+          if (part.length > 1) ways.push(at);
+          const code = execAt(TO_NEXT_MARKS, src, at)?.[0];
+          if (!code) break;
+          read += code.length;
+          at += code.length;
+        }
+      }
+    }
+    return null;
+  }
+}
+
+/** What a link's words are made of: words in brackets, one character by its
+ *  mark, the marks at either end of code, or any others. */
+const LABEL_PART = /\[(?:\\[\s\S]|[^[\]\\])*\]|\\[\s\S]|`+|[^[\]\\`]+/y;
+const TO_NEXT_MARKS = /[^`]+`+/y;
+
+/** marked's rules for text that the start of some code ends. They tried each
+ *  length of its marks, for all of a line of them: three say as much. */
+const fenceRules = new Map<RegExp, RegExp>();
+function fencesOnce(rule: RegExp): RegExp {
+  let once = fenceRules.get(rule);
+  if (!once) fenceRules.set(rule, once = new RegExp(rule.source.replaceAll('~{3,})[^\\n]*\\n', '~{3})[^\\n]*\\n'), rule.flags));
+  return once;
+}
+
+function execAt(rule: RegExp | undefined, src: string, at: number): RegExpExecArray | null {
+  if (!rule) return null;
+  rule.lastIndex = at;
+  return rule.exec(src);
+}
 
 const asWritten = (src: string): Tokens.Text => ({ type: 'text', raw: src, text: src, escaped: false });
 
@@ -63,6 +164,16 @@ class BoundedLexer extends Lexer {
    *  again with each line after it. */
   private quote = -1;
 
+  constructor(options?: MarkedOptions) {
+    super(options);
+    // Made by marked for each lexer, from rules all of them share.
+    const { rules } = (this as unknown as { tokenizer: Tokenizer }).tokenizer;
+    const bounded = (rule: RegExp) => new LabelRule(rule, (characters) => this.wasted(characters)) as unknown as RegExp;
+    const { link, reflink, reflinkSearch } = rules.inline;
+    rules.block = { ...rules.block, paragraph: fencesOnce(rules.block.paragraph), table: fencesOnce(rules.block.table), blockquote: fencesOnce(rules.block.blockquote) };
+    rules.inline = { ...rules.inline, link: bounded(link), reflink: bounded(reflink), reflinkSearch: bounded(reflinkSearch) };
+  }
+
   override lex(src: string) {
     this.toRead = MAX_READS * (src.length + 1000);
     this.toSearch = Math.max(MAX_SEARCHED, MAX_SEARCHES * src.length);
@@ -78,8 +189,8 @@ class BoundedLexer extends Lexer {
   }
 
   override inlineTokens(src: string, tokens: Token[] = []): Token[] {
-    // Drawn as one space either way.
-    const text = src.replace(LONG_GAP, ' ');
+    // Spaces are drawn as one either way.
+    const text = src.replace(LONG_GAP, (gap) => (gap.includes('\n') ? '\n' : ' '));
     const endless = this.endless;
     this.endless = new Set();
     return this.within(text, tokens, () => super.inlineTokens(text, tokens), () => { this.endless = endless; });
