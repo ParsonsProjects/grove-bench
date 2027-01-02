@@ -34,6 +34,21 @@ describe('backgroundTaskStore', () => {
     expect(t.status).toBe('running');
   });
 
+  it('progress keeps the name it started with, and its step apart', () => {
+    const at = (description: string) => backgroundTaskStore.progress(SID, { type: 'task_progress', taskId: 't1', description, totalTokens: 1, toolUses: 1, durationMs: 1 });
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 't1', description: 'Research', taskType: 'local_agent' });
+    at('Running npm test');
+    expect(backgroundTaskStore.get(SID)[0]).toMatchObject({ description: 'Research', step: 'Running npm test' });
+    expect(backgroundTaskStore.notify(SID, { type: 'task_notification', taskId: 't1', taskStatus: 'failed', summary: '', outputFile: '' }).text).toBe('Research');
+
+    // Its start isn't in the loaded history: the agent's list has its name.
+    backgroundTaskStore.clear(SID);
+    at('Reading api.ts');
+    expect(backgroundTaskStore.get(SID)[0]).toMatchObject({ description: '', step: 'Reading api.ts' });
+    backgroundTaskStore.setLive(SID, [{ taskId: 't1', taskType: 'local_agent', description: 'Research' }]);
+    expect(backgroundTaskStore.runningAgents(SID)[0]).toMatchObject({ description: 'Research', step: 'Reading api.ts' });
+  });
+
   it('notify sets terminal status and returns the message label/text', () => {
     backgroundTaskStore.start(SID, { type: 'task_started', taskId: 't1', description: 'Research' });
     const info = backgroundTaskStore.notify(SID, { type: 'task_notification', taskId: 't1', taskStatus: 'completed', summary: 'Found 3 endpoints', outputFile: '' });

@@ -4,7 +4,10 @@ export interface BackgroundTask {
   taskId: string;
   /** The tool call that started it (for a subagent, its Agent call). */
   toolUseId?: string;
+  /** What it is, as it started. Empty when only its progress is known. */
   description: string;
+  /** What it is at now, from its latest progress. */
+  step?: string;
   taskType?: string;
   summary?: string;
   lastToolName?: string;
@@ -214,13 +217,13 @@ class BackgroundTaskStore {
   }
 
   /** `tasks` with the ones in the agent's live list that it doesn't have yet,
-   *  and the types only that list gives. */
+   *  and the names and types only that list gives. */
   private withLive(tasks: Record<string, BackgroundTask>, live: readonly LiveBackgroundTask[]): Record<string, BackgroundTask> {
     const next = { ...tasks };
     for (const { taskId, description, taskType } of live) {
       const task = next[taskId];
       if (!task) next[taskId] = { taskId, description, taskType, status: 'running', totalTokens: 0, toolUses: 0, durationMs: 0 };
-      else if (!task.taskType && taskType) next[taskId] = { ...task, taskType };
+      else if (!task.taskType || !task.description) next[taskId] = { ...task, taskType: task.taskType ?? taskType, description: task.description || description };
     }
     return next;
   }
@@ -310,7 +313,9 @@ class BackgroundTaskStore {
     tasks[event.taskId] = {
       ...(existing ?? { taskId: event.taskId, status: 'running' }),
       toolUseId: event.toolUseId ?? existing?.toolUseId,
-      description: event.description,
+      // Its progress says what it is at, not what it is.
+      description: existing?.description ?? '',
+      step: event.description === existing?.description ? undefined : event.description,
       summary: event.summary,
       lastToolName: event.lastToolName,
       totalTokens: event.totalTokens,

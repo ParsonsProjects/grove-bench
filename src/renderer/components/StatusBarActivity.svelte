@@ -340,8 +340,8 @@
                   {/if}
                 </Button>
               </div>
-              {#if task.summary}
-                <p class="text-muted-foreground text-micro mb-1 line-clamp-2">{task.summary}</p>
+              {#if task.summary || (task.status === 'running' && task.step)}
+                <p class="text-muted-foreground text-micro mb-1 line-clamp-2">{task.summary || task.step}</p>
               {/if}
               <div class="flex items-center gap-3 text-micro text-muted-foreground">
                 {#if task.lastToolName}
