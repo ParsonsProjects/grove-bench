@@ -20,6 +20,7 @@ import { commentThreads, commentVersion, openThreads, shownComments, threadMarke
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { isBranchPr, moreWork, shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
+import { markNews } from '../lib/looking-at.js';
 import { settingsStore } from './settings.svelte.js';
 import { threadWorking } from '../lib/thread-working.js';
 
@@ -1886,12 +1887,10 @@ class PrStore {
       ...this.alertsBySession,
       [sessionId]: [...rest, { ...alert, id: this.nextAlertId++, prNumber }],
     };
-    // Surface beyond the status-bar chip: flash the sidebar row for background
-    // sessions, and raise a desktop notification while the window is unfocused.
+    // Surface beyond the status-bar chip: flash the sidebar row of a
+    // thread you can't see, and raise a desktop notification while the window is unfocused.
     const { threadId, linkedRepo } = parseCheckoutId(sessionId);
-    if (sessionStore.activeSessionId !== threadId) {
-      sessionStore.markNeedsAttention(threadId);
-    }
+    markNews(threadId);
     notifyOs('pr_alert', threadId, `${linkedRepo === null ? '' : `${sessionStore.nameInThread(threadId, linkedRepo)}: `}${prAlertBody(alert)}`);
   }
 

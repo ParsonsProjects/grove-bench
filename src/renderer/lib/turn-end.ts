@@ -7,8 +7,8 @@ export const TURN_SETTLE_MS = 1000;
  * closed, as there is nothing new to read. One whose agent ended by itself is
  * stopped by now too: App flags it as that happens (agentEnded).
  */
-export function flagsUnread(session: { id: string; status: string }, activeSessionId: string | null): boolean {
-  return session.id !== activeSessionId && session.status !== 'stopped';
+export function flagsUnread(session: { id: string; status: string }, threadInView: string | null): boolean {
+  return session.id !== threadInView && session.status !== 'stopped';
 }
 
 /**

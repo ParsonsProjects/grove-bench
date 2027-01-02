@@ -20,6 +20,7 @@
   import { installTooltips } from './lib/tooltip.js';
   import { sessionRepoColor } from './lib/session-repo-color.js';
   import { sessionSpriteState, threadWaitsForYou } from './lib/session-sprite-state.js';
+  import { markNews, threadInView, windowBack, windowLeft } from './lib/looking-at.js';
   import { TurnEndWatcher, flagsUnread } from './lib/turn-end.js';
   import { lastTurnFailed } from './lib/turns.js';
   import { errorJustSaid, notifyAgentEnded, notifyOs } from './lib/os-notify.js';
@@ -309,9 +310,7 @@
   const turnEnds = new TurnEndWatcher((sessionId) => {
     const session = store.sessions.find((s) => s.id === sessionId);
     if (!session) return;
-    if (flagsUnread(session, store.activeSessionId)) {
-      store.markNeedsAttention(sessionId);
-    }
+    if (flagsUnread(session, threadInView())) markNews(sessionId);
     // Also while it is on screen, where it isn't unread: you're back at it.
     snoozeStore.end(sessionId);
     // A turn that worked: its agent may be started again by itself once more.
@@ -619,7 +618,7 @@
     if (active) restartedIds.add(sessionId);
     messageStore.markSessionStopped(sessionId, { agentGone: true });
     if (!cutOffWork || appClosing) return;
-    if (!active) store.markNeedsAttention(sessionId);
+    markNews(sessionId);
     notifyAgentEnded(sessionId);
   }
 
@@ -694,6 +693,8 @@
     const unsubAppError = window.groveBench.onAppError(handleErrorReport);
     // Slow frames go to main's freeze log, so a reported freeze can be traced.
     const uninstallFreezeWatch = installFreezeWatch((report) => window.groveBench.reportFreeze(report));
+    const stopWindowBack = window.groveBench.onWindowFocus(windowBack);
+    const stopWindowLeft = window.groveBench.onWindowBlur(windowLeft);
     const stopFocusRefresh = gitStatusStore.refreshOnFocus(() => store.activeSessionId);
 
     // Git and agent checks run in the background and never block the app.
@@ -828,6 +829,8 @@
       uninstallTooltips();
       uninstallFreezeWatch();
       stopFocusRefresh();
+      stopWindowBack();
+      stopWindowLeft();
       stopIdleManager();
       reviewRequestsStore.stop();
       window.removeEventListener('keydown', handleGlobalKeydown);

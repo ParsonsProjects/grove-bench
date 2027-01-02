@@ -2941,6 +2941,8 @@ export interface GroveBenchAPI {
   /** Fired when the window comes back into focus from another app, whichever
    *  view inside it (the app, or the Preview tab's page) takes the focus. */
   onWindowFocus(callback: () => void): () => void;
+  /** Fired when it goes to another app, or the window is minimised or hidden. */
+  onWindowBlur(callback: () => void): () => void;
 
   // Window controls
   winMinimize(): void;
@@ -3790,6 +3792,7 @@ export const IPC = {
   NOTIFY_TEST: 'notify:test',
   NOTIFY_FOCUS_SESSION: 'notify:focusSession',
   WINDOW_FOCUS: 'window:focus',
+  WINDOW_BLUR: 'window:blur',
   FILE_LIST: 'file:list',
   FILE_READ: 'file:read',
   AGENT_SET_MODE: 'agent:setMode',

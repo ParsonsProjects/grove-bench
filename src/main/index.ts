@@ -166,6 +166,11 @@ function createWindow() {
     mainWindow?.webContents.send(IPC.WINDOW_FOCUS);
     recheckGhLogin();
   });
+  // What comes in the open thread from here on hasn't been seen. A window
+  // that closes loses the focus too, with its page gone or going.
+  mainWindow.on('blur', () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send(IPC.WINDOW_BLUR);
+  });
 
   initAutoUpdater(mainWindow, { shutdown: () => shutdown('update') });
 

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
 
+import { windowBack, windowLeft } from './lib/looking-at.js';
 import { flushSync } from 'svelte';
 
 import App from './App.svelte';
@@ -796,6 +797,41 @@ describe('App unread flag', () => {
     expect(store.needsAttention.w).toBe(true);
   });
 
+  it('marks the open thread unread when its turn finishes while you are in another app, until you are back', async () => {
+    let left = () => {};
+    let back = () => {};
+    mockGroveBench.onWindowBlur.mockImplementation(((callback: () => void) => { left = callback; return () => {}; }) as never);
+    mockGroveBench.onWindowFocus.mockImplementation(((callback: () => void) => {
+      const before = back;
+      back = () => { before(); callback(); };
+      return () => {};
+    }) as never);
+    try {
+      await renderWithWorkingConversation();
+      store.activeSessionId = 'w';
+      flushSync();
+      const turn = () => {
+        messageStore.setIsRunning('w', true);
+        flushSync();
+        messageStore.setIsRunning('w', false);
+        flushSync();
+        vi.advanceTimersByTime(TURN_SETTLE_MS);
+      };
+      turn();
+      expect(store.needsAttention.w).toBeUndefined();
+
+      left();
+      turn();
+      expect(store.needsAttention.w).toBe(true);
+      back();
+      expect(store.needsAttention.w).toBeUndefined();
+    } finally {
+      back();
+      mockGroveBench.onWindowBlur.mockReset().mockReturnValue(() => {});
+      mockGroveBench.onWindowFocus.mockReset().mockReturnValue(() => {});
+    }
+  });
+
   it("has main name a linked project's branch after a turn, also once the thread's own has its name", async () => {
     await renderWithWorkingConversation();
     const autoName = mockGroveBench.autoNameBranch.mockClear();
@@ -1205,6 +1241,21 @@ describe('App: an agent that ends by itself', () => {
     store.activeSessionId = 'cut';
     flushSync();
     expect(mockGroveBench.resumeSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks the open thread unread too, when its agent goes while you are in another app', async () => {
+    const onStatus = await renderThreads(['open']);
+    store.activeSessionId = 'open';
+    flushSync();
+    windowLeft();
+    try {
+      die(onStatus, 'open');
+      expect(store.needsAttention).toEqual({ open: true });
+    } finally {
+      windowBack();
+    }
+    expect(store.needsAttention).toEqual({});
+    await noticesSent();
   });
 
   it('keeps an idle thread open without a word', async () => {

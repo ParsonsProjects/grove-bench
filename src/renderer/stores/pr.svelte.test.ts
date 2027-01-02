@@ -4,6 +4,7 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 import { prStore, prActionError, updateBranchNote } from './pr.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { messageStore } from './messages.svelte.js';
+import { windowBack, windowLeft } from '../lib/looking-at.js';
 import { settingsStore } from './settings.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
@@ -177,6 +178,23 @@ describe('PR alert gating by session status', () => {
       '1 new review comment on the PR, and 1 edited',
       '2 new review comments on the PR',
     ]);
+  });
+
+  it('marks the open thread unread when one comes while you are in another app, and not otherwise', async () => {
+    setStatus('running');
+    sessionStore.activeSessionId = SID;
+    try {
+      await refreshWith(pr({ commentSignature: ['c1'] }));
+      await refreshWith(pr({ commentSignature: ['c1', 'c2'] }));
+      expect(sessionStore.needsAttention[SID]).toBeUndefined();
+      windowLeft();
+      await refreshWith(pr({ commentSignature: ['c1', 'c2', 'c3'] }));
+      expect(sessionStore.needsAttention[SID]).toBe(true);
+    } finally {
+      windowBack();
+      sessionStore.activeSessionId = null;
+      sessionStore.needsAttention = {};
+    }
   });
 
   it('alerts a sleeping session: it is still open and a message wakes it', async () => {
