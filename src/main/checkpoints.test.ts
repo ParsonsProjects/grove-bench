@@ -73,7 +73,7 @@ describe('CheckpointManager', () => {
         ['read-tree', 'HEAD'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
-        ['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
+        ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
         ['write-tree'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
@@ -193,7 +193,7 @@ describe('CheckpointManager', () => {
         }) as unknown as typeof fs.promises.stat);
         added = '';
         mockGitEnv.mockImplementation(async (args: string[]) =>
-          args[0] === 'add' ? added : args[0] === 'write-tree' ? 'tree1' : args[0] === 'commit-tree' ? 'commit1' : '');
+          args.includes('add') ? added : args[0] === 'write-tree' ? 'tree1' : args[0] === 'commit-tree' ? 'commit1' : '');
         mockGit.mockResolvedValue('');
       });
 
@@ -204,7 +204,7 @@ describe('CheckpointManager', () => {
       });
 
       const copies = () => vi.mocked(fs.promises.copyFile).mock.calls.map(([from, to]) => [String(from), String(to)]);
-      const adds = () => mockGitEnv.mock.calls.filter(([args]) => args[0] === 'add');
+      const adds = () => mockGitEnv.mock.calls.filter(([args]) => args.includes('add'));
 
       it('starts as a copy of the worktree index beside it, and is kept for the next snapshot', async () => {
         const mgr = new CheckpointManager();
@@ -213,8 +213,8 @@ describe('CheckpointManager', () => {
 
         expect(copies()).toEqual([[realIndex, snapshotIndex]]);
         expect(adds()).toEqual([
-          [['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: snapshotIndex, LC_ALL: 'C' })],
-          [['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: snapshotIndex, LC_ALL: 'C' })],
+          [['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: snapshotIndex, LC_ALL: 'C' })],
+          [['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: snapshotIndex, LC_ALL: 'C' })],
         ]);
         expect(mockGitEnv).not.toHaveBeenCalledWith(['read-tree', 'HEAD'], expect.anything(), expect.anything());
         // No temp files: the only file removed is a lock a quit snapshot left.
@@ -243,9 +243,9 @@ describe('CheckpointManager', () => {
 
         expect(copies()).toHaveLength(2);
         expect(adds().map(([args]) => args)).toEqual([
-          ['add', '-A', '--verbose'],
-          ['add', '-A', '--verbose'], ['add', '-A', '--verbose'],
-          ['add', '-A', '--verbose'],
+          ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'],
+          ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'],
+          ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'],
         ]);
       });
 
@@ -274,7 +274,7 @@ describe('CheckpointManager', () => {
         let running = 0;
         let most = 0;
         mockGitEnv.mockImplementation(async (args: string[]) => {
-          if (args[0] !== 'add') return args[0] === 'write-tree' ? 'tree1' : 'commit1';
+          if (!args.includes('add')) return args[0] === 'write-tree' ? 'tree1' : 'commit1';
           most = Math.max(most, ++running);
           await new Promise((r) => setTimeout(r, 5));
           running--;
@@ -523,7 +523,7 @@ describe('CheckpointManager', () => {
         ['read-tree', 'HEAD'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
-        ['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
+        ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
         ['write-tree'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })

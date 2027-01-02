@@ -120,6 +120,10 @@ const IGNORE_FILE_CHANGED = /(^|[/'])\.gitignore'\r?$/m;
  *  commit yet (a `git init demo`): its path, from the top of the worktree. */
 const NO_COMMIT_REPO = /^error: '(.+)\/' does not have a commit checked out\r?$/m;
 
+/** Takes in a file whose line endings git would change, which
+ *  core.safecrlf=true refuses: a rewind writes only files that differ. */
+const ANY_LINE_ENDINGS = ['-c', 'core.safecrlf=false'];
+
 /** Stage every change into the index `env` names. A repository in it with no
  *  commit yet is left out, as git can't take it in, rather than leave the
  *  thread with no snapshots. Returns git's list and the folders left out. */
@@ -129,7 +133,7 @@ async function addAll(cwd: string, env: Record<string, string>): Promise<{ outpu
     const but = leftOut.map((dir) => `:(top,exclude,literal)${dir}`);
     try {
       // LC_ALL=C: git's own words, for the paths read from them.
-      const output = await gitEnv(['add', '-A', '--verbose', ...(but.length > 0 ? ['--', ':/', ...but] : [])], cwd, { ...env, LC_ALL: 'C' });
+      const output = await gitEnv([...ANY_LINE_ENDINGS, 'add', '-A', '--verbose', ...(but.length > 0 ? ['--', ':/', ...but] : [])], cwd, { ...env, LC_ALL: 'C' });
       return { output, leftOut };
     } catch (err) {
       const dir = NO_COMMIT_REPO.exec(String((err as { stderr?: unknown } | null)?.stderr ?? ''))?.[1];
@@ -837,7 +841,7 @@ export class CheckpointManager {
       await gitEnv(['read-tree', tree], cwd, env);
       // update-index, unlike add, takes ignored files without being forced,
       // and takes the paths on its input, however many there are.
-      await gitEnv(['update-index', '--add', '-z', '--stdin'], cwd, env, files.map((rel) => `${rel}\0`).join(''));
+      await gitEnv([...ANY_LINE_ENDINGS, 'update-index', '--add', '-z', '--stdin'], cwd, env, files.map((rel) => `${rel}\0`).join(''));
       return (await gitEnv(['write-tree'], cwd, env)).trim();
     } finally {
       await removeTemp(index);

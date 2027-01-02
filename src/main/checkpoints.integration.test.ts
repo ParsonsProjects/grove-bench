@@ -253,6 +253,23 @@ describe('checkpoints with real git', () => {
     expect(await mgr.history('s1', wt)).not.toHaveProperty('leftOut');
   });
 
+  it('captures and rewinds where git refuses files whose line endings it would change', async () => {
+    run(['config', 'core.autocrlf', 'true'], wt);
+    run(['config', 'core.safecrlf', 'true'], wt);
+    write('unix.txt', 'one\n');
+    write('late.env', 'one\n');
+    const mgr = new CheckpointManager();
+    expect(await mgr.capture('s1', wt, 'u1')).toBe(true);
+    write('a.ts', 'two\n');
+    write('.gitignore', '*.log\n*.env\n');
+    write('late.env', 'two\n');
+
+    await mgr.restore('s1', wt, 'u1');
+    expect(read('a.ts')).toBe('one\r\n');
+    expect(read('unix.txt')).toBe('one\n');
+    expect(read('late.env')).toBe('one\r\n');
+  });
+
   it('previews a rewind too long to show as the files it changes', async () => {
     // Colour on even outside a terminal: the preview must still be plain text.
     run(['config', 'color.ui', 'always'], wt);
