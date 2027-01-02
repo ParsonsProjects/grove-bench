@@ -361,9 +361,67 @@ const MAX_OPEN_TAGS = 300;
  *  next of its kind closes. */
 const NESTING_TAG = /<(\/?)(?!(?:br|hr|img|input|wbr|source|col|p|li|d[dt]|t[rhd]|thead|tbody|tfoot|colgroup|r[tp])\b)([a-z][\w-]*)/gi;
 
-/** Throws when `html` has too many tags in each other: the browser takes time
- *  by the square of them. */
+/** Kept open past the end of what they are in: the browser opens each again in
+ *  the next block, and in each after it, until it is closed. */
+const KEPT_OPEN = new Set(['a', 'b', 'big', 'code', 'em', 'font', 'i', 'nobr', 's', 'small', 'strike', 'strong', 'tt', 'u']);
+/** Close nothing round them, and their end closes only what is in them. */
+const IN_A_LINE = new Set(['abbr', 'bdi', 'bdo', 'br', 'cite', 'del', 'dfn', 'img', 'input', 'ins', 'kbd', 'mark', 'q', 'samp', 'span', 'sub', 'sup', 'time', 'var', 'wbr']);
+/** A tag with no `<` in its values, which ends where it seems to, or
+ *  the start of anything else. */
+const ANY_TAG = new RegExp(String.raw`<(?:(\/?)([a-z][a-z\d]*)(?:_+[\w:@.-]+(?:_*=_*(?:"[^"<]*"|'[^'<]*'|[^\s"'<>=]+))?)*_*\/?>|([a-z][a-z\d]*)|[/!?])`.replaceAll('_', '[ \\t\\n\\f\\r]'), 'gi');
+/** Elements the browser may make of tags it opens again, over this many and
+ *  over this many for each tag. */
+const MAX_OPENED_AGAIN = 20_000;
+const MAX_AGAIN_PER_TAG = 3;
+
+/** Throws when tags left open would be opened again too often: a few hundred
+ *  over a few hundred blocks are a hundred thousand elements. One counts as
+ *  closed only where that is certain: nothing but text and tags of a line
+ *  since, as an end tag in a note, a value or a cell closes nothing. */
+function refuseCopies(html: string): void {
+  /** Open since the last tag that leaves it uncertain what closes. */
+  let line: { name: string; key: string }[] = [];
+  /** Those before it, each as often as the browser keeps it. */
+  const kept = new Map<string, number>();
+  let keptOpen = 0;
+  let again = 0;
+  let tags = 0;
+  const keep = () => {
+    for (const { name, key } of line) {
+      const times = kept.get(key) ?? 0;
+      if (times >= (name === 'a' ? 1 : 3)) continue;
+      kept.set(key, times + 1);
+      keptOpen++;
+    }
+    line = [];
+  };
+  for (const [all, close, tag, cut] of html.matchAll(ANY_TAG)) {
+    tags++;
+    const name = (tag ?? cut ?? '').toLowerCase();
+    if (KEPT_OPEN.has(name) && !close) {
+      // The next link or `nobr` closes one that is open.
+      if (name === 'a' || name === 'nobr') again += keptOpen + line.length;
+      line.push({ name, key: name === 'a' ? name : tag ? all : `${name} ${tags}` });
+      if (!tag) keep();
+    } else if (close && line.at(-1)?.name === name) {
+      line.pop();
+      continue;
+    } else {
+      const at = close ? line.findLastIndex((open) => open.name === name) : -1;
+      if (at >= 0) line.splice(at, 1);
+      else if (!tag || !IN_A_LINE.has(name)) keep();
+      if (close || !IN_A_LINE.has(name)) again += keptOpen + line.length;
+    }
+    if (keptOpen + line.length > MAX_OPEN_TAGS || again > Math.max(MAX_OPENED_AGAIN, MAX_AGAIN_PER_TAG * tags)) {
+      throw new RangeError('Too many tags left open');
+    }
+  }
+}
+
+/** Throws when `html` has too many tags in each other, which take the browser
+ *  time by the square of them, or too many left open. */
 export function refuseDepths(html: string): void {
+  refuseCopies(html);
   const open = new Map<string, number>();
   let depth = 0;
   for (const [, close, tag] of html.matchAll(NESTING_TAG)) {

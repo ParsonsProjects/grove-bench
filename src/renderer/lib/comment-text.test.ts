@@ -168,6 +168,23 @@ describe('a comment that is slow or impossible to draw', () => {
     expect(performance.now() - from).toBeLessThan(LIMIT_MS);
   });
 
+  it.each([
+    ['', '<b title="0">'],
+    [' and closed only in a value', '<b title="0</b>">'],
+    [' and closed only in a cell', '<b title="0"><table><tr><td></b></td></tr></table>'],
+  ])('reads one of tags left open over many blocks%s as written', (_, tag) => {
+    const open = Array.from({ length: 200 }, (_, i) => tag.replace('0', String(i))).join('');
+    const body = `${open}\n${'<p>x</p>\n'.repeat(500)}`;
+    const from = performance.now();
+    expect(commentText(body)).toBe(body.trim());
+    expect(performance.now() - from).toBeLessThan(LIMIT_MS);
+  });
+
+  it('reads tags left open over a few blocks as the browser does', () => {
+    expect(commentText(`<b title="1"><i>${'<p>x</p>'.repeat(3)}`)).toBe('***x***\n***x***\n***x***');
+    expect(commentText('<b title="1 > 0">x</b> <p>y</p>'.repeat(400))).toMatch(/^\*\*x\*\*\ny\n/);
+  });
+
   it('has its words as written, without what is hidden', () => {
     const fails = vi.spyOn(DOMParser.prototype, 'parseFromString').mockImplementation(() => { throw new RangeError('too deep'); });
     try {
