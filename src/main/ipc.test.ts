@@ -1728,6 +1728,16 @@ describe('BRANCH_AUTO_NAME', () => {
       expect(said(emit).slice(1)).toEqual(['b is on fix-login now.']);
     });
 
+    it('says where the commits are when git renamed the branch but not its worktree', async () => {
+      const emit = vi.fn();
+      const at = { ...link('grove/a0000204'), path: '/wt/b4' };
+      m.sessionManager.getSession.mockReturnValue({ ...liveOnPlaceholder('a0000204'), branch: 'fix-login', emit });
+      m.worktreeManager.getWorktree.mockReturnValue({ repoPath: '/repo', branch: 'fix-login', linked: [at] });
+      m.worktreeManager.nameLinks.mockResolvedValue({ named: [], left: [{ link: at, commitsOn: 'fix-login' }] });
+      await invoke(IPC.BRANCH_AUTO_NAME, 'a0000204');
+      expect(said(emit)).toEqual([expect.stringMatching(/^Git renamed b's branch to fix-login, but couldn't tell this thread's worktree/)]);
+    });
+
     it("says which linked project keeps the agent's name", async () => {
       const emit = vi.fn();
       const live = Object.assign(liveOnPlaceholder('a0000203'), { emit });

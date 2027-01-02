@@ -1453,16 +1453,18 @@ export function registerHandlers() {
     for (const link of named) {
       if (toldOfPlaceholder.delete(link.path)) live.emit?.({ type: 'status', message: `${nameOf(link)} is on ${link.branch} now.` });
     }
-    for (const { link, why } of left) {
+    for (const { link, ...rest } of left) {
       if (toldOfPlaceholder.has(link.path)) continue;
       toldOfPlaceholder.add(link.path);
-      live.emit?.({ type: 'status', message: `${nameOf(link)} couldn't take this thread's branch name, ${thread.branch}, so it stays on ${link.branch}: ${why}.` });
+      live.emit?.({ type: 'status', message: rest.commitsOn === undefined
+        ? `${nameOf(link)} couldn't take this thread's branch name, ${thread.branch}, so it stays on ${link.branch}: ${rest.why}.`
+        : `Git renamed ${nameOf(link)}'s branch to ${rest.commitsOn}, but couldn't tell this thread's worktree of it, which shows no commits until that is put right. Grove Bench tries again after each turn.` });
     }
   }
 
   ipcMain.handle(IPC.BRANCH_AUTO_NAME, async (_event, sessionId: string): Promise<string | null> => {
     const live = sessionManager.getSession(sessionId);
-    if (live && live.branch !== tempBranchName(sessionId)) await nameLinkedBranches(sessionId);
+    if (live) await nameLinkedBranches(sessionId);
     // Only the conversation that owns the placeholder renames it: one attached
     // to the same worktree has another id, and follows via BRANCH_SYNC.
     if (!live || live.branch !== tempBranchName(sessionId) || !isTempBranch(live.branch)) return null;

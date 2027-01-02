@@ -237,6 +237,89 @@ describe("branches an agent names itself in a thread's projects", () => {
     expect(on(linked.path)).toBe('fix-login');
   });
 
+  describe("when another git has a linked project's worktree locked", () => {
+    const headLock = (cwd: string) => path.join(git(cwd, 'rev-parse', '--absolute-git-dir'), 'HEAD.lock');
+    const branches = (repo: string) => git(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').split(/\r?\n/);
+
+    it.each(["the thread's rename", "the agent's own name"])("keeps its commits on the branch it is on, and takes the name once it isn't: %s", async (by) => {
+      const manager = new WorktreeManager();
+      const { thread, linked } = await linkedThread(manager, TEMP);
+      git(linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+      const own = by === "the agent's own name";
+      if (own) {
+        git(thread.path, 'branch', '-m', 'fix-login');
+        await manager.syncBranch(ID);
+      }
+      const lock = headLock(linked.path);
+      fs.writeFileSync(lock, '');
+
+      if (own) expect(await manager.nameLinks(ID)).toEqual({ named: [], left: [{ link: expect.objectContaining({ branch: TEMP }), why: expect.stringContaining('HEAD.lock') }] });
+      else await expect(manager.renameBranch(ID, 'fix-login')).rejects.toThrow("couldn't rename the branch in b, so it keeps its name in every project");
+      expect(git(linked.path, 'log', '-1', '--format=%s')).toBe('work in b');
+      expect(git(linked.path, 'symbolic-ref', '--short', 'HEAD')).toBe(TEMP);
+      expect(branches(repoB)).toEqual([TEMP, 'main']);
+      if (!own) expect(on(thread.path)).toBe(TEMP);
+
+      fs.rmSync(lock);
+      if (own) await manager.nameLinks(ID);
+      else await manager.renameBranch(ID, 'fix-login');
+      expect(on(linked.path)).toBe('fix-login');
+      expect(on(thread.path)).toBe('fix-login');
+      expect(git(linked.path, 'log', '-1', '--format=%s')).toBe('work in b');
+      expect(savedLink().branch).toBe('fix-login');
+    });
+
+    it("renames nothing while the thread's own is locked", async () => {
+      const manager = new WorktreeManager();
+      const { thread, linked } = await linkedThread(manager, TEMP);
+      const lock = headLock(thread.path);
+      fs.writeFileSync(lock, '');
+      await expect(manager.renameBranch(ID, 'fix-login')).rejects.toThrow('HEAD.lock');
+      expect([on(thread.path), on(linked.path)]).toEqual([TEMP, TEMP]);
+      fs.rmSync(lock);
+      await manager.renameBranch(ID, 'fix-login');
+      expect([on(thread.path), on(linked.path)]).toEqual(['fix-login', 'fix-login']);
+    });
+
+    /** A rename that stopped half way, and can't be put right while `locks`
+     *  are there: the commits are on fix-login, the worktree on the old name. */
+    async function halfRenamed(manager: WorktreeManager) {
+      const made = await linkedThread(manager, TEMP);
+      git(made.linked.path, 'commit', '-q', '--allow-empty', '-m', 'work in b');
+      const locks = [headLock(made.linked.path), path.join(repoB, '.git', 'refs', 'heads', 'grove', `${ID}.lock`)];
+      fs.writeFileSync(locks[0], '');
+      expect(() => execFileSync('git', ['branch', '-m', TEMP, 'fix-login'], { cwd: repoB, stdio: 'ignore' })).toThrow();
+      expect(branches(repoB)).toEqual(['fix-login', 'main']);
+      fs.mkdirSync(path.dirname(locks[1]), { recursive: true });
+      fs.writeFileSync(locks[1], '');
+      return { ...made, locks };
+    }
+
+    it('says where the commits are while it is half renamed, and puts it right once it can', async () => {
+      const manager = new WorktreeManager();
+      const { thread, linked, locks } = await halfRenamed(manager);
+      expect(await manager.nameLinks(ID)).toEqual({ named: [], left: [{ link: expect.objectContaining({ repoPath: repoB }), commitsOn: 'fix-login' }] });
+      await expect(manager.renameBranch(ID, 'fix-sign-in')).rejects.toThrow('Git renamed the branch to fix-login');
+      expect(on(thread.path)).toBe(TEMP);
+      expect(git(repoB, 'log', '-1', '--format=%s', 'fix-login')).toBe('work in b');
+
+      for (const lock of locks) fs.rmSync(lock);
+      expect((await manager.nameLinks(ID)).named).toHaveLength(1);
+      expect(git(linked.path, 'log', '-1', '--format=%s')).toBe('work in b');
+      await manager.renameBranch(ID, 'fix-sign-in');
+      expect(on(linked.path)).toBe('fix-sign-in');
+      expect(branches(repoB)).toEqual(['fix-sign-in', 'main']);
+    });
+
+    it('keeps the branch that has the commits when the thread is deleted, and says so', async () => {
+      const manager = new WorktreeManager();
+      const { locks } = await halfRenamed(manager);
+      for (const lock of locks) fs.rmSync(lock);
+      expect(await manager.remove(ID, true)).toEqual([expect.objectContaining({ branch: 'fix-login', repoPath: repoB, reason: 'unmerged' })]);
+      expect(git(repoB, 'log', '-1', '--format=%s', 'fix-login')).toBe('work in b');
+    });
+  });
+
   it('records a branch the agent checks out there, and deletes only the one Grove made without it being merged', async () => {
     git(repoB, 'branch', 'theirs');
     const manager = new WorktreeManager();

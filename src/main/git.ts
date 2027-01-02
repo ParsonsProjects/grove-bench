@@ -538,8 +538,53 @@ export async function branchHasRemote(cwd: string, branch: string): Promise<bool
   }
 }
 
-export async function renameBranch(cwd: string, oldName: string, newName: string): Promise<void> {
-  await git(['branch', '-m', oldName, newName], cwd);
+/**
+ * Rename a branch to a name nothing has. Git renames the branch first and
+ * then tells the worktree on it, so one whose HEAD is locked or held open can
+ * stay on a name that is gone, and show no commits. That is put right before
+ * this throws (mendRename). `at`: that worktree, and its project.
+ */
+export async function renameBranch(cwd: string, oldName: string, newName: string, at = { path: cwd, repoPath: cwd }): Promise<void> {
+  try {
+    await git(['branch', '-m', oldName, newName], cwd);
+  } catch (e) {
+    const name = await mendRename(at, oldName, newName).catch(() => oldName);
+    if (name === null) throw new HalfRenamedError(newName, e);
+    if (name === oldName) throw e;
+  }
+}
+
+/** A rename that stopped half way and couldn't be put right yet: the commits
+ *  are on `branch`, and the worktree is on the old name. */
+export class HalfRenamedError extends Error {
+  constructor(readonly branch: string, cause: unknown) {
+    super(`Git renamed the branch to ${branch}, but couldn't tell its worktree`, { cause });
+  }
+}
+
+/** Put right a rename from `oldName` to `newName` that stopped half way: back
+ *  to the old name, or else the worktree onto the new one. The name both have
+ *  by then, or null when neither could be done. */
+export async function mendRename({ path: wtPath, repoPath }: { path: string; repoPath: string }, oldName: string, newName: string): Promise<string | null> {
+  const there = async () => (await git(['for-each-ref', '--format=%(refname)', localRef(oldName), localRef(newName)], repoPath)).split(/\r?\n/);
+  let refs = await there();
+  const stopped = !refs.includes(localRef(oldName)) && refs.includes(localRef(newName));
+  if (stopped) {
+    // From the project folder, where the worktree's locked HEAD doesn't stop it.
+    await git(['branch', '-m', newName, oldName], repoPath).catch(() => { /* looked at next */ });
+    refs = await there();
+  }
+  const [name, other] = refs.includes(localRef(oldName)) || !stopped ? [oldName, newName] : [newName, oldName];
+  if (await currentBranch(wtPath).catch(() => null) !== other || refs.includes(localRef(other))) return name;
+  return git(['symbolic-ref', 'HEAD', localRef(name)], wtPath).then(() => name, () => null);
+}
+
+/** The name git's logs say `branch`, which is gone, was renamed to. Null when
+ *  there is none, or more than one. */
+export async function renamedTo(repoPath: string, branch: string): Promise<string | null> {
+  const out = await git(['log', '-g', '--branches', '--fixed-strings', `--grep-reflog=renamed ${localRef(branch)} to `, '--format=%gD'], repoPath);
+  const names = new Set(out.split(/\r?\n/).filter(Boolean).map((line) => line.replace(/@\{.*$/, '').replace(/^refs\/heads\//, '')));
+  return names.size === 1 ? [...names][0] : null;
 }
 
 /** True when `refs/heads/<branch>` exists. Unlike branchExists, a tag or SHA
