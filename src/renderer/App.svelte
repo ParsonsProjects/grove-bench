@@ -21,6 +21,7 @@
   import { sessionRepoColor } from './lib/session-repo-color.js';
   import { sessionSpriteState, threadWaitsForYou } from './lib/session-sprite-state.js';
   import { markNews, threadInView, windowBack, windowLeft } from './lib/looking-at.js';
+  import { threadWorking } from './lib/thread-working.js';
   import { TurnEndWatcher, flagsUnread } from './lib/turn-end.js';
   import { lastTurnFailed } from './lib/turns.js';
   import { errorJustSaid, notifyAgentEnded, notifyOs } from './lib/os-notify.js';
@@ -323,6 +324,15 @@
   $effect(() => {
     for (const session of store.sessions) {
       turnEnds.update(session.id, messageStore.getIsRunning(session.id));
+    }
+  });
+
+  // Say that a turn finished once the agent is really done: no queued message
+  // about to go, and no agent of its own working on in the background.
+  const turnsDone = new TurnEndWatcher((sessionId) => messageStore.sayFinished(sessionId));
+  $effect(() => {
+    for (const session of store.sessions) {
+      turnsDone.update(session.id, !messageStore.finishedTurn(session.id) || threadWorking(session.id));
     }
   });
 

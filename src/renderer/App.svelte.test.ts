@@ -1280,6 +1280,72 @@ describe('App: an agent that ends by itself', () => {
     expect(mockGroveBench.notify.mock.calls).toEqual([[expect.objectContaining({ sessionId: 'x', body: 'The agent stopped before it finished, and so did 2 other threads' })]]);
   });
 
+  describe('a turn that finishes', () => {
+    const end = (id: string, isError = false) => {
+      messageStore.ingestEvent(id, { type: 'result', subtype: 'success', isError });
+      flushSync();
+    };
+    const settled = () => new Promise((r) => setTimeout(r, TURN_SETTLE_MS + 100));
+    const said = () => (mockGroveBench.notify.mock.calls as unknown as [{ body: string }][]).map(([req]) => req.body);
+
+    it('is said once the queued messages are done too', async () => {
+      await renderThreads(['queue']);
+      for (const text of ['Two', 'Three']) messageStore.submitMessage('queue', { displayText: text, outgoing: text });
+      end('queue');
+      await settled();
+      end('queue');
+      await settled();
+      expect(said()).toEqual([]);
+      end('queue');
+      await settled();
+      expect(said()).toEqual(['Agent finished a turn']);
+    });
+
+    it('is said once the agents it left in the background are done', async () => {
+      await renderThreads(['bg']);
+      messageStore.ingestEvent('bg', { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+      end('bg');
+      await settled();
+      expect(said()).toEqual([]);
+      messageStore.ingestEvent('bg', { type: 'task_notification', taskId: 'a1', taskStatus: 'completed', summary: 'Done', outputFile: '' });
+      flushSync();
+      await settled();
+      expect(said()).toEqual(['Agent finished a turn']);
+    });
+
+    it('is said with a queue that waits for you: paused, or its next message open in the box', async () => {
+      await renderThreads(['paused', 'editing']);
+      for (const id of ['paused', 'editing']) messageStore.submitMessage(id, { displayText: 'Two', outgoing: 'Two' });
+      messageStore.pauseQueue('paused');
+      messageStore.editQueuedMessage('editing', messageStore.getQueue('editing')[0].id);
+      end('paused');
+      end('editing');
+      await settled();
+      expect(said()).toEqual(['Agent finished a turn', 'Agent finished a turn']);
+    });
+
+    it('is said at once when it failed, and only then', async () => {
+      await renderThreads(['fail']);
+      messageStore.submitMessage('fail', { displayText: 'Two', outgoing: 'Two' });
+      end('fail', true);
+      expect(said()).toEqual(['Agent turn ended with an error']);
+      await settled();
+      expect(said()).toHaveLength(1);
+    });
+
+    it('is not said as well when the agent goes, or is stopped, right after it', async () => {
+      const onStatus = await renderThreads(['gone', 'stopped']);
+      messageStore.ingestEvent('gone', { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+      end('gone');
+      die(onStatus, 'gone');
+      end('stopped');
+      messageStore.markSessionStopped('stopped', { byUser: true });
+      flushSync();
+      await settled();
+      expect(said()).toEqual(['The agent stopped before it finished']);
+    });
+  });
+
   it('leaves a thread the user closed closed', async () => {
     const onStatus = await renderThreads(['closed']);
 

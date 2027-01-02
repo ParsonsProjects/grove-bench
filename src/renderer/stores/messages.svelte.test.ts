@@ -689,11 +689,13 @@ describe('OS notification triggers', () => {
     sessionStore.sessions = [{ id: SID, branch: 'feat/x', repoPath: 'C:/repo', status: 'running' }];
   });
 
-  it('notifies turn completion from the result event', () => {
+  it('leaves a finished turn to be said once nothing follows it', () => {
+    mockGroveBench.notify.mockClear();
     messageStore.ingestEvent(SID, { type: 'result', subtype: 'success', isError: false });
-    expect(mockGroveBench.notify).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'turn_complete', sessionId: SID, body: 'Agent finished a turn' }),
-    );
+    expect(mockGroveBench.notify).not.toHaveBeenCalled();
+    expect(messageStore.finishedTurn(SID)).toBe(true);
+    messageStore.setIsRunning(SID, true);
+    expect(messageStore.finishedTurn(SID)).toBe(false);
   });
 
   it('uses error wording when the turn ended with an error', () => {
@@ -709,14 +711,14 @@ describe('OS notification triggers', () => {
       messageStore.ingestEvent(SID, { type: 'error', message });
       sayError(SID, message);
     };
-    const end = (isError: boolean) => messageStore.ingestEvent(SID, { type: 'result', subtype: 'success', isError });
+    const end = () => messageStore.ingestEvent(SID, { type: 'result', subtype: 'success', isError: true });
     mockGroveBench.notify.mockClear();
     mockGroveBench.notify.mockResolvedValue(true);
     sessionStore.activeSessionId = SID;
     announcer.lines = [];
     try {
       fail('Sign in again');
-      end(true);
+      end();
       await settle();
       expect(announcer.lines.map((l) => l.text)).toEqual(['Sign in again']);
       // The notification, for when the window isn't in front, comes all the same.
@@ -725,15 +727,9 @@ describe('OS notification triggers', () => {
       announcer.lines = [];
       fail('No checkpoint');
       messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'On it', uuid: 'u1' });
-      end(true);
+      end();
       await settle();
       expect(announcer.lines.map((l) => l.text)).toEqual(['No checkpoint', 'Agent turn ended with an error']);
-
-      announcer.lines = [];
-      fail('No checkpoint');
-      end(false);
-      await settle();
-      expect(announcer.lines.map((l) => l.text)).toEqual(['No checkpoint', 'Agent finished a turn']);
     } finally {
       mockGroveBench.notify.mockReset().mockResolvedValue(false);
       sessionStore.activeSessionId = null;

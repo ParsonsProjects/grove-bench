@@ -786,6 +786,10 @@ class MessageStore {
    *  agent at work. App reads it once main says the agent has gone. */
   private endedAtWork: Record<string, boolean> = {};
 
+  /** Threads whose last turn finished by itself, until it has been said
+   *  (sayFinished) or the thread works, stops or fails. */
+  private finishedTurns = $state<Record<string, boolean>>({});
+
   /** The reply that shows in part, as something else came while it streamed
    *  or its turn ended: its messages and their text (see showReply). `index`:
    *  main kept it in the history, there. */
@@ -1118,9 +1122,25 @@ class MessageStore {
     // starts: a prompt, or the agent on its own (a background task ended).
     if (value) {
       delete this.endedAtWork[sessionId];
+      delete this.finishedTurns[sessionId];
       this.turnsStarted.set(sessionId, this.turnCount(sessionId) + 1);
       this.clearPromptSuggestion(sessionId);
     }
+  }
+
+  /** Whether the thread's turn finished and nothing queued is about to go
+   *  after it: one waiting for the user (paused, or open in the box) isn't. */
+  finishedTurn(sessionId: string): boolean {
+    if (!this.finishedTurns[sessionId]) return false;
+    const next = this.getQueue(sessionId)[0];
+    return !next || this.isQueuePaused(sessionId) || this.queuedEditBySession[sessionId]?.id === next.id;
+  }
+
+  /** Say on the desktop that it finished (App, once nothing follows). */
+  sayFinished(sessionId: string) {
+    if (!this.finishedTurns[sessionId]) return;
+    delete this.finishedTurns[sessionId];
+    notifyOs('turn_complete', sessionId, 'Agent finished a turn');
   }
 
   /** Turns started and Stops the user asked for, per session. Read, not
@@ -3054,6 +3074,7 @@ class MessageStore {
     this.flushStreamingText(sessionId);
     this.streamingThinking[sessionId] = '';
     this.setIsRunning(sessionId, false);
+    delete this.finishedTurns[sessionId];
     delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
     delete this.unanswered[sessionId];
@@ -4142,19 +4163,24 @@ class MessageStore {
     // Desktop notification anchored to the SDK's authoritative end-of-turn
     // event (live only) — a crashed or stopped session never produces one, so
     // it can't claim a turn "finished" that actually died. Main gates on
-    // window focus and settings.
-    if (this._replayBuffer === null) {
+    // window focus and settings. One that finished is said once the agent has
+    // nothing left to do (sayFinished).
+    if (this._replayBuffer === null && event.isError) {
       notifyOs(
         'turn_complete',
         sessionId,
-        event.isError ? 'Agent turn ended with an error' : 'Agent finished a turn',
+        'Agent turn ended with an error',
         // The error read out says more, unless the agent went on after it.
-        { said: event.isError && errorJustSaid(sessionId) && this.getMessages(sessionId).at(-1)?.kind === 'error' },
+        { said: errorJustSaid(sessionId) && this.getMessages(sessionId).at(-1)?.kind === 'error' },
       );
     }
 
     this.flushStreamingText(sessionId);
     this.setIsRunning(sessionId, false);
+    if (this._replayBuffer === null) {
+      if (event.isError) delete this.finishedTurns[sessionId];
+      else this.finishedTurns[sessionId] = true;
+    }
     delete this.endedAtWork[sessionId];
     // The agent may start the next turn itself, about something else.
     if (this._replayBuffer === null) delete this.workingOnBySession[sessionId];
@@ -4853,7 +4879,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.foregroundTasks, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.foregroundTasks, this.shownReply, this.endedAtWork, this.finishedTurns, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
