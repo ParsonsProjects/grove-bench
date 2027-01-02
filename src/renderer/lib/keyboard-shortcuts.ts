@@ -12,9 +12,9 @@ export const TAB_BY_KEY: Record<string, WorkspaceTab> = {
 
 /**
  * Whether a key press is the letter `letter`, or a comma (Ctrl+, for
- * Settings), whatever Caps Lock and Shift do to a letter's case. A layout with no Latin letters (Russian, Greek) goes by where
- * the key is instead; one that only moves them (AZERTY, Dvorak) goes by the
- * letter it types.
+ * Settings), whatever Caps Lock and Shift do to a letter's case. A layout with
+ * no Latin letters (Russian, Greek) goes by where the key is instead; one that
+ * only moves them (AZERTY, Dvorak) goes by the letter it types.
  */
 export function matchesKey(e: { key: string; code?: string }, letter: string): boolean {
   if (/^[a-z]$/i.test(e.key)) return e.key.toLowerCase() === letter;

@@ -1174,8 +1174,8 @@
 
 <!-- Beside a thread the panel can be 350px wide: the file list then sits over
      the diff instead of taking half its width. In a short window the list
-     keeps room for a heading and three rows (9.25rem) and the diff for a few lines, and the
-     two scroll together. -->
+     keeps room for a heading and three rows (9.25rem) and the diff for a few
+     lines, and the two scroll together. -->
 <div bind:this={panelEl} tabindex="-1" data-find={active && selectedEntry ? '' : undefined} class="@container flex-1 flex overflow-hidden outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset">
 <div class="flex-1 min-w-0 flex overflow-hidden {collapsed ? '' : 'flex-col overflow-y-auto @2xl:flex-row @2xl:overflow-hidden'}">
   <!-- Left: File sidebar -->
