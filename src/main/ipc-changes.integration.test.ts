@@ -240,6 +240,27 @@ describe('Uncommitted', () => {
     ]);
   });
 
+  it('shows where a link leads, never the file there', async ({ skip }) => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-outside-'));
+    try {
+      const secret = path.join(outside, 'secret.txt');
+      fs.writeFileSync(secret, 'secret\n');
+      try {
+        for (const link of ['new.txt', 'new.png']) fs.symlinkSync(secret, path.join(repo, link), 'file');
+      } catch (e) {
+        // Windows lets only some users make links to files.
+        if ((e as NodeJS.ErrnoException).code === 'EPERM') skip();
+        throw e;
+      }
+      for (const link of ['new.txt', 'new.png']) {
+        expect(await changes(link)).toEqual([`+${fs.readlinkSync(path.join(repo, link))}`]);
+        expect(await invoke(IPC.FILE_LINES, link, false)).toEqual({ lines: [fs.readlinkSync(path.join(repo, link))] });
+      }
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('tells when what a row is compared with changed, and only then', async () => {
     run('mv', 'base.txt', 'moved.txt');
     commit({ 'both.txt': 'one\n' }, 'one');

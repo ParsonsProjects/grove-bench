@@ -204,6 +204,11 @@ function sanitizeWorktreeRelPath(worktreePath: string, filePath: string): { relP
   return { relPath, resolved };
 }
 
+/** Where the link at `file` leads, which is all git has of one, or null when
+ *  it isn't a link. Reading the file instead would follow it, out of the
+ *  worktree too. */
+const linkTarget = (file: string) => fs.readlink(file).catch(() => null);
+
 /** The Changes tab's `git status`, which runs in the background. Without
  *  git's optional locks, as git-status's "Background refresh" advises: else
  *  it rewrites the index as it reads, and that lock can make a git command
@@ -2290,7 +2295,8 @@ export function registerHandlers() {
     }
 
     // Otherwise staged diff = index vs HEAD; unstaged diff = working tree vs index.
-    if (isImage) {
+    const leadsTo = staged ? null : await linkTarget(resolved);
+    if (isImage && leadsTo === null) {
       if (staged) return imageDiff(relPath, imageAt(worktree.path, 'HEAD', oldPath), imageAt(worktree.path, '', relPath));
       // The index holds a file in conflict only as its sides: 2 is this branch's.
       const before = imageAt(worktree.path, '', oldPath).then((image) => image ?? imageAt(worktree.path, ':2', oldPath));
@@ -2320,6 +2326,7 @@ export function registerHandlers() {
       if (diffError) throw diffError;
       return { kind: 'text', patch: '' };
     }
+    if (leadsTo !== null) return patchResult(synthesizeUntrackedDiff(relPath, leadsTo));
     try {
       const { size } = await fs.stat(resolved);
       if (size > MAX_TEXT_FILE_BYTES) return { kind: 'tooLarge', bytes: size };
@@ -2344,6 +2351,8 @@ export function registerHandlers() {
         const lines = await blobLines(worktree.path, opts?.base ? oneCommit(opts.commit) ?? 'HEAD' : '', relPath);
         return lines ? { lines } : null;
       }
+      const leadsTo = await linkTarget(resolved);
+      if (leadsTo !== null) return { lines: [leadsTo] };
       if ((await fs.stat(resolved)).size > MAX_TEXT_FILE_BYTES) return null;
       const lines = textLines(await fs.readFile(resolved));
       return lines ? { lines } : null;
