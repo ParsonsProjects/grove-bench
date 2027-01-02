@@ -953,6 +953,11 @@ describe('transformMessage()', () => {
         type: 'background_tasks_changed',
         tasks: [watch, { taskId: 'b1', taskType: 'local_bash', description: 'Start the server', command: 'npm run dev' }],
       }]);
+
+      // Kept for what may still start, not for every command of a long thread.
+      for (let i = 0; i < 1000; i++) use(`more${i}`, 'Bash', { command: `echo ${i}` });
+      expect(ctx.shells?.calls.size).toBe(200);
+      expect(ctx.shells?.calls.has('more999')).toBe(true);
     });
 
     it('maps an empty background_tasks_changed list', () => {

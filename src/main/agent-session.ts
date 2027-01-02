@@ -2869,9 +2869,10 @@ class AgentSessionManager {
     // An unread steer is in Claude Code's own queue, and a plain interrupt
     // leaves queued messages to run as the next turn (the SDK's interrupt
     // receipt lists them as still_queued). The CLI can cancel them with it
-    // (cancel_queued), but the SDK has no documented way to ask, so Stop ends the agent process instead; the steer goes back to
-    // the paused queue in the window. A prompt that went out behind a turn
-    // (one Claude had just started itself, say) waits there too.
+    // (cancel_queued), but the SDK has no documented way to ask, so Stop ends
+    // the agent process instead; the steer goes back to the paused queue in
+    // the window. A prompt that went out behind a turn (one Claude had just
+    // started itself, say) waits there too.
     const promptQueued = session.adapter.capabilities.steering && session.promptBehindTurn === handle;
     if (session.pendingSteers?.size || promptQueued) {
       logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers?.size ?? 0} unread steer(s)${promptQueued ? ' and a prompt behind the turn' : ''}: stopping the process instead`);

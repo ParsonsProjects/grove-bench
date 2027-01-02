@@ -264,6 +264,9 @@ type ShellStart = Pick<LiveBackgroundTask, 'shellKind' | 'command'>;
 /** How much of a shell's command its task carries: each change to the list
  *  of tasks is kept in the thread's history with all of them. */
 const SHELL_COMMAND_LEN = 2000;
+/** How many of the latest shell calls are looked up when a task starts: an
+ *  agent can make thousands, and a task starts soon after its call. */
+const SHELL_CALLS_KEPT = 200;
 
 function shellsOf(ctx: MessageContext): NonNullable<MessageContext['shells']> {
   return ctx.shells ??= { calls: new Map(), started: new Map(), listed: [] };
@@ -814,7 +817,11 @@ export function transformMessage(
           } else if (block.type === 'tool_use') {
             ctx.toolUseMap.set(block.id, block.name);
             const shell = shellStart(block.name, block.input);
-            if (shell) shellsOf(ctx).calls.set(block.id, shell);
+            if (shell) {
+              const { calls } = shellsOf(ctx);
+              calls.set(block.id, shell);
+              if (calls.size > SHELL_CALLS_KEPT) calls.delete(calls.keys().next().value!);
+            }
             events.push({
               type: 'assistant_tool_use',
               toolName: block.name,
