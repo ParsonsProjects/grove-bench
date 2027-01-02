@@ -591,6 +591,31 @@ describe('App shortcuts', () => {
     }
   });
 
+  it('acts once when a shortcut is held down', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    render(App);
+    const held = async (key: string, shiftKey = false) => {
+      for (const repeat of [false, true, true, true]) {
+        // Still taken, so nothing else acts on it.
+        expect(await fireEvent.keyDown(window, { key, ctrlKey: true, shiftKey, repeat })).toBe(false);
+      }
+    };
+    try {
+      await held('k');
+      expect(commandPaletteStore.open).toBe(true);
+      commandPaletteStore.open = false;
+      await held('r');
+      expect(store.finderOpen).toBe(true);
+      store.finderOpen = false;
+      await held('A', true);
+      expect(agentMonitorStore.open).toBe(true);
+    } finally {
+      commandPaletteStore.open = false;
+      store.finderOpen = false;
+      agentMonitorStore.open = false;
+    }
+  });
+
   it('docks Bookmarks beside the landing when no thread is open, and Ctrl+B closes it again', async () => {
     mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
     render(App);
@@ -1012,6 +1037,25 @@ describe('App auto-resume', () => {
     store.deleting = new Set();
     expect(store.activeSessionId).toBe('older');
     expect(mockGroveBench.resumeSession.mock.calls.map((call: unknown[]) => call[0])).toEqual(['older']);
+  });
+
+  it('Ctrl+Shift+T reopens one thread, however long it is held', async () => {
+    await openStoppedConversation();
+    store.sessions = [...store.sessions, { id: 'first', branch: 'b', repoPath: '/repo', status: 'stopped' }, { id: 'last', branch: 'c', repoPath: '/repo', status: 'stopped' }] as any;
+    store.pushRecentlyClosed('first');
+    store.pushRecentlyClosed('last');
+    mockGroveBench.resumeSession.mockClear();
+
+    for (const repeat of [false, true, true]) {
+      await fireEvent.keyDown(window, { key: 'T', ctrlKey: true, shiftKey: true, repeat });
+      flushSync();
+    }
+    expect(mockGroveBench.resumeSession.mock.calls.map((call: unknown[]) => call[0])).toEqual(['last']);
+
+    // Let go and pressed again, it goes on to the one before.
+    await fireEvent.keyDown(window, { key: 'T', ctrlKey: true, shiftKey: true });
+    flushSync();
+    expect(mockGroveBench.resumeSession.mock.calls.map((call: unknown[]) => call[0])).toEqual(['last', 'first']);
   });
 
   it('does not resume again in a loop when the resumed agent stops before connecting', async () => {

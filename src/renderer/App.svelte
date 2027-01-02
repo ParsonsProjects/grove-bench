@@ -481,10 +481,11 @@
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     // The key is always taken, but behind a dialog it does nothing: what it
     // opens or changes would be out of sight. A key that opened the dialog
-    // still closes it, unless there is another one over it.
+    // still closes it, unless there is another one over it. It acts once a
+    // press, however long it is held.
     const press = (action: () => void, ownDialogOpen = false) => {
       e.preventDefault();
-      if (modalCount() <= (ownDialogOpen ? 1 : 0)) action();
+      if (!e.repeat && modalCount() <= (ownDialogOpen ? 1 : 0)) action();
     };
     if (e.shiftKey) {
       if (matchesKey(e, 't')) press(() => void reopenLastClosedTab());
