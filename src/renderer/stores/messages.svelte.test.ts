@@ -2161,6 +2161,24 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
     expect(pendingById()['bg-child']).toBe(false);
   });
 
+  it("an interrupt leaves a background subagent's prompts open, and closes the stopped turn's", () => {
+    seedSubagents();
+    const ask = (toolUseId: string) => ev({ type: 'permission_request', requestId: `perm-${toolUseId}`, toolUseId, toolName: 'Bash', toolInput: { command: 'npm test' } });
+    // 'flow': a workflow's agent, whose call the thread never shows.
+    for (const id of ['own', 'fg-child', 'bg-child', 'flow']) messageStore.ingestEvent(SID, ask(id));
+    messageStore.ingestEvent(SID, ev({ type: 'elicitation_request', requestId: 'mcp', request: { serverName: 'jira', message: 'Which one?' } }));
+    messageStore.ingestEvent(SID, ev({ type: 'limit_request', requestId: 'limit', limit: 'dailySpend', used: 5, reachedAt: 5, nextAllowance: 10 }));
+    const waiting = () => messageStore.getMessages(SID).flatMap((m) => ('requestId' in m && !m.resolved ? [m.requestId] : []));
+
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+    expect(waiting()).toEqual(['perm-bg-child', 'perm-flow', 'mcp', 'limit']);
+    expect(messageStore.getMessages(SID).find((m) => m.kind === 'tool_call' && m.toolUseId === 'bg-child')).toMatchObject({ pending: true, awaitingPermission: true });
+
+    // Main says which of the rest went with the turn.
+    messageStore.ingestEvent(SID, ev({ type: 'elicitation_resolved', requestId: 'mcp', action: 'cancel' }));
+    expect(waiting()).toEqual(['perm-bg-child', 'perm-flow', 'limit']);
+  });
+
   describe('what asks while a stop is under way', () => {
     const ask = (toolUseId: string) => ev({ type: 'permission_request', requestId: `perm-${toolUseId}`, toolUseId, toolName: 'Bash', toolInput: { command: 'npm test' } });
     const modeSync = ev({ type: 'mode_sync', mode: 'default', source: 'session' });
@@ -2184,6 +2202,18 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
       expect(mockGroveBench.notify).toHaveBeenCalledTimes(2);
       messageStore.ingestEvent(SID, modeSync);
       expect(waiting()).toEqual(['perm-bg-child', 'perm-nested-child']);
+    });
+
+    it("holds a prompt whose call the thread doesn't show until the stop is over", () => {
+      seedSubagents();
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      messageStore.ingestEvent(SID, ask('ended'));
+      messageStore.ingestEvent(SID, ask('flow'));
+      messageStore.ingestEvent(SID, ev({ type: 'permission_resolved', requestId: 'perm-ended', toolUseId: 'ended', decision: 'deny' }));
+      expect(waiting()).toEqual([]);
+
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual(['perm-flow']);
     });
 
     it("drops a background subagent's too when the agent itself is stopping", () => {

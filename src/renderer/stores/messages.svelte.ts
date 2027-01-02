@@ -771,9 +771,10 @@ class MessageStore {
    *  main sent it before it had the message. After that, main says when a
    *  result is of the turn before (`overtaken`). */
   private stoppedTurns: Record<string, true> = {};
-  /** MCP and limit questions that came during a stop background subagents
-   *  outlive. They don't say who asks, so they wait for its end: the ones
-   *  still open then are shown (see onModeSync). */
+  /** Questions that came during a stop background subagents outlive, and
+   *  that don't say who asks (MCP and limit questions, a call the thread
+   *  doesn't show). They wait for its end: the ones still open then are shown
+   *  (see onModeSync). */
   private askedWhileStopping: Record<string, LiveEvent[]> = {};
 
   /** Threads whose agent ended in the middle of a turn, or with a background
@@ -3043,20 +3044,25 @@ class MessageStore {
     // Resolve any pending tool calls and prompts so spinners/buttons don't linger
     const msgs = this.messagesBySession[sessionId] ?? [];
 
+    // The subagents that work on, by their Agent calls. None when the agent
+    // itself goes.
+    const agents = opts?.keepBackground ? this.backgroundCalls(sessionId, msgs) : new Set<string>();
+
     // Suppress late permission_request events from the dying query.
     // Cleared on the next system_init when the new query connects.
     if (opts?.agentGone) delete this.stoppingSession[sessionId];
-    else this.stoppingSession[sessionId] = new Set(!opts?.keepBackground ? [] : msgs.flatMap((m) =>
-      m.kind === 'tool_call' && !m.pending && backgroundTaskStore.isRunningFor(sessionId, m.toolUseId) ? [m.toolUseId] : []));
+    else this.stoppingSession[sessionId] = agents;
 
-    // A subagent is in the background when its Agent call has returned and
-    // its task still runs; one the turn waited on stops with the turn.
-    const inBackground = (call: ChatToolCallMessage) => {
-      const parent = call.parentToolUseId;
-      if (!parent || !backgroundTaskStore.isRunningFor(sessionId, parent)) return false;
-      return !msgs.some((m) => m.kind === 'tool_call' && m.toolUseId === parent && m.pending);
-    };
-    const updated = settlePrompts(msgs, undefined, { toolCalls: true, ...(opts?.keepBackground ? { spare: inBackground } : {}) });
+    // What one of them asked stays open. So does what may be theirs, until
+    // main says it went with the turn: MCP and limit questions don't say who
+    // asks, and a workflow's calls aren't shown.
+    const agentsWorkOn = !!opts?.keepBackground && backgroundTaskStore.runningAgents(sessionId).length > 0;
+    const open = new Set(msgs.flatMap((m) => {
+      if (!agentsWorkOn || !('requestId' in m)) return [];
+      const turns = (m.kind === 'permission' || m.kind === 'question') && !this.isCallUnder(sessionId, m.toolUseId, agents, { orUnknown: true });
+      return turns ? [] : [m.requestId];
+    }));
+    const updated = settlePrompts(msgs, (id) => open.has(id), { toolCalls: true, spare: (call) => this.isCallUnder(sessionId, call.toolUseId, agents) });
     if (updated !== msgs) {
       this.messagesBySession[sessionId] = updated;
     }
@@ -3070,22 +3076,35 @@ class MessageStore {
     return cut;
   }
 
+  /** The Agent calls in `msgs` whose subagents work in the background: the
+   *  call has returned (or isn't loaded) and its task still runs. One the turn
+   *  waits on stops with the turn. */
+  private backgroundCalls(sessionId: string, msgs: readonly ChatMessage[]): Set<string> {
+    const calls = msgs.filter((m) => m.kind === 'tool_call');
+    const pending = new Set(calls.flatMap((c) => (c.pending ? [c.toolUseId] : [])));
+    const ids = new Set(calls.flatMap((c) => (c.parentToolUseId ? [c.toolUseId, c.parentToolUseId] : [c.toolUseId])));
+    return new Set([...ids].filter((id) => !pending.has(id) && backgroundTaskStore.isRunningFor(sessionId, id)));
+  }
+
   /** Whether a call belongs to one of these subagents (their Agent calls),
-   *  or to one they started. */
-  private isCallUnder(sessionId: string, toolUseId: string, agents: ReadonlySet<string>): boolean {
+   *  or to one they started. `orUnknown`: or may do, as it or a call it is
+   *  under isn't loaded. */
+  private isCallUnder(sessionId: string, toolUseId: string, agents: ReadonlySet<string>, { orUnknown = false } = {}): boolean {
     let id: string | undefined = toolUseId;
     for (const seen = new Set<string>(); id && !seen.has(id);) {
       seen.add(id);
-      const parent: string | undefined = this.findToolCall(sessionId, id)?.parentToolUseId;
+      const call = this.findToolCall(sessionId, id);
+      if (!call) return orUnknown;
+      const parent: string | undefined = call.parentToolUseId;
       if (parent && agents.has(parent)) return true;
       id = parent;
     }
     return false;
   }
 
-  /** Whether to leave out an MCP or limit question that came during a stop:
-   *  the stopped turn's goes, and one that may be a background subagent's
-   *  waits for the stop's end. */
+  /** Whether to leave out a question that came during a stop and doesn't say
+   *  who asks: the stopped turn's goes, and one that may be a background
+   *  subagent's waits for the stop's end. */
   private holdWhileStopping(sessionId: string, event: AgentEvent): boolean {
     const outliving = this.stoppingSession[sessionId];
     if (!outliving) return false;
@@ -3853,7 +3872,10 @@ class MessageStore {
     // clicked Stop. The new query will re-request if needed. A background
     // subagent works on through the stop, and waits for its answer.
     const outliving = this.stoppingSession[sessionId];
-    if (outliving && !this.isCallUnder(sessionId, event.toolUseId, outliving)) return;
+    if (outliving && !this.isCallUnder(sessionId, event.toolUseId, outliving)) {
+      if (this.isCallUnder(sessionId, event.toolUseId, outliving, { orUnknown: true })) this.holdWhileStopping(sessionId, event);
+      return;
+    }
 
     // Desktop notification for live requests only — replayed history must not
     // re-notify. Main gates on window focus and settings.
@@ -4011,6 +4033,7 @@ class MessageStore {
   }
 
   private onPermissionResolved(sessionId: string, event: Extract<AgentEvent, { type: 'permission_resolved' }>) {
+    this.dropHeldQuestion(sessionId, event.requestId);
     forgetTyped(sessionId, event.requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     let changed = false;

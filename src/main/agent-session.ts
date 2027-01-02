@@ -1559,7 +1559,7 @@ class AgentSessionManager {
       worktreeManager.updateLastActive(id).catch((e) => {
         logger.warn(`Failed to persist last activity for ${id}:`, e);
       });
-      this.denyEndedTurnPermissions(session, emit);
+      this.denyTurnPermissions(session, 'The turn ended before this was answered', emit);
       // The next message can go while its files are listed: the reply it left
       // unfinished is this turn's. They go just ahead of its result.
       if (!late) {
@@ -1624,10 +1624,10 @@ class AgentSessionManager {
    *  calls, which are in the history by now. A background subagent's
    *  request still waits, and so does one from a turn that has already
    *  begun behind this one. */
-  private denyEndedTurnPermissions(session: ManagedSession, emit: Emit): void {
+  private denyTurnPermissions(session: ManagedSession, message: string, emit: Emit): void {
     if (session.pendingPermissions.size === 0) return;
     const calls = session.eventHistory.flatMap((e) => (e.type === 'assistant_tool_use' && !subagentParent(e) ? [e.toolUseId] : []));
-    denyPendingPermissions(session, 'The turn ended before this was answered', emit, new Set(calls));
+    denyPendingPermissions(session, message, emit, new Set(calls));
   }
 
   /** Add what `event` cost to the thread's and today's spend and its tokens
@@ -2864,9 +2864,16 @@ class AgentSessionManager {
     // awaiting a tool decision.  The process is still alive, so these control
     // responses write cleanly (unlike stopQuery, which closes the transport
     // before resolving and trips "ProcessTransport is not ready for writing").
-    denyPendingPermissions(session, 'Query stopped by user', emit);
-    cancelElicitations(session);
-    cancelLimit(session.limits);
+    // A background agent works on and still waits for its answers, so with one
+    // running only what the turn itself surely asked is denied here. The agent
+    // takes back the rest of the turn's by itself (the requests' signals).
+    if (runningAgents(session).length > 0) {
+      this.denyTurnPermissions(session, 'Query stopped by user', emit);
+    } else {
+      denyPendingPermissions(session, 'Query stopped by user', emit);
+      cancelElicitations(session);
+      cancelLimit(session.limits);
+    }
     turnStopped(session.limits);
 
     // Interrupt the current turn.  The event loop in runQuery stays parked on

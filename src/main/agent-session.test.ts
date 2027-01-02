@@ -264,7 +264,7 @@ interface MockQueryControl {
   emitEvent: (event: AdapterEvent) => void;
   finish: () => void;
   error: (err: Error) => void;
-  permissionHandler: ((req: any) => Promise<PermissionResponse>) | null;
+  permissionHandler: ((req: any, signal?: AbortSignal) => Promise<PermissionResponse>) | null;
 }
 
 class MockAdapter implements AgentAdapter {
@@ -3810,6 +3810,89 @@ describe('AgentSessionManager.interruptQuery()', () => {
     expect(mockAdapter.startCallCount).toBe(1); // no respawn
 
     await sessionManager.destroySession('test-interrupt-perm');
+  });
+
+  describe('with a background subagent at work', () => {
+    const id = 'test-interrupt-agents';
+    const baseSettings = () => ({ defaultSystemPromptAppend: null, toolAllowRules: [], toolDenyRules: [], workingDirectories: [], cavemanMode: 'off' });
+    const ask = (toolUseId: string, signal?: AbortSignal) => mockAdapter.control!.permissionHandler!({
+      requestId: '', toolName: 'Bash', toolUseId, toolInput: { command: 'npm test' }, toolCategory: 'execute',
+    }, signal);
+    const call = (toolUseId: string, parentToolUseId?: string): AdapterEvent => ({
+      type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId, uuid: `u-${toolUseId}`, ...(parentToolUseId ? { parentToolUseId } : {}),
+    });
+    const running = (taskType: string): AdapterEvent => ({ type: 'background_tasks_changed', tasks: [{ taskId: 't1', taskType, description: 'Explore' }] });
+    const waiting = () => sessionManager.turnState(id).pendingPromptIds.length;
+
+    beforeEach(async () => {
+      settingsMock.getSettings.mockImplementation(() => ({ ...baseSettings(), turnToolCallLimit: 1 }));
+      await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+      await vi.waitFor(() => expect(mockAdapter.lastConfig?.beforeToolUse).toBeDefined());
+      await sessionManager.sendMessage(id, 'go');
+    });
+    afterEach(async () => {
+      await sessionManager.destroySession(id);
+      settingsMock.getSettings.mockImplementation(baseSettings);
+    });
+
+    it("denies the turn's own request, and leaves the subagent's for the user to answer", async () => {
+      mockAdapter.control!.emitEvent(running('local_agent'));
+      mockAdapter.control!.emitEvent(call('own'));
+      mockAdapter.control!.emitEvent(call('sub', 'agent'));
+      const own = ask('own');
+      const sub = ask('sub');
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.eventHistory.filter((e) => e.type === 'assistant_tool_use')).toHaveLength(2));
+
+      await sessionManager.interruptQuery(id);
+      expect(await own).toMatchObject({ behavior: 'deny', message: 'Query stopped by user' });
+      const [requestId] = sessionManager.turnState(id).pendingPromptIds;
+      expect(waiting()).toBe(1);
+      expect(sessionManager.respondToPermission(id, { requestId, behavior: 'allow' })).toBe(true);
+      expect(await sub).toMatchObject({ behavior: 'allow' });
+    });
+
+    it('leaves one that nothing says who asked until the agent takes it back', async () => {
+      mockAdapter.control!.emitEvent(running('local_workflow'));
+      await vi.waitFor(() => expect(sessionManager.isWorking(id)).toBe(true));
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.liveBackgroundTasks).toHaveLength(1));
+      const stopped = new AbortController();
+      const unknown = ask('unknown', stopped.signal);
+      await sessionManager.interruptQuery(id);
+      expect(waiting()).toBe(1);
+      stopped.abort();
+      expect(await unknown).toMatchObject({ behavior: 'deny' });
+      expect(waiting()).toBe(0);
+    });
+
+    it('leaves an MCP question and a limit question, which the agent takes back if the stopped turn asked', async () => {
+      mockAdapter.control!.emitEvent(running('local_agent'));
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.liveBackgroundTasks).toHaveLength(1));
+      const before = mockAdapter.lastConfig!.beforeToolUse!;
+      await before({ toolName: 'Bash', toolUseId: 'tu_1' });
+      const held = before({ toolName: 'Bash', toolUseId: 'tu_2' });
+      const turn = new AbortController();
+      const asked = mockAdapter.lastConfig!.onElicitation!({ serverName: 'jira', message: 'Which one?' } as never, new AbortController().signal);
+      const ownAsked = mockAdapter.lastConfig!.onElicitation!({ serverName: 'jira', message: 'And this?' } as never, turn.signal);
+      await sessionManager.interruptQuery(id);
+      turn.abort();
+      expect(await ownAsked).toEqual({ action: 'cancel' });
+
+      const [mcpId, limitId] = sessionManager.turnState(id).pendingPromptIds;
+      expect(waiting()).toBe(2);
+      expect(sessionManager.respondToElicitation(id, mcpId, { action: 'decline' })).toBe(true);
+      expect(await asked).toEqual({ action: 'decline' });
+      sessionManager.respondToLimit(id, limitId, 'continue');
+      expect(await held).toBe('continue');
+    });
+
+    it('denies all of them when only a shell runs on', async () => {
+      mockAdapter.control!.emitEvent(running('local_bash'));
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.liveBackgroundTasks).toHaveLength(1));
+      const own = ask('not-read-yet');
+      await sessionManager.interruptQuery(id);
+      expect(await own).toMatchObject({ behavior: 'deny' });
+      expect(waiting()).toBe(0);
+    });
   });
 
   it('falls back to stopQuery (respawn) when interrupt throws', async () => {
