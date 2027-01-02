@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { Button } from '$lib/components/ui/button/index.js';
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { SectionLabel } from '$lib/components/ui/section-label/index.js';
   import MarkdownBlock from './MarkdownBlock.svelte';
   import { topics, type HelpTopic } from '../help/index.js';
+  import { headingSlugs, readPageLink, withPageLinks } from '../help/links.js';
 
   interface Props {
     open: boolean;
@@ -44,6 +46,22 @@
       contentEl.scrollTop = 0;
     }
   });
+
+  /** Open the page and heading a link in a page names. The keyboard goes to
+   *  the heading, so Tab and a screen reader go on from there. */
+  async function openPageLink(href: string) {
+    const { page = selectedTopicId, heading } = readPageLink(href);
+    if (!topics.some((t) => t.id === page)) return;
+    selectedTopicId = page;
+    await tick();
+    const headings = [...contentEl.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6')];
+    const at = heading ? headingSlugs(headings.map((h) => h.textContent ?? '')).indexOf(heading) : 0;
+    const target = headings[at];
+    if (!target) return;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    contentEl.scrollTop += target.getBoundingClientRect().top - contentEl.getBoundingClientRect().top;
+  }
 </script>
 
 <Dialog.Root {open} onOpenChange={(o) => { if (!o) onclose(); }}>
@@ -75,7 +93,7 @@
 
       <!-- Content area -->
       <div class="flex-1 min-w-0 overflow-auto text-sm" bind:this={contentEl}>
-        <MarkdownBlock content={selectedTopic.content} />
+        <MarkdownBlock content={withPageLinks(selectedTopic.content)} onanchor={(href: string) => void openPageLink(href)} />
       </div>
     </div>
 

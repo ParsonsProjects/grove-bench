@@ -155,9 +155,10 @@
    *  from the worktree (its own folder); the worktree's when empty.
    *  `media` off: pictures and video become links, so showing it loads
    *  nothing (a PR comment, which anyone may write).
+   *  `onanchor`: opens a link within the text (`#x`), which does nothing without.
    *  `tags`: which HTML tags in it work (lib/markdown-tags): a few useful ones
    *  unless set, `none` for the user's own words, `file` for a Markdown file. */
-  let { content, streaming = false, sessionId, baseDir = '', media = true, tags }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean; tags?: TagRules['tags'] } = $props();
+  let { content, streaming = false, sessionId, baseDir = '', media = true, onanchor, tags }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean; onanchor?: (href: string) => void; tags?: TagRules['tags'] } = $props();
 
   let html = $derived(streaming ? '' : renderMarkdown(content, { media, tags }));
   let streamParts = $derived(streaming ? splitStreamingMarkdown(content) : null);
@@ -231,8 +232,8 @@
       // browser. A file in the thread's worktree opens as main decides
       // (main/worktree-files.ts): a web page in the Preview tab, a Markdown
       // or other text file in the Focus panel, a PDF, video or spreadsheet in
-      // its default app; a click never runs a script. Every other link (`?x`, `#x`,
-      // mailto:) does nothing: followed, it would navigate or reload the app
+      // its default app; a click never runs a script. Every other link (`?x`, `#x`
+      // but for `onanchor`, mailto:) does nothing: followed, it would navigate or reload the app
       // window.
       const anchor = target.closest('a');
       if (!anchor) return;
@@ -240,6 +241,10 @@
       const href = anchor.getAttribute('href');
       if (href && /^https?:\/\//i.test(href)) {
         if (!ask(anchor, e)) openLink(href, e);
+        return;
+      }
+      if (onanchor && href?.startsWith('#') && anchor.dataset.localHref === undefined) {
+        onanchor(href);
         return;
       }
       const local = localFileTarget(anchor.dataset.localHref ?? href);
