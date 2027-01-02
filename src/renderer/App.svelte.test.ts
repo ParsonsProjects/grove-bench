@@ -765,6 +765,26 @@ describe('App unread flag', () => {
     expect(store.needsAttention.w).toBe(true);
   });
 
+  it("has main name a linked project's branch after a turn, also once the thread's own has its name", async () => {
+    await renderWithWorkingConversation();
+    const autoName = mockGroveBench.autoNameBranch.mockClear();
+    const turnEnds = async () => {
+      messageStore.setIsRunning('w', false);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(TURN_SETTLE_MS);
+    };
+    await turnEnds();
+    expect(autoName).not.toHaveBeenCalled();
+
+    mockGroveBench.getLinkedStatus.mockResolvedValue([{ repoPath: '/api', path: '/wt/api', branch: 'grove/w', uncommitted: 0, sync: null, base: 'main', unmerged: 0, loose: 0 }]);
+    store.setLinkedRepos('w', ['/api']);
+    messageStore.setIsRunning('w', true);
+    flushSync();
+    await turnEnds();
+    await vi.waitFor(() => expect(autoName).toHaveBeenCalledExactlyOnceWith('w'), { timeout: 5000 });
+    mockGroveBench.getLinkedStatus.mockResolvedValue([]);
+  });
+
   it('keeps the open thread unread when it is marked so, until it is opened again', async () => {
     mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
     mockGroveBench.listRepos.mockResolvedValue([]);

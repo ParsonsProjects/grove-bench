@@ -29,7 +29,7 @@ const m = vi.hoisted(() => {
       'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'copyPatterns', 'defaultCopyPatterns',
       'copyConfigFiles', 'saveSettingUp', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
-      'syncBranch', 'list', 'register', 'clearHalfMadeLinks', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
+      'syncBranch', 'nameLinks', 'list', 'register', 'clearHalfMadeLinks', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote', 'fetchBranch',
       'getGoal', 'getGoals', 'saveGoal', 'setGoalHidden', 'threadsLinking', 'createLink', 'unlinkProject', 'linkOutOfReach',
       'trashedThreads', 'trashedThreadsShown', 'dismissTrashedThreads', 'threadLabels',
@@ -1682,6 +1682,46 @@ describe('BRANCH_AUTO_NAME', () => {
 
     expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000004')).toBe('feat/dark-mode');
     expect(generateBranchName).toHaveBeenCalledTimes(1);
+  });
+
+  describe('when the agent named a branch itself', () => {
+    const link = (branch: string) => ({ repoPath: '/b', path: '/wt/b', branch });
+    const said = (emit: ReturnType<typeof vi.fn>) => emit.mock.calls.map(([e]) => (e as { message: string }).message);
+
+    it("takes the thread's new one, and gives linked projects its name", async () => {
+      const live = liveOnPlaceholder('a0000201');
+      m.worktreeManager.syncBranch.mockResolvedValueOnce({ branch: 'fix-login', sessionIds: ['a0000201'] });
+      m.worktreeManager.getWorktree.mockReturnValue({ linked: [link(live.branch)] });
+      m.worktreeManager.nameLinks.mockResolvedValue([]);
+      expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000201')).toBe('fix-login');
+      expect(m.sessionManager.setBranch).toHaveBeenCalledWith('a0000201', 'fix-login');
+      expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith('a0000201');
+      expect(generateBranchName).not.toHaveBeenCalled();
+    });
+
+    it("does so for one noticed before, not under a running turn, and says once of a project that can't take it", async () => {
+      const emit = vi.fn();
+      const live = { ...liveOnPlaceholder('a0000202'), branch: 'fix-login', emit };
+      m.sessionManager.getSession.mockReturnValue(live);
+      m.worktreeManager.getWorktree.mockReturnValue({ linked: [link('grove/a0000202')] });
+      m.worktreeManager.nameLinks.mockResolvedValue([link('grove/a0000202')]);
+      m.sessionManager.isWorking.mockReturnValueOnce(true);
+      expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000202')).toBeNull();
+      expect(m.worktreeManager.nameLinks).not.toHaveBeenCalled();
+      for (let i = 0; i < 2; i++) await invoke(IPC.BRANCH_AUTO_NAME, 'a0000202');
+      expect(m.worktreeManager.nameLinks).toHaveBeenCalledTimes(2);
+      expect(said(emit)).toEqual([expect.stringMatching(/^b couldn't take this thread's branch name, fix-login, so it stays on grove\/a0000202\./)]);
+    });
+
+    it("says which linked project keeps the agent's name", async () => {
+      const emit = vi.fn();
+      const live = Object.assign(liveOnPlaceholder('a0000203'), { emit });
+      m.sessionManager.getSession.mockReturnValue(live);
+      m.worktreeManager.getWorktree.mockReturnValue({ linked: [link('better'), { ...link('feat/dark-mode'), repoPath: '/c' }] });
+      vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
+      expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000203')).toBe('feat/dark-mode');
+      expect(said(emit)).toEqual(["This thread's branch is now feat/dark-mode. b stays on better, as its branch was changed there."]);
+    });
   });
 
   it('gives up after two failed attempts', async () => {

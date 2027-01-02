@@ -334,13 +334,16 @@
 
   /** Rename a placeholder branch (a conversation started without a branch
    *  name) from its task. Runs after the auto name so the title can help.
-   *  Main does nothing for a branch that is already named. */
+   *  Main does nothing for a branch that is already named, but for linked
+   *  projects that don't have its name yet. */
   async function autoNameBranch(sessionId: string): Promise<void> {
-    const branch = store.sessions.find((s) => s.id === sessionId)?.branch;
-    if (!branch || !isTempBranch(branch)) return;
+    const session = store.sessions.find((s) => s.id === sessionId);
+    const linked = !!session?.linkedRepos?.length;
+    if (!session?.branch || !(isTempBranch(session.branch) || linked)) return;
     try {
       const named = await window.groveBench.autoNameBranch(sessionId);
       if (named) store.updateBranch(sessionId, named);
+      if (linked) void linkedStore.refresh(sessionId);
     } catch { /* non-fatal — the placeholder stays and can be renamed by hand */ }
   }
 
