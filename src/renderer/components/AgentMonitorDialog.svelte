@@ -341,7 +341,7 @@
       </div>
 
       <aside class="flex h-1/2 w-full shrink-0 flex-col border-t border-border bg-card/30 @[44rem]:h-auto @[44rem]:w-[22rem] @[44rem]:border-t-0 @[44rem]:border-l" aria-label="Details">
-        <AgentMonitorDetail {selection} />
+        <AgentMonitorDetail {selection} {rows} />
       </aside>
     </div>
     </div>

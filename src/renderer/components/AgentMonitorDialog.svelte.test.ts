@@ -219,6 +219,44 @@ describe('AgentMonitorDialog', () => {
     expect(within(details).getByText(/Pick a row/)).toBeInTheDocument();
   });
 
+  it('stays on a subagent or a shell that has finished, with nothing left to stop', async () => {
+    const dialog = await openMonitor();
+    const details = within(dialog).getByRole('complementary', { name: 'Details' });
+    const stops = () => within(details).queryAllByRole('button', { name: /Stop|Interrupt/ }).map((b) => b.textContent?.trim());
+
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Show npm start' }));
+    expect(stops()).toEqual(['Stop shell']);
+    backgroundTaskStore.shellsBySession = {};
+    agentMonitorStore.refresh();
+    await tick();
+    expect(within(dialog).queryByTestId('monitor-shell')).toBeNull();
+    expect(within(details).getByRole('heading', { name: 'npm start' })).toBeInTheDocument();
+    expect(within(details).getByText('It has finished.')).toBeInTheDocument();
+    expect(stops()).toEqual([]);
+
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Show Check the light theme' }));
+    expect(stops()).toEqual(['Stop subagent']);
+    backgroundTaskStore.tasksBySession = {};
+    agentMonitorStore.refresh();
+    await tick();
+    expect(within(details).getByRole('heading', { name: 'Check the light theme' })).toBeInTheDocument();
+    expect(within(details).getByText('Finished')).toBeInTheDocument();
+    // Its thread's turn still runs, but isn't what was picked.
+    expect(stops()).toEqual([]);
+  });
+
+  it('shows a finished subagent picked from the row it left', async () => {
+    const dialog = await openMonitor();
+    await fireEvent.pointerEnter(within(dialog).getAllByTestId('monitor-thread')[0].closest('section')!.parentElement!);
+    backgroundTaskStore.tasksBySession = {};
+    agentMonitorStore.refresh();
+    await tick();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Show Check the light theme' }));
+    const details = within(dialog).getByRole('complementary', { name: 'Details' });
+    expect(within(details).getByText('Run light-theme.test.ts.')).toBeInTheDocument();
+    expect(within(details).queryByRole('button', { name: /Stop|Interrupt/ })).toBeNull();
+  });
+
   it('stops nothing with a click on a Stop that came under a pointer lying still', async () => {
     const dialog = await openMonitor();
     const stop = within(dialog).getByRole('button', { name: 'Interrupt the turn in Fix OAuth refresh' });
