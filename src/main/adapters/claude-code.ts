@@ -1968,6 +1968,8 @@ const PROVIDER_ENV_FLAGS: ReadonlyArray<[flag: string, method: string]> = [
   ['CLAUDE_CODE_USE_ANTHROPIC_AWS', 'Claude Platform on AWS'],
   ['CLAUDE_CODE_USE_VERTEX', 'Google Vertex AI'],
   ['CLAUDE_CODE_USE_FOUNDRY', 'Microsoft Foundry'],
+  ['CLAUDE_CODE_USE_MANTLE', 'Amazon Bedrock (Mantle)'],
+  ['CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'Claude Platform on Google Cloud'],
 ];
 
 /** How the agent will authenticate from the environment alone: an

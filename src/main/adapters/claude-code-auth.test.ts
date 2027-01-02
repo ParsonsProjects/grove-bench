@@ -44,7 +44,7 @@ function cliAnswers(...answers: ExecResult[]): void {
   agentRunMock.mockImplementation(answer);
 }
 
-const AUTH_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
+const AUTH_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD'];
 let savedEnv: Record<string, string | undefined>;
 
 beforeEach(() => {
@@ -75,6 +75,8 @@ describe('envAuthMethod()', () => {
     expect(envAuthMethod({ CLAUDE_CODE_USE_VERTEX: 'true' })).toBe('Google Vertex AI');
     expect(envAuthMethod({ CLAUDE_CODE_USE_FOUNDRY: '1' })).toBe('Microsoft Foundry');
     expect(envAuthMethod({ CLAUDE_CODE_USE_ANTHROPIC_AWS: '1' })).toBe('Claude Platform on AWS');
+    expect(envAuthMethod({ CLAUDE_CODE_USE_MANTLE: '1' })).toBe('Amazon Bedrock (Mantle)');
+    expect(envAuthMethod({ CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: '1' })).toBe('Claude Platform on Google Cloud');
   });
 
   it('ignores switches that are turned off', () => {
