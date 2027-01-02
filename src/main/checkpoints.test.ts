@@ -5,7 +5,7 @@ vi.mock('./git.js', () => {
   const git = vi.fn();
   // Straight through to the mocked git; a test makes it give null (over its limit) itself.
   // No worktree index is found, so snapshots start from read-tree HEAD.
-  return { git, gitEnv: vi.fn(), gitExit: vi.fn(), gitPatch: vi.fn((args: string[], cwd: string) => git(args, cwd)), dotGitDir: vi.fn(() => Promise.resolve(null)), gitOperation: vi.fn(async () => null), gitOperationStartedAt: vi.fn(async () => null), inTheWay: vi.fn(async () => null) };
+  return { git, gitEnv: vi.fn(), gitExit: vi.fn(), gitPatch: vi.fn((args: string[], cwd: string) => git(args, cwd)), dotGitDir: vi.fn(() => Promise.resolve(null)), gitOperation: vi.fn(async () => null), gitOperationStartedAt: vi.fn(async () => null), inTheWay: vi.fn(async () => null), withGitEnv: (_env: unknown, work: () => unknown) => work() };
 });
 
 vi.mock('./logger.js', () => ({
@@ -182,6 +182,7 @@ describe('CheckpointManager', () => {
       const gitDir = path.resolve('/main/.git/worktrees/wt');
       const realIndex = path.join(gitDir, 'index');
       const snapshotIndex = path.join(gitDir, 'grove-snapshot-sess1.index');
+      const viewIndex = path.join(gitDir, 'grove-view-sess1.index');
       const exclude = path.resolve('/main/.git/info/exclude');
       /** Size and time of the files the index is kept against. */
       let stamps: Record<string, number>;
@@ -276,7 +277,7 @@ describe('CheckpointManager', () => {
         expect(adds()[0][2]).toMatchObject({ GIT_INDEX_FILE: snapshotIndex });
       });
 
-      it('is shared by the diff views one snapshot at a time, and deleted with the thread', async () => {
+      it('has one beside it for the diff views, used one snapshot at a time, and both are deleted with the thread', async () => {
         const mgr = new CheckpointManager();
         let running = 0;
         let most = 0;
@@ -302,6 +303,7 @@ describe('CheckpointManager', () => {
 
         await mgr.cleanup('sess1', '/repo');
         expect(vi.mocked(fs.promises.rm)).toHaveBeenCalledWith(snapshotIndex, { force: true });
+        expect(vi.mocked(fs.promises.rm)).toHaveBeenCalledWith(viewIndex, { force: true });
       });
     });
 

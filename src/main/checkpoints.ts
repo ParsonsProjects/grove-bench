@@ -1,7 +1,8 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, fileDiffArgs, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit, imageAt, imageDiff } from './git.js';
+import { createHash } from 'node:crypto';
+import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, fileDiffArgs, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit, imageAt, imageDiff, withGitEnv } from './git.js';
 import { changed, filesBrought, headMoves, withBrought, type BroughtIn, type HeadMove } from './brought-in.js';
 import { copyIndex } from './index-copy.js';
 import { parseDiffRaw, parseNumstat as parseNumstatRows } from './git-status-parser.js';
@@ -70,6 +71,8 @@ const keptMessage = (staged: string | null, leftOut: readonly LeftOutPath[]) => 
 interface SnapshotPaths {
   /** The thread's snapshot index, kept between snapshots. */
   index: string;
+  /** The same, of the snapshots taken only to show By turn (viewing). */
+  viewIndex: string;
   /** The worktree's own index: `.git/index` in a main checkout, or the
    *  `index` in the gitdir a linked worktree's `.git` file points to. */
   realIndex: string;
@@ -92,6 +95,7 @@ async function snapshotPaths(cwd: string, sessionId: string): Promise<SnapshotPa
     .then((rel) => path.resolve(dir, rel.trim()), () => dir);
   return {
     index: path.join(dir, `grove-snapshot-${sessionId}.index`),
+    viewIndex: path.join(dir, `grove-view-${sessionId}.index`),
     realIndex: path.join(dir, 'index'),
     exclude: path.join(common, 'info', 'exclude'),
   };
@@ -230,6 +234,18 @@ async function deleteRefs(cwd: string, refs: string[]): Promise<void> {
 async function removeTemp(file: string): Promise<void> {
   try { await fs.promises.rm(file, { force: true }); } catch { /* ignore */ }
 }
+
+/** Where git puts what it writes only to show By turn (viewing). */
+const viewObjects = (sessionId: string, cwd: string) =>
+  path.join(os.tmpdir(), `grove-view-${sessionId}-${createHash('sha1').update(path.resolve(cwd)).digest('hex').slice(0, 8)}`);
+
+/** How long By turn adds to that folder before it starts afresh, should no
+ *  checkpoint be taken meanwhile. */
+const VIEW_KEPT_MS = 10 * 60_000;
+
+/** A folder as git's environment takes it: quoted, as a `;` (on Windows) or
+ *  `:` in it would otherwise end it. */
+const quotedFolder = (dir: string) => `"${(path.sep === '\\' ? dir.replaceAll('\\', '/') : dir.replaceAll('\\', '\\\\')).replaceAll('"', '\\"')}"`;
 
 /** The paths `git <args>` lists with -z. */
 async function gitPaths(args: string[], cwd: string): Promise<string[]> {
@@ -403,6 +419,13 @@ interface SessionCheckpoints {
   /** The worktree's index and exclude rules (fileStamp) when the snapshot
    *  index was last started afresh from them; null when it must be again. */
   snapshotSeed: string | null;
+  /** The same for the index of the snapshots By turn shows. */
+  viewSeed: string | null;
+  /** The environment that keeps what By turn writes out of the project, and
+   *  when its folder started afresh: 0 for it to do so again. */
+  view: { env: Promise<Record<string, string>>; at: number } | null;
+  /** How many reads of By turn are under way, which need that folder. */
+  viewers: number;
   /** Snapshots run one at a time: they share the snapshot index. */
   snapshotQueue: Promise<unknown>;
 }
@@ -436,7 +459,7 @@ export class CheckpointManager {
     if (!s) {
       s = {
         turnCount: 0, scanned: false, uuidToRef: new Map(), captureQueue: Promise.resolve(), numstatCache: new Map(), cameIn: new Map(), ownTrees: new Map(),
-        snapshotSeed: null, snapshotQueue: Promise.resolve(),
+        snapshotSeed: null, viewSeed: null, view: null, viewers: 0, snapshotQueue: Promise.resolve(),
       };
       this.sessions.set(sessionId, s);
     }
@@ -541,6 +564,7 @@ export class CheckpointManager {
     await git(['update-ref', ref, commitOid], cwd);
 
     s.uuidToRef.set(uuid, ref);
+    if (s.view) s.view.at = 0;
     logger.debug(`[checkpoints] captured session=${sessionId} turn=${turn} uuid=${uuid}`);
     return true;
   }
@@ -569,31 +593,49 @@ export class CheckpointManager {
    * A copied index keeps skip-worktree bits, so sparse checkouts snapshot
    * correctly. Assume-unchanged ones are cleared in the copy: with them, a
    * file's local edits would be left out, and a rewind would lose them.
+   *
+   * `view`: taken only to show By turn, through an index of its own. What it
+   * stages is written elsewhere (viewing), so a checkpoint can't build on it.
    */
-  private snapshotTree(sessionId: string, cwd: string): Promise<Snapshot> {
+  private snapshotTree(sessionId: string, cwd: string, view = false): Promise<Snapshot> {
     const s = this.getOrCreate(sessionId);
-    const result = s.snapshotQueue.then(() => this.snapshotNow(s, sessionId, cwd));
+    const result = s.snapshotQueue.then(() => this.snapshotNow(s, sessionId, cwd, view));
     s.snapshotQueue = result.then(() => undefined, () => undefined);
     return result;
   }
 
-  private async snapshotNow(s: SessionCheckpoints, sessionId: string, cwd: string): Promise<Snapshot> {
+  private async snapshotNow(s: SessionCheckpoints, sessionId: string, cwd: string, view: boolean): Promise<Snapshot> {
     s.snapshotPaths ??= (await snapshotPaths(cwd, sessionId)) ?? undefined;
     const paths = s.snapshotPaths;
+    const seeded = view ? 'viewSeed' : 'snapshotSeed';
     if (paths) {
-      const env = { GIT_INDEX_FILE: paths.index };
+      const index = view ? paths.viewIndex : paths.index;
+      const env = { GIT_INDEX_FILE: index };
       try {
         const seed = `${await fileStamp(paths.realIndex)}|${await fileStamp(paths.exclude)}`;
-        const fresh = s.snapshotSeed !== seed;
-        if (fresh) await this.seedSnapshotIndex(s, sessionId, cwd, paths, seed);
+        const startAfresh = async () => {
+          s[seeded] = null;
+          await this.seedSnapshotIndex(sessionId, cwd, paths.realIndex, index);
+          s[seeded] = seed;
+        };
+        let fresh = s[seeded] !== seed;
+        if (fresh && view && s.snapshotSeed === seed) {
+          // From the last checkpoint's, which knows the files as they were then.
+          s.viewSeed = null;
+          await removeTemp(`${index}.lock`);
+          await copyIndex(paths.index, index);
+          s.viewSeed = seed;
+          fresh = false;
+        }
+        if (fresh) await startAfresh();
         let added = await addAll(cwd, env, !fresh);
         if (!fresh && IGNORE_FILE_CHANGED.test(added.output)) {
-          await this.seedSnapshotIndex(s, sessionId, cwd, paths, seed);
+          await startAfresh();
           added = await addAll(cwd, env, false);
         }
         return { tree: (await gitEnv(['write-tree'], cwd, env)).trim(), leftOut: added.leftOut };
       } catch (err) {
-        s.snapshotSeed = null;
+        s[seeded] = null;
         logger.debug(`[checkpoints] snapshot from the thread's index failed session=${sessionId}, reading HEAD instead:`, err);
       }
     }
@@ -608,26 +650,60 @@ export class CheckpointManager {
     }
   }
 
-  /** Start the snapshot index afresh: a copy of the worktree's index, or
-   *  HEAD when there is none. A lock left by a snapshot the app quit during
-   *  goes first: snapshots run one at a time, so no git is using it. */
-  private async seedSnapshotIndex(
-    s: SessionCheckpoints, sessionId: string, cwd: string, paths: SnapshotPaths, seed: string,
-  ): Promise<void> {
-    s.snapshotSeed = null;
-    await removeTemp(`${paths.index}.lock`);
+  /** Start `index` afresh: a copy of the worktree's index, or HEAD when
+   *  there is none. A lock left by a snapshot the app quit during goes
+   *  first: snapshots run one at a time, so no git is using it. */
+  private async seedSnapshotIndex(sessionId: string, cwd: string, realIndex: string, index: string): Promise<void> {
+    await removeTemp(`${index}.lock`);
     try {
-      await copyIndex(paths.realIndex, paths.index);
-      const env = { GIT_INDEX_FILE: paths.index };
+      await copyIndex(realIndex, index);
+      const env = { GIT_INDEX_FILE: index };
       const assumed = await assumedUnchanged(cwd, env);
       if (assumed.length > 0) {
         await gitEnv(['update-index', '--no-assume-unchanged', '-z', '--stdin'], cwd, env, assumed.map((rel) => `${rel}\0`).join(''));
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-      await this.readHead(sessionId, cwd, paths.index);
+      await this.readHead(sessionId, cwd, index);
     }
-    s.snapshotSeed = seed;
+  }
+
+  /**
+   * Run `work`, which reads snapshots to show them, with what it writes (the
+   * files as they are now, each time they are shown) in a temp folder rather
+   * than in the project's .git, where nothing would delete it. Git reads the
+   * project's own objects besides.
+   *
+   * The folder starts afresh after each checkpoint, whose index the next
+   * snapshot goes on from, once no other read is using it.
+   */
+  private async viewing<T>(sessionId: string, cwd: string, work: () => Promise<T>): Promise<T> {
+    const s = this.getOrCreate(sessionId);
+    if (!s.view || (s.viewers === 0 && Date.now() - s.view.at > VIEW_KEPT_MS)) s.view = { env: this.emptyView(s, sessionId, cwd), at: Date.now() };
+    s.viewers++;
+    try {
+      return await withGitEnv(await s.view.env, work);
+    } finally {
+      s.viewers--;
+    }
+  }
+
+  /** Empty the folder By turn writes in, and give the environment that has
+   *  git write there; an empty one, so git writes in the project, when the
+   *  folder can't be made. */
+  private async emptyView(s: SessionCheckpoints, sessionId: string, cwd: string): Promise<Record<string, string>> {
+    s.viewSeed = null;
+    this.workingTreeMemo.delete(sessionId);
+    const dir = viewObjects(sessionId, cwd);
+    try {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+      await fs.promises.mkdir(dir, { recursive: true });
+      const real = path.resolve(cwd, (await git(['rev-parse', '--git-path', 'objects'], cwd)).replace(/\r?\n$/, ''));
+      return { GIT_OBJECT_DIRECTORY: dir, GIT_ALTERNATE_OBJECT_DIRECTORIES: quotedFolder(real) };
+    } catch (err) {
+      logger.debug(`[checkpoints] no folder of its own for By turn session=${sessionId}:`, err);
+      return {};
+    }
   }
 
   /** Fill `index` from HEAD, or leave it empty on a branch with no commits yet. */
@@ -945,7 +1021,11 @@ export class CheckpointManager {
    * created since the checkpoint wouldn't appear — even though rewind deletes
    * them — making the preview understate what a rewind removes.
    */
-  async diff(sessionId: string, cwd: string, uuid: string): Promise<string> {
+  diff(sessionId: string, cwd: string, uuid: string): Promise<string> {
+    return this.viewing(sessionId, cwd, () => this.preview(sessionId, cwd, uuid));
+  }
+
+  private async preview(sessionId: string, cwd: string, uuid: string): Promise<string> {
     const ref = await this.resolveRef(sessionId, cwd, uuid);
     if (!ref) throw new Error('There is no checkpoint for this message');
 
@@ -988,7 +1068,7 @@ export class CheckpointManager {
   private async writeWorkingTree(sessionId: string, cwd: string, reuseRecent = false): Promise<Snapshot> {
     const memo = this.workingTreeMemo.get(sessionId);
     if (reuseRecent && memo && Date.now() - memo.at < CheckpointManager.WORKING_TREE_REUSE_MS) return memo;
-    const snapshot = await this.snapshotTree(sessionId, cwd);
+    const snapshot = await this.snapshotTree(sessionId, cwd, true);
     this.workingTreeMemo.set(sessionId, { ...snapshot, at: Date.now() });
     return snapshot;
   }
@@ -1050,7 +1130,7 @@ export class CheckpointManager {
         withBrought(cwd, from.ref, toRef, await remembered(cameIn, sinceKey, turns, () => filesBrought(cwd, from.ref, meanwhile, since))));
       const known = ownTrees.has(key);
       found = await own();
-      // No ref holds the tree, so git may have cleaned it up since.
+      // The folder it was written in may have started afresh since.
       if (known && found && (await gitExit(['cat-file', '-e', found.tree], cwd)).exitCode !== 0) {
         ownTrees.delete(key);
         found = await own();
@@ -1064,7 +1144,11 @@ export class CheckpointManager {
 
   /** Files changed across a checkpoint comparison, with line counts and the
    *  new-side blob id as content hash. */
-  async files(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope): Promise<GitStatusResult> {
+  files(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope): Promise<GitStatusResult> {
+    return this.viewing(sessionId, cwd, () => this.readFiles(sessionId, cwd, uuid, scope));
+  }
+
+  private async readFiles(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope): Promise<GitStatusResult> {
     const range = await this.range(sessionId, cwd, uuid, scope, false);
     if (!range) return { entries: [], scopeError: scope === 'full' ? 'No checkpoints found for this thread' : 'No checkpoint found for this message' };
     // Without the line counts when git can't give them (a blob a partial
@@ -1089,7 +1173,11 @@ export class CheckpointManager {
 
   /** Unified diff of one file across a checkpoint comparison; `renamedFrom`
    *  is the path a renamed one had before. */
-  async fileDiff(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string, renamedFrom?: string): Promise<FileDiffResult> {
+  fileDiff(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string, renamedFrom?: string): Promise<FileDiffResult> {
+    return this.viewing(sessionId, cwd, () => this.readFileDiff(sessionId, cwd, uuid, scope, relPath, renamedFrom));
+  }
+
+  private async readFileDiff(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string, renamedFrom?: string): Promise<FileDiffResult> {
     const range = await this.range(sessionId, cwd, uuid, scope);
     if (!range) return { kind: 'text', patch: '' };
     if (imageExtFor(relPath)) return imageDiff(relPath, imageAt(cwd, range.from, renamedFrom ?? relPath), imageAt(cwd, range.to, relPath));
@@ -1100,7 +1188,11 @@ export class CheckpointManager {
   }
 
   /** New-side content of one file across a checkpoint comparison, as lines. */
-  async fileLines(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string): Promise<FileLinesResult> {
+  fileLines(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string): Promise<FileLinesResult> {
+    return this.viewing(sessionId, cwd, () => this.readFileLines(sessionId, cwd, uuid, scope, relPath));
+  }
+
+  private async readFileLines(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, relPath: string): Promise<FileLinesResult> {
     const range = await this.range(sessionId, cwd, uuid, scope);
     if (!range) return null;
     try {
@@ -1157,6 +1249,10 @@ export class CheckpointManager {
    */
   async history(sessionId: string, cwd: string): Promise<DiffHistoryResult> {
     await this.waitForPending(sessionId);
+    return this.viewing(sessionId, cwd, () => this.readHistory(sessionId, cwd));
+  }
+
+  private async readHistory(sessionId: string, cwd: string): Promise<DiffHistoryResult> {
     const refs = await this.listRefs(sessionId, cwd);
     if (refs.length === 0) return { entries: [], total: { filesChanged: 0, additions: 0, deletions: 0 } };
 
@@ -1258,11 +1354,12 @@ export class CheckpointManager {
     } catch {
       // No refs to clean up
     }
-    // And its snapshot index, once a snapshot under way is done with it.
+    // And its snapshot indexes, once a snapshot under way is done with them.
     const s = this.sessions.get(sessionId);
     if (s) await s.snapshotQueue;
     const paths = s?.snapshotPaths ?? await snapshotPaths(cwd, sessionId);
-    if (paths) await removeTemp(paths.index);
+    if (paths) await Promise.all([removeTemp(paths.index), removeTemp(paths.viewIndex)]);
+    await fs.promises.rm(viewObjects(sessionId, cwd), { recursive: true, force: true }).catch(() => {});
     this.sessions.delete(sessionId);
     logger.debug(`[checkpoints] cleaned up session=${sessionId}`);
   }

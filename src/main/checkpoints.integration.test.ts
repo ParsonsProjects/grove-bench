@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 vi.mock('./logger.js', () => ({
@@ -48,6 +49,8 @@ const exists = (rel: string) => fs.existsSync(path.join(wt, rel));
 beforeEach(() => {
   vi.clearAllMocks();
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-ckpt-'));
+  // Where By turn writes what it shows, so that goes with the rest.
+  for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, tmp);
   const repo = path.join(tmp, 'repo');
   fs.mkdirSync(repo);
   initRepo(repo);
@@ -60,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   // Retried: on Windows a git process that just exited can still hold the folder.
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
@@ -251,6 +255,70 @@ describe('checkpoints with real git', () => {
     fs.rmSync(path.join(wt, 'demo [1]'), { recursive: true });
     fs.rmSync(path.join(wt, 'sub/other'), { recursive: true });
     expect(await mgr.history('s1', wt)).not.toHaveProperty('leftOut');
+  });
+
+  describe('reading By turn', () => {
+    /** Every file in the project's object store. */
+    const objects = () => (fs.readdirSync(path.join(tmp, 'repo', '.git', 'objects'), { recursive: true }) as string[]).sort();
+    const view = () => path.join(os.tmpdir(), `grove-view-s1-${createHash('sha1').update(wt).digest('hex').slice(0, 8)}`);
+    const all = async (mgr: CheckpointManager, uuid: string) => {
+      await mgr.history('s1', wt);
+      for (const scope of ['turn', 'since', 'full'] as const) {
+        const { entries } = await mgr.files('s1', wt, uuid, scope);
+        expect(entries.map((e) => e.filePath)).toContain('a.ts');
+        expect(await mgr.fileDiff('s1', wt, uuid, scope, 'a.ts')).toMatchObject({ kind: 'text', patch: expect.stringContaining('+two') });
+        expect(await mgr.fileLines('s1', wt, uuid, scope, 'a.ts')).toEqual({ lines: ['two'] });
+      }
+      expect(await mgr.diff('s1', wt, uuid)).toContain('+two');
+    };
+
+    it("writes nothing in the project's .git, and checkpoints taken after still have all", async () => {
+      // Brought in, for the tree that leaves it out.
+      const repo = path.join(tmp, 'repo');
+      fs.writeFileSync(path.join(repo, 'main.ts'), 'main\n');
+      run(['add', '.'], repo);
+      run(['commit', '-qm', 'main'], repo);
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      await new Promise((r) => setTimeout(r, 1100));
+      run(['merge', '-q', '--no-edit', 'main'], wt);
+      write('a.ts', 'two\n');
+      write('src/new.ts', 'new\n');
+      const before = objects();
+
+      await all(mgr, 'u1');
+      expect(objects()).toEqual(before);
+
+      await mgr.capture('s1', wt, 'u2');
+      write('b.ts', 'later\n');
+      await mgr.capture('s1', wt, 'u3');
+      const captured = objects();
+      await all(mgr, 'u1');
+      expect(objects()).toEqual(captured);
+
+      // What the checkpoints have, without the folder By turn wrote in.
+      fs.rmSync(view(), { recursive: true });
+      expect(run(['show', 'refs/grove/checkpoints/s1/turn/2:src/new.ts'], wt)).toBe('new');
+      expect(run(['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], repo)).toBe('');
+      await mgr.restore('s1', wt, 'u1');
+      expect(read('a.ts')).toBe('one\n');
+      await mgr.cleanup('s1', wt);
+    });
+
+    it('takes up again with a folder from before, and deletes it with the thread', async () => {
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      write('a.ts', 'two\n');
+      await all(mgr, 'u1');
+      const index = run(['rev-parse', '--path-format=absolute', '--git-path', 'grove-view-s1.index'], wt);
+      expect([fs.existsSync(view()), fs.existsSync(index)]).toEqual([true, true]);
+
+      const reopened = new CheckpointManager();
+      await reopened.resume('s1', wt);
+      await Promise.all([all(reopened, 'u1'), all(reopened, 'u1'), reopened.capture('s1', wt, 'u2')]);
+      await reopened.cleanup('s1', wt);
+      expect([fs.existsSync(view()), fs.existsSync(index)]).toEqual([false, false]);
+    });
   });
 
   describe('a file too large to copy', () => {

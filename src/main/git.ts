@@ -1,4 +1,5 @@
-import { isSkipped, runProcess } from './process-host.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { isSkipped, runProcess as launch } from './process-host.js';
 import { logger } from './logger.js';
 import { runInAgentHost, type AgentHostRunOptions } from './process-host-run.js';
 import { runUnattendedGit, unattendedEnv } from './unattended-git.js';
@@ -11,6 +12,19 @@ import { copyIndex } from './index-copy.js';
 import { pathExists, withLockRetry } from './fs-utils.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
+
+const extraEnv = new AsyncLocalStorage<Record<string, string>>();
+
+/** Run `work` with `env` added to the environment of every git command it
+ *  starts here, however deep. */
+export function withGitEnv<T>(env: Record<string, string>, work: () => Promise<T>): Promise<T> {
+  return extraEnv.run(env, work);
+}
+
+const runProcess = ((file: string, args: string[], options?: Parameters<typeof launch>[2]) => {
+  const env = extraEnv.getStore();
+  return launch(file, args, env ? { ...options, env: { ...process.env, ...options?.env, ...env } } : options);
+}) as typeof launch;
 
 /** What a failed git command throws (runProcess) carries: its stderr, and the
  *  error's message. */
