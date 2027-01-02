@@ -127,7 +127,7 @@ What a commit hook stages itself, such as a formatter's fixes, goes into the com
 
 Each modified file has a **Revert** button that resets it to its last committed state, or to its staged version when it has staged changes and you revert the unstaged ones. Use this if the agent made an unwanted change to a specific file. If the file changes while you're being asked, nothing is reverted and Grove Bench says so. New (untracked) files show **Discard** instead, which deletes the file. Both ask you to confirm first. Reverting a file that is new to git (staged as new, or added with `git add -N`) deletes it too, and the confirmation says so.
 
-Reverting a renamed file undoes the rename: the old name comes back and the new one is deleted. If something else is at the old name by then, such as a new file or a folder, Revert stops and says so rather than overwrite it. Move it, then try again. Reverting a deleted file, which brings it back, works the same way.
+Reverting a renamed file undoes the rename: the old name comes back and the new one is deleted. If something else is at the old name by then, such as a new file or a folder, Revert stops and says so rather than overwrite it. Move it, then try again. Reverting a deleted file, which brings it back, works the same way. So does reverting the staged changes of a file that is gone from its place.
 
 A file with a merge conflict has no **Revert**: resolve the conflict, or abort what stopped on it (see below).
 
