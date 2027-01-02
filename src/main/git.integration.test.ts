@@ -918,6 +918,43 @@ describe('a folder where a file was, and the other way round', () => {
     await expect(revertFile(repo, 'config', true, undefined, true)).rejects.toThrow('Unstage config/a.ts first');
     expect(run('show', ':config/a.ts')).toBe('only staged');
   });
+
+  it('keep what came in the place of a file with staged changes when those are reverted', async () => {
+    fs.writeFileSync(at('.gitignore'), '.env\n');
+    fs.writeFileSync(at('config'), 'staged\n');
+    run('add', '-A');
+    fs.rmSync(at('config'));
+    fs.mkdirSync(at('config'));
+    fs.writeFileSync(at('config/.env'), 'ignored\n');
+
+    await expect(revertFile(repo, 'config', true)).rejects.toThrow("Can't revert config while a folder is at config. Move it, then try again, or unstage config to keep what's there.");
+    expect(fs.readFileSync(at('config/.env'), 'utf8')).toBe('ignored\n');
+    expect(run('show', ':config')).toBe('staged');
+  });
+
+  it("keep a file where a staged one's folder was", async () => {
+    fs.mkdirSync(at('lib'));
+    commit('lib/a.ts', 'a');
+    fs.writeFileSync(at('lib/a.ts'), 'staged\n');
+    run('add', '-A');
+    fs.rmSync(at('lib'), { recursive: true });
+    fs.writeFileSync(at('lib'), 'new\n');
+
+    await expect(revertFile(repo, 'lib/a.ts', true)).rejects.toThrow("Can't revert lib/a.ts while a file or link is at lib.");
+    expect(fs.readFileSync(at('lib'), 'utf8')).toBe('new\n');
+  });
+
+  it('keep a rename whole when a folder is at its new name', async () => {
+    run('mv', 'config', 'settings');
+    fs.rmSync(at('settings'));
+    fs.mkdirSync(at('settings'));
+    fs.writeFileSync(at('settings/a.ts'), 'new\n');
+
+    await expect(revertFile(repo, 'settings', true, 'config')).rejects.toThrow("Can't revert settings while a folder is at settings.");
+    expect(fs.existsSync(at('config'))).toBe(false);
+    expect(run('diff', '--cached', '--name-status', '--no-renames').split('\n')).toEqual(['D\tconfig', 'A\tsettings']);
+    expect(fs.readFileSync(at('settings/a.ts'), 'utf8')).toBe('new\n');
+  });
 });
 
 describe('a file diff', () => {

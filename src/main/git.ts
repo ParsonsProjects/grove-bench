@@ -951,7 +951,8 @@ export async function inTheWay(cwd: string, rel: string): Promise<{ path: string
  *
  * A deleted file comes back under the same rule: not while anything is at
  * its path. `shownDeleted` says the caller showed it as deleted, so one
- * written again since isn't reset as if it were an edit.
+ * written again since isn't reset as if it were an edit. So do staged changes
+ * to a file that is gone from its place.
  */
 export async function revertFile(cwd: string, relPath: string, staged: boolean, renamedFrom?: string, shownDeleted = false): Promise<void> {
   // The whole tree: a rename only reads as one with both its paths in view.
@@ -974,6 +975,14 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
     // Git would say it's done and change nothing, or fail on one just added.
     if (await stagedMode(cwd, relPath) === SUBMODULE_MODE) {
       throw new Error(`${plainPath(relPath)} is a submodule, a git repository of its own, so Revert leaves it alone. ${staged ? 'Unstage it instead, or undo' : 'Undo'} its changes in its own folder.`);
+    }
+  }
+  if (staged && code !== 'D' && record?.xy[1] === 'D') {
+    // Gone from its place. What is there now is no part of it, and git would
+    // delete it to write the file, new and ignored files in a folder too.
+    const taken = await inTheWay(cwd, gitPath(relPath));
+    if (taken) {
+      throw new Error(`Can't revert ${relPath} while a ${taken.folder ? 'folder' : 'file or link'} is at ${taken.path}. Move it, then try again, or unstage ${relPath} to keep what's there.`);
     }
   }
   if (renamedNow) {
