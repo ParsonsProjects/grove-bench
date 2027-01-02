@@ -145,6 +145,14 @@ describe('PR alert gating by session status', () => {
     }
   });
 
+  it('alerts an open thread whose agent could not start', async () => {
+    setStatus('error');
+    await refreshWith(pr({ commentSignature: ['c1'] }));
+    await refreshWith(pr({ commentSignature: ['c1', 'c2'] }));
+    expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'new_comments', count: 1 }]);
+    expect(mockGroveBench.notify).toHaveBeenCalledTimes(1);
+  });
+
   it('starts no automatic turn, and no agent, in a thread not opened since the launch', async () => {
     vi.useFakeTimers();
     restored();

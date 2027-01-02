@@ -1675,14 +1675,14 @@ class PrStore {
 
   private handleDetection(sessionId: string): void {
     // Alerts are only raised for open threads — a closed one counts as dealt
-    // with. One whose agent isn't there yet (not opened since the launch)
-    // alerts too: a pull request is often left waiting over a restart. Its
+    // with. One whose agent isn't there (not opened since the launch, or it
+    // couldn't start) alerts too: a pull request is often left waiting over a restart. Its
     // automatic turns wait until it is opened (sessionIdle). Detection is skipped entirely (not
     // run-and-suppressed) so the watch state doesn't advance: feedback that
     // arrives while a session is closed still flags the next time the
     // session is running.
     const thread = sessionStore.sessions.find((s) => s.id === threadOf(sessionId));
-    if (!this.isLive(sessionId) && !(thread?.status === 'stopped' && sessionStore.isOpenTab(thread))) return;
+    if (!this.isLive(sessionId) && !((thread?.status === 'stopped' || thread?.status === 'error') && sessionStore.isOpenTab(thread))) return;
 
     // Only the primary PR is watched. Each PR keeps its own state so that
     // becoming primary later seeds from its current feedback, not from
