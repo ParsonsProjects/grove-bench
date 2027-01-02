@@ -160,7 +160,7 @@
 </script>
 
 {#snippet note()}
-  {#if fresh}<Badge tone="warning" class="shrink-0" title="Since you last looked">{fresh.count} new</Badge>{/if}
+  {#if fresh}<Badge tone="warning" class="shrink-0" title="Since you last looked">{fresh.edited === fresh.count ? `${fresh.count} edited` : `${fresh.count - (fresh.edited ?? 0)} new`}</Badge>{/if}
 {/snippet}
 
 {#snippet card(thread: PrCommentThread)}

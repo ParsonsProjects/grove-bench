@@ -117,6 +117,22 @@ describe('PR alert gating by session status', () => {
     );
   });
 
+  it('says an edited comment is edited, not new', async () => {
+    setStatus('running');
+    const bodies = () => (mockGroveBench.notify.mock.calls as unknown as [{ body: string }][]).map(([req]) => req.body);
+    await refreshWith(pr({ commentSignature: ['c1#a', 'c2#a'] }));
+    await refreshWith(pr({ commentSignature: ['c1#b', 'c2#a'] }));
+    await refreshWith(pr({ commentSignature: ['c1#c', 'c2#b'] }));
+    await refreshWith(pr({ commentSignature: ['c1#d', 'c2#b', 'c3#a'] }));
+    await refreshWith(pr({ commentSignature: ['c1#d', 'c2#b', 'c3#a', 'c4#a', 'c5#a'] }));
+    expect(bodies()).toEqual([
+      '1 review comment on the PR was edited',
+      '2 review comments on the PR were edited',
+      '1 new review comment on the PR, and 1 edited',
+      '2 new review comments on the PR',
+    ]);
+  });
+
   it('alerts a sleeping session: it is still open and a message wakes it', async () => {
     setStatus('sleeping');
     await refreshWith(pr({ commentSignature: ['c1'] }));

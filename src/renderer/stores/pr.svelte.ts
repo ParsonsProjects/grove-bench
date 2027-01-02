@@ -66,7 +66,8 @@ const EMPTY_SYNC: GitSyncStatus = { upstream: null, ahead: 0, behind: 0 };
 
 type PrAlertInput =
   | { kind: 'ci_failed'; checks: string[] }
-  | { kind: 'new_comments'; count: number }
+  /** `edited`: how many of them were there before and say something else now. */
+  | { kind: 'new_comments'; count: number; edited?: number }
   | { kind: 'needs_human'; reason: string };
 
 /** Alerts belong to the PR they were raised for, so switching the primary
@@ -1727,10 +1728,10 @@ class PrStore {
       // One only edited is for you to look at: whoever rewrites a comment on
       // every push would keep the agent going.
       if (auto.addressReviews && event.count > event.edited) {
-        this.autoAddressReviews(sessionId, pr.number, () => this.addAlert(sessionId, pr.number, { kind: 'new_comments', count: event.count }));
+        this.autoAddressReviews(sessionId, pr.number, () => this.addAlert(sessionId, pr.number, { kind: 'new_comments', count: event.count, edited: event.edited }));
         return;
       }
-      this.addAlert(sessionId, pr.number, { kind: 'new_comments', count: event.count });
+      this.addAlert(sessionId, pr.number, { kind: 'new_comments', count: event.count, edited: event.edited });
     }
   }
 
@@ -1992,12 +1993,18 @@ function withTimeout(p: Promise<unknown>, ms: number): Promise<void> {
   });
 }
 
+function commentsAlertBody(count: number, edited: number): string {
+  const fresh = count - edited;
+  if (fresh === 0) return edited === 1 ? '1 review comment on the PR was edited' : `${edited} review comments on the PR were edited`;
+  return `${fresh} new review comment${fresh === 1 ? '' : 's'} on the PR${edited > 0 ? `, and ${edited} edited` : ''}`;
+}
+
 function prAlertBody(alert: PrAlertInput): string {
   switch (alert.kind) {
     case 'ci_failed':
       return alert.checks.length > 0 ? `CI failing: ${alert.checks.join(', ')}` : 'CI checks are failing';
     case 'new_comments':
-      return `${alert.count} new review comment${alert.count === 1 ? '' : 's'} on the PR`;
+      return commentsAlertBody(alert.count, alert.edited ?? 0);
     case 'needs_human':
       return alert.reason;
   }
