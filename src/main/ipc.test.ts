@@ -2661,6 +2661,7 @@ describe('git handlers', () => {
     expect(await invoke(IPC.GIT_LOG_COMMITS, 's1', '--output=x', 'main')).toEqual([]);
     expect(await invoke(IPC.GIT_LOG_COMMITS, 's1', 'feat', '-p')).toEqual([]);
     expect(await invoke(IPC.GIT_REBASE, 's1', '--exec=calc')).toMatchObject({ success: false });
+    expect(await invoke(IPC.GIT_REBASE, 's1', ' --exec=calc')).toMatchObject({ success: false });
     expect(await invoke(IPC.GIT_SQUASH, 's1', '-b', 'msg')).toMatchObject({ success: false });
     expect(git.logCommits).not.toHaveBeenCalled();
     expect(git.rebaseOnto).not.toHaveBeenCalled();
