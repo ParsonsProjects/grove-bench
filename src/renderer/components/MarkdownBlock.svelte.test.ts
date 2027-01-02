@@ -179,6 +179,34 @@ describe('MarkdownBlock tags in the text', () => {
   });
 });
 
+describe('MarkdownBlock and the window around it', () => {
+  const forged = [
+    '<div role="dialog" aria-modal="true" id="dialog" tabindex="0">your content</div>',
+    '<p data-waiting="s1" data-request="r1" data-region-focus><a data-waiting-focus data-local-href="a.md" href="https://x.example">so far</a></p>',
+    '<div class="fixed border-status-attention code-block-wrapper" hidden aria-label="Allow">more</div>',
+    '<ol data-long><li data-msg-id="m1">one</li></ol>',
+  ].join('\n\n');
+
+  it.each([{}, { streaming: true }, { tags: 'file' }, { media: false }] as const)('keeps nothing in the text that the app finds its own parts by: %o', (props) => {
+    const { container } = render(MarkdownBlock, { content: forged, ...props });
+    const text = container.querySelector('.markdown-content')!;
+    expect(text).toHaveTextContent('your content so far more one');
+    for (const el of text.querySelectorAll('*')) {
+      expect(el.getAttributeNames().filter((name) => name !== 'href' && name !== 'title')).toEqual([]);
+    }
+  });
+
+  it('keeps those of what it draws itself, without the mark it knows them by', () => {
+    const { container } = render(MarkdownBlock, { content: `\`\`\`ts\nlet a;\n\`\`\`\n\n${TABLE}\n\n![shot](a.png) [file](b.md)\n\n- [x] done` });
+    for (const own of [
+      '.code-block-wrapper > pre.hljs > code.language-ts[data-hl]', '.code-block-wrapper > button.code-copy-btn[data-copy]',
+      '.table-wrapper > .table-scroll > table', '.table-wrapper > button.table-copy-btn[aria-label="Copy table"][data-code]',
+      'img[data-local-src="a.png"]', 'a[data-local-href="b.md"]', 'li > input[type="checkbox"]:checked:disabled',
+    ]) expect(container.querySelector(own), own).not.toBeNull();
+    expect(container.innerHTML).not.toContain('data-own');
+  });
+});
+
 describe('MarkdownBlock with text that marked is slow at', () => {
   const drawn = (content: string, props = {}) => render(MarkdownBlock, { content, ...props }).container.querySelector<HTMLElement>('.markdown-content')!;
 
@@ -217,6 +245,18 @@ describe('MarkdownBlock with text that marked is slow at', () => {
 });
 
 describe('MarkdownBlock links', () => {
+  const title = (content: string) => render(MarkdownBlock, { content }).container.querySelector('a')!.getAttribute('title');
+
+  it('says where a link goes, whatever its words or title say', () => {
+    expect(title('[the docs](https://x.example/a "https://github.com/a")')).toBe('https://x.example/a');
+    expect(title('<a href="https://x.example/a" title="https://github.com/a">the docs</a>')).toBe('https://x.example/a');
+    expect(title('[the docs](https://gіthub.com/a)')).toBe('https://xn--gthub-n2e.com/a');
+    expect(title('[the code](src/a.ts "src/b.ts")')).toBe('src/a.ts');
+    expect(title('https://x.example/a')).toBeNull();
+    const inside = render(MarkdownBlock, { content: '<a href="https://x.example/"><img title="https://github.com/a" src="data:,"> x</a>' }).container;
+    expect(inside.querySelector('a [title]')).toBeNull();
+  });
+
   it('does not follow links that would navigate the app window', async () => {
     const { container } = render(MarkdownBlock, { content: '[same page](?reload) and [relative](index.html)' });
     expect(container.querySelectorAll('a')).toHaveLength(2);

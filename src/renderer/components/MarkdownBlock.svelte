@@ -1,12 +1,12 @@
 <script lang="ts" module>
   import { Marked, Renderer, type Tokens } from 'marked';
-  import DOMPurify from 'dompurify';
   import hljs from '../lib/hljs.js';
   import { sanitizeComment } from '$lib/comment-text.js';
+  import { OWN_MARK, sanitizeRendered } from '$lib/own-html.js';
   import { openLink } from '$lib/preview-links.js';
   import { splitStreamingMarkdown } from '$lib/markdown-stream.js';
   import { tagRules, type TagRules } from '$lib/markdown-tags.js';
-  import { markdownLimits, refuseDepths } from '$lib/markdown-limits.js';
+  import { markdownLimits } from '$lib/markdown-limits.js';
   import { writeRichText, encodeCopyText } from '$lib/clipboard.js';
   import { COPY_MARK, isRenderedCopyButton, renderedCode, renderedTable } from '$lib/copy-mark.js';
   import { HIGHLIGHT_MARK, highlightWhenVisible } from '$lib/code-highlight.js';
@@ -28,14 +28,14 @@
     return {
       code({ text, lang }: { text: string; lang?: string }) {
         // Copies the block's own code text (see the click handler).
-        const copyBtn = `<button class="code-copy-btn" data-copy="${COPY_MARK}" title="Copy">${COPY_SVG}</button>`;
+        const copyBtn = `<button ${OWN_MARK} class="code-copy-btn" data-copy="${COPY_MARK}" title="Copy">${COPY_SVG}</button>`;
 
         if (highlight && lang && hljs.getLanguage(lang)) {
-          return `<div class="code-block-wrapper"><pre class="hljs"><code class="language-${lang}" data-hl="${HIGHLIGHT_MARK}">${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
+          return `<div ${OWN_MARK} class="code-block-wrapper"><pre ${OWN_MARK} class="hljs"><code ${OWN_MARK} class="language-${lang}" data-hl="${HIGHLIGHT_MARK}">${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
         }
         // GitHub's change to put in place of the lines a comment is on (labelled in the styles).
-        const suggestion = lang === 'suggestion' ? ' class="language-suggestion"' : '';
-        return `<div class="code-block-wrapper"><pre class="hljs"><code${suggestion}>${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
+        const suggestion = lang === 'suggestion' ? ` ${OWN_MARK} class="language-suggestion"` : '';
+        return `<div ${OWN_MARK} class="code-block-wrapper"><pre ${OWN_MARK} class="hljs"><code${suggestion}>${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
       },
     };
   }
@@ -46,8 +46,8 @@
   const tableRenderer = {
     table(this: Renderer, token: Tokens.Table) {
       const encoded = encodeCopyText(token.raw.trim());
-      const copyBtn = `<button class="table-copy-btn" data-copy="${COPY_MARK}" data-code="${encoded}" aria-label="Copy table" title="Copy table (Shift+click for Markdown)">${COPY_SVG}</button>`;
-      return `<div class="table-wrapper"><div class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>${copyBtn}</div>`;
+      const copyBtn = `<button ${OWN_MARK} class="table-copy-btn" data-copy="${COPY_MARK}" data-code="${encoded}" aria-label="Copy table" title="Copy table (Shift+click for Markdown)">${COPY_SVG}</button>`;
+      return `<div ${OWN_MARK} class="table-wrapper"><div ${OWN_MARK} class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>${copyBtn}</div>`;
     },
   };
 
@@ -57,7 +57,7 @@
     list(this: Renderer, token: Tokens.List) {
       const html = Renderer.prototype.list.call(this, token) as string;
       const last = token.ordered ? Number(token.start || 1) + token.items.length - 1 : 0;
-      return last >= 100 ? html.replace(/^<ol/, '<ol data-long') : html;
+      return last >= 100 ? html.replace(/^<ol/, `<ol ${OWN_MARK} data-long`) : html;
     },
   };
 
@@ -75,7 +75,7 @@
       if (local === null || !worktreeImageType(local)) return false;
       const alt = token.tokens ? this.parser.parseInline(token.tokens, this.parser.textRenderer) : token.text;
       const title = token.title ? ` title="${escapeAttr(token.title)}"` : '';
-      return `<img data-local-src="${escapeAttr(local)}" alt="${escapeAttr(alt)}"${title}>`;
+      return `<img ${OWN_MARK} data-local-src="${escapeAttr(local)}" alt="${escapeAttr(alt)}"${title}>`;
     },
   };
 
@@ -86,8 +86,7 @@
     link(this: Renderer, token: Tokens.Link) {
       const local = localFilePath(token.href);
       if (local === null) return false;
-      const title = token.title ? ` title="${escapeAttr(token.title)}"` : '';
-      return `<a href="#" data-local-href="${escapeAttr(token.href)}"${title}>${this.parser.parseInline(token.tokens)}</a>`;
+      return `<a ${OWN_MARK} href="#" data-local-href="${escapeAttr(token.href)}">${this.parser.parseInline(token.tokens)}</a>`;
     },
   };
 
@@ -113,22 +112,28 @@
   /** Raw HTML a reply can't use: a form would navigate the app window, and
    *  so would an image map's link, which the click handler doesn't see (it isn't an <a>).
    *  The rest would let it draw outside its own message, over a permission
-   *  prompt or in place of its command, or press one of the app's buttons
-   *  (a label's `for`). */
+   *  prompt or in place of its command. Of attributes, only those that say
+   *  what it holds and how that is laid out: the others can place it
+   *  elsewhere, press one of the app's buttons (a label's `for`), or pass it
+   *  off as part of the app (`role`, an id). Classes and the like are the
+   *  renderers' own (lib/own-html). */
   const SANITIZE = {
     FORBID_TAGS: ['form', 'style', 'dialog', 'map', 'area'],
-    FORBID_ATTR: ['style', 'popover', 'popovertarget', 'popovertargetaction', 'command', 'commandfor', 'for'],
+    ALLOWED_ATTR: [
+      'href', 'title', 'class', 'src', 'srcset', 'sizes', 'media', 'type', 'alt', 'width', 'height', 'loading',
+      'controls', 'poster', 'loop', 'muted', 'preload', 'open', 'checked', 'disabled', 'start', 'reversed', 'value',
+      'align', 'valign', 'colspan', 'rowspan', 'headers', 'scope', 'span', 'border', 'cellpadding', 'cellspacing',
+      'color', 'bgcolor', 'face', 'size', 'cite', 'datetime', 'dir', 'lang',
+    ],
   };
 
   export function renderMarkdown(content: string, opts: { highlight?: boolean; media?: boolean; tags?: TagRules['tags'] } = {}): string {
-    const sanitize = opts.media === false ? sanitizeComment : (html: string) => DOMPurify.sanitize(html, SANITIZE);
+    const sanitize = opts.media === false ? sanitizeComment : (html: string) => sanitizeRendered(html, SANITIZE);
     const instance = opts.media === false ? markedComment
       : opts.highlight === false ? markedStreaming
         : opts.tags === 'none' ? markedPlainTags : opts.tags === 'file' ? markedFile : markedInstance;
     try {
-      const raw = instance.parse(content) as string;
-      refuseDepths(raw);
-      return sanitize(raw);
+      return sanitize(instance.parse(content) as string);
     } catch {
       // As written: one that can't be drawn mustn't take the rest with it.
       return `<p>${escapeHtml(opts.media === false ? withoutHidden(content) : content).replace(/\n/g, '<br>')}</p>`;

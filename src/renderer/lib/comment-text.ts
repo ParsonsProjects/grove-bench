@@ -1,7 +1,7 @@
 import { Marked, type Token, type Tokens } from 'marked';
-import DOMPurify from 'dompurify';
 import hljs from './hljs.js';
 import { lexBounded, markdownLimits, refuseDepths } from './markdown-limits.js';
+import { markOwn, OWN_MARK, sanitizeRendered } from './own-html.js';
 import { fenceFor } from '../../shared/code-fence.js';
 import { withoutHidden } from '../../shared/drawn-text.js';
 
@@ -12,7 +12,7 @@ import { withoutHidden } from '../../shared/drawn-text.js';
  */
 
 /** Nothing here loads by itself or holds text that isn't drawn. Classes are
- *  only the renderer's own (below), and there is no colour, size or `hidden`:
+ *  only the renderers' own (lib/own-html), and there is no colour, size or `hidden`:
  *  what a comment says can't be hidden by how it looks. */
 const SHOWN_ONLY = {
   FORBID_TAGS: [
@@ -22,22 +22,6 @@ const SHOWN_ONLY = {
   ],
   ALLOWED_ATTR: ['href', 'class', 'title', 'start', 'colspan', 'rowspan', 'align', 'open'],
 };
-/** Those MarkdownBlock's renderers write. */
-const OWN_CLASS = /^(?:code-block-wrapper|hljs|table-wrapper|table-scroll|(?:code|table)-copy-btn|language-\S+)$/;
-
-/** Made on first use, apart from the app's own, whose hooks it would share. */
-let purifier: typeof DOMPurify | undefined;
-
-function shownOnly(): typeof DOMPurify {
-  if (!purifier) {
-    purifier = DOMPurify(window);
-    purifier.addHook('uponSanitizeAttribute', (el, attr) => {
-      if (attr.attrName !== 'class') return;
-      if (!OWN_CLASS.test(attr.attrValue) || (attr.attrValue.endsWith('-copy-btn') && el.tagName !== 'BUTTON')) attr.keepAttr = false;
-    });
-  }
-  return purifier;
-}
 
 /** The HTML without its comments, and with what isn't text in words: a picture or video becomes a
  *  link, so reading a comment loads nothing, and a task its `[x]` or `[ ]`. */
@@ -58,7 +42,10 @@ function inWords(html: string): string {
     const link = document.createElement('a');
     link.textContent = name;
     link.setAttribute('href', local ? '#' : src);
-    if (local) link.setAttribute('data-local-href', local);
+    if (local) {
+      link.setAttribute('data-local-href', local);
+      markOwn(link);
+    }
     el.replaceWith(link);
   }
   for (const box of body.querySelectorAll('input[type="checkbox"]')) box.replaceWith(box.hasAttribute('checked') ? '[x]' : '[ ]');
@@ -70,10 +57,22 @@ function inWords(html: string): string {
  *  notes bots hide in HTML comments go here, as HTML: in code they are text,
  *  as GitHub shows them. */
 export function sanitizeComment(html: string): string {
-  return shownOnly().sanitize(inWords(html), SHOWN_ONLY);
+  return sanitizeRendered(inWords(html), SHOWN_ONLY);
 }
 
-const markdown = new Marked({ gfm: true, breaks: true }, markdownLimits());
+const markdown = new Marked({ gfm: true, breaks: true });
+markdown.use({
+  renderer: {
+    // As marked writes it, with its language marked as said by the fence.
+    code({ text, lang }) {
+      const named = /^\S+/.exec(lang ?? '')?.[0];
+      const code = document.createElement('code');
+      code.textContent = text;
+      if (named) code.className = `language-${named}`;
+      return `<pre>${code.outerHTML.replace('<code', `<code ${OWN_MARK}`)}</pre>`;
+    },
+  },
+}, markdownLimits());
 
 /** Written round an element's words, so what they mean isn't lost. */
 const MARKS: Record<string, string> = { STRONG: '**', B: '**', EM: '*', I: '*', DEL: '~~', S: '~~' };
