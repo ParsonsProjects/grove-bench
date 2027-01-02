@@ -2334,6 +2334,13 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
     messageStore.destroySession(SID);
     messageStore.replayEvents(SID, [...events, ev({ type: 'result', subtype: 'success', isError: false })]);
     expect(pending()).toEqual(['nested', 'nested-child']);
+    // As a pane does once the page is in.
+    messageStore.applyTurnState(SID, { midTurn: false, pendingPromptIds: [], agentLive: true, backgroundTasks: [{ taskId: 'task-bg', description: 'Check', taskType: 'local_agent' }] }, false);
+    expect(pending()).toEqual(['nested', 'nested-child']);
+
+    // With its agent gone, none of them runs.
+    messageStore.applyTurnState(SID, IDLE_TURN, false);
+    expect(pending()).toEqual([]);
   });
 
   it("settles a background subagent's calls too when the agent itself stopped", () => {

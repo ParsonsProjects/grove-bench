@@ -4955,13 +4955,15 @@ class MessageStore {
 
   /** After replaying event history, mark any tool_calls still pending as resolved.
    *  During replay the tool_result handler should match, but if events arrive
-   *  out of order or the session is idle, we clean up so spinners don't linger. */
+   *  out of order or the session is idle, we clean up so spinners don't linger.
+   *  A background subagent's own calls run on between turns. */
   resolveStaleToolCalls(sessionId: string) {
     if (this.getIsRunning(sessionId)) return; // genuinely in-flight
     const msgs = this.messagesBySession[sessionId] ?? [];
+    const agents = this.backgroundCalls(sessionId, msgs);
     let changed = false;
     const updated = msgs.map((m) => {
-      if (m.kind === 'tool_call' && m.pending) {
+      if (m.kind === 'tool_call' && m.pending && !this.isCallUnder(sessionId, m.toolUseId, agents)) {
         changed = true;
         return { ...m, pending: false };
       }
@@ -4998,7 +5000,8 @@ class MessageStore {
     // Background tasks (a dev server) run on between turns while the agent's
     // process is up, so they go only once it is gone. While it is up, main's
     // copy of its live list says which are running: the page may not reach
-    // back to the event that listed a long-running one.
+    // back to the event that listed a long-running one. Before the calls are
+    // settled, which leaves those of a background subagent.
     backgroundTaskStore.resolveStale(sessionId, turn.agentLive);
     if (turn.agentLive) backgroundTaskStore.setLive(sessionId, turn.backgroundTasks ?? []);
     if (!running) {
