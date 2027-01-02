@@ -49,7 +49,7 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
   { id: 'auto-download-updates', section: 'general', label: 'Download updates automatically', keywords: 'install background restart' },
 
   { id: 'default-agent', section: 'agents', label: 'Default agent', keywords: 'new thread start agent pick claude gemini copilot opencode kiro antigravity open' },
-  { id: 'credentials', section: 'agents', label: 'Sign-in', keywords: 'credentials api key sign in login authentication account switch' },
+  { id: 'credentials', section: 'agents', label: 'Sign-in, API key', keywords: 'credentials api key sign in login authentication account switch' },
   { id: 'default-model', section: 'agents', label: 'Default model', keywords: 'opus sonnet haiku new threads' },
   { id: 'background-model', section: 'agents', label: 'Background model', keywords: 'cheap model memory commit messages branch names goals skill suggestions compaction' },
   { id: 'default-controls', section: 'agents', label: 'Default permission mode, effort, thinking and speed', keywords: 'ask plan edit auto read-safe fast' },
@@ -137,13 +137,13 @@ const fuse = new Fuse(
   },
 );
 
-/** Settings that have every word of `query`, in any order, best first,
- *  limited to the sections shown. */
+/** Settings that have every word of `query`, in any order, best first, then
+ *  the ones close to it as a whole, which finds a slip of the fingers or a
+ *  plural. Limited to the sections shown. */
 export function searchSettings(query: string, sections: readonly SettingsSectionId[]): SettingsEntry[] {
   const words = query.replaceAll('’', "'").match(/[\p{L}\p{N}']+/gu);
   if (!words) return [];
-  return fuse
-    .search({ $and: words.map((word): Expression => ({ $or: [{ label: word }, { keywords: word }, { section: word }] })) })
-    .map((r) => r.item.entry)
-    .filter((e) => sections.includes(e.section));
+  const everyWord = { $and: words.map((word): Expression => ({ $or: [{ label: word }, { keywords: word }, { section: word }] })) };
+  const found = [...fuse.search(everyWord), ...fuse.search(words.join(' '))].map((r) => r.item.entry);
+  return [...new Set(found)].filter((e) => sections.includes(e.section));
 }

@@ -16,7 +16,8 @@ describe('searchSettings', () => {
   });
 
   it('finds a setting by another word for it', () => {
-    expect(ids('api key')).toContain('credentials');
+    // The agent's own, ahead of the one for background work.
+    expect(ids('api key')[0]).toBe('credentials');
     expect(ids('caveman')).toContain('response-style');
   });
 
@@ -32,6 +33,13 @@ describe('searchSettings', () => {
     expect(ids('default effort')).toContain('default-controls');
     expect(ids('export CSV')).toEqual(['usage-report']);
     expect(ids('add server')).toContain('mcp-add');
+  });
+
+  it('finds a setting by a plural, or with letters swapped or missing', () => {
+    expect(ids('api keys')).toContain('credentials');
+    expect(ids('defualt agent')).toContain('default-agent');
+    expect(ids('grove maps')).toContain('grove-map');
+    expect(ids('notfication')).toContain('notify-turn-complete');
   });
 
   it('leaves out a setting that only has some of the words', () => {
