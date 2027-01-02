@@ -19,7 +19,7 @@
 | `Up` / `Down`, `Page Up` / `Page Down`, `Home` in the thread | Scroll it. `End` goes to the latest message and follows it |
 | `Shift+F10` or the menu key | Open the menu of what you are on, such as a thread or a message |
 
-Shortcuts wait while a dialog is open: close it with `Escape` first.
+Shortcuts wait while a dialog is open: close it with `Escape` first. `F1` still opens Help over it.
 
 ## Beside the Thread
 
@@ -88,6 +88,8 @@ These work while you are in the panel, outside its text boxes.
 | `V` | Switch between unified and side by side |
 | `X` | Mark the file viewed, and go to the next one |
 
+`Ctrl+Enter` in the commit message box commits. In the **Review changes** dialog's text box it submits the review, which posts it to GitHub.
+
 ## Agent Controls
 
 These work in a thread and in a new thread's draft.
@@ -115,3 +117,12 @@ These work in a thread and in a new thread's draft.
 | `Escape` | Close a popup, picker or panel |
 | `Up` / `Down`, then `Enter` or `Tab` | Pick a file or [thread](prompt-editor.md#threads-and-pull-requests) from the `@` list, a pull request from the `#` list or a command from the `/` list |
 | `Ctrl+S` | Save the skill or the memory file you are editing |
+
+## Window
+
+| Shortcut | Action |
+|----------|--------|
+| `Ctrl+Plus` / `Ctrl+-` / `Ctrl+0` | Make everything in the window larger, smaller, or 100% again |
+| `F11` | Full screen, and back |
+| `Ctrl+M` | Minimize the window |
+| `Ctrl+Shift+I` | Developer tools for Grove Bench itself. Inside a Preview page, they open for the page |
