@@ -6,7 +6,7 @@ The agent monitor shows what every thread is running, in every project, in one p
 
 Click the activity icon (a pulse line) in the title bar, just left of Help (**?**), or press `Ctrl+Shift+A`. Press `Esc`, the **✕** or `Ctrl+Shift+A` again to close it.
 
-Beside the icon, the title bar shows how many threads need you, or failed (amber), and how many are working (blue); with nothing to count it shows the icon alone. They are counted the same way as the **Needs you** and **Working** filters in the sidebar, so the two always agree. Hover the icon for the numbers in words.
+Beside the icon, the title bar shows how many threads need you, or failed (amber), and how many are working (blue); with nothing to count it shows the icon alone. They count every open thread, snoozed ones too. The sidebar's **Needs you** and **Working** filters count only the threads in the view and project you picked, so those can show fewer. Hover the icon for the numbers in words.
 
 ## What it shows
 
@@ -33,7 +33,7 @@ The monitor updates every second while it is open.
 
 The **■** at the end of a row stops it:
 
-- **A thread:** interrupts its turn, as the composer's Stop button does. The agent stays up for your next message. Background subagents, shells and monitors keep running. What a background subagent asked you stays open. If the agent hadn't read a message you steered it with, it has to restart to stop, and they end too: the thread then lists them.
+- **A thread:** interrupts its turn, as the message box's Stop button does. The agent stays up for your next message. Background subagents, shells and monitors keep running. What a background subagent asked you stays open. If the agent hadn't read a message you steered it with, it has to restart to stop, and they end too: the thread then lists them.
 - **A background subagent, shell or monitor:** stops just that one.
 - **A subagent the turn is waiting on:** can't be stopped on its own, so its **■** is greyed out. Interrupt the turn to stop it.
 
