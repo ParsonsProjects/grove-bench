@@ -1020,6 +1020,18 @@
     }
   }
 
+  /** What is over and under the rows in the file list, which doesn't shrink. */
+  let aboveRowsEl = $state<HTMLElement | null>(null);
+  let belowRowsEl = $state<HTMLElement | null>(null);
+  let aroundRows = $state(0);
+  $effect(() => {
+    const around = [aboveRowsEl, belowRowsEl].filter((el) => el !== null);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => { aroundRows = around.reduce((sum, el) => sum + el.offsetHeight, 0); });
+    for (const el of around) observer.observe(el);
+    return () => observer.disconnect();
+  });
+
   /** A file's row in this panel's list: a hidden panel (another conversation,
    *  or Changes beside Checkpoints) can show the same file. */
   function sidebarItem(key: string): HTMLElement | null {
@@ -1161,16 +1173,19 @@
 {/snippet}
 
 <!-- Beside a thread the panel can be 350px wide: the file list then sits over
-     the diff instead of taking half its width. -->
+     the diff instead of taking half its width. In a short window the list
+     keeps room for a heading and three rows (9.25rem) and the diff for a few lines, and the
+     two scroll together. -->
 <div bind:this={panelEl} tabindex="-1" data-find={active && selectedEntry ? '' : undefined} class="@container flex-1 flex overflow-hidden outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset">
-<div class="flex-1 min-w-0 flex overflow-hidden {collapsed ? '' : 'flex-col @2xl:flex-row'}">
+<div class="flex-1 min-w-0 flex overflow-hidden {collapsed ? '' : 'flex-col overflow-y-auto @2xl:flex-row @2xl:overflow-hidden'}">
   <!-- Left: File sidebar -->
   <!-- Rows are buttons, each read out as it gets focus. The arrow keys work
        from anywhere in the list, and after a click on its empty space. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={fileListEl}
-    class="{collapsed ? 'w-9 border-r' : 'w-full max-h-2/5 border-b @2xl:w-56 @2xl:max-h-none @2xl:border-b-0 @2xl:border-r'} flex flex-col border-border bg-sidebar shrink-0 overflow-hidden focus:outline-none focus-visible:ring-1 focus-visible:ring-primary focus-visible:ring-inset"
+    class="{collapsed ? 'w-9 border-r' : 'w-full max-h-[max(40%,calc(var(--around-rows)+9.25rem))] border-b @2xl:w-56 @2xl:max-h-none @2xl:border-b-0 @2xl:border-r'} flex flex-col border-border bg-sidebar shrink-0 overflow-hidden focus:outline-none focus-visible:ring-1 focus-visible:ring-primary focus-visible:ring-inset"
+    style:--around-rows="{aroundRows}px"
     role="group"
     aria-label="Changed files"
     tabindex="-1"
@@ -1206,7 +1221,7 @@
       </div>
     {:else}
       <!-- Sidebar header: search + summary -->
-      <div class="border-b border-border px-3 py-2 shrink-0">
+      <div bind:this={aboveRowsEl} class="border-b border-border px-3 py-2 shrink-0">
         <div class="flex items-center gap-1">
           <div class="relative flex-1 min-w-0">
             <svg class="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1348,12 +1363,12 @@
         {/if}
       </div>
 
-      {#if sidebarFooter}{@render sidebarFooter()}{/if}
+      {#if sidebarFooter}<div bind:this={belowRowsEl} class="shrink-0">{@render sidebarFooter()}</div>{/if}
     {/if}
   </div>
 
   <!-- Right: Diff viewer -->
-  <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+  <div class="flex-1 {collapsed ? 'min-h-0' : 'min-h-48 @2xl:min-h-0'} flex flex-col overflow-hidden">
     {#if selectedEntry}
       {@const key = fileKey(selectedEntry)}
       {@const diffResult = fileDiffs[key]}

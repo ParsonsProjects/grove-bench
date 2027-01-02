@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { createRawSnippet } from 'svelte';
 
 import '../__mocks__/setup.js';
 import ReviewDiffPanel from './ReviewDiffPanel.svelte';
@@ -431,6 +432,36 @@ describe('The files listed as you filter', () => {
     expect(row('b.ts:false')).not.toHaveAttribute('aria-current');
     await fireEvent.mouseDown(listed);
     expect(row('b.ts:false')).toHaveAttribute('aria-current', 'true');
+  });
+});
+
+describe('A short window', () => {
+  // jsdom has no layout: both are stubbed.
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!;
+  const observer = globalThis.ResizeObserver;
+  let resized: (() => void)[] = [];
+  beforeEach(() => {
+    resized = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: ResizeObserverCallback) { resized.push(() => cb([], this)); }
+      observe() {} unobserve() {} disconnect() {}
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, value: 50 });
+  });
+  afterEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', height);
+    vi.stubGlobal('ResizeObserver', observer);
+  });
+
+  it('keeps room for file rows on top of what is over and under them, and scrolls', async () => {
+    const footer = createRawSnippet(() => ({ render: () => '<p>Commit</p>' }));
+    const { shows, getByRole } = open([entry('a.ts'), entry('b.ts')], {}, { sidebarFooter: footer });
+    await shows('new a.ts');
+    resized.forEach((cb) => cb());
+    const list = getByRole('group', { name: 'Changed files' });
+    await waitFor(() => expect(list.style.getPropertyValue('--around-rows')).toBe('100px'), { timeout: 5000 });
+    expect(list.className).toMatch(/max-h-\[max\(40%,calc\(var\(--around-rows\)\+[\d.]+rem\)\)\]/);
+    expect(list.parentElement).toHaveClass('overflow-y-auto');
   });
 });
 
