@@ -546,6 +546,17 @@ describe('resolveProject', () => {
     expect(resolveProject(' Api ', list)).toBe('C:\\Code\\api');
   });
 
+  it("tells two with the same folder name apart by the parent folder's, and refuses the name alone", () => {
+    const same = ['C:\\work\\api', 'D:\\play\\api', 'C:\\Code\\app'];
+    expect(resolveProject('work/api', same)).toBe('C:\\work\\api');
+    expect(resolveProject('Play\\API', same)).toBe('D:\\play\\api');
+    // The other one may be the thread's own, which isn't asked for.
+    expect(resolveProject('work/api', same.slice(0, 1))).toBe('C:\\work\\api');
+    expect(() => resolveProject('api', same)).toThrow('More than one project is named "api": C:\\work\\api, D:\\play\\api.');
+    expect(() => resolveProject('work/api', [...same, 'E:\\old\\work\\api'])).toThrow('More than one project is named "work/api"');
+    expect(() => resolveProject('web', same)).toThrow('Its projects are: work/api, play/api, app.');
+  });
+
   it('names the projects there are when it finds none', () => {
     expect(() => resolveProject('web', list)).toThrow('There is no project "web" in Grove Bench. Its projects are: app, api.');
     expect(() => resolveProject('web', [])).toThrow(/It has no projects/);
