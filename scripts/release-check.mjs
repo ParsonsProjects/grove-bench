@@ -17,17 +17,16 @@
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import { highestVersion, nextVersion } from './next-version.mjs';
+import { highestVersion, nextVersion, shippedPackagesChanged } from './next-version.mjs';
 import { isGitHubPrerelease } from './release-type.mjs';
 
 // What goes into the installer. A change anywhere else (tests, landing page,
-// workflows, design docs) doesn't make a release on its own.
+// workflows, design docs) doesn't make a release on its own. package.json and
+// the lockfile hold both kinds (shippedPackagesChanged).
 const SHIPPED = [
   'src',
   'docs/help',
   'index.html',
-  'package.json',
-  'package-lock.json',
   'electron-builder.yml',
   'vite.*.config.mjs',
   'svelte.config.mjs',
@@ -67,6 +66,12 @@ function isAncestor(ancestor, commit) {
   }
 }
 
+/** package.json and its lockfile as they were at `ref`. */
+function packagesAt(ref) {
+  const read = (file) => JSON.parse(execFileSync('git', ['show', `${ref}:${file}`], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }));
+  return { pkg: read('package.json'), lock: read('package-lock.json') };
+}
+
 const event = process.env.GITHUB_EVENT_NAME;
 // Any case, and `false` too, so a pause set in a hurry still pauses.
 const pause = process.env.AUTO_RELEASE?.trim() ?? '';
@@ -102,7 +107,7 @@ if (last !== null) {
   }
   try {
     execFileSync('git', ['diff', '--quiet', `v${last}`, 'HEAD', '--', ...SHIPPED]);
-    changed = false;
+    changed = shippedPackagesChanged(packagesAt(`v${last}`), packagesAt('HEAD'));
   } catch (err) {
     if (err.status !== 1) throw err;
   }

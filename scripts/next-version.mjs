@@ -6,6 +6,8 @@
  * released one: CI writes the picked version into package.json before it
  * builds the installer, so a release needs no version bump commit.
  */
+import { isDeepStrictEqual } from 'node:util';
+import { appPackages, changedEntries, isTooling } from './dependabot-auto-merge.mjs';
 import { SEMVER } from './release-type.mjs';
 
 const NUMERIC = /^\d+$/;
@@ -79,6 +81,24 @@ export function incrementPrerelease(version) {
   const last = pre.at(-1);
   const next = NUMERIC.test(last) ? [...pre.slice(0, -1), String(Number(last) + 1)] : [...pre, '0'];
   return `${core.join('.')}-${next.join('.')}`;
+}
+
+/** package.json without its version, and without test, lint and type tooling. */
+function shippedFields({ version: _version, ...pkg }) {
+  const shipped = (group) => Object.fromEntries(Object.entries(group ?? {}).filter(([name]) => !isTooling(name)));
+  return { ...pkg, dependencies: shipped(pkg.dependencies), devDependencies: shipped(pkg.devDependencies) };
+}
+
+/**
+ * Whether anything that ships changed between two versions of package.json
+ * and its lockfile, each as `{ pkg, lock }`. Tooling (TOOLING in
+ * dependabot-auto-merge.mjs) and what only it uses don't count: its updates
+ * merge by themselves, and would give everyone an update with nothing in it.
+ */
+export function shippedPackagesChanged(base, head) {
+  if (!isDeepStrictEqual(shippedFields(base.pkg), shippedFields(head.pkg))) return true;
+  const used = new Set([...appPackages(base.lock), ...appPackages(head.lock)]);
+  return changedEntries(base.lock, head.lock).some((key) => used.has(key));
 }
 
 /**

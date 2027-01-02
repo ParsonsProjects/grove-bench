@@ -38,7 +38,7 @@ Uses `electron-updater` with GitHub Releases as the update feed (`publish:` in `
 
 `.github/workflows/release.yml` publishes `main` as a GitHub release, tagged `v<version>`. It runs:
 
-- **Every Tuesday** (05:23 UTC), if anything that ships has changed since the last release: `src/` (not tests, mocks, fixtures or the UI kit page), `docs/help/`, `index.html`, `package.json`, `package-lock.json`, `electron-builder.yml`, the Vite and Svelte configs, `tsconfig.json` and `scripts/vite-csp.mjs`.
+- **Every Tuesday** (05:23 UTC), if anything that ships has changed since the last release: `src/` (not tests, mocks, fixtures or the UI kit page), `docs/help/`, `index.html`, `electron-builder.yml`, the Vite and Svelte configs, `tsconfig.json`, `scripts/vite-csp.mjs`, and `package.json` and `package-lock.json` apart from test, lint and type tooling (`TOOLING` in `scripts/dependabot-auto-merge.mjs`) and what only that uses.
 - **When a push to `main` changes `package.json`** and its version is higher than the last release. A dependency update on its own doesn't release.
 - **From the Actions tab** (Release, then **Run workflow** on `main`). Leave the version empty to release the next one now, if anything that ships has changed. Otherwise, or to release a full version, name one, such as `1.0.0`.
 
