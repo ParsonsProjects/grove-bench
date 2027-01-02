@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/svelte';
 import { commentSource, commentText } from './comment-text.js';
 import MarkdownBlock from '../components/MarkdownBlock.svelte';
@@ -147,5 +147,32 @@ describe('commentSource', () => {
     expect(commentSource(body('1', 'b'))).not.toBe(commentSource(body('1')));
     expect(commentSource('`<!-- 1 -->`')).not.toBe(commentSource('`<!-- 2 -->`'));
     expect(commentSource('**a**')).not.toBe(commentSource('*a*'));
+  });
+});
+
+describe('a comment that is slow or impossible to draw', () => {
+  // Far more than they take, for a busy machine.
+  const LIMIT_MS = 10_000;
+
+  it.each([
+    ['emphasis never closed', '*a_ '],
+    ['quotes in quotes', '> '],
+    ['tags in tags', '<b>'],
+    ['hidden notes', '<!-- -->a\n'],
+  ])('reads one of %s, as long as GitHub takes them', (_, piece) => {
+    const body = piece.repeat(65_536 / piece.length);
+    const from = performance.now();
+    expect(typeof commentText(body)).toBe('string');
+    commentSource(body);
+    expect(performance.now() - from).toBeLessThan(LIMIT_MS);
+  });
+
+  it('has its words as written, without what is hidden', () => {
+    const fails = vi.spyOn(DOMParser.prototype, 'parseFromString').mockImplementation(() => { throw new RangeError('too deep'); });
+    try {
+      expect(commentText('a **b**\u{E0041}\n')).toBe('a **b**');
+    } finally {
+      fails.mockRestore();
+    }
   });
 });

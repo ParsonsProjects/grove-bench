@@ -68,3 +68,10 @@ it('leaves out comments that show nothing', () => {
   const said = comment('discussion-1', { body: 'Done<!-- bot -->' });
   expect(shownComments([said, comment('discussion-2', { body: '<!-- bot -->' })])).toEqual([said]);
 });
+
+describe('shownComments', () => {
+  it('leaves out only those that show nothing, whatever else there is', () => {
+    const list = [comment('a'), comment('note', { body: '<!-- for bots -->' }), comment('deep', { body: '> '.repeat(32_000) }), comment('tags', { body: '<b>'.repeat(20_000) }), comment('b')];
+    expect(shownComments(list).map((c) => c.id)).toEqual(['a', 'deep', 'tags', 'b']);
+  });
+});

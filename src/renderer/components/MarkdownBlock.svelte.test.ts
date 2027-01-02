@@ -8,7 +8,7 @@ vi.mock('dompurify', async () => {
   const actual = await vi.importActual<{ default: (w: Window) => unknown }>('dompurify');
   return { default: actual.default(window) };
 });
-import DOMPurify from 'dompurify';
+import { Lexer } from 'marked';
 import { tick } from 'svelte';
 
 import MarkdownBlock from './MarkdownBlock.svelte';
@@ -176,6 +176,43 @@ describe('MarkdownBlock tags in the text', () => {
     const table = el.querySelector('.table-wrapper table')!;
     expect(table.parentElement!.nextElementSibling).toBe(el.querySelector('.table-copy-btn'));
     expect(table).toHaveTextContent('npm test</td></tr></table></div>');
+  });
+});
+
+describe('MarkdownBlock with text that marked is slow at', () => {
+  const drawn = (content: string, props = {}) => render(MarkdownBlock, { content, ...props }).container.querySelector<HTMLElement>('.markdown-content')!;
+
+  it('draws long ordinary text as Markdown', () => {
+    const para = 'Some **bold** and `code_like_this` in src/a_b.ts, 2 * 3, a_b_c and [a link](https://x.example/a_b) to go with it. ';
+    const many = drawn(Array.from({ length: 400 }, () => para.repeat(5)).join('\n\n'));
+    expect(many.querySelectorAll('p')).toHaveLength(400);
+    expect(many.querySelectorAll('strong')).toHaveLength(2000);
+    expect(many.querySelectorAll('a')).toHaveLength(2000);
+    cleanup();
+    // One paragraph of many lines.
+    expect(drawn(`${para}\n`.repeat(600)).querySelectorAll('strong')).toHaveLength(600);
+    cleanup();
+    const table = drawn(`| a | b |\n|---|---|\n${'| 1 | **2** |\n'.repeat(1500)}`);
+    expect(table.querySelectorAll('td strong')).toHaveLength(1500);
+    cleanup();
+    expect(drawn(`\`\`\`\n${'* _a **b | - | > \n'.repeat(5000)}\`\`\`\n\n**after**`).querySelector('strong')).toHaveTextContent('after');
+  });
+
+  it('shows what is nested too deep as written', () => {
+    const el = drawn(`${'> '.repeat(4000)}deep\n\n**after**`);
+    expect(el).toHaveTextContent('deep');
+    expect(el.querySelectorAll('blockquote').length).toBeLessThan(100);
+    expect(el.querySelector('p > strong')).toHaveTextContent('after');
+  });
+
+  it('shows a comment that can\'t be drawn as written', () => {
+    const fails = vi.spyOn(DOMParser.prototype, 'parseFromString').mockImplementation(() => { throw new RangeError('too deep'); });
+    try {
+      const el = drawn('a <b>c</b>\nd\u{E0041}', { media: false });
+      expect(el.innerHTML).toContain('a &lt;b&gt;c&lt;/b&gt;<br>d</p>');
+    } finally {
+      fails.mockRestore();
+    }
   });
 });
 
@@ -397,20 +434,19 @@ describe('MarkdownBlock images from the worktree', () => {
 
 describe('MarkdownBlock while streaming', () => {
   it('renders each finished block once and re-renders only the growing tail', async () => {
-    const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+    const read = vi.spyOn(Lexer.prototype, 'blockTokens');
     const first = 'First paragraph with **bold**.\n\n';
     const { container, rerender } = render(MarkdownBlock, { content: `${first}Sec`, streaming: true });
     expect(container.querySelector('strong')).toHaveTextContent('bold');
-    const rendered = () => sanitize.mock.calls.map((c) => String(c[0]));
 
-    sanitize.mockClear();
+    read.mockClear();
     await rerender({ content: `${first}Second paragraph`, streaming: true });
     await tick();
 
-    expect(rendered()).toEqual(['<p>Second paragraph</p>\n']);
+    expect(read.mock.calls.map((c) => c[0])).toEqual(['Second paragraph']);
     expect(container.textContent).toContain('First paragraph with bold.');
     expect(container.textContent).toContain('Second paragraph');
-    sanitize.mockRestore();
+    read.mockRestore();
   });
 
   it('keeps a code block whole while it streams, and its copy button works', async () => {

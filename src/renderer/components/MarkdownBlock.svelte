@@ -6,11 +6,13 @@
   import { openLink } from '$lib/preview-links.js';
   import { splitStreamingMarkdown } from '$lib/markdown-stream.js';
   import { tagRules, type TagRules } from '$lib/markdown-tags.js';
+  import { markdownLimits, refuseDepths } from '$lib/markdown-limits.js';
   import { writeRichText, encodeCopyText } from '$lib/clipboard.js';
   import { COPY_MARK, isRenderedCopyButton, renderedCode, renderedTable } from '$lib/copy-mark.js';
   import { HIGHLIGHT_MARK, highlightWhenVisible } from '$lib/code-highlight.js';
   import { localFilePath, localFileTarget, openWorktreeFile, pathFrom } from '$lib/worktree-files.js';
   import { worktreeFileUrl, worktreeImageType } from '../../shared/attachments.js';
+  import { withoutHidden } from '../../shared/drawn-text.js';
 
   const COPY_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>`;
 
@@ -95,6 +97,7 @@
     const instance = new Marked({ gfm: true, breaks: true });
     instance.use({ renderer: { ...codeRenderer(highlight), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
     if (rules) instance.use(tagRules(rules));
+    instance.use(markdownLimits());
     return instance;
   }
 
@@ -124,9 +127,11 @@
         : opts.tags === 'none' ? markedPlainTags : opts.tags === 'file' ? markedFile : markedInstance;
     try {
       const raw = instance.parse(content) as string;
+      refuseDepths(raw);
       return sanitize(raw);
     } catch {
-      return sanitize(content);
+      // As written: one that can't be drawn mustn't take the rest with it.
+      return `<p>${escapeHtml(opts.media === false ? withoutHidden(content) : content).replace(/\n/g, '<br>')}</p>`;
     }
   }
 </script>

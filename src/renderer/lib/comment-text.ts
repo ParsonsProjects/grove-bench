@@ -1,6 +1,7 @@
-import { Marked } from 'marked';
+import { Marked, type Token, type Tokens } from 'marked';
 import DOMPurify from 'dompurify';
 import hljs from './hljs.js';
+import { lexBounded, markdownLimits, refuseDepths } from './markdown-limits.js';
 import { fenceFor } from '../../shared/code-fence.js';
 import { withoutHidden } from '../../shared/drawn-text.js';
 
@@ -41,6 +42,7 @@ function shownOnly(): typeof DOMPurify {
 /** The HTML without its comments, and with what isn't text in words: a picture or video becomes a
  *  link, so reading a comment loads nothing, and a task its `[x]` or `[ ]`. */
 function inWords(html: string): string {
+  refuseDepths(html);
   // In a document of its own, where nothing loads or runs.
   const { body } = new DOMParser().parseFromString(html, 'text/html');
   // The purifier would, but with one it drops all of a paragraph that has a `<` as text.
@@ -71,7 +73,7 @@ export function sanitizeComment(html: string): string {
   return shownOnly().sanitize(inWords(html), SHOWN_ONLY);
 }
 
-const markdown = new Marked({ gfm: true, breaks: true });
+const markdown = new Marked({ gfm: true, breaks: true }, markdownLimits());
 
 /** Written round an element's words, so what they mean isn't lost. */
 const MARKS: Record<string, string> = { STRONG: '**', B: '**', EM: '*', I: '*', DEL: '~~', S: '~~' };
@@ -81,6 +83,9 @@ const isElement = (node: Node): node is Element => node.nodeType === Node.ELEMEN
 /** Every line after `first` in, for what is under a list's mark. */
 const under = (first: string, text: string) => first + text.replace(/\n(?=.)/g, `\n${' '.repeat(first.length)}`);
 const oneLine = (text: string) => text.replace(/\s*\n\s*/g, ' ');
+
+/** What is a block, or has one in it, in the comment being read. */
+let blocksIn = new Set<Element>();
 
 /** The words of what is in an element, each block on lines of its own. */
 function wordsIn(parent: Node): string {
@@ -92,7 +97,7 @@ function wordsIn(parent: Node): string {
     line = '';
   };
   for (const node of parent.childNodes) {
-    if (isElement(node) && (node.matches(BLOCKS) || node.querySelector(BLOCKS))) {
+    if (isElement(node) && blocksIn.has(node)) {
       endLine();
       const words = blockWords(node);
       if (words) blocks.push(words);
@@ -166,24 +171,46 @@ function marked(el: Element, words: string): string {
 /** The words a comment shows, as Markdown, from what the PR tab draws of it.
  *  '' when it shows nothing. */
 export function commentText(body: string): string {
-  const shown = document.createElement('template');
-  shown.innerHTML = sanitizeComment(markdown.parse(body) as string);
-  return wordsIn(shown.content);
+  try {
+    const shown = document.createElement('template');
+    shown.innerHTML = sanitizeComment(markdown.parse(body) as string);
+    blocksIn = new Set();
+    for (const block of shown.content.querySelectorAll(BLOCKS)) {
+      for (let el: Element | null = block; el && !blocksIn.has(el); el = el.parentElement) blocksIn.add(el);
+    }
+    return wordsIn(shown.content);
+  } catch {
+    // The PR tab shows such a one as written too (MarkdownBlock).
+    return withoutHidden(body).trim();
+  }
+}
+
+/** Each token in `tokens`, with those in it after it. */
+function* allTokens(tokens: readonly Token[]): Generator<Token> {
+  for (const token of tokens) {
+    yield token;
+    if (token.type === 'list') yield* allTokens((token as Tokens.List).items);
+    else if (token.type === 'table') for (const cell of [...(token as Tokens.Table).header, ...(token as Tokens.Table).rows.flat()]) yield* allTokens(cell.tokens);
+    else if ('tokens' in token && token.tokens) yield* allTokens(token.tokens);
+  }
 }
 
 /** A comment's source without the notes hidden in it, to tell whether what it
  *  says was edited, however it is drawn. */
 export function commentSource(body: string): string {
-  let source = body.replace(/\r\n?/g, '\n');
+  const source = body.replace(/\r\n?/g, '\n');
+  let kept = '';
   // Past what was read, so a note isn't taken out of code that has the same.
   let at = 0;
-  void markdown.walkTokens(markdown.lexer(source), (token) => {
-    if (token.type === 'list' || token.type === 'table' || ('tokens' in token && token.tokens)) return;
-    const start = source.indexOf(token.raw, at);
-    if (start < 0) return;
-    const kept = token.type === 'html' ? token.raw.replace(/<!--[\s\S]*?(?:-->|$)/g, '') : token.raw;
-    source = source.slice(0, start) + kept + source.slice(start + token.raw.length);
-    at = start + kept.length;
-  });
-  return source.trim();
+  try {
+    for (const token of allTokens(lexBounded(source, markdown.defaults))) {
+      if (token.type === 'list' || token.type === 'table' || ('tokens' in token && token.tokens)) continue;
+      const start = source.indexOf(token.raw, at);
+      if (start < 0) continue;
+      const end = start + token.raw.length;
+      kept += source.slice(at, start) + (token.type === 'html' ? token.raw.replace(/<!--[\s\S]*?(?:-->|$)/g, '') : token.raw);
+      at = end;
+    }
+  } catch { /* As it is, from there. */ }
+  return (kept + source.slice(at)).trim();
 }

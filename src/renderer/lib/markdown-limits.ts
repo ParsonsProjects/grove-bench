@@ -1,0 +1,266 @@
+/**
+ * Limits on the work marked does for a text, as anyone may have written it: a
+ * PR comment, a web page an agent quotes, a file. Some of its rules look
+ * through all that is left from each mark that isn't closed, and it reads a
+ * quote or list again for each one around it, so a few kilobytes could take
+ * it seconds, or more calls than the stack holds. What is past a limit shows
+ * as written. Counted, not timed, so a text always shows the same.
+ */
+import { Lexer, Tokenizer, type MarkedExtension, type MarkedOptions, type Token, type Tokens, type TokensList } from 'marked';
+
+/** Quotes and lists in each other, or emphasis and links: more than anyone
+ *  can follow. */
+const MAX_DEPTH = 20;
+/** How often the text may be read, for all that is in something else. */
+const MAX_READS = 20;
+/** How far emphasis may run. Code and links have no limit of their own: an
+ *  image may hold its data. */
+const MAX_EMPHASIS = 4000;
+/** The longest web address made a link, of those written without brackets:
+ *  marked goes over it again for each mark it ends in. */
+const MAX_ADDRESS = 4000;
+/** Characters looked through in all for the end of what has none, and the same
+ *  for each character of a longer text. Ordinary text has few such marks, each
+ *  in a short paragraph. */
+const MAX_SEARCHED = 3_000_000;
+const MAX_SEARCHES = 30;
+/** Lines like the one under a table's headings, in one stretch of text with no
+ *  blank line. marked reads on from each one that starts no table. */
+const MAX_TABLE_LINES = 200;
+/** Longer than any e-mail address, which marked looks for from each letter
+ *  and mark of a word, and than any gap: it looks past each space for the end
+ *  of the line. */
+const MAX_WORD = 300;
+
+const BLANK_LINE = /\n[ \t]*(?:\n|$)/g;
+const TABLE_LINE = /^[ \t]*[|:-][-|: \t]*$/gm;
+const UNDERLINE = /^ {0,3}(?:=+|-+) *$/m;
+const LONG_WORD = new RegExp(String.raw`^[\w.!#$%&'*+/=?\x60{|}~-]{${MAX_WORD}}`);
+const PART_OF_WORD = /^[^][^\\<![`*~_\s]*?(?=[\\<![`*~_\s]|https?:\/\/|ftp:\/\/|www\.|$)/i;
+const ADDRESS = new RegExp(`^[^\\s<]{0,${MAX_ADDRESS + 1}}`);
+const WEB_ADDRESS = /^(?:https?:\/\/|ftp:\/\/|www\.)/i;
+const LONG_GAP = new RegExp(` {${MAX_WORD},}`, 'g');
+const ENDS_IN_LETTER = /[\p{L}\p{N}]$/u;
+
+const asWritten = (src: string): Tokens.Text => ({ type: 'text', raw: src, text: src, escaped: false });
+
+/** A stretch of text with no blank line in it. */
+interface Stretch {
+  /** How much text is left after it. */
+  after: number;
+  tooManyTables: boolean;
+  underlined: boolean;
+}
+
+class BoundedLexer extends Lexer {
+  private depth = 0;
+  private toRead = Infinity;
+  private toSearch = MAX_SEARCHED;
+  private stretch: Stretch | null = null;
+  /** What ends a note, looked for in these words and not there. */
+  private endless = new Set<string>();
+  /** How deep the quote is that marked reads now, whose last block it may read
+   *  again with each line after it. */
+  private quote = -1;
+
+  override lex(src: string) {
+    this.toRead = MAX_READS * (src.length + 1000);
+    this.toSearch = Math.max(MAX_SEARCHED, MAX_SEARCHES * src.length);
+    return super.lex(src);
+  }
+
+  override blockTokens(src: string, tokens?: Token[], lastParagraphClipped?: boolean): Token[];
+  override blockTokens(src: string, tokens?: TokensList, lastParagraphClipped?: boolean): TokensList;
+  override blockTokens(src: string, tokens: Token[] = [], lastParagraphClipped?: boolean): Token[] {
+    const stretch = this.stretch;
+    this.stretch = null;
+    return this.within(src, tokens, () => super.blockTokens(src, tokens, lastParagraphClipped), () => { this.stretch = stretch; });
+  }
+
+  override inlineTokens(src: string, tokens: Token[] = []): Token[] {
+    // Drawn as one space either way.
+    const text = src.replace(LONG_GAP, ' ');
+    const endless = this.endless;
+    this.endless = new Set();
+    return this.within(text, tokens, () => super.inlineTokens(text, tokens), () => { this.endless = endless; });
+  }
+
+  private within(src: string, tokens: Token[], read: () => Token[], done?: () => void): Token[] {
+    this.toRead -= src.length + 1;
+    if (this.depth >= MAX_DEPTH || this.toRead < 0) {
+      if (src) tokens.push(asWritten(src));
+      done?.();
+      return tokens;
+    }
+    this.depth++;
+    try {
+      return read();
+    } finally {
+      this.depth--;
+      done?.();
+    }
+  }
+
+  /** What `find` finds at the start of `src`, unless too much was looked
+   *  through already for what wasn't there. */
+  search<T>(src: string, find: () => T | undefined): T | undefined {
+    if (this.searchedTooMuch) return undefined;
+    const found = find();
+    if (!found) this.wasted(src.length);
+    return found;
+  }
+
+  /** Characters looked through that were not part of what was found. */
+  wasted(characters: number): void {
+    this.toSearch -= characters;
+  }
+
+  get searchedTooMuch(): boolean {
+    return this.toSearch < 0;
+  }
+
+  /** Whether `end` comes anywhere in `src`, the words left of a paragraph. */
+  hasEnd(src: string, end: string): boolean {
+    if (this.endless.has(end)) return false;
+    if (src.includes(end)) return true;
+    this.endless.add(end);
+    return false;
+  }
+
+  /** Reads a quote, and with it its last block again (readTooOften). */
+  readQuote<T>(read: () => T): T {
+    const around = this.quote;
+    this.quote = this.depth;
+    try {
+      return read();
+    } finally {
+      this.quote = around;
+    }
+  }
+
+  /** `src` is the last block of a quote, once more, and that is too often. */
+  readTooOften(src: string): boolean {
+    if (this.quote !== this.depth) return false;
+    this.toRead -= src.length;
+    return this.toRead < 0;
+  }
+
+  /** The stretch `src` starts in. */
+  stretchAt(src: string): Stretch {
+    if (this.stretch && src.length > this.stretch.after) return this.stretch;
+    BLANK_LINE.lastIndex = 0;
+    const end = BLANK_LINE.exec(src)?.index ?? src.length;
+    const text = src.slice(0, end);
+    this.stretch = {
+      after: src.length - end,
+      tooManyTables: (text.match(TABLE_LINE)?.length ?? 0) > MAX_TABLE_LINES,
+      underlined: UNDERLINE.test(text),
+    };
+    return this.stretch;
+  }
+}
+
+/** What HTML doesn't draw, which runs on to its end: to the last of the text
+ *  each time, when it has none. */
+const NOTES = [['<!--', '-->'], ['<![CDATA[', ']]>'], ['<!', '>'], ['<?', '?>']];
+
+const own = Tokenizer.prototype;
+const lexerOf = (tokenizer: unknown) => (tokenizer as { lexer: BoundedLexer }).lexer;
+const at = (text: string) => text.slice(0, MAX_EMPHASIS);
+
+/** `src` as marked's tokens, within the limits. */
+export function lexBounded(src: string, options?: MarkedOptions): TokensList {
+  return new BoundedLexer(options).lex(src);
+}
+
+/** marked's part of it. Use it last: it goes before the other rules. */
+export function markdownLimits(): MarkedExtension {
+  return {
+    hooks: {
+      provideLexer: () => (src, options) => lexBounded(src, options as MarkedOptions | undefined),
+    },
+    tokenizer: {
+      blockquote(src) {
+        const lexer = lexerOf(this);
+        return lexer.readTooOften(src) ? asWritten(src) as never : lexer.readQuote(() => own.blockquote.call(this, src));
+      },
+      list(src) {
+        return lexerOf(this).readTooOften(src) ? asWritten(src) as never : false;
+      },
+      table(src) {
+        const lexer = lexerOf(this);
+        const stretch = lexer.stretchAt(src);
+        if (!stretch.tooManyTables) return false;
+        // One with that many rows of them, or else words.
+        const table = own.table.call(this, src);
+        if (table) return table;
+        const raw = src.slice(0, src.length - stretch.after);
+        return { type: 'paragraph', raw, text: raw, tokens: lexer.inline(raw) } as unknown as Tokens.Table;
+      },
+      lheading(src) {
+        const lexer = lexerOf(this);
+        return lexer.stretchAt(src).underlined ? lexer.search(src, () => own.lheading.call(this, src)) : undefined;
+      },
+      tag(src) {
+        const ends = src[1] === '!' || src[1] === '?' ? NOTES.find(([start]) => src.startsWith(start))?.[1] : undefined;
+        return ends && !lexerOf(this).hasEnd(src, ends) ? undefined : false;
+      },
+      link(src) {
+        return /^!?\[/.test(src) ? lexerOf(this).search(src, () => own.link.call(this, src)) : undefined;
+      },
+      reflink(src, links) {
+        if (!/^!?\[/.test(src)) return undefined;
+        // What marked makes of one that no line names.
+        if (Object.keys(links).length === 0) return { type: 'text', raw: src[0], text: src[0] };
+        return lexerOf(this).search(src, () => own.reflink.call(this, src, links));
+      },
+      emStrong(src, masked, prevChar = '') {
+        if (!/^(?:\*{1,9}[^\s*]|_{1,9}[^\s_])/.test(src) || (ENDS_IN_LETTER.test(prevChar) && /^_+[^\s_\p{P}\p{S}]/u.test(src))) return undefined;
+        const near = at(src);
+        return lexerOf(this).search(near, () => own.emStrong.call(this, near, at(masked.slice(-src.length)), prevChar));
+      },
+      codespan(src) {
+        return src.startsWith('`') ? lexerOf(this).search(src, () => own.codespan.call(this, src)) : undefined;
+      },
+      del(src, masked, prevChar = '') {
+        if (!/^~~?[^\s~]/.test(src)) return undefined;
+        const near = at(src);
+        return lexerOf(this).search(near, () => own.del.call(this, near, at(masked.slice(-src.length)), prevChar));
+      },
+      url(src) {
+        if (!WEB_ADDRESS.test(src)) return LONG_WORD.test(src) ? undefined : false;
+        const lexer = lexerOf(this);
+        const length = ADDRESS.exec(src)![0].length;
+        if (length > MAX_ADDRESS || lexer.searchedTooMuch) return undefined;
+        const found = own.url.call(this, src);
+        lexer.wasted(length - (found?.raw.length ?? 0));
+        return found;
+      },
+      inlineText(src) {
+        const word = LONG_WORD.test(src) ? PART_OF_WORD.exec(src.slice(0, MAX_WORD))?.[0] : undefined;
+        return word ? { type: 'text', raw: word, text: word, escaped: lexerOf(this).state.inRawBlock } : false;
+      },
+    },
+  };
+}
+
+/** Tags open at once in a text's own HTML. */
+const MAX_OPEN_TAGS = 300;
+/** Opens or closes an element, but not one with nothing in it, or one the
+ *  next of its kind closes. */
+const NESTING_TAG = /<(\/?)(?!(?:br|hr|img|input|wbr|source|col|p|li|d[dt]|t[rhd]|thead|tbody|tfoot|colgroup|r[tp])\b)([a-z][\w-]*)/gi;
+
+/** Throws when `html` has too many tags in each other: the browser takes time
+ *  by the square of them. */
+export function refuseDepths(html: string): void {
+  const open = new Map<string, number>();
+  let depth = 0;
+  for (const [, close, tag] of html.matchAll(NESTING_TAG)) {
+    const name = tag.toLowerCase();
+    const before = open.get(name) ?? 0;
+    if (close && before === 0) continue;
+    open.set(name, before + (close ? -1 : 1));
+    depth += close ? -1 : 1;
+    if (depth > MAX_OPEN_TAGS) throw new RangeError('Too many tags in each other');
+  }
+}
