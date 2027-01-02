@@ -43,6 +43,10 @@ describe('describeShells', () => {
     expect(describeShells([shell('b1', 'a'), monitor('m1', 'b')])?.count).toBe(2);
   });
 
+  it('names what runs by its command when the agent gives one', () => {
+    expect(describeShells([{ ...shell('b1', 'Start the server'), command: 'npm run dev' }])!.tooltip.split('\n')[1]).toBe('npm run dev');
+  });
+
   it('puts each command on its own line in the tooltip, cut short when long', () => {
     const long = `npx vitest --watch ${'x'.repeat(100)}`;
     const lines = describeShells([shell('b1', 'npm run dev'), shell('b2', long), shell('b3', '')])!.tooltip.split('\n');

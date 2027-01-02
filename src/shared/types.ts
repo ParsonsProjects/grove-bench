@@ -702,6 +702,8 @@ export interface ThreadTurnState {
 /** One task in the agent's own list of its live background tasks
  *  (background_tasks_changed). `shellKind` is a local_bash task's kind when
  *  the agent gives one: 'monitor' for the Monitor tool's watch command.
+ *  `command`: what a shell or monitor runs, when its call is known (the
+ *  description is the agent's own words for it).
  *  `observerOwned`: a shell or monitor started by one of the agent's
  *  observers rather than by the agent or its subagents. */
 export interface LiveBackgroundTask {
@@ -709,6 +711,7 @@ export interface LiveBackgroundTask {
   taskType?: string;
   description: string;
   shellKind?: string;
+  command?: string;
   observerOwned?: boolean;
 }
 

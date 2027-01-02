@@ -1,7 +1,7 @@
 /**
  * Claude Code adapter — wraps the @anthropic-ai/claude-agent-sdk.
  */
-import type { ControlDescriptor, ControlOption, McpServerInfo, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpServerContextCost, McpServerManager, McpSupport, PermissionMode, PluginPlace, ProviderUsage, SkillDefinition, ThinkingLevel, TokenCounts, UsageWindow } from '../../shared/types.js';
+import type { ControlDescriptor, ControlOption, LiveBackgroundTask, McpServerInfo, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpServerContextCost, McpServerManager, McpSupport, PermissionMode, PluginPlace, ProviderUsage, SkillDefinition, ThinkingLevel, TokenCounts, UsageWindow } from '../../shared/types.js';
 import { CONTROL_IDS, PERMISSION_TIMEOUT_MINUTES, THINKING_LEVELS, isImageMediaType, isPermissionMode } from '../../shared/types.js';
 import { powershellCommand } from '../../shared/shell-command.js';
 import { isRecord } from '../persisted-state.js';
@@ -223,6 +223,13 @@ export { asarUnpackedPath };
 interface MessageContext {
   /** Maps toolUseId → toolName for matching tool_results back to their tool. */
   toolUseMap: Map<string, string>;
+  /** The background shells: the calls that may start one, by toolUseId, what
+   *  each running one was started with, by task id, and the CLI's last list. */
+  shells?: {
+    calls: Map<string, ShellStart>;
+    started: Map<string, ShellStart>;
+    listed: LiveBackgroundTask[];
+  };
   /** Grove Bench-level permission mode. The SDK runs in 'default' for Edit
    *  and Read-safe (toSdkPermissionMode), so a 'default' it reports is
    *  translated back to the one Grove is in. */
@@ -249,6 +256,26 @@ interface MessageContext {
    *  that replied (a fallback). `picked`: set by the user since the turn
    *  under way started, so its replies may be the last model's. */
   model?: { id: string; picked?: boolean };
+}
+
+/** What a shell's tool call says of it that the CLI's list of tasks doesn't. */
+type ShellStart = Pick<LiveBackgroundTask, 'shellKind' | 'command'>;
+
+/** How much of a shell's command its task carries: each change to the list
+ *  of tasks is kept in the thread's history with all of them. */
+const SHELL_COMMAND_LEN = 2000;
+
+function shellsOf(ctx: MessageContext): NonNullable<MessageContext['shells']> {
+  return ctx.shells ??= { calls: new Map(), started: new Map(), listed: [] };
+}
+
+function shellStart(toolName: string, input: unknown): ShellStart | null {
+  const command: unknown = (input as { command?: unknown } | null)?.command;
+  if (typeof command !== 'string' || !command) return null;
+  return {
+    ...(toolName === 'Monitor' ? { shellKind: 'monitor' } : {}),
+    command: command.length > SHELL_COMMAND_LEN ? `${command.slice(0, SHELL_COMMAND_LEN)}…` : command,
+  };
 }
 
 /** Claude Code's running totals by model (the SDK's modelUsage). */
@@ -644,6 +671,16 @@ export function transformMessage(
           taskType: m.task_type,
           ...(m.is_backgrounded === false ? { foreground: true } : {}),
         });
+        const shells = shellsOf(ctx);
+        const start = m.tool_use_id ? shells.calls.get(m.tool_use_id) : undefined;
+        if (start && m.task_id) {
+          shells.started.set(m.task_id, start);
+          // The CLI lists a new shell just before it says which call it is.
+          if (shells.listed.some((t) => t.taskId === m.task_id)) {
+            shells.listed = shells.listed.map((t) => (t.taskId === m.task_id ? { ...start, ...t } : t));
+            events.push({ type: 'background_tasks_changed', tasks: shells.listed });
+          }
+        }
       } else if (message.subtype === 'task_progress') {
         const m = message;
         const usage = m.usage ?? {};
@@ -675,22 +712,22 @@ export function transformMessage(
       } else if (message.subtype === 'background_tasks_changed') {
         const m = message;
         const tasks = Array.isArray(m.tasks) ? m.tasks : [];
-        events.push({
-          type: 'background_tasks_changed',
-          tasks: tasks.filter((t) => !t.ambient).map((t) => {
-            // Sent by the CLI but not in the SDK's types: what a local_bash
-            // task is ('monitor' for the Monitor tool), and whether one of
-            // the agent's observers started it.
-            const extra = t as { shell_kind?: unknown; observer_owned?: unknown };
-            return {
-              taskId: t.task_id ?? '',
-              taskType: t.task_type,
-              description: t.description ?? '',
-              ...(typeof extra.shell_kind === 'string' && extra.shell_kind ? { shellKind: extra.shell_kind } : {}),
-              ...(extra.observer_owned === true ? { observerOwned: true } : {}),
-            };
-          }),
+        const shells = shellsOf(ctx);
+        shells.listed = tasks.filter((t) => !t.ambient).map((t) => {
+          // Sent by the CLI but not in the SDK's types: what a local_bash
+          // task is ('monitor' for the Monitor tool), and whether one of
+          // the agent's observers started it.
+          const extra = t as { shell_kind?: unknown; observer_owned?: unknown };
+          return {
+            taskId: t.task_id ?? '',
+            taskType: t.task_type,
+            ...shells.started.get(t.task_id),
+            description: t.description ?? '',
+            ...(typeof extra.shell_kind === 'string' && extra.shell_kind ? { shellKind: extra.shell_kind } : {}),
+            ...(extra.observer_owned === true ? { observerOwned: true } : {}),
+          };
         });
+        events.push({ type: 'background_tasks_changed', tasks: shells.listed });
       } else if (message.subtype === 'hook_started') {
         const m = message;
         events.push({
@@ -776,6 +813,8 @@ export function transformMessage(
             events.push({ type: 'assistant_text', text: block.text, uuid: message.uuid, ...subagent, ...limitNotice });
           } else if (block.type === 'tool_use') {
             ctx.toolUseMap.set(block.id, block.name);
+            const shell = shellStart(block.name, block.input);
+            if (shell) shellsOf(ctx).calls.set(block.id, shell);
             events.push({
               type: 'assistant_tool_use',
               toolName: block.name,

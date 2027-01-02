@@ -136,14 +136,14 @@ describe('monitorThread: shells and monitors', () => {
     const t = monitorThread(source({
       shells: [
         { taskId: 'b1', taskType: 'local_bash', description: 'npm start' },
-        { taskId: 'b2', taskType: 'local_bash', shellKind: 'monitor', description: 'Watch CI' },
+        { taskId: 'b2', taskType: 'local_bash', shellKind: 'monitor', description: 'Watch CI', command: 'gh run watch' },
         { taskId: 'b3', taskType: 'monitor_ws', description: 'Watch the socket' },
       ],
       tasks: [task({ taskId: 'b1', stopping: true })],
     }));
     expect(t.shells).toEqual([
       { taskId: 'b1', kind: 'shell', description: 'npm start', stopping: true },
-      { taskId: 'b2', kind: 'monitor', description: 'Watch CI', stopping: false },
+      { taskId: 'b2', kind: 'monitor', description: 'Watch CI', command: 'gh run watch', stopping: false },
       { taskId: 'b3', kind: 'monitor', description: 'Watch the socket', stopping: false },
     ]);
   });

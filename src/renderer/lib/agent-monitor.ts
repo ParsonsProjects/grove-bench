@@ -67,6 +67,8 @@ export interface MonitorShell {
   /** The Monitor tool's watch, or a background shell (a dev server, a watcher). */
   kind: 'shell' | 'monitor';
   description: string;
+  /** What it runs, when the agent said and the description isn't it. */
+  command?: string;
   stopping: boolean;
 }
 
@@ -247,6 +249,7 @@ export function monitorThread(src: MonitorSource): MonitorThread {
       taskId: sh.taskId,
       kind: sh.shellKind === 'monitor' || (!!sh.taskType && MONITOR_TASK_TYPES.has(sh.taskType)) ? 'monitor' : 'shell',
       description: sh.description,
+      ...(sh.command && sh.command !== sh.description ? { command: sh.command } : {}),
       stopping: !!src.tasks.find((t) => t.taskId === sh.taskId)?.stopping,
     })),
   };
@@ -268,6 +271,6 @@ export function searchText(t: MonitorThread): string {
   return [
     t.title, t.project, t.branch, t.agent, doing(t.doing),
     ...t.subagents.flatMap((a) => [a.type, a.description, doing(a.doing)]),
-    ...t.shells.map((sh) => sh.description),
+    ...t.shells.map((sh) => `${sh.description} ${sh.command ?? ''}`),
   ].join('\n').toLowerCase();
 }
