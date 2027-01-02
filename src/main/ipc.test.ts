@@ -2364,6 +2364,21 @@ describe('file handlers', () => {
     await expect(invoke(IPC.FILE_READ, 's1', sibling)).rejects.toThrow('Path traversal');
   });
 
+  it('FILE_READ follows a link only to what is in the worktree', async () => {
+    write('docs/a.txt', 'hello');
+    const outside = path.join(path.dirname(wt), 'outside-links');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'x.txt'), 'not for a message');
+    // Junctions: Windows makes those without extra rights.
+    fs.symlinkSync(path.join(wt, 'docs'), path.join(wt, 'inside'), 'junction');
+    fs.symlinkSync(outside, path.join(wt, 'out'), 'junction');
+
+    expect(await invoke(IPC.FILE_READ, 's1', 'inside/a.txt')).toBe('hello');
+    await expect(invoke(IPC.FILE_READ, 's1', 'out/x.txt')).rejects.toThrow('Path traversal');
+    await expect(invoke(IPC.FILE_READ, 's1', 'out/')).rejects.toThrow('Path traversal');
+    expect(await invoke(IPC.FILE_READ, 's1', 'out/no-such.txt')).toBeNull();
+  });
+
   it('FILE_READ returns a file, and at most 100KB of a large one', async () => {
     write('small.txt', 'hello');
     expect(await invoke(IPC.FILE_READ, 's1', 'small.txt')).toBe('hello');
