@@ -179,12 +179,12 @@ describe("branches an agent names itself in a thread's projects", () => {
   it.each([['renamed', ['branch', '-m', 'fix-login']], ['made', ['switch', '-q', '-c', 'fix-login']]])("gives a linked project the name the agent %s for the thread's own", async (_how, args) => {
     const manager = new WorktreeManager();
     const { thread, linked } = await linkedThread(manager, TEMP);
-    expect(await manager.nameLinks(ID)).toEqual([]);
+    expect(await manager.nameLinks(ID)).toEqual({ named: [], left: [] });
     expect(on(linked.path)).toBe(TEMP);
     git(thread.path, ...args);
     await manager.syncBranch(ID);
 
-    expect(await manager.nameLinks(ID)).toEqual([]);
+    expect(await manager.nameLinks(ID)).toEqual({ named: [expect.objectContaining({ repoPath: repoB, branch: 'fix-login' })], left: [] });
 
     expect(on(linked.path)).toBe('fix-login');
     expect(savedLink()).toMatchObject({ branch: 'fix-login', createdBranch: true });
@@ -199,12 +199,14 @@ describe("branches an agent names itself in a thread's projects", () => {
     git(repoA, 'reflog', 'delete', '--rewrite', 'release@{0}');
     git(thread.path, 'switch', '-q', 'release');
     await manager.syncBranch(ID);
-    expect(await manager.nameLinks(ID)).toEqual([]);
+    expect(await manager.nameLinks(ID)).toEqual({ named: [], left: [] });
     expect(on(linked.path)).toBe(TEMP);
 
     git(thread.path, 'switch', '-q', '-c', 'fix-login');
     await manager.syncBranch(ID);
-    expect(await manager.nameLinks(ID)).toEqual([expect.objectContaining({ repoPath: repoB, branch: TEMP })]);
+    expect(await manager.nameLinks(ID)).toEqual({
+      named: [], left: [{ link: expect.objectContaining({ repoPath: repoB, branch: TEMP }), why: 'there is a branch or tag of that name already' }],
+    });
     expect(on(linked.path)).toBe(TEMP);
   });
 
@@ -215,8 +217,24 @@ describe("branches an agent names itself in a thread's projects", () => {
     execFileSync('git', ['branch', 'colleague-work'], { cwd: repoA, env: { ...process.env, GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) + 60} +0000` } });
     git(thread.path, 'switch', '-q', 'colleague-work');
     await manager.syncBranch(ID);
-    expect(await manager.nameLinks(ID)).toEqual([]);
+    expect(await manager.nameLinks(ID)).toEqual({ named: [], left: [] });
     expect(on(linked.path)).toBe(TEMP);
+  });
+
+  it('says why a linked project keeps the placeholder', async () => {
+    const manager = new WorktreeManager();
+    const { thread, linked } = await linkedThread(manager, TEMP);
+    git(thread.path, 'branch', '-m', 'fix-login');
+    await manager.syncBranch(ID);
+    const why = async () => (await manager.nameLinks(ID)).left.map((l) => l.why);
+    git(repoB, 'update-ref', 'refs/remotes/origin/fix-login', 'main');
+    expect(await why()).toEqual(['its remote has a branch of that name already']);
+    git(repoB, 'update-ref', '-d', 'refs/remotes/origin/fix-login');
+    git(repoB, 'update-ref', `refs/remotes/origin/${TEMP}`, 'main');
+    expect(await why()).toEqual(['the branch was pushed already']);
+    git(repoB, 'update-ref', '-d', `refs/remotes/origin/${TEMP}`);
+    expect(await why()).toEqual([]);
+    expect(on(linked.path)).toBe('fix-login');
   });
 
   it('records a branch the agent checks out there, and deletes only the one Grove made without it being merged', async () => {

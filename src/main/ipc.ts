@@ -14,7 +14,7 @@ import { linkChangeNote, setupNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
 import { whenReadable } from './session-event-store.js';
 import { threadPreview } from './session-previews.js';
-import { SETUP_QUIT, type ManagedSession } from './session-types.js';
+import { SETUP_QUIT } from './session-types.js';
 import { todaySpend } from './session-limits.js';
 import { deletePrBranch, isCommitSha, isMergeMethod, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prReply, prSetResolved, prTarget, prUpdateBranch, isReviewThreadId, parseReply, type PrTarget } from './pr-actions.js';
 import { searchEvents, togetherFirst, findEventIndexByUuid, firstUserPrompt, type EventSearchOptions } from './event-search.js';
@@ -1433,29 +1433,36 @@ export function registerHandlers() {
     return { branch: newName };
   });
 
-  /** Threads told of a linked project that keeps the placeholder. */
+  /** Worktrees of linked projects said to keep the placeholder. */
   const toldOfPlaceholder = new Set<string>();
 
   /** The same for linked projects still on the placeholder of a thread whose
    *  branch its agent named itself: they get that name. */
-  async function nameLinkedBranches(live: ManagedSession): Promise<void> {
-    const { id } = live;
+  async function nameLinkedBranches(id: string): Promise<void> {
     const onPlaceholder = (worktreeManager.getWorktree(id)?.linked ?? []).filter((l) => l.branch === tempBranchName(id));
-    if (onPlaceholder.length === 0) return;
     // As below: not under a git command of the agent's, or a push.
-    if (sessionManager.isWorking(id) || isPushing(id)) return;
+    if (onPlaceholder.length === 0 || sessionManager.isWorking(id) || isPushing(id)) return;
     const naming = worktreeManager.nameLinks(id);
     autoRenames.set(naming, onPlaceholder.map((l) => l.path));
-    const left = await naming.finally(() => autoRenames.delete(naming));
-    if (left.length === 0 || toldOfPlaceholder.has(id)) return;
-    toldOfPlaceholder.add(id);
-    const among = threadProjects(worktreeManager.getWorktree(id) ?? live);
-    live.emit?.({ type: 'status', message: `${left.map((l) => projectName(l.repoPath, among)).join(' and ')} couldn't take this thread's branch name, ${live.branch}, so ${left.length > 1 ? 'they stay' : 'it stays'} on ${tempBranchName(id)}. The name is taken there, or the branch was pushed already.` });
+    const { named, left } = await naming.finally(() => autoRenames.delete(naming));
+    const live = sessionManager.getSession(id);
+    const thread = worktreeManager.getWorktree(id) ?? live;
+    if (!live || !thread) return;
+    const nameOf = (link: LinkedCheckout) => projectName(link.repoPath, threadProjects(thread));
+    // What was said of it before no longer holds.
+    for (const link of named) {
+      if (toldOfPlaceholder.delete(link.path)) live.emit?.({ type: 'status', message: `${nameOf(link)} is on ${link.branch} now.` });
+    }
+    for (const { link, why } of left) {
+      if (toldOfPlaceholder.has(link.path)) continue;
+      toldOfPlaceholder.add(link.path);
+      live.emit?.({ type: 'status', message: `${nameOf(link)} couldn't take this thread's branch name, ${thread.branch}, so it stays on ${link.branch}: ${why}.` });
+    }
   }
 
   ipcMain.handle(IPC.BRANCH_AUTO_NAME, async (_event, sessionId: string): Promise<string | null> => {
     const live = sessionManager.getSession(sessionId);
-    if (live && live.branch !== tempBranchName(sessionId)) await nameLinkedBranches(live);
+    if (live && live.branch !== tempBranchName(sessionId)) await nameLinkedBranches(sessionId);
     // Only the conversation that owns the placeholder renames it: one attached
     // to the same worktree has another id, and follows via BRANCH_SYNC.
     if (!live || live.branch !== tempBranchName(sessionId) || !isTempBranch(live.branch)) return null;
@@ -1470,7 +1477,7 @@ export function registerHandlers() {
     const moved = await worktreeManager.syncBranch(sessionId);
     if (moved) {
       for (const id of moved.sessionIds) sessionManager.setBranch(id, moved.branch);
-      await nameLinkedBranches(live);
+      await nameLinkedBranches(sessionId);
       return moved.branch;
     }
     // As the chat showed it: attached files as a name label, not their content,

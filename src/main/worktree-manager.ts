@@ -95,6 +95,13 @@ export interface RewoundSession {
   at: string;
 }
 
+/** What nameLinks did: the linked projects that took the thread's name, and
+ *  those that keep the placeholder, each with why. */
+export interface LinksNamed {
+  named: LinkedCheckout[];
+  left: { link: LinkedCheckout; why: string }[];
+}
+
 interface ManifestEntry {
   repoPath: string;
   branch: string;
@@ -2088,38 +2095,41 @@ export class WorktreeManager {
    * Give the linked projects still on thread `id`'s placeholder the branch
    * name its agent gave the thread's own, which renameBranch never gets to
    * then. Only a name made for the thread: one it switched to, such as a
-   * colleague's branch, says nothing of the other projects. Returns those
-   * that couldn't take it, which keep the placeholder.
+   * colleague's branch, says nothing of the other projects.
    */
-  async nameLinks(id: string): Promise<LinkedCheckout[]> {
+  async nameLinks(id: string): Promise<LinksNamed> {
     return this.withThreadLock(id, async () => {
       const info = this.worktrees.get(id);
       const placeholder = tempBranchName(id);
-      if (!info?.linked || info.branch === placeholder) return [];
+      const done: LinksNamed = { named: [], left: [] };
+      if (!info?.linked || info.branch === placeholder) return done;
       await this.recordLinkBranches(id);
       const links = info.linked.filter((l) => l.branch === placeholder);
-      if (links.length === 0 || !(await this.madeForThread(info, placeholder))) return [];
-      const left: LinkedCheckout[] = [];
+      if (links.length === 0 || !(await this.madeForThread(info, placeholder))) return done;
       for (const link of links) {
         try {
-          if (await branchExists(link.repoPath, info.branch) || await branchHasRemote(link.repoPath, info.branch) || await branchHasRemote(link.repoPath, placeholder)) {
-            left.push(link);
+          const why = await branchExists(link.repoPath, info.branch) ? 'there is a branch or tag of that name already'
+            : await branchHasRemote(link.repoPath, info.branch) ? 'its remote has a branch of that name already'
+            : await branchHasRemote(link.repoPath, placeholder) ? 'the branch was pushed already' : null;
+          if (why) {
+            done.left.push({ link, why });
             continue;
           }
           await gitRenameBranch(link.repoPath, placeholder, info.branch);
         } catch (e) {
           logger.warn(`Could not rename ${placeholder} to ${info.branch} in ${link.repoPath}:`, e);
-          left.push(link);
+          done.left.push({ link, why: `git said: ${gitOutput(e).split(/\r?\n/)[0].replace(/\.$/, '')}` });
           continue;
         }
         link.branch = info.branch;
+        done.named.push(link);
         await this.withManifest((manifest) => {
           for (const saved of manifest[id]?.linked ?? []) {
             if (samePath(saved.path, link.path)) saved.branch = link.branch;
           }
         });
       }
-      return left;
+      return done;
     });
   }
 

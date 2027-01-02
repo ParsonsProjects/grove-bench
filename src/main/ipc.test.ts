@@ -1702,7 +1702,7 @@ describe('BRANCH_AUTO_NAME', () => {
       const live = liveOnPlaceholder('a0000201');
       m.worktreeManager.syncBranch.mockResolvedValueOnce({ branch: 'fix-login', sessionIds: ['a0000201'] });
       m.worktreeManager.getWorktree.mockReturnValue({ repoPath: '/repo', linked: [link(live.branch)] });
-      m.worktreeManager.nameLinks.mockResolvedValue([]);
+      m.worktreeManager.nameLinks.mockResolvedValue({ named: [], left: [] });
       expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000201')).toBe('fix-login');
       expect(m.sessionManager.setBranch).toHaveBeenCalledWith('a0000201', 'fix-login');
       expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith('a0000201');
@@ -1713,14 +1713,19 @@ describe('BRANCH_AUTO_NAME', () => {
       const emit = vi.fn();
       const live = { ...liveOnPlaceholder('a0000202'), branch: 'fix-login', emit };
       m.sessionManager.getSession.mockReturnValue(live);
-      m.worktreeManager.getWorktree.mockReturnValue({ repoPath: '/repo', linked: [link('grove/a0000202')] });
-      m.worktreeManager.nameLinks.mockResolvedValue([link('grove/a0000202')]);
+      m.worktreeManager.getWorktree.mockReturnValue({ repoPath: '/repo', branch: 'fix-login', linked: [link('grove/a0000202')] });
+      m.worktreeManager.nameLinks.mockResolvedValue({ named: [], left: [{ link: link('grove/a0000202'), why: 'the branch was pushed already' }] });
       m.sessionManager.isWorking.mockReturnValueOnce(true);
       expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000202')).toBeNull();
       expect(m.worktreeManager.nameLinks).not.toHaveBeenCalled();
       for (let i = 0; i < 2; i++) await invoke(IPC.BRANCH_AUTO_NAME, 'a0000202');
       expect(m.worktreeManager.nameLinks).toHaveBeenCalledTimes(2);
-      expect(said(emit)).toEqual([expect.stringMatching(/^b couldn't take this thread's branch name, fix-login, so it stays on grove\/a0000202\./)]);
+      expect(said(emit)).toEqual(["b couldn't take this thread's branch name, fix-login, so it stays on grove/a0000202: the branch was pushed already."]);
+
+      // What was said no longer holds.
+      m.worktreeManager.nameLinks.mockResolvedValue({ named: [link('fix-login')], left: [] });
+      for (let i = 0; i < 2; i++) await invoke(IPC.BRANCH_AUTO_NAME, 'a0000202');
+      expect(said(emit).slice(1)).toEqual(['b is on fix-login now.']);
     });
 
     it("says which linked project keeps the agent's name", async () => {
@@ -3323,7 +3328,7 @@ describe('pull requests', () => {
       m.worktreeManager.getWorktree.mockImplementation(() => ({ ...wtInfo(), linked: [{ repoPath: '/b', path: '/wt/b', branch: `grove/${id}` }] }));
       const linked = checkoutId(id, '/b');
       let taken!: (done: unknown) => void;
-      m.worktreeManager.nameLinks.mockResolvedValue([]).mockImplementationOnce(() => new Promise((resolve) => { taken = resolve; }));
+      m.worktreeManager.nameLinks.mockResolvedValue({ named: [], left: [] }).mockImplementationOnce(() => new Promise((resolve) => { taken = resolve; }));
       const naming = invoke(IPC.BRANCH_AUTO_NAME, id);
       await vi.waitFor(() => expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith(id), { timeout: 5000 });
       vi.mocked(git.push).mockClear();
@@ -3338,7 +3343,7 @@ describe('pull requests', () => {
       await expect(pushed).rejects.toThrow(PUSH_STOPPED);
 
       const after = invoke(IPC.GIT_PUSH, linked);
-      taken([]);
+      taken({ named: [], left: [] });
       await naming;
       await after;
       expect(git.push).toHaveBeenCalledTimes(1);
