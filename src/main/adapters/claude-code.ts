@@ -702,6 +702,8 @@ export function transformMessage(
       } else if (message.subtype === 'task_notification') {
         const m = message;
         if (m.ambient) return events;
+        // One in the list goes with it: a list from just before can follow.
+        if (!ctx.shells?.listed.some((t) => t.taskId === m.task_id)) ctx.shells?.started.delete(m.task_id);
         events.push({
           type: 'task_notification',
           taskId: m.task_id ?? '',
@@ -717,6 +719,7 @@ export function transformMessage(
         const m = message;
         const tasks = Array.isArray(m.tasks) ? m.tasks : [];
         const shells = shellsOf(ctx);
+        for (const { taskId } of shells.listed) if (!tasks.some((t) => t.task_id === taskId)) shells.started.delete(taskId);
         shells.listed = tasks.filter((t) => !t.ambient).map((t) => {
           // Sent by the CLI but not in the SDK's types: what a local_bash
           // task is ('monitor' for the Monitor tool), and whether one of

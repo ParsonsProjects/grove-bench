@@ -1000,6 +1000,34 @@ describe('transformMessage()', () => {
       expect(ctx.shells?.calls.has('more999')).toBe(true);
     });
 
+    it("lets a shell's command go once it has ended, and not while the list may still give it", () => {
+      const ctx = makeCtx();
+      const bash = (id: string) => transformMessage(
+        sdk({ type: 'assistant', uuid: id, parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: `run ${id}` } }] } }), ctx);
+      const started = (id: string) => transformMessage(sdk({ type: 'system', subtype: 'task_started', task_id: `t-${id}`, tool_use_id: id, description: id, task_type: 'local_bash' }), ctx);
+      const ended = (id: string) => transformMessage(sdk({ type: 'system', subtype: 'task_notification', task_id: `t-${id}`, tool_use_id: id, status: 'completed', output_file: '', summary: '' }), ctx);
+      const list = (...ids: string[]) => transformMessage(
+        sdk({ type: 'system', subtype: 'background_tasks_changed', tasks: ids.map((id) => ({ task_id: `t-${id}`, task_type: 'local_bash', description: id })) }), ctx);
+      const commands = (events: ReturnType<typeof list>) => events.flatMap((e) => (e.type === 'background_tasks_changed' ? e.tasks.map((t) => t.command) : []));
+
+      // One the turn waited on, which was never in the list.
+      bash('a'); started('a'); ended('a');
+      expect(ctx.shells?.started.size).toBe(0);
+
+      // One that moves to the background as the turn waits on it.
+      bash('b'); started('b');
+      bash('c'); started('c');
+      expect(commands(list('c'))).toEqual(['run c']);
+      expect(commands(list('b', 'c'))).toEqual(['run b', 'run c']);
+      // Its end, and then a list from just before.
+      ended('b');
+      expect(commands(list('b', 'c'))).toEqual(['run b', 'run c']);
+      list('c');
+      // Gone from the list with no word of its end.
+      list();
+      expect(ctx.shells?.started.size).toBe(0);
+    });
+
     it('maps an empty background_tasks_changed list', () => {
       const events = transformMessage(
         sdk({ type: 'system', subtype: 'background_tasks_changed', tasks: [] }),
