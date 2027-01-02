@@ -136,18 +136,27 @@ function unreadableFiles(stderr: string): string[] {
  *  project's .git as long as the thread. */
 const MAX_UNTRACKED_BYTES = 100 * 1024 * 1024;
 
+/** Those of `files` that `is` holds for, asked 50 at a time: thousands at
+ *  once would hold up everything else that reads files. */
+async function filterFiles(files: readonly string[], is: (file: string) => Promise<boolean>): Promise<string[]> {
+  const found: string[] = [];
+  for (let i = 0; i < files.length; i += 50) {
+    const some = files.slice(i, i + 50);
+    const answers = await Promise.all(some.map(is));
+    found.push(...some.filter((_, j) => answers[j]));
+  }
+  return found;
+}
+
 /** The untracked files over MAX_UNTRACKED_BYTES that `git add` would take
  *  into the index `env` names, or has: relative to `cwd`. `changed`: that
  *  index may have untracked files, from an earlier snapshot. */
 async function largeUntracked(cwd: string, env: Record<string, string>, changed: boolean): Promise<string[]> {
   const files = (await gitEnv(['ls-files', '-z', '--others', ...(changed ? ['--modified'] : []), '--exclude-standard', '--', ':/'], cwd, env)).split('\0').filter(Boolean);
-  const large: string[] = [];
-  // Some at a time: a folder of thousands would fill the threads Node reads files with.
-  for (let i = 0; i < files.length; i += 50) {
-    const some = files.slice(i, i + 50);
-    const stats = await Promise.all(some.map((rel) => fs.promises.lstat(path.join(cwd, rel)).catch(() => null)));
-    large.push(...some.filter((_, j) => stats[j]?.isFile() && stats[j].size > MAX_UNTRACKED_BYTES));
-  }
+  const large = await filterFiles(files, async (rel) => {
+    const stat = await fs.promises.lstat(path.join(cwd, rel)).catch(() => null);
+    return !!stat?.isFile() && stat.size > MAX_UNTRACKED_BYTES;
+  });
   if (large.length === 0) return large;
   // One git tracks goes in all the same: a commit would take it too.
   const untracked = new Set(await gitPaths(['ls-files', '-z', '--others', '--exclude-standard', '--', ':/'], cwd));
@@ -397,6 +406,12 @@ interface Snapshot {
   leftOut: LeftOutPath[];
 }
 
+/** What a turn changed, with the files it deleted apart: one that is only
+ *  ignored by now doesn't count (ignoredByNow). */
+interface TurnStats extends DiffStats {
+  deleted: Pick<GitStatusEntry, 'filePath' | 'deletions'>[];
+}
+
 interface SessionCheckpoints {
   turnCount: number;
   /** Whether the refs git already holds have been read (scanRefs). Until
@@ -408,7 +423,7 @@ interface SessionCheckpoints {
    *  are content-addressed (checkpoint commits, working-tree tree objects), so
    *  an entry never goes stale; history() would otherwise re-run one git
    *  process per checkpoint on every refresh. */
-  numstatCache: Map<string, DiffStats>;
+  numstatCache: Map<string, TurnStats>;
   /** The files git brought in since a snapshot (brought-in.ts), by its id and
    *  where HEAD had got to. */
   cameIn: Map<string, Promise<ReadonlyMap<string, string>>>;
@@ -1154,7 +1169,28 @@ export class CheckpointManager {
     // Without the line counts when git can't give them (a blob a partial
     // clone doesn't have).
     const entries = await this.changedFiles(cwd, range).catch(() => this.changedFiles(cwd, range, false));
+    const ignored = await this.ignoredByNow(cwd, entries.filter((e) => e.status === 'deleted').map((e) => e.filePath));
+    for (const e of entries) {
+      if (!ignored.has(e.filePath)) continue;
+      e.nowIgnored = true;
+      delete e.additions;
+      delete e.deletions;
+    }
     return { entries, ...(range.broughtIn ? { broughtIn: range.broughtIn } : {}) };
+  }
+
+  /** Those of `deleted`, which a later snapshot doesn't have, that are still
+   *  on disk and git ignores now: a turn that adds `build/` to .gitignore
+   *  doesn't delete what is in it. */
+  private async ignoredByNow(cwd: string, deleted: readonly string[]): Promise<ReadonlySet<string>> {
+    if (deleted.length === 0) return new Set();
+    const prefix = await prefixOf(cwd);
+    const files = deleted.map((file) => file.slice(prefix.length));
+    const there = await filterFiles(files, async (rel) => {
+      const found = await inTheWay(cwd, rel).catch(() => null);
+      return found?.path === rel && !found.folder;
+    });
+    return new Set((await ignoredFiles(cwd, there)).map((rel) => prefix + rel));
   }
 
   /** The files that differ between the two trees, with line counts but for
@@ -1262,24 +1298,35 @@ export class CheckpointManager {
     // Cached by content ids: a (checkpoint, checkpoint) pair never changes,
     // and the working tree's tree oid only matches while nothing on disk moved.
     const moves = await headMoves(cwd);
-    const numstat = async (first: CheckpointRef, to: CheckpointRef | Snapshot): Promise<DiffStats> => {
+    const numstat = async (first: CheckpointRef, to: CheckpointRef | Snapshot): Promise<TurnStats> => {
       const range = await this.ownRange(sessionId, cwd, first, to, moves, refs.length);
       const key = `${range.from === first.ref ? (first.oid ?? range.from) : range.from}..${'tree' in to ? to.tree : (to.oid ?? to.ref)} ${range.leftOut?.join('\0') ?? ''}`;
-      const stats = cache.get(key) ?? statsOf(await this.changedFiles(cwd, range));
+      const count = async () => {
+        const changes = await this.changedFiles(cwd, range);
+        return { ...statsOf(changes), deleted: changes.filter((e) => e.status === 'deleted').map(({ filePath, deletions }) => ({ filePath, deletions })) };
+      };
+      const stats = cache.get(key) ?? await count();
       keepLast(cache, key, stats, refs.length);
       return stats;
     };
 
-    const entries: DiffHistoryEntry[] = [];
+    const turns: { ref: CheckpointRef; stats: TurnStats }[] = [];
     for (let i = 0; i < refs.length; i++) {
       const r = refs[i];
       if (SENTINEL_UUIDS.has(r.uuid)) continue;
-      const stats = await numstat(r, refs[i + 1] ?? now);
-      entries.push({ uuid: r.uuid, turn: r.turn, text: r.text, ...stats });
+      turns.push({ ref: r, stats: await numstat(r, refs[i + 1] ?? now) });
     }
 
     // Cumulative stats: oldest ref (the baseline for new sessions) → now
-    const total = await numstat(refs[0], now);
+    const whole = await numstat(refs[0], now);
+
+    const ignored = await this.ignoredByNow(cwd, [...new Set([...turns.map((t) => t.stats), whole].flatMap((s) => s.deleted.map((d) => d.filePath)))]);
+    const counted = ({ deleted, filesChanged, additions, deletions }: TurnStats): DiffStats => {
+      const not = deleted.filter((d) => ignored.has(d.filePath));
+      return { filesChanged: filesChanged - not.length, additions, deletions: deletions - not.reduce((sum, d) => sum + (d.deletions ?? 0), 0) };
+    };
+    const entries: DiffHistoryEntry[] = turns.map(({ ref: r, stats }) => ({ uuid: r.uuid, turn: r.turn, text: r.text, ...counted(stats) }));
+    const total = counted(whole);
 
     // Newest first, matching list()
     entries.sort((a, b) => b.turn - a.turn);

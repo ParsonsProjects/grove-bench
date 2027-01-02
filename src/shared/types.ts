@@ -832,6 +832,9 @@ export interface GitStatusEntry {
    *  UI tell when the diff changed since the user last viewed it. Only for
    *  comparing. */
   contentHash?: string;
+  /** A checkpoint comparison: still on disk, but ignored by git since, so
+   *  the later snapshot doesn't have it. No line counts. */
+  nowIgnored?: true;
 }
 
 /** What the Changes tab shows. `working`: Uncommitted, the working tree

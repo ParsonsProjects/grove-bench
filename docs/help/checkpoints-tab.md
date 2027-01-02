@@ -27,6 +27,8 @@ When you select a checkpoint, the right panel shows a diff with two modes:
 - **This turn** — What that specific turn changed: the difference between this checkpoint and the next one (or the current files, for the latest turn), without what git brought in (see below).
 - **Since here** — Everything that changed since this checkpoint, which is exactly what a rewind to this point would undo.
 
+A file still on disk that git ignores by now (the turn added `build/` to `.gitignore`, say) is marked **I**, now ignored, and isn't in the counts.
+
 ### Merges, pulls and rebases
 
 When a turn merges `main`, pulls or rebases, the changes that come in aren't its work. **This turn** and **All turns** leave them out, of the diff and of the counts in the list, and a line over the diff says how many files that is. **Since here** still has them all, as a rewind undoes them too.

@@ -113,6 +113,15 @@ describe('CheckpointsPanel on the shared review panel', () => {
     expect(getByText(/Checkpoints leave out a\.iso and b\.iso, as files over 100 MB that git doesn't track/)).toBeInTheDocument();
   });
 
+  it('says a file is ignored now, rather than show all of it as deleted', async () => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [{ filePath: 'build/big.js', status: 'deleted', staged: false, nowIgnored: true }] });
+    const { getByText, findByText, findAllByText } = render(CheckpointsPanel, { sessionId: SID });
+    await fireEvent.click(getByText('Add polling'));
+    expect(await findByText(/Git ignores this file now.*It is still on disk/, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect((await findAllByText('Now ignored'))[0]).toBeInTheDocument();
+    expect(mockGroveBench.getCheckpointFileDiff).not.toHaveBeenCalled();
+  });
+
   it('labels an old checkpoint that stored attached file content with the message text instead', () => {
     checkpointStore.checkpointsBySession = {
       [SID]: [{ uuid: 'u3', turn: 3, ref: 'r3', text: '<file path="a.ts"> const secret = 1; </file>  fix it' }],

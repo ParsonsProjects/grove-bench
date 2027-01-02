@@ -655,7 +655,9 @@
     return lines;
   });
   /** What changed in the selected file that its lines don't show. */
-  let selectedNotes = $derived(diffNotes(selectedPatch, selectedDiffLines));
+  let selectedNotes = $derived(selectedEntry?.nowIgnored
+    ? [{ tone: 'neutral' as const, text: "Git ignores this file now, so later checkpoints don't have it. It is still on disk." }]
+    : diffNotes(selectedPatch, selectedDiffLines));
   let selectedHunkCount = $derived(hunkLineIndices(selectedDiffLines).length);
   /** A conflicted file can't be marked resolved (staged) while its diff
    *  against HEAD shows conflict markers, or until that diff is in: one
@@ -981,7 +983,8 @@
   }
 
   /** `name` is the status in words, for a screen reader. */
-  function statusBadge(status: string): { label: string; name: string; color: string } {
+  function statusBadge(status: string, nowIgnored?: true): { label: string; name: string; color: string } {
+    if (nowIgnored) return { label: 'I', name: 'Now ignored', color: 'text-muted-foreground' };
     switch (status) {
       case 'modified': return { label: 'M', name: 'Modified', color: 'text-yellow-400' };
       case 'added': return { label: 'A', name: 'Added', color: 'text-green-400' };
@@ -1058,7 +1061,7 @@
 
 {#snippet sidebarFileItem(entry: GitStatusEntry)}
   {@const key = fileKey(entry)}
-  {@const badge = statusBadge(entry.status)}
+  {@const badge = statusBadge(entry.status, entry.nowIgnored)}
   {@const isSelected = key === selectedFileKey}
   {@const viewed = isViewed(entry)}
   {@const changed = changedSinceViewed(entry)}
@@ -1200,7 +1203,7 @@
       <div class="flex-1 overflow-y-auto">
         {#each railEntries as entry (fileKey(entry))}
           {@const key = fileKey(entry)}
-          {@const badge = statusBadge(entry.status)}
+          {@const badge = statusBadge(entry.status, entry.nowIgnored)}
           {@const isSelected = key === selectedFileKey}
           {@const viewed = isViewed(entry)}
           <button
@@ -1262,7 +1265,7 @@
             {#if showDropdown}
               <div id="{uid}-matches" role="listbox" aria-label="Matching files" class="{menuPanel({ padding: 'list' })} absolute left-0 right-0 top-full mt-1 max-h-56 overflow-y-auto z-50">
                 {#each dropdownEntries as entry, i (entry.filePath + ':' + entry.staged)}
-                  {@const badge = statusBadge(entry.status)}
+                  {@const badge = statusBadge(entry.status, entry.nowIgnored)}
                   <button
                     id={optionId(i)}
                     role="option"
@@ -1373,7 +1376,7 @@
       {@const key = fileKey(selectedEntry)}
       {@const diffResult = fileDiffs[key]}
       {@const diffLines = selectedDiffLines}
-      {@const badge = statusBadge(selectedEntry.status)}
+      {@const badge = statusBadge(selectedEntry.status, selectedEntry.nowIgnored)}
       {@const history = editHistoryByFile.get(selectedEntry.filePath)}
       {@const historyExpanded = editHistoryExpanded.has(key)}
 

@@ -10,7 +10,7 @@
   import { conversationAgent } from '../lib/session-sprite-state.js';
   import { panelStore } from '../stores/panels.svelte.js';
   import PanelToggle from './PanelToggle.svelte';
-  import type { DiffStats, GitStatusEntry, LeftOutPath, RewindOptions } from '../../shared/types.js';
+  import type { DiffStats, FileDiffResult, GitStatusEntry, LeftOutPath, RewindOptions } from '../../shared/types.js';
   import { canRewindThread } from '../lib/agent-commands.js';
   import { FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
   import { otherThreadsHere } from '../lib/folder-sharers.js';
@@ -194,7 +194,11 @@
   /** Index of the first pre-clear entry in the newest-first list (divider position). */
   let firstBeforeClearIdx = $derived(checkpoints.findIndex(c => c.beforeClear));
 
-  function loadDiff(entry: GitStatusEntry) { return checkpointStore.loadFileDiff(sessionId, entry); }
+  function loadDiff(entry: GitStatusEntry) {
+    // Its whole content would show as deleted, though it is still there.
+    if (entry.nowIgnored) return Promise.resolve<FileDiffResult>({ kind: 'text', patch: '' });
+    return checkpointStore.loadFileDiff(sessionId, entry);
+  }
   function loadFileLines(entry: GitStatusEntry) { return checkpointStore.loadFileLines(sessionId, entry); }
 
   let comparisonLabel = $derived(

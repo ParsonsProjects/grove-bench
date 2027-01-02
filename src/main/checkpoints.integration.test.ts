@@ -257,6 +257,28 @@ describe('checkpoints with real git', () => {
     expect(await mgr.history('s1', wt)).not.toHaveProperty('leftOut');
   });
 
+  it('says a file is ignored now, rather than deleted, and leaves it out of the counts', async () => {
+    write('build/big.js', 'x\n'.repeat(50));
+    write('gone.ts', 'x\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('.gitignore', '*.log\nbuild/\n');
+    fs.rmSync(path.join(wt, 'gone.ts'));
+
+    const shown = (await mgr.files('s1', wt, 'u1', 'turn')).entries.map(({ filePath, status, nowIgnored, deletions }) => ({ filePath, status, nowIgnored, deletions }));
+    expect(shown).toEqual([
+      { filePath: '.gitignore', status: 'modified', nowIgnored: undefined, deletions: 0 },
+      { filePath: 'build/big.js', status: 'deleted', nowIgnored: true, deletions: undefined },
+      { filePath: 'gone.ts', status: 'deleted', nowIgnored: undefined, deletions: 1 },
+    ]);
+    const counts = { filesChanged: 2, additions: 1, deletions: 1 };
+    expect(await mgr.history('s1', wt)).toMatchObject({ entries: [counts], total: counts });
+
+    // Deleted for good, it counts.
+    fs.rmSync(path.join(wt, 'build'), { recursive: true });
+    expect((await mgr.history('s1', wt)).total).toEqual({ filesChanged: 3, additions: 1, deletions: 51 });
+  });
+
   describe('reading By turn', () => {
     /** Every file in the project's object store. */
     const objects = () => (fs.readdirSync(path.join(tmp, 'repo', '.git', 'objects'), { recursive: true }) as string[]).sort();
