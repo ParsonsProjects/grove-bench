@@ -85,8 +85,9 @@ export class CloseToTray {
   private quitting = false;
   private offering = false;
   private attention = 0;
-  /** Shown until it's dismissed: an unreferenced Notification can be
-   *  garbage-collected while on screen, dropping its click handler. */
+  /** Kept until it's clicked: an unreferenced Notification can be
+   *  garbage-collected, dropping its click handler, and one that Windows
+   *  closed by itself can still be clicked in its notification centre. */
   private notice: Notification | null = null;
 
   install(opts: CloseToTrayOptions): void {
@@ -242,7 +243,6 @@ export class CloseToTray {
         release();
         this.open();
       });
-      notice.on('close', release);
       notice.on('failed', release);
       notice.show();
     } catch (e) {
