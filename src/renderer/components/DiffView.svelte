@@ -529,7 +529,7 @@
             <div class="group/line relative flex bg-red-950/30 text-red-300 px-2 diff-del {inRange ? 'outline outline-1 outline-primary/60' : ''}">
               {@render addButton(side, num, 'removed ', line.text)}
               <span class="shrink-0 w-8 text-right text-muted-foreground mr-2 select-none">{num ?? ''}</span>
-              <span class="shrink-0 text-red-500 select-none mr-1">-</span>
+              <span class="shrink-0 text-red-400 select-none mr-1">-</span>
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
               <span data-code class="flex-1 min-w-0 whitespace-pre-wrap break-all">{@html hl(line.text, intraline.get(idx))}</span>
             </div>
@@ -550,7 +550,9 @@
 {/if}
 
 <style>
-  /* Intraline marks: stronger tint of the line colour, no text colour change. */
-  .diff-add :global(mark.diff-mark) { background-color: rgb(34 197 94 / 0.32); color: inherit; }
-  .diff-del :global(mark.diff-mark) { background-color: rgb(239 68 68 / 0.32); color: inherit; }
+  /* Intraline marks: stronger tint of the line colour. The text keeps its
+     colour, or takes a stronger one of the same hue where the tint leaves too
+     little contrast (--hl-mark, globals.css). */
+  .diff-add :global(mark.diff-mark) { background-color: rgb(34 197 94 / 0.32); color: var(--hl-mark, inherit); }
+  .diff-del :global(mark.diff-mark) { background-color: rgb(239 68 68 / 0.32); color: var(--hl-mark, inherit); }
 </style>
