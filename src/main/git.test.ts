@@ -525,16 +525,15 @@ describe('commit()', () => {
 
 describe('isTracked()', () => {
   it('asks git whether the path is in the index', async () => {
-    const exits = (exitCode: number, stderr = '') => mockExeca.mockResolvedValue({ exitCode, stdout: '', stderr } as GitResult);
-    exits(0);
+    mockExeca.mockResolvedValue(printed('src/a.ts\0'));
     expect(await isTracked('/repo', 'src/a.ts')).toBe(true);
-    expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '--error-unmatch', '--', ':(literal)src/a.ts'], expect.objectContaining({ cwd: '/repo' }));
+    expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '-z', '--', ':(literal)src/a.ts', ':(exclude,glob)src/a.ts/**'], { cwd: '/repo' });
 
-    exits(1, "error: pathspec 'new.ts' did not match any file(s) known to git");
+    mockExeca.mockResolvedValue(printed(''));
     expect(await isTracked('/repo', 'new.ts')).toBe(false);
 
     // Git failing doesn't make it a new file.
-    exits(128, 'fatal: index file corrupt');
+    mockExeca.mockRejectedValue(new Error('fatal: index file corrupt'));
     await expect(isTracked('/repo', 'src/a.ts')).rejects.toThrow('index file corrupt');
   });
 });

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
 import * as processHost from './process-host.js';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push, readStaged, commit as commitStaged, hashWorkingFiles, syncStatus, isPushRefused, fetchAfterStop } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, isTracked, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push, readStaged, commit as commitStaged, hashWorkingFiles, syncStatus, isPushRefused, fetchAfterStop } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // The real one, unless a test makes a file one that can't be deleted.
@@ -801,6 +801,81 @@ describe('a name with pattern characters', () => {
 
     expect(fs.readFileSync(path.join(repo, 'pages', 'i.tsx'), 'utf8')).toBe('i\nedited\n');
     expect(run('status', '--porcelain')).toBe('M pages/i.tsx');
+  });
+});
+
+describe('a folder where a file was, and the other way round', () => {
+  const at = (rel: string) => path.join(repo, rel);
+  const status = () => execFileSync('git', ['status', '--porcelain', '--no-renames', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' }).split('\n').filter(Boolean);
+  const files = (patch: string | null) => patch!.split('\n').filter((l) => l.startsWith('diff --git '));
+
+  beforeEach(() => {
+    commit('config', 'one file');
+    commit('[id].tsx', 'a page');
+  });
+
+  it.each(['config', '[id].tsx'])("are each staged, diffed and unstaged alone: %s became a folder", async (name) => {
+    fs.rmSync(at(name));
+    fs.mkdirSync(at(name));
+    fs.writeFileSync(at(`${name}/a.ts`), 'not to be staged\n');
+    expect(files(await fileDiff(repo, name))).toEqual([`diff --git a/${name} b/${name}`]);
+
+    await stageFile(repo, name);
+    expect(status()).toEqual([`D  ${name}`, `?? ${name}/a.ts`]);
+
+    await stageFile(repo, `${name}/a.ts`);
+    expect(files(await fileDiff(repo, name, { staged: true }))).toEqual([`diff --git a/${name} b/${name}`]);
+
+    // Git can't have both, and what is staged of a.ts may be nowhere else.
+    await expect(unstageFile(repo, name)).rejects.toThrow(`Unstage ${name}/a.ts first`);
+    expect(status()).toEqual([`D  ${name}`, `A  ${name}/a.ts`]);
+
+    await unstageFile(repo, `${name}/a.ts`);
+    await unstageFile(repo, name);
+    expect(status()).toEqual([` D ${name}`, `?? ${name}/a.ts`]);
+  });
+
+  it('are each diffed and unstaged alone: a folder became a file', async () => {
+    fs.mkdirSync(at('lib'));
+    commit('lib/a.ts', 'a');
+    commit('lib/b.ts', 'b');
+    fs.rmSync(at('lib'), { recursive: true });
+    fs.writeFileSync(at('lib'), 'new\n');
+    expect(await fileDiff(repo, 'lib')).toBe('');
+    expect(await isTracked(repo, 'lib')).toBe(false);
+
+    await stageFile(repo, 'lib');
+    expect(status()).toEqual(['A  lib', 'D  lib/a.ts', 'D  lib/b.ts']);
+    expect(files(await fileDiff(repo, 'lib', { staged: true }))).toEqual(['diff --git a/lib b/lib']);
+
+    await unstageFile(repo, 'lib');
+    expect(run('diff', '--cached', '--name-status', '--no-renames').split('\n')).toEqual(['D\tlib/a.ts', 'D\tlib/b.ts']);
+  });
+
+  it('show only the rename of a file moved into a folder of its name', async () => {
+    commit('tool', Array.from({ length: 30 }, (_, i) => `line ${i}`).join('\n'));
+    fs.renameSync(at('tool'), at('moved'));
+    fs.mkdirSync(at('tool'));
+    fs.renameSync(at('moved'), at('tool/main'));
+    fs.writeFileSync(at('tool/other'), 'other\n');
+    run('add', '-A');
+
+    expect(files(await fileDiff(repo, 'tool/main', { staged: true, renamedFrom: 'tool' }))).toEqual(['diff --git a/tool b/tool/main']);
+    await expect(unstageFile(repo, 'tool/main')).rejects.toThrow('Unstage tool/other first');
+    await unstageFile(repo, 'tool/other');
+    await unstageFile(repo, 'tool/main');
+    expect(status()).toEqual([' D tool', '?? tool/main', '?? tool/other']);
+  });
+
+  it('keep what is staged in the folder when the file is asked back', async () => {
+    fs.rmSync(at('config'));
+    fs.mkdirSync(at('config'));
+    fs.writeFileSync(at('config/a.ts'), 'only staged\n');
+    run('add', '-A');
+    fs.rmSync(at('config'), { recursive: true });
+
+    await expect(revertFile(repo, 'config', true, undefined, true)).rejects.toThrow('Unstage config/a.ts first');
+    expect(run('show', ':config/a.ts')).toBe('only staged');
   });
 });
 

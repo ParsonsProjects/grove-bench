@@ -7,7 +7,7 @@ import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { MAX_LISTED_COMMITS, type BranchCommit, type CommitEntry, type FileDiffResult, type GitOperation, type GitOpResult, type GitSyncStatus, type SyncPr } from '../shared/types.js';
-import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
+import { parseHashObjectOutput, porcelainRecords, type PorcelainRecord } from './git-status-parser.js';
 import { copyIndex } from './index-copy.js';
 import { pathExists, withLockRetry } from './fs-utils.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
@@ -616,7 +616,12 @@ export const DRAWN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--fi
  *  the brackets in `[id].tsx` as a pattern. `renamedFrom`: its old path,
  *  without which git shows a renamed file as entirely new. */
 export function fileDiffArgs(refs: string[], relPath: string, renamedFrom?: string): string[] {
-  return ['diff', ...DRAWN_DIFF, ...refs, '--', ...(renamedFrom ? [literal(renamedFrom)] : []), literal(relPath)];
+  // A file moved into a folder of its own name, or out of one: what else is
+  // in the folder is no rename.
+  if (renamedFrom && (isInside(relPath, renamedFrom) || isInside(renamedFrom, relPath))) {
+    return ['diff', ...DRAWN_DIFF, '--diff-filter=R', ...refs, '--', literal(renamedFrom), literal(relPath)];
+  }
+  return ['diff', ...DRAWN_DIFF, ...refs, '--', ...(renamedFrom ? justThis(renamedFrom) : []), ...justThis(relPath)];
 }
 
 /**
@@ -641,9 +646,7 @@ export async function fileDiff(
 /** Whether git tracks a path (it is in the index), unlike a new or ignored
  *  file. Throws when git can't say. */
 export async function isTracked(cwd: string, relPath: string): Promise<boolean> {
-  const { exitCode, stderr } = await gitExit(['ls-files', '--error-unmatch', '--', literal(relPath)], cwd);
-  if (exitCode === 0 || exitCode === 1) return exitCode === 0;
-  throw new Error(stderr.trim() || 'git ls-files failed');
+  return (await git(['ls-files', '-z', '--', ...justThis(relPath)], cwd)) !== '';
 }
 
 /** Diff a single file from one commit or tree to another, or null when it's
@@ -868,6 +871,20 @@ async function refuseOwnRepository(cwd: string, relPath: string): Promise<void> 
   throw new Error(ownRepositoryReason(plainPath(relPath)));
 }
 
+/** `literal` takes the files in a folder of that name too, one that is now
+ *  where the file was or the other way round: this is the file alone. */
+const justThis = (relPath: string) => [literal(relPath), `:(exclude,glob)${gitPath(relPath).replace(/[[*?]/g, '[$&]')}/**`];
+
+const isInside = (relPath: string, folder: string) => gitPath(relPath).startsWith(`${gitPath(folder)}/`);
+
+/** Throw when files in a folder where `relPath` was are staged. Git can't have
+ *  both staged, so it would drop those, and what is staged of them may be
+ *  nowhere else. `but`: one that goes anyway. */
+function refuseOverStaged(records: PorcelainRecord[], relPath: string, but?: string): void {
+  const inside = records.find((r) => !' ?D'.includes(r.xy[0]) && isInside(r.path, relPath) && r.path !== (but && gitPath(but)));
+  if (inside) throw new Error(`Git can't have both ${relPath} and ${inside.path} staged. Unstage ${inside.path} first, then try again.`);
+}
+
 /** What is on disk where git would write `rel` (with forward slashes): `rel`
  *  itself, or a file or link that is where one of its folders goes. Null
  *  when nothing is. */
@@ -913,7 +930,8 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
   // The whole tree: a rename only reads as one with both its paths in view.
   // And every untracked file, as the list shows them: git's default gives a
   // new folder as one entry, its files unnamed.
-  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd)).find((r) => r.path === gitPath(relPath));
+  const records = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd));
+  const record = records.find((r) => r.path === gitPath(relPath));
   if (record && isConflictCode(record.xy)) {
     // Neither side is safe: checkout refuses an unmerged path, and rm would
     // delete a file both branches added, HEAD's copy included.
@@ -938,6 +956,7 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
         ? `Can't undo a rename that only changes letter case here. Use git mv in the terminal.`
         : `Can't undo the rename while something is at ${taken.path}. Move it, then try again.`);
     }
+    if (staged) refuseOverStaged(records, renamedNow, relPath);
     await git(staged ? ['checkout', 'HEAD', '--', literal(renamedNow)] : ['checkout', '--', literal(renamedNow)], cwd);
     await git(['rm', '-f', '-q', '--', literal(relPath)], cwd);
   } else if (record?.xy === '??') {
@@ -957,6 +976,7 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
     if (taken) {
       throw new Error(`Can't bring ${relPath} back while something is at ${taken.path}. Move it, then try again${staged ? `, or unstage the deletion to keep what's there` : ''}.`);
     }
+    if (staged) refuseOverStaged(records, relPath);
     await git(['checkout', ...(staged ? ['HEAD'] : []), '--', literal(relPath)], cwd);
   } else if (staged) {
     await git(['checkout', 'HEAD', '--', literal(relPath)], cwd);
@@ -977,6 +997,11 @@ export async function stageFile(cwd: string, relPath: string): Promise<void> {
     if (mode === SUBMODULE_MODE && (await gitExit(['diff', '--quiet', '--ignore-submodules=dirty', '--', literal(relPath)], cwd)).exitCode === 0) {
       throw new Error(`${plainPath(relPath)} is a submodule, and only files in it changed. Commit them in its own folder first, then stage it here.`);
     }
+    // A new folder where the file was, whose files `git add` would take too.
+    if (mode !== SUBMODULE_MODE) {
+      await git(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
+      return;
+    }
   }
   // Staging a file in conflict is how git marks it resolved.
   if (await hasLeftoverConflictMarkers(cwd, relPath)) {
@@ -989,7 +1014,7 @@ export async function stageFile(cwd: string, relPath: string): Promise<void> {
  *  `git diff --check` knows a .gitattributes conflict-marker-size too. A
  *  file not in conflict is never refused: its lines are its own. */
 async function hasLeftoverConflictMarkers(cwd: string, relPath: string): Promise<boolean> {
-  if (!(await git(['ls-files', '--unmerged', '-z', '--', literal(relPath)], cwd))) return false;
+  if (!(await git(['ls-files', '--unmerged', '-z', '--', ...justThis(relPath)], cwd))) return false;
   // It exits 2 for whitespace errors as well, so the lines are read.
   const { stdout } = await runProcess('git', ['diff', '--check', '--', literal(relPath)], { cwd, reject: false });
   return /: leftover conflict marker$/m.test(stdout);
@@ -999,9 +1024,20 @@ async function hasLeftoverConflictMarkers(cwd: string, relPath: string): Promise
  *  HEAD). A staged rename is unstaged whole: resetting only the new path
  *  would leave the old one's deletion staged, for the next commit to take. */
 export async function unstageFile(cwd: string, relPath: string): Promise<void> {
-  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=no'], cwd)).find((r) => r.path === gitPath(relPath));
+  const records = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=no'], cwd));
+  const record = records.find((r) => r.path === gitPath(relPath));
+  if (record?.xy[0] === 'A' || record?.xy[0] === 'C') {
+    // Not reset: where its name was a folder's, that unstages the files
+    // deleted in it too.
+    await git(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
+    return;
+  }
   const renamedFrom = record?.xy[0] === 'R' ? record.origPath : undefined;
-  await git(['reset', '-q', 'HEAD', '--', literal(relPath), ...(renamedFrom ? [literal(renamedFrom)] : [])], cwd);
+  refuseOverStaged(records, renamedFrom ?? relPath, relPath);
+  // Of two names where one is the other's folder, the old one back is enough:
+  // the new one can't stay beside it.
+  const paths = renamedFrom && (isInside(relPath, renamedFrom) || isInside(renamedFrom, relPath)) ? [renamedFrom] : [relPath, ...(renamedFrom ? [renamedFrom] : [])];
+  await git(['reset', '-q', 'HEAD', '--', ...paths.map(literal)], cwd);
 }
 
 /** What is staged: a record per file with its old and new content's ids, to
