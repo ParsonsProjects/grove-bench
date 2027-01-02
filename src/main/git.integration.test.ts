@@ -921,6 +921,14 @@ describe('a folder where a file was, and the other way round', () => {
 });
 
 describe('a file diff', () => {
+  it("keeps the last line's carriage return", async () => {
+    fs.writeFileSync(path.join(repo, 'crlf.txt'), 'one\r\n');
+    run('add', '.');
+    run('commit', '-qm', 'crlf');
+    fs.writeFileSync(path.join(repo, 'crlf.txt'), 'one\r\ntwo\r\n');
+    expect((await fileDiff(repo, 'crlf.txt'))!.split('\n').slice(-2)).toEqual([' one\r', '+two\r']);
+  });
+
   it('stops git once the patch is over the size limit, rather than reading it all', async () => {
     // A 3.9 MB file with every line changed: a patch of about 8 MB.
     const lines = (word: string) => Array.from({ length: 150_000 }, (_, i) => `${word} ${i} padding padding`).join('\n');

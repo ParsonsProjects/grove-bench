@@ -47,6 +47,9 @@ export interface GitOptions {
   optionalLocks?: false;
   /** Written to git's standard input (`update-ref --stdin`). */
   input?: string;
+  /** false: with the newline it ends in, and a carriage return before that,
+   *  which execa takes off. */
+  stripFinalNewline?: false;
 }
 
 /** The parts of a failed command's error that hold what it wrote. The log
@@ -74,6 +77,7 @@ export async function git(args: string[], cwd: string, opts?: GitOptions): Promi
     ...(opts?.maxBuffer ? { maxBuffer: opts.maxBuffer } : {}),
     ...(opts?.optionalLocks === false ? { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } } : {}),
     ...(opts?.input !== undefined ? { input: opts.input } : {}),
+    ...(opts?.stripFinalNewline === false ? { stripFinalNewline: false } : {}),
   }).catch(throwWithoutSignIns);
   return result.stdout;
 }
@@ -787,7 +791,8 @@ export function patchResult(patch: string): FileDiffResult {
 /**
  * `git <args>` for a patch to show in a diff, or null when it's too large.
  * Git is stopped once it has written more than `maxChars` characters, plus
- * the final newline execa counts before taking it off. By default that's
+ * the final newline, which is taken off here: execa would take the carriage
+ * return of a CRLF file's last line with it. By default that's
  * MAX_TEXT_FILE_BYTES: a character is at least one byte, so the patch is
  * then over the limit and patchResult would turn it away. Reading on (execa
  * reads up to 100 MB, then fails, which showed as "No diff available")
@@ -795,7 +800,7 @@ export function patchResult(patch: string): FileDiffResult {
  */
 export async function gitPatch(args: string[], cwd: string, maxChars = MAX_TEXT_FILE_BYTES): Promise<string | null> {
   try {
-    return await git(args, cwd, { maxBuffer: maxChars + 1 });
+    return (await git(args, cwd, { maxBuffer: maxChars + 1, stripFinalNewline: false })).replace(/\n$/, '');
   } catch (e) {
     if ((e as { isMaxBuffer?: unknown } | null)?.isMaxBuffer === true) return null;
     throw e;

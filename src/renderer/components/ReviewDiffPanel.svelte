@@ -1602,6 +1602,9 @@
         {:else if diffResult === undefined}
           <!-- Its first read: a reload keeps the last diff on screen instead. -->
           <div class="text-xs text-muted-foreground py-2">Loading diff…</div>
+        {:else if hasStaging && diffResult.kind === 'text' && !diffResult.patch && selectedEntry.status === 'modified' && !selectedEntry.staged}
+          <!-- Git lists a file by its size, without reading it, until it's staged. -->
+          <Notice tone="neutral"><p>Git finds no changes to show here. If the file stays in the list, only its line endings differ, or something else git evens out when it stores a file. Staging it takes it off the list.</p></Notice>
         {:else if selectedNotes.length === 0}
           <div class="text-xs text-muted-foreground py-2">No diff available</div>
         {/if}

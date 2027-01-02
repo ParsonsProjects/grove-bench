@@ -542,27 +542,27 @@ describe('fileDiff()', () => {
   it('diffs the working tree against the index for unstaged changes', async () => {
     mockExeca.mockResolvedValue(printed('unstaged patch'));
     const out = await fileDiff('/repo', 'src/a.ts', { staged: false });
-    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1, stripFinalNewline: false });
     expect(out).toBe('unstaged patch');
   });
 
   it('diffs the index against HEAD for staged changes (--cached)', async () => {
     mockExeca.mockResolvedValue(printed('staged patch'));
     const out = await fileDiff('/repo', 'src/a.ts', { staged: true });
-    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs(['--cached'], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs(['--cached'], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1, stripFinalNewline: false });
     expect(out).toBe('staged patch');
   });
 
   it('defaults to the unstaged (working-tree) diff', async () => {
     mockExeca.mockResolvedValue(printed(''));
     await fileDiff('/repo', 'src/a.ts');
-    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1, stripFinalNewline: false });
   });
 
   it('stops git at a limit the caller gives', async () => {
     mockExeca.mockResolvedValue(printed('patch'));
     await gitPatch(['diff'], '/repo', 1000);
-    expect(mockExeca).toHaveBeenCalledWith('git', ['diff'], { cwd: '/repo', maxBuffer: 1001 });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['diff'], { cwd: '/repo', maxBuffer: 1001, stripFinalNewline: false });
   });
 
   it('gives null for a patch git was stopped writing, and passes other failures on', async () => {

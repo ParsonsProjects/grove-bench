@@ -483,6 +483,12 @@ describe('A change that the lines as drawn hide', () => {
     expect(container).toHaveTextContent('same();');
   });
 
+  it('is said in place of the diff when git stores the file the same, as with other line endings', async () => {
+    const { shows, container } = open([entry('a.ts')], { 'a.ts:false': { kind: 'text', patch: '' } }, { onStage: vi.fn(), onUnstage: vi.fn() });
+    await shows('Git finds no changes to show here.');
+    expect(container).not.toHaveTextContent('No diff available');
+  });
+
   it("is said in place of the diff when only the file's mode changed", async () => {
     const { shows, container } = open([entry('run.sh')], { 'run.sh:false': { kind: 'text', patch: 'diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n' } });
     await shows("Only the file's mode changed, from 100644 to 100755");
