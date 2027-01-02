@@ -6,11 +6,12 @@
  * worked on, and errors. No tool output and no thinking, which would bury
  * the conversation; the JSON has all of it, as the thread's saved events.
  */
-import { Lexer, type Token, type Tokens } from 'marked';
+import { Marked, type Token, type Tokens } from 'marked';
 import type { AgentEvent } from '../shared/types.js';
 import { DEFAULT_DENY_MESSAGE, PLAN_RESTART_MESSAGE, subagentParent } from '../shared/types.js';
 import { toolViewOf, toolViewSummary } from '../shared/tool-view.js';
 import { localDay } from '../shared/limits.js';
+import { lexBounded, markdownLimits } from '../shared/markdown-limits.js';
 import { userEventParts } from '../shared/prompt-text.js';
 import { safeFileName } from './fs-utils.js';
 import { toolCalls } from './tool-calls.js';
@@ -51,11 +52,16 @@ function plain(text: string): string {
     .replace(/_(?![A-Za-z0-9])|(?<![A-Za-z0-9])_/g, '\\_');
 }
 
+const markdown = new Marked(markdownLimits());
+/** A message as Markdown, in a time that goes by its length whatever it says:
+ *  the whole app waits for it. */
+const readMarkdown = (text: string) => lexBounded(text, markdown.defaults);
+
 /** The fence that would close the code block `text` leaves open (a reply cut
  *  off, say), or '' when none is. One in a list or a quote ends with that. */
 function openFence(text: string): string {
   if (!/`{3}|~{3}/.test(text)) return '';
-  const last = new Lexer().blockTokens(text.replace(/\r\n?/g, '\n'), []).at(-1);
+  const last = readMarkdown(text).at(-1);
   const [first, ...rest] = last?.type === 'code' ? last.raw.split('\n') : [''];
   const [, fence] = /^ {0,3}(`{3,}|~{3,})/.exec(first) ?? [];
   if (!fence) return '';
@@ -138,7 +144,7 @@ function openHtml(text: string, all: boolean): Set<number> {
     }
     seen = before + total;
   };
-  Lexer.lex(text).forEach(read);
+  readMarkdown(text).forEach(read);
   const first = new Map<number, number>();
   found.push(...elements);
   for (const e of found) first.set(e.stretch, Math.min(e.at, first.get(e.stretch) ?? Infinity));

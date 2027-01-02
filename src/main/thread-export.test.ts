@@ -120,10 +120,18 @@ describe('threadMarkdown', () => {
       const started = performance.now();
       said('<script> and <!-- and <title>\n\n'.repeat(2000));
       for (const open of ['<a ', '<a b="']) said('<script>' + open.repeat(30_000));
-      // Fewer: marked itself reads on to the end for each of these.
+      // Fewer: `said` reads on to the end for each of these.
       for (const open of ['<!-- ', '<?']) said('<script>' + open.repeat(5000));
       expect(performance.now() - started).toBeLessThan(5000);
     });
+
+    it.each(['``a``, ', '*a_ ', '1. ', '> '])('stays fast on a long message of %j', (piece) => {
+      const started = performance.now();
+      const text = `a <b [\n\n${piece.repeat(65_536 / piece.length)}`;
+      const md = threadMarkdown([{ type: 'assistant_text', text, uuid: 'a1' }], info, when);
+      expect(md).toContain(text.slice(6, -piece.length));
+      expect(performance.now() - started).toBeLessThan(10_000);
+    }, 60_000);
   });
 
   it('keeps an error on one quoted line', () => {
