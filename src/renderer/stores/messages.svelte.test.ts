@@ -1124,6 +1124,57 @@ describe('ingestEvent — tool_progress', () => {
   });
 });
 
+describe('what the thread is at after a tool finishes', () => {
+  const call = (toolUseId: string, extra: Partial<Extract<AgentEvent, { type: 'assistant_tool_use' }>> = {}): AgentEvent =>
+    ({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: { command: `run ${toolUseId}` }, toolUseId, uuid: toolUseId, ...extra });
+  const done = (toolUseId: string, parentToolUseId?: string): AgentEvent =>
+    ({ type: 'tool_result', toolUseId, content: 'ok', isError: false, ...(parentToolUseId ? { parentToolUseId } : {}) });
+  const ingest = (...events: AgentEvent[]) => { for (const e of events) messageStore.ingestEvent(SID, e); };
+
+  it('says it is working, not the tool that has finished', () => {
+    ingest(call('a'), done('a'));
+    expect(messageStore.getActivity(SID)).toEqual({ activity: 'idle' });
+    expect(messageStore.getIsRunning(SID)).toBe(true);
+  });
+
+  it('names the first of the other calls still running, until the last is done', () => {
+    ingest(call('a'), call('b'), call('c'), done('c'));
+    expect(messageStore.getActivity(SID)).toEqual({ activity: 'tool_starting', toolName: 'Bash', toolSummary: 'run a', toolUseId: 'a' });
+    ingest(done('a'));
+    expect(messageStore.getActivity(SID)).toMatchObject({ toolUseId: 'b' });
+    ingest(done('b'));
+    expect(messageStore.getActivity(SID)).toEqual({ activity: 'idle' });
+  });
+
+  it('stays at a call when another one finishes, or one of a subagent', () => {
+    ingest(call('a'), call('agent', { toolName: 'Agent' }), call('sub', { parentToolUseId: 'agent' }), done('sub', 'agent'), done('a'));
+    expect(messageStore.getActivity(SID)).toMatchObject({ toolName: 'Agent', toolUseId: 'agent' });
+  });
+
+  it("never names a subagent's call, nor one of an earlier turn", () => {
+    ingest(call('old'), { type: 'result', subtype: 'success', isError: false });
+    ingest(call('a'), call('sub', { parentToolUseId: 'bg' }), done('a'));
+    expect(messageStore.getActivity(SID)).toEqual({ activity: 'idle' });
+  });
+
+  it('names one that waits for an answer only when no other runs', () => {
+    ingest(call('a'), call('b'), call('c'), { type: 'permission_request', requestId: 'r', toolUseId: 'a', toolName: 'Bash', toolInput: {} }, done('c'));
+    expect(messageStore.getActivity(SID)).toMatchObject({ toolUseId: 'b' });
+    ingest(done('b'));
+    expect(messageStore.getActivity(SID)).toMatchObject({ toolUseId: 'a' });
+  });
+
+  it('leaves thinking and writing alone', () => {
+    ingest(call('a'), { type: 'activity', activity: 'generating' }, done('a'));
+    expect(messageStore.getActivity(SID)).toEqual({ activity: 'generating' });
+  });
+
+  it('is right after a reload too', () => {
+    messageStore.replayEvents(SID, [call('a'), call('b'), done('b')]);
+    expect(messageStore.getActivity(SID)).toMatchObject({ toolUseId: 'a', toolSummary: 'run a' });
+  });
+});
+
 describe('ingestEvent — activity', () => {
   it('sets running when not idle', () => {
     messageStore.ingestEvent(SID, { type: 'activity', activity: 'generating' });

@@ -3052,6 +3052,8 @@ class MessageStore {
           ? [...existing, ...buffer]
           : buffer;
       }
+      const at = this.activityBySession[sessionId]?.toolUseId;
+      if (at && this.findToolCall(sessionId, at)?.pending === false) this.leaveCall(sessionId, at);
     }
   }
 
@@ -3936,10 +3938,32 @@ class MessageStore {
     if (!matchedCall) this.noteOrphan(sessionId, event);
     // It runs no more, so nothing is left to count.
     this.stopCountingTool(sessionId, event.toolUseId);
+    // Once, at the end of a replay (replayEvents): each time looks through the turn.
+    if (this._replayBuffer === null) this.leaveCall(sessionId, event.toolUseId);
     // Refresh git status after file-modifying tool calls
     if (this.sideEffects && matchedCall && changesFiles(toolViewOf(matchedCall), matchedCall.toolCategory)) {
       gitStatusStore.filesChanged(sessionId);
     }
+  }
+
+  /** A call the thread was shown to be at has finished: it is at another of
+   *  this turn's still running, the first one, as calls that wait for each
+   *  other run in order. With none left it is working, until the agent says
+   *  on what. */
+  private leaveCall(sessionId: string, toolUseId: string) {
+    const activity = this.activityBySession[sessionId];
+    if (activity?.activity !== 'tool_starting' || activity.toolUseId !== toolUseId) return;
+    const msgs = this.getMessagesForMutation(sessionId);
+    let next: ChatToolCallMessage | undefined;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.kind === 'result') break;
+      // One that waits for your answer isn't running: only when no other is.
+      if (m.kind === 'tool_call' && m.pending && !m.parentToolUseId && (!m.awaitingPermission || !next || next.awaitingPermission)) next = m;
+    }
+    this.activityBySession[sessionId] = next
+      ? { activity: 'tool_starting', toolName: next.toolName, toolSummary: toolCallSummary(next), toolUseId: next.toolUseId }
+      : { activity: 'idle' };
   }
 
   private onPermissionRequest(sessionId: string, event: Extract<AgentEvent, { type: 'permission_request' }>) {
