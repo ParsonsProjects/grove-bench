@@ -2155,6 +2155,31 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
     expect(pendingById()).toEqual({ own: false, fg: false, 'fg-child': false, bg: false, 'bg-child': true });
   });
 
+  it("leaves running what a subagent under a background one is at, after an interrupt and a reload", () => {
+    const call = (toolUseId: string, toolName: string, parentToolUseId?: string) => ev({ type: 'assistant_tool_use', toolName, toolInput: {}, toolUseId, uuid: toolUseId, ...(parentToolUseId ? { parentToolUseId } : {}) });
+    const events = [
+      ev({ type: 'user_message', text: 'Go', uuid: 'u1' }),
+      call('bg', 'Agent'),
+      ev({ type: 'task_started', taskId: 'task-bg', toolUseId: 'bg', description: 'Check', taskType: 'local_agent' }),
+      ev({ type: 'background_tasks_changed', tasks: [{ taskId: 'task-bg', description: 'Check', taskType: 'local_agent' }] }),
+      ev({ type: 'tool_result', toolUseId: 'bg', content: 'Started', isError: false }),
+      call('nested', 'Agent', 'bg'),
+      ev({ type: 'task_started', taskId: 'task-nested', toolUseId: 'nested', description: 'Look', taskType: 'local_agent' }),
+      call('nested-child', 'Bash', 'nested'),
+      // A subagent the background one waits on isn't in the agent's list.
+      ev({ type: 'background_tasks_changed', tasks: [{ taskId: 'task-bg', description: 'Check', taskType: 'local_agent' }] }),
+      call('own', 'Bash'),
+    ];
+    const pending = () => messageStore.getMessages(SID).flatMap((m) => (m.kind === 'tool_call' && m.pending ? [m.toolUseId] : []));
+    for (const e of events) messageStore.ingestEvent(SID, e);
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+    expect(pending()).toEqual(['nested', 'nested-child']);
+
+    messageStore.destroySession(SID);
+    messageStore.replayEvents(SID, [...events, ev({ type: 'result', subtype: 'success', isError: false })]);
+    expect(pending()).toEqual(['nested', 'nested-child']);
+  });
+
   it("settles a background subagent's calls too when the agent itself stopped", () => {
     seedSubagents();
     messageStore.markSessionStopped(SID);

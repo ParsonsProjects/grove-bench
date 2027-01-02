@@ -4870,10 +4870,15 @@ class MessageStore {
   private settleReplayedToolCalls(sessionId: string, exited: boolean) {
     const buffer = this._replayBuffer;
     if (!buffer || this._replaySessionId !== sessionId) return;
+    // Looked up only for a subagent's call: this runs for every turn replayed.
+    let agents: ReadonlySet<string> | undefined;
     for (let i = 0; i < buffer.length; i++) {
       const m = buffer[i];
       if (m.kind !== 'tool_call' || !m.pending) continue;
-      if (!exited && m.parentToolUseId && backgroundTaskStore.isRunningFor(sessionId, m.parentToolUseId)) continue;
+      if (!exited && m.parentToolUseId) {
+        agents ??= this.backgroundCalls(sessionId, buffer);
+        if (this.isCallUnder(sessionId, m.toolUseId, agents)) continue;
+      }
       buffer[i] = { ...m, pending: false };
     }
   }
