@@ -15,6 +15,7 @@
   import { lazyComponent } from '../lib/lazy-component.js';
   import { focusMarked, letGoOfHidden } from '../lib/regions.js';
   import { focusMessageBox } from '../lib/return-focus.js';
+  import { sayError } from '../lib/os-notify.js';
   import { isWaiting, waitingText } from '../lib/waiting-request.js';
   import GitNotice from './GitNotice.svelte';
   import LazyTab from './LazyTab.svelte';
@@ -303,6 +304,11 @@
       // after the replay unless the page already has them: a new
       // conversation's first events land in that window, and were shown
       // twice.
+      // The pane's own listener reads out an error as it happens, which one
+      // replayed from the history isn't.
+      stopListening = window.groveBench.onAgentEvent(sessionId, (event) => {
+        if (event.type === 'error') sayError(sessionId, event.message);
+      });
       messageStore.subscribe(sessionId);
       messageStore.holdLiveEvents(sessionId);
       // What its agent has (MCP servers, skills, commands), from main: the
@@ -384,10 +390,9 @@
       if (destroyed) return;
       historyFailed = true;
       console.error(`[WorkspacePane] history replay failed for ${sessionId}:`, e);
-      messageStore.ingestEvent(sessionId, {
-        type: 'error',
-        message: `Failed to load thread history: ${errorMessage(e)}`,
-      });
+      const message = `Failed to load thread history: ${errorMessage(e)}`;
+      messageStore.ingestEvent(sessionId, { type: 'error', message });
+      sayError(sessionId, message);
     } finally {
       gitStatusStore.unsuppressRefresh(sessionId);
       if (!destroyed) {
@@ -414,8 +419,10 @@
   });
 
   let destroyed = false;
+  let stopListening: (() => void) | undefined;
   onDestroy(() => {
     destroyed = true;
+    stopListening?.();
     if (prStore.creatingPrFor && threadOf(prStore.creatingPrFor) === sessionId) prStore.creatingPrFor = null;
     if (prStore.publishingFor && threadOf(prStore.publishingFor) === sessionId) prStore.publishingFor = null;
     window.removeEventListener('keydown', handleKeydown);

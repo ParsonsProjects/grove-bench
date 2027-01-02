@@ -20,6 +20,7 @@ import { checkoutId } from '../../shared/checkout-id.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { checkpointStore } from '../stores/checkpoints.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
+import { announcer } from '../stores/announcer.svelte.js';
 import { dockStore } from '../stores/dock.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 
@@ -682,6 +683,32 @@ describe('WorkspacePane loading a running thread', () => {
 
     await waitFor(() => expect(messageStore.getSystemInfo(SID)).toEqual(info));
     expect(mockGroveBench.getSystemInfo).toHaveBeenCalledWith(SID);
+  });
+});
+
+describe('WorkspacePane reading out errors', () => {
+  it('says a new error in the open thread once, and not one from its history', async () => {
+    const listeners: ((event: unknown) => void)[] = [];
+    mockGroveBench.onAgentEvent.mockImplementation(((_id: string, cb: (event: unknown) => void) => {
+      listeners.push(cb);
+      return () => {};
+    }) as never);
+    mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({
+      events: [{ type: 'error', message: 'An old error' }], totalCount: 1, startIndex: 0, turn: IDLE_TURN,
+    } as never);
+    announcer.lines = [];
+    try {
+      render(WorkspacePane, { sessionId: 'n1' });
+      expect(await screen.findByText('An old error')).toBeInTheDocument();
+      expect(announcer.lines).toEqual([]);
+
+      for (const listener of listeners) listener({ type: 'error', message: 'Not delivered' });
+      expect(await screen.findByText('Not delivered')).toBeInTheDocument();
+      expect(announcer.lines.map((l) => l.text)).toEqual(['Not delivered']);
+    } finally {
+      announcer.lines = [];
+      mockGroveBench.onAgentEvent.mockImplementation(() => vi.fn());
+    }
   });
 });
 
