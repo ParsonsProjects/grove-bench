@@ -1038,9 +1038,18 @@ export interface DiffHistoryEntry extends DiffStats {
 export interface DiffHistoryResult {
   entries: DiffHistoryEntry[];
   total: DiffStats;
-  /** Folders snapshots leave out: git repositories with no commit yet, which
-   *  git can't take in. Absent when there are none. */
-  leftOut?: string[];
+  /** What the thread's snapshots leave out that is still there. Absent when
+   *  there is nothing. */
+  leftOut?: LeftOutPath[];
+}
+
+/** A file or folder snapshots leave out, which a rewind doesn't touch: a
+ *  git repository with no commit yet, which git can't take in, a file that
+ *  couldn't be read, or an untracked one too large to copy. */
+export interface LeftOutPath {
+  /** From the top of the worktree. */
+  path: string;
+  why: 'no-commits' | 'unreadable' | 'too-large';
 }
 
 // ─── PR Info ───

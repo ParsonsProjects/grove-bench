@@ -104,10 +104,13 @@ describe('CheckpointsPanel on the shared review panel', () => {
     store.sessions = [];
   });
 
-  it('names the folders checkpoints leave out', () => {
-    checkpointStore.historyBySession = { [SID]: { entries: [], total: { filesChanged: 0, additions: 0, deletions: 0 }, leftOut: ['demo'] } };
+  it('names what checkpoints leave out, and why', () => {
+    const leftOut = [{ path: 'demo', why: 'no-commits' }, { path: 'app.mdf', why: 'unreadable' }, { path: 'a.iso', why: 'too-large' }, { path: 'b.iso', why: 'too-large' }] as const;
+    checkpointStore.historyBySession = { [SID]: { entries: [], total: { filesChanged: 0, additions: 0, deletions: 0 }, leftOut: [...leftOut] } };
     const { getByText } = render(CheckpointsPanel, { sessionId: SID });
     expect(getByText(/Checkpoints leave out demo: a git repository with no commits yet/)).toBeInTheDocument();
+    expect(getByText(/Checkpoints leave out app\.mdf, which couldn't be read: another program may have it open/)).toBeInTheDocument();
+    expect(getByText(/Checkpoints leave out a\.iso and b\.iso, as files over 100 MB that git doesn't track/)).toBeInTheDocument();
   });
 
   it('labels an old checkpoint that stored attached file content with the message text instead', () => {

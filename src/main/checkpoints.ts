@@ -6,7 +6,7 @@ import { changed, filesBrought, headMoves, withBrought, type BroughtIn, type Hea
 import { copyIndex } from './index-copy.js';
 import { parseDiffRaw, parseNumstat as parseNumstatRows } from './git-status-parser.js';
 import { logger } from './logger.js';
-import type { CheckpointDiffScope, DiffHistoryEntry, DiffHistoryResult, DiffStats, FileDiffResult, FileLinesResult, GitStatusResult } from '../shared/types.js';
+import type { CheckpointDiffScope, DiffHistoryEntry, DiffHistoryResult, DiffStats, FileDiffResult, FileLinesResult, GitStatusEntry, GitStatusResult, LeftOutPath } from '../shared/types.js';
 
 const BASELINE_UUID = '__baseline__';
 
@@ -38,20 +38,12 @@ const CHECKPOINT_IDENTITY_ENV: Record<string, string> = {
   GIT_COMMITTER_EMAIL: 'checkpoints@grove-bench.local',
 };
 
-/** Sum a `git diff --numstat` output into aggregate stats. Binary files count
- *  toward filesChanged but contribute no line counts (numstat prints `-`). */
-function parseNumstat(output: string): DiffStats {
-  const stats: DiffStats = { filesChanged: 0, additions: 0, deletions: 0 };
-  for (const line of output.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const parts = trimmed.split('\t');
-    if (parts.length < 3) continue;
-    stats.filesChanged++;
-    const adds = parseInt(parts[0], 10);
-    const dels = parseInt(parts[1], 10);
-    if (!Number.isNaN(adds)) stats.additions += adds;
-    if (!Number.isNaN(dels)) stats.deletions += dels;
+/** Binary files count as changed but have no line counts. */
+function statsOf(entries: readonly GitStatusEntry[]): DiffStats {
+  const stats: DiffStats = { filesChanged: entries.length, additions: 0, deletions: 0 };
+  for (const { additions, deletions } of entries) {
+    stats.additions += additions ?? 0;
+    stats.deletions += deletions ?? 0;
   }
   return stats;
 }
@@ -72,7 +64,7 @@ function restoringRef(sessionId: string): string {
 
 /** A kept copy's message; `staged` is the commit of what was staged then
  *  (keepStaged), which is one of its parents too, so git keeps it. */
-const keptMessage = (staged: string | null) => `grove kept files${staged ? ` staged=${staged}` : ''}`;
+const keptMessage = (staged: string | null, leftOut: readonly LeftOutPath[]) => `grove kept files${staged ? ` staged=${staged}` : ''}${leftOutNote(leftOut)}`;
 
 /** The files a thread's snapshots use (see snapshotTree). */
 interface SnapshotPaths {
@@ -118,30 +110,107 @@ const IGNORE_FILE_CHANGED = /(^|[/'])\.gitignore'\r?$/m;
 
 /** Git's refusal, in `git add`, of a folder that is a repository with no
  *  commit yet (a `git init demo`): its path, from the top of the worktree. */
-const NO_COMMIT_REPO = /^error: '(.+)\/' does not have a commit checked out\r?$/m;
+const NO_COMMIT_REPO = /^error: '(.+)\/' does not have a commit checked out\r?$/gm;
+
+/** Most characters of paths for one git command: Windows allows a command
+ *  line of 32,767. */
+const MAX_PATHS_CHARS = 20_000;
 
 /** Takes in a file whose line endings git would change, which
  *  core.safecrlf=true refuses: a rewind writes only files that differ. */
 const ANY_LINE_ENDINGS = ['-c', 'core.safecrlf=false'];
 
-/** Stage every change into the index `env` names. A repository in it with no
- *  commit yet is left out, as git can't take it in, rather than leave the
- *  thread with no snapshots. Returns git's list and the folders left out. */
-async function addAll(cwd: string, env: Record<string, string>): Promise<{ output: string; leftOut: string[] }> {
-  const leftOut: string[] = [];
+/** The files git couldn't read, in what a failed `git add` wrote: open or
+ *  locked by another program, or not ours to read. Not ones it read but
+ *  couldn't store (a full disk). */
+function unreadableFiles(stderr: string): string[] {
+  return [...stderr.matchAll(/^error: unable to index file '(.+)'\r?$/gm)].map((m) => m[1])
+    .filter((file) => stderr.includes(`error: open("${file}"): `) || stderr.includes(` while indexing ${file}`));
+}
+
+/** Largest untracked file snapshots take in. Each version would stay in the
+ *  project's .git as long as the thread. */
+const MAX_UNTRACKED_BYTES = 100 * 1024 * 1024;
+
+/** The untracked files over MAX_UNTRACKED_BYTES that `git add` would take
+ *  into the index `env` names, or has: relative to `cwd`. `changed`: that
+ *  index may have untracked files, from an earlier snapshot. */
+async function largeUntracked(cwd: string, env: Record<string, string>, changed: boolean): Promise<string[]> {
+  const files = (await gitEnv(['ls-files', '-z', '--others', ...(changed ? ['--modified'] : []), '--exclude-standard', '--', ':/'], cwd, env)).split('\0').filter(Boolean);
+  const large: string[] = [];
+  // Some at a time: a folder of thousands would fill the threads Node reads files with.
+  for (let i = 0; i < files.length; i += 50) {
+    const some = files.slice(i, i + 50);
+    const stats = await Promise.all(some.map((rel) => fs.promises.lstat(path.join(cwd, rel)).catch(() => null)));
+    large.push(...some.filter((_, j) => stats[j]?.isFile() && stats[j].size > MAX_UNTRACKED_BYTES));
+  }
+  if (large.length === 0) return large;
+  // One git tracks goes in all the same: a commit would take it too.
+  const untracked = new Set(await gitPaths(['ls-files', '-z', '--others', '--exclude-standard', '--', ':/'], cwd));
+  return large.filter((rel) => untracked.has(rel));
+}
+
+/** Stage every change into the index `env` names, but for what git can't
+ *  take in or that is too large, rather than leave the thread with no
+ *  snapshots. Returns git's list and what was left out. `kept`: the index
+ *  is the thread's, from an earlier snapshot. */
+async function addAll(cwd: string, env: Record<string, string>, kept: boolean): Promise<{ output: string; leftOut: LeftOutPath[] }> {
+  const leftOut: LeftOutPath[] = [];
+  const large = await largeUntracked(cwd, env, kept);
+  if (large.length > 0) {
+    await gitEnv(['update-index', '--force-remove', '-z', '--stdin'], cwd, env, large.map((rel) => `${rel}\0`).join(''));
+    const prefix = await prefixOf(cwd);
+    leftOut.push(...large.map((rel) => ({ path: path.posix.join(prefix, rel), why: 'too-large' as const })));
+  }
+  let output = '';
+  let rest: string[] = [];
   for (;;) {
-    const but = leftOut.map((dir) => `:(top,exclude,literal)${dir}`);
+    const but = leftOut.length > 0 ? [':/', ...leftOut.map(({ path: file }) => `:(top,exclude,literal)${file}`)] : [];
+    // On its input when there are many: older git (before 2.25) can't.
+    const many = but.join(' ').length > MAX_PATHS_CHARS;
+    const paths = many ? ['--pathspec-from-file=-', '--pathspec-file-nul'] : but.length > 0 ? ['--', ...but] : [];
     try {
       // LC_ALL=C: git's own words, for the paths read from them.
-      const output = await gitEnv([...ANY_LINE_ENDINGS, 'add', '-A', '--verbose', ...(but.length > 0 ? ['--', ':/', ...but] : [])], cwd, { ...env, LC_ALL: 'C' });
+      output += await gitEnv([...ANY_LINE_ENDINGS, 'add', '-A', '--verbose', ...rest, ...paths], cwd, { ...env, LC_ALL: 'C' }, ...(many ? [but.join('\0')] : []));
       return { output, leftOut };
     } catch (err) {
-      const dir = NO_COMMIT_REPO.exec(String((err as { stderr?: unknown } | null)?.stderr ?? ''))?.[1];
-      if (!dir || leftOut.includes(dir)) throw err;
-      leftOut.push(dir);
+      const failed = err as { stderr?: unknown; stdout?: unknown } | null;
+      const stderr = String(failed?.stderr ?? '');
+      const found: LeftOutPath[] = [
+        ...[...stderr.matchAll(NO_COMMIT_REPO)].map((m) => ({ path: m[1], why: 'no-commits' as const })),
+        ...unreadableFiles(stderr).map((file) => ({ path: file, why: 'unreadable' as const })),
+      ].filter((f) => !leftOut.some((l) => l.path === f.path));
+      if (found.length === 0) throw err;
+      leftOut.push(...found);
+      // From now on git goes past each one it can't take, to name them all
+      // at once. It stages the others, which the next try doesn't list again.
+      output += typeof failed?.stdout === 'string' ? failed.stdout : '';
+      rest = ['--ignore-errors'];
     }
   }
 }
+
+/** `cwd` from the top of the worktree: '' there, else `folder/`. */
+async function prefixOf(cwd: string): Promise<string> {
+  return (await git(['rev-parse', '--show-prefix'], cwd)).replace(/\r?\n$/, '');
+}
+
+/** What a snapshot left out, as its commit's subject has it: one word. */
+const leftOutNote = (leftOut: readonly LeftOutPath[]) => (leftOut.length > 0 ? ` left-out=${encodeURIComponent(JSON.stringify(leftOut))}` : '');
+
+/** What the snapshot with this subject left out. */
+function leftOutIn(subject: string): LeftOutPath[] {
+  const note = / left-out=(\S+)/.exec(subject)?.[1];
+  if (!note) return [];
+  try {
+    return JSON.parse(decodeURIComponent(note)) as LeftOutPath[];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether `file` is one of `paths`, or in one that is a folder. */
+const isIn = (file: string, paths: ReadonlySet<string>) => paths.size > 0 && (paths.has(file) || foldersOf(file).some((dir) => paths.has(dir)));
 
 /** Delete `refs` in one git call, or one call each when that fails (a
  *  batch fails whole, on a ref deleted meanwhile, say). */
@@ -207,10 +276,6 @@ async function stageFrom(cwd: string, source: string): Promise<void> {
   await git(['restore', '--source', source, '--staged', '--', '.'], cwd);
 }
 
-/** Most characters of paths for one git command: Windows allows a command
- *  line of 32,767. */
-const MAX_PATHS_CHARS = 20_000;
-
 /** Write `files` (from the top of the worktree) as `source` has them. Files
  *  inside submodules are left as they are, even with `submodule.recurse` on:
  *  a checkpoint has only a submodule's commit, so its uncommitted edits would
@@ -274,6 +339,7 @@ interface CheckpointRef {
   oid?: string;
   /** When it was taken (epoch ms, to the second). */
   at: number;
+  leftOut: LeftOutPath[];
 }
 
 /** What `make` gives for `key`, made once. One that failed is made again. */
@@ -301,6 +367,20 @@ function keepLast<T>(cache: Map<string, T>, key: string, value: T, turns: number
   }
 }
 
+/** Two trees to compare (see CheckpointManager.range). */
+interface CheckpointRange {
+  from: string;
+  to: string;
+  broughtIn?: number;
+  leftOut?: string[];
+}
+
+/** The files as they were at one time: a tree object, and what it lacks. */
+interface Snapshot {
+  tree: string;
+  leftOut: LeftOutPath[];
+}
+
 interface SessionCheckpoints {
   turnCount: number;
   /** Whether the refs git already holds have been read (scanRefs). Until
@@ -323,8 +403,6 @@ interface SessionCheckpoints {
   /** The worktree's index and exclude rules (fileStamp) when the snapshot
    *  index was last started afresh from them; null when it must be again. */
   snapshotSeed: string | null;
-  /** Folders the last snapshot left out (addAll). */
-  leftOut: string[];
   /** Snapshots run one at a time: they share the snapshot index. */
   snapshotQueue: Promise<unknown>;
 }
@@ -358,7 +436,7 @@ export class CheckpointManager {
     if (!s) {
       s = {
         turnCount: 0, scanned: false, uuidToRef: new Map(), captureQueue: Promise.resolve(), numstatCache: new Map(), cameIn: new Map(), ownTrees: new Map(),
-        snapshotSeed: null, leftOut: [], snapshotQueue: Promise.resolve(),
+        snapshotSeed: null, snapshotQueue: Promise.resolve(),
       };
       this.sessions.set(sessionId, s);
     }
@@ -444,7 +522,7 @@ export class CheckpointManager {
 
     const turn = ++s.turnCount;
     const ref = `refs/grove/checkpoints/${sessionId}/turn/${turn}`;
-    const treeOid = await this.snapshotTree(sessionId, cwd);
+    const { tree: treeOid, leftOut } = await this.snapshotTree(sessionId, cwd);
 
     // Encode message text into commit message so list() can display it
     // without depending on in-memory messages. Truncate to keep refs light.
@@ -453,7 +531,7 @@ export class CheckpointManager {
     // returns empty), and rather than in a temp file (-F), which an
     // antivirus scans as it is made and deleted, every turn.
     const safeText = text ? text.replace(/[\r\n]+/g, ' ').slice(0, 200) : '';
-    const commitMsg = `grove checkpoint turn=${turn} uuid=${uuid}${safeText ? `\n\ntext=${safeText}` : ''}`;
+    const commitMsg = `grove checkpoint turn=${turn} uuid=${uuid}${leftOutNote(leftOut)}${safeText ? `\n\ntext=${safeText}` : ''}`;
     // commit-tree refuses to run without an author identity. Checkpoint
     // commits are internal (never on a branch), so a fixed identity keeps
     // captures working on machines where user.name/email are not set.
@@ -492,14 +570,14 @@ export class CheckpointManager {
    * correctly. Assume-unchanged ones are cleared in the copy: with them, a
    * file's local edits would be left out, and a rewind would lose them.
    */
-  private snapshotTree(sessionId: string, cwd: string): Promise<string> {
+  private snapshotTree(sessionId: string, cwd: string): Promise<Snapshot> {
     const s = this.getOrCreate(sessionId);
     const result = s.snapshotQueue.then(() => this.snapshotNow(s, sessionId, cwd));
-    s.snapshotQueue = result.catch(() => undefined);
+    s.snapshotQueue = result.then(() => undefined, () => undefined);
     return result;
   }
 
-  private async snapshotNow(s: SessionCheckpoints, sessionId: string, cwd: string): Promise<string> {
+  private async snapshotNow(s: SessionCheckpoints, sessionId: string, cwd: string): Promise<Snapshot> {
     s.snapshotPaths ??= (await snapshotPaths(cwd, sessionId)) ?? undefined;
     const paths = s.snapshotPaths;
     if (paths) {
@@ -508,13 +586,12 @@ export class CheckpointManager {
         const seed = `${await fileStamp(paths.realIndex)}|${await fileStamp(paths.exclude)}`;
         const fresh = s.snapshotSeed !== seed;
         if (fresh) await this.seedSnapshotIndex(s, sessionId, cwd, paths, seed);
-        let added = await addAll(cwd, env);
+        let added = await addAll(cwd, env, !fresh);
         if (!fresh && IGNORE_FILE_CHANGED.test(added.output)) {
           await this.seedSnapshotIndex(s, sessionId, cwd, paths, seed);
-          added = await addAll(cwd, env);
+          added = await addAll(cwd, env, false);
         }
-        s.leftOut = added.leftOut;
-        return (await gitEnv(['write-tree'], cwd, env)).trim();
+        return { tree: (await gitEnv(['write-tree'], cwd, env)).trim(), leftOut: added.leftOut };
       } catch (err) {
         s.snapshotSeed = null;
         logger.debug(`[checkpoints] snapshot from the thread's index failed session=${sessionId}, reading HEAD instead:`, err);
@@ -524,8 +601,8 @@ export class CheckpointManager {
     try {
       await this.readHead(sessionId, cwd, tmpIndex);
       const env = { GIT_INDEX_FILE: tmpIndex };
-      s.leftOut = (await addAll(cwd, env)).leftOut;
-      return (await gitEnv(['write-tree'], cwd, env)).trim();
+      const { leftOut } = await addAll(cwd, env, false);
+      return { tree: (await gitEnv(['write-tree'], cwd, env)).trim(), leftOut };
     } finally {
       await removeTemp(tmpIndex);
     }
@@ -662,8 +739,8 @@ export class CheckpointManager {
    *  too, committed since or not: they may have been there at the checkpoint,
    *  which leaves them out.
    *
-   *  Files marked skip-worktree stay as they are too: their local edits are
-   *  in no copy. */
+   *  What the checkpoint or the copy leaves out stays as it is too, as do
+   *  files marked skip-worktree: what is there now is in no copy. */
   private async keepThenRestore(sessionId: string, cwd: string, oid: string): Promise<string> {
     await this.refuseOverOperation(cwd, oid);
     let copy: string;
@@ -677,7 +754,7 @@ export class CheckpointManager {
       const assumed = await assumedUnchanged(cwd);
       // First, so nothing has changed yet if another git has the index locked.
       await git(['reset', '--quiet', '--', '.'], cwd);
-      const prefix = (await git(['rev-parse', '--show-prefix'], cwd)).trim();
+      const prefix = await prefixOf(cwd);
       const inCwd = (files: string[]) => files.map((file) => file.slice(prefix.length));
       const isRules = (file: string) => RULES_FILE.test(file);
       await writeFiles(cwd, oid, plan.write.filter(isRules));
@@ -700,26 +777,27 @@ export class CheckpointManager {
   }
 
   /** What takes the files from `tree`, as they are now, to `oid`, but for
-   *  those in `leave`. Throws when that would delete a repository in the
-   *  worktree, which `tree` has only the commit of. */
+   *  those in `leave`. Throws when that would delete one of them, or a
+   *  repository in the worktree, which `tree` has only the commit of. */
   private async planRestore(cwd: string, tree: string, oid: string, leave: ReadonlySet<string>): Promise<RestorePlan> {
     const differs = [...await changed(cwd, tree, oid, ['--', '.'])];
-    const nested = new Set(differs.filter(([, { from, to }]) => isNestedRepo(from) && !isNestedRepo(to)).map(([file]) => file));
-    const plan: RestorePlan = { write: [], remove: [] };
+    const nested = differs.filter(([, { from, to }]) => isNestedRepo(from) && !isNestedRepo(to)).map(([file]) => file);
+    // With the files of what is a repository of its own by now.
+    const stays = new Set([...leave, ...nested]);
     const writes = new Set<string>();
+    const remove: string[] = [];
     for (const [file, { to }] of differs) {
-      if (leave.has(file)) continue;
-      // Files of what is a repository of its own by now.
-      if (foldersOf(file).some((dir) => nested.has(dir))) continue;
-      if (!to.startsWith('000000 ')) writes.add(file);
-      else if (!nested.has(file)) plan.remove.push(file);
+      if (!to.startsWith('000000 ')) {
+        if (!isIn(file, leave) && !foldersOf(file).some((dir) => stays.has(dir))) writes.add(file);
+      } else if (!isIn(file, stays)) remove.push(file);
     }
-    for (const file of nested) {
+    const prefix = await prefixOf(cwd);
+    for (const file of stays) {
       const taken = [file, ...foldersOf(file)].find((dir) => writes.has(dir));
-      if (taken) throw new Error(`${file} is now a git repository of its own, which restoring ${taken} would delete. Move it, then try again.`);
+      if (!taken || !(await inTheWay(cwd, taken.slice(prefix.length)))?.folder) continue;
+      throw new Error(`${file} is in no copy, as ${leave.has(file) ? 'checkpoints leave it out' : "it's a git repository of its own"}, and restoring ${taken} would delete it. Move it, then try again.`);
     }
-    plan.write = [...writes];
-    return plan;
+    return { write: [...writes], remove };
   }
 
   /** Mark `files` assume-unchanged again, those still tracked: a restore
@@ -748,11 +826,14 @@ export class CheckpointManager {
    *  has moved: against another commit, the same index would stage undoing
    *  what was committed since. */
   private async stageAgain(cwd: string, oid: string): Promise<void> {
-    const subject = async (commit: string) => (await git(['log', '-1', '--format=%s', commit], cwd)).trim();
-    const staged = /^grove kept files staged=([0-9a-f]{40,64})$/.exec(await subject(oid))?.[1];
+    const staged = /^grove kept files staged=([0-9a-f]{40,64})(?: |$)/.exec(await this.subjectOf(cwd, oid))?.[1];
     if (!staged) return;
-    if (await subject(staged) !== `grove staged files head=${await this.headOf(cwd)}`) return;
+    if (await this.subjectOf(cwd, staged) !== `grove staged files head=${await this.headOf(cwd)}`) return;
     await stageFrom(cwd, staged);
+  }
+
+  private async subjectOf(cwd: string, commit: string): Promise<string> {
+    return (await git(['log', '-1', '--format=%s', commit], cwd)).trim();
   }
 
   /** HEAD's commit; '' on a branch with no commits yet. */
@@ -799,14 +880,16 @@ export class CheckpointManager {
    *  back, for as long as the thread has its refs, and what is staged. Also
    *  returns what restoring `oid` is to do. */
   private async keepFiles(sessionId: string, cwd: string, oid: string): Promise<{ copy: string; plan: RestorePlan }> {
-    const treeOid = await this.withOverwritten(sessionId, cwd, await this.snapshotTree(sessionId, cwd), oid);
-    const plan = await this.planRestore(cwd, treeOid, oid, new Set(await skipWorktree(cwd)));
+    const { tree, leftOut } = await this.snapshotTree(sessionId, cwd);
+    const leave = new Set(await this.leftByRewind(cwd, oid, leftOut));
+    const treeOid = await this.withOverwritten(sessionId, cwd, tree, oid, leave);
+    const plan = await this.planRestore(cwd, treeOid, oid, leave);
     const staged = await this.keepStaged(cwd);
     const before = (await git(['for-each-ref', '--format=%(objectname)', keptRef(sessionId)], cwd)).trim();
     // No uuid= in the message: the checkpoint list, history and resume
     // read only commits that have one.
     const commitOid = (await gitEnv(
-      ['commit-tree', treeOid, ...(before ? ['-p', before] : []), ...(staged ? ['-p', staged] : []), '-m', keptMessage(staged)], cwd, CHECKPOINT_IDENTITY_ENV,
+      ['commit-tree', treeOid, ...(before ? ['-p', before] : []), ...(staged ? ['-p', staged] : [])], cwd, CHECKPOINT_IDENTITY_ENV, keptMessage(staged, leftOut),
     )).trim();
     await git(['update-ref', '--stdin'], cwd, { input: [keptRef(sessionId), restoringRef(sessionId)].map((ref) => `update ${ref} ${commitOid}\n`).join('') });
     return { copy: commitOid, plan };
@@ -816,11 +899,14 @@ export class CheckpointManager {
    * `tree` (a snapshot, which leaves ignored files out) plus the ignored
    * files on disk where `oid` has a file: ones ignored only since then, which
    * restoring `oid` would write over. Throws when `oid` has a file where
-   * there is a folder of ignored files, which may be of any size.
+   * there is a folder of ignored files, which may be of any size. Those in
+   * `leave` aren't written over.
    */
-  private async withOverwritten(sessionId: string, cwd: string, tree: string, oid: string): Promise<string> {
+  private async withOverwritten(sessionId: string, cwd: string, tree: string, oid: string, leave: ReadonlySet<string>): Promise<string> {
     const there = new Set<string>();
+    const prefix = leave.size > 0 ? await prefixOf(cwd) : '';
     for (const rel of await addedFiles(cwd, tree, oid)) {
+      if (isIn(prefix + rel, leave)) continue;
       const found = await inTheWay(cwd, rel);
       if (!found) continue;
       if (!found.folder) {
@@ -863,9 +949,14 @@ export class CheckpointManager {
     const ref = await this.resolveRef(sessionId, cwd, uuid);
     if (!ref) throw new Error('There is no checkpoint for this message');
 
-    const currentTree = await this.writeWorkingTree(sessionId, cwd);
+    const { tree, leftOut } = await this.writeWorkingTree(sessionId, cwd);
+    const left = new Set(await this.leftByRewind(cwd, ref, leftOut));
+    const differs = left.size > 0 ? [...(await changed(cwd, ref, tree, ['--', '.'])).keys()] : [];
+    let chars = 0;
+    const but = differs.filter((file) => isIn(file, left)).map((file) => `:(top,exclude,literal)${file}`)
+      .filter((spec) => (chars += spec.length + 3) < MAX_PATHS_CHARS);
     // --no-color: the preview is plain text, whatever color.ui says.
-    const range = ['--no-color', ref, currentTree, '--', '.'];
+    const range = ['--no-color', ref, tree, '--', '.', ...but];
     const patch = await gitPatch(['diff', ...range], cwd, PREVIEW_MAX_CHARS);
     if (patch !== null) return patch || '(no changes)';
     // Too long to show: the files it changes and by how much. Git lists the
@@ -874,25 +965,32 @@ export class CheckpointManager {
     return `The full diff is too long to show here. The files it changes:\n\n${stat}`;
   }
 
+  /** What a rewind to `oid` doesn't touch, though snapshots may differ in it:
+   *  what either one leaves out, `leftOut` being the files' as they are now,
+   *  and files marked skip-worktree. */
+  private async leftByRewind(cwd: string, oid: string, leftOut: readonly LeftOutPath[]): Promise<string[]> {
+    return [...[...leftOutIn(await this.subjectOf(cwd, oid)), ...leftOut].map((l) => l.path), ...await skipWorktree(cwd)];
+  }
+
   /** Recent working-tree snapshots. The review UI asks for the file list and
    *  then several per-file diffs within a few hundred ms; the diffs opt in to
    *  reusing the list's tree object so they stay consistent with it and don't
    *  re-add the whole tree each time. Everything else (the list itself,
    *  history stats, the Rewind preview) always snapshots fresh. */
-  private workingTreeMemo = new Map<string, { oid: string; at: number }>();
+  private workingTreeMemo = new Map<string, Snapshot & { at: number }>();
   private static WORKING_TREE_REUSE_MS = 1000;
 
   /**
    * Build a tree object for the current working tree (incl. untracked files,
-   * excl. ignored; see snapshotTree) and return its oid. With `reuseRecent`,
+   * excl. ignored; see snapshotTree). With `reuseRecent`,
    * a snapshot taken within the last second is returned as is.
    */
-  private async writeWorkingTree(sessionId: string, cwd: string, reuseRecent = false): Promise<string> {
+  private async writeWorkingTree(sessionId: string, cwd: string, reuseRecent = false): Promise<Snapshot> {
     const memo = this.workingTreeMemo.get(sessionId);
-    if (reuseRecent && memo && Date.now() - memo.at < CheckpointManager.WORKING_TREE_REUSE_MS) return memo.oid;
-    const oid = await this.snapshotTree(sessionId, cwd);
-    this.workingTreeMemo.set(sessionId, { oid, at: Date.now() });
-    return oid;
+    if (reuseRecent && memo && Date.now() - memo.at < CheckpointManager.WORKING_TREE_REUSE_MS) return memo;
+    const snapshot = await this.snapshotTree(sessionId, cwd);
+    this.workingTreeMemo.set(sessionId, { ...snapshot, at: Date.now() });
+    return snapshot;
   }
 
   /**
@@ -905,9 +1003,10 @@ export class CheckpointManager {
    * What a merge, pull or rebase brought in isn't the thread's work, so `turn`
    * and `full` compare with the checkpoint as if it had that already;
    * `broughtIn` is how many files that leaves out. `since` is what a rewind
-   * would undo, which is all of it.
+   * would undo, which is all of it. `leftOut`: paths one of the two has no
+   * current copy of, so what the trees say of them isn't what changed.
    */
-  async range(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, reuseRecent = true): Promise<{ from: string; to: string; broughtIn?: number } | null> {
+  async range(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope, reuseRecent = true): Promise<CheckpointRange | null> {
     if (scope === 'full') {
       await this.waitForPending(sessionId);
       const refs = await this.listRefs(sessionId, cwd);
@@ -916,29 +1015,35 @@ export class CheckpointManager {
     }
     const ref = await this.resolveRef(sessionId, cwd, uuid);
     if (!ref) return null;
-    if (scope === 'since') return { from: ref, to: await this.writeWorkingTree(sessionId, cwd, reuseRecent) };
+    if (scope === 'since') {
+      const now = await this.writeWorkingTree(sessionId, cwd, reuseRecent);
+      const leftOut = await this.leftByRewind(cwd, ref, now.leftOut);
+      return { from: ref, to: now.tree, ...(leftOut.length > 0 ? { leftOut } : {}) };
+    }
     const refs = await this.listRefs(sessionId, cwd);
     const idx = refs.findIndex(r => r.ref === ref);
     const next = idx >= 0 ? refs[idx + 1] : undefined;
     const to = next ?? await this.writeWorkingTree(sessionId, cwd, reuseRecent);
-    if (idx < 0) return { from: ref, to: typeof to === 'string' ? to : to.ref };
+    if (idx < 0) return { from: ref, to: 'tree' in to ? to.tree : to.ref };
     return this.ownRange(sessionId, cwd, refs[idx], to, await headMoves(cwd), refs.length);
   }
 
   /** From a checkpoint to a later one, or to a tree of the files as they are
    *  now, without what git brought in meanwhile. */
   private async ownRange(
-    sessionId: string, cwd: string, from: CheckpointRef, to: CheckpointRef | string, moves: readonly HeadMove[], turns: number,
-  ): Promise<{ from: string; to: string; broughtIn?: number }> {
-    const toRef = typeof to === 'string' ? to : to.ref;
+    sessionId: string, cwd: string, from: CheckpointRef, to: CheckpointRef | Snapshot, moves: readonly HeadMove[], turns: number,
+  ): Promise<CheckpointRange> {
+    const toRef = 'tree' in to ? to.tree : to.ref;
+    const leftOut = [...from.leftOut, ...to.leftOut].map((l) => l.path);
+    const but = leftOut.length > 0 ? { leftOut } : {};
     const since = from.at / 1000;
-    const until = typeof to === 'string' ? Infinity : to.at / 1000;
+    const until = 'tree' in to ? Infinity : to.at / 1000;
     const meanwhile = moves.filter((m) => m.at > since && m.at <= until);
-    if (meanwhile.length === 0) return { from: from.ref, to: toRef };
+    if (meanwhile.length === 0) return { from: from.ref, to: toRef, ...but };
 
     const { cameIn, ownTrees } = this.getOrCreate(sessionId);
     const sinceKey = `${from.oid ?? from.ref} ${meanwhile.length} ${meanwhile.at(-1)?.to}`;
-    const key = `${sinceKey} ${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
+    const key = `${sinceKey} ${'tree' in to ? to.tree : (to.oid ?? to.ref)}`;
     let found: BroughtIn | null = null;
     try {
       const own = () => remembered(ownTrees, key, turns, async () =>
@@ -954,7 +1059,7 @@ export class CheckpointManager {
       // Not known is as if nothing came in: every change shows.
       logger.debug(`[checkpoints] couldn't tell what git brought in session=${sessionId}:`, err);
     }
-    return { from: found?.tree ?? from.ref, to: toRef, ...(found?.files ? { broughtIn: found.files } : {}) };
+    return { from: found?.tree ?? from.ref, to: toRef, ...(found?.files ? { broughtIn: found.files } : {}), ...but };
   }
 
   /** Files changed across a checkpoint comparison, with line counts and the
@@ -962,17 +1067,24 @@ export class CheckpointManager {
   async files(sessionId: string, cwd: string, uuid: string, scope: CheckpointDiffScope): Promise<GitStatusResult> {
     const range = await this.range(sessionId, cwd, uuid, scope, false);
     if (!range) return { entries: [], scopeError: scope === 'full' ? 'No checkpoints found for this thread' : 'No checkpoint found for this message' };
-    const entries = parseDiffRaw(await git(['diff', '--raw', '-z', '--no-abbrev', range.from, range.to, '--', '.'], cwd));
-    const result = { entries, ...(range.broughtIn ? { broughtIn: range.broughtIn } : {}) };
-    if (entries.length === 0) return result;
-    try {
-      const stats = new Map(parseNumstatRows(await git(['diff', '--numstat', '-z', range.from, range.to, '--', '.'], cwd)).map(s => [s.path, s]));
-      for (const e of entries) {
-        const st = stats.get(e.filePath);
-        if (st && !st.binary) { e.additions = st.additions; e.deletions = st.deletions; }
-      }
-    } catch { /* best-effort */ }
-    return result;
+    // Without the line counts when git can't give them (a blob a partial
+    // clone doesn't have).
+    const entries = await this.changedFiles(cwd, range).catch(() => this.changedFiles(cwd, range, false));
+    return { entries, ...(range.broughtIn ? { broughtIn: range.broughtIn } : {}) };
+  }
+
+  /** The files that differ between the two trees, with line counts but for
+   *  binary ones, and without what was left out of either. */
+  private async changedFiles(cwd: string, { from, to, leftOut }: CheckpointRange, counts = true): Promise<GitStatusEntry[]> {
+    const output = await git(['diff', '--raw', ...(counts ? ['--numstat'] : []), '-z', '--no-abbrev', from, to, '--', '.'], cwd);
+    const but = new Set(leftOut);
+    const entries = parseDiffRaw(output).filter((e) => !isIn(e.filePath, but));
+    const stats = new Map(parseNumstatRows(output).map((s) => [s.path, s]));
+    for (const e of entries) {
+      const st = stats.get(e.filePath);
+      if (st && !st.binary) { e.additions = st.additions; e.deletions = st.deletions; }
+    }
+    return entries;
   }
 
   /** Unified diff of one file across a checkpoint comparison; `renamedFrom`
@@ -1028,7 +1140,7 @@ export class CheckpointManager {
       const textMatch = body.match(/^text=(.*)/);
       const text = textMatch?.[1] || undefined;
 
-      items.push({ ref, turn, uuid: uuidMatch[1], text, oid, at: Number(parts[4] ?? 0) * 1000 });
+      items.push({ ref, turn, uuid: uuidMatch[1], text, oid, at: Number(parts[4] ?? 0) * 1000, leftOut: leftOutIn(subject) });
     }
     items.sort((a, b) => a.turn - b.turn);
     return items;
@@ -1048,16 +1160,16 @@ export class CheckpointManager {
     const refs = await this.listRefs(sessionId, cwd);
     if (refs.length === 0) return { entries: [], total: { filesChanged: 0, additions: 0, deletions: 0 } };
 
-    const currentTree = await this.writeWorkingTree(sessionId, cwd);
-    const { numstatCache: cache, leftOut } = this.getOrCreate(sessionId);
+    const now = await this.writeWorkingTree(sessionId, cwd);
+    const { numstatCache: cache } = this.getOrCreate(sessionId);
 
     // Cached by content ids: a (checkpoint, checkpoint) pair never changes,
     // and the working tree's tree oid only matches while nothing on disk moved.
     const moves = await headMoves(cwd);
-    const numstat = async (first: CheckpointRef, to: CheckpointRef | string): Promise<DiffStats> => {
-      const { from, to: toRef } = await this.ownRange(sessionId, cwd, first, to, moves, refs.length);
-      const key = `${from === first.ref ? (first.oid ?? from) : from}..${typeof to === 'string' ? to : (to.oid ?? to.ref)}`;
-      const stats = cache.get(key) ?? parseNumstat(await git(['diff', '--numstat', from, toRef, '--', '.'], cwd));
+    const numstat = async (first: CheckpointRef, to: CheckpointRef | Snapshot): Promise<DiffStats> => {
+      const range = await this.ownRange(sessionId, cwd, first, to, moves, refs.length);
+      const key = `${range.from === first.ref ? (first.oid ?? range.from) : range.from}..${'tree' in to ? to.tree : (to.oid ?? to.ref)} ${range.leftOut?.join('\0') ?? ''}`;
+      const stats = cache.get(key) ?? statsOf(await this.changedFiles(cwd, range));
       keepLast(cache, key, stats, refs.length);
       return stats;
     };
@@ -1066,16 +1178,30 @@ export class CheckpointManager {
     for (let i = 0; i < refs.length; i++) {
       const r = refs[i];
       if (SENTINEL_UUIDS.has(r.uuid)) continue;
-      const stats = await numstat(r, refs[i + 1] ?? currentTree);
+      const stats = await numstat(r, refs[i + 1] ?? now);
       entries.push({ uuid: r.uuid, turn: r.turn, text: r.text, ...stats });
     }
 
     // Cumulative stats: oldest ref (the baseline for new sessions) → now
-    const total = await numstat(refs[0], currentTree);
+    const total = await numstat(refs[0], now);
 
     // Newest first, matching list()
     entries.sort((a, b) => b.turn - a.turn);
+    const leftOut = await this.stillLeftOut(cwd, now.leftOut, refs);
     return { entries, total, ...(leftOut.length > 0 && { leftOut }) };
+  }
+
+  /** What is left out now, and files earlier checkpoints left out that are
+   *  still there, which a rewind to one of them leaves as they are. */
+  private async stillLeftOut(cwd: string, now: readonly LeftOutPath[], refs: readonly CheckpointRef[]): Promise<LeftOutPath[]> {
+    const found = new Map(now.map((l) => [l.path, l]));
+    const before = refs.flatMap((r) => r.leftOut).filter((l) => l.why !== 'no-commits' && !found.has(l.path));
+    if (before.length === 0) return [...now];
+    const top = path.join(cwd, (await prefixOf(cwd)).replace(/[^/]+/g, '..'));
+    for (const l of before) {
+      if (!found.has(l.path) && await fs.promises.lstat(path.join(top, l.path)).catch(() => null)) found.set(l.path, l);
+    }
+    return [...found.values()];
   }
 
   /**

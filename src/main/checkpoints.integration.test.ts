@@ -242,7 +242,7 @@ describe('checkpoints with real git', () => {
     expect(await mgr.capture('s1', wt, 'u2')).toBe(true);
     expect(await new CheckpointManager().capture('s2', path.join(wt, 'sub'), 'u1')).toBe(true);
     expect((await mgr.files('s1', wt, 'u1', 'turn')).entries.map((e) => e.filePath)).toEqual(['sub/b.ts']);
-    expect((await mgr.history('s1', wt)).leftOut).toEqual(['demo [1]', 'sub/other']);
+    expect((await mgr.history('s1', wt)).leftOut).toEqual(['demo [1]', 'sub/other'].map((dir) => ({ path: dir, why: 'no-commits' })));
 
     await mgr.restore('s1', wt, 'u1');
     expect(exists('sub/b.ts')).toBe(false);
@@ -251,6 +251,74 @@ describe('checkpoints with real git', () => {
     fs.rmSync(path.join(wt, 'demo [1]'), { recursive: true });
     fs.rmSync(path.join(wt, 'sub/other'), { recursive: true });
     expect(await mgr.history('s1', wt)).not.toHaveProperty('leftOut');
+  });
+
+  describe('a file too large to copy', () => {
+    /** Takes no room where the disk can leave the rest of a file empty. */
+    const writeLarge = (rel: string) => {
+      write(rel, 'large\n');
+      fs.truncateSync(path.join(wt, rel), 100 * 1024 * 1024 + 1);
+    };
+    const size = (rel: string) => fs.statSync(path.join(wt, rel)).size;
+    const stored = () => run(['ls-tree', '-r', '--name-only', 'refs/grove/checkpoints/s1/kept'], wt).split('\n');
+
+    it('is left out, named, and not touched by a rewind', async () => {
+      write('data/grows.bin', 'small\n');
+      writeLarge('before.bin');
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      writeLarge('data/grows.bin');
+      writeLarge('data/new [1].bin');
+      write('a.ts', 'two\n');
+
+      const leftOut = ['before.bin', 'data/grows.bin', 'data/new [1].bin'].map((file) => ({ path: file, why: 'too-large' }));
+      expect((await mgr.history('s1', wt)).leftOut).toHaveLength(3);
+      expect((await mgr.history('s1', wt)).leftOut).toEqual(expect.arrayContaining(leftOut));
+      for (const scope of ['turn', 'since'] as const) {
+        expect((await mgr.files('s1', wt, 'u1', scope)).entries.map((e) => e.filePath)).toEqual(['a.ts']);
+      }
+      expect((await mgr.history('s1', wt)).total).toEqual({ filesChanged: 1, additions: 1, deletions: 1 });
+      expect(await mgr.diff('s1', wt, 'u1')).not.toContain('.bin');
+
+      const copy = await mgr.restore('s1', wt, 'u1');
+      expect(read('a.ts')).toBe('one\n');
+      expect(stored()).toEqual(['.gitignore', 'a.ts']);
+      for (const { path: file } of leftOut) expect(size(file)).toBeGreaterThan(100 * 1024 * 1024);
+
+      // By then small enough to be in the copy made of these files, which
+      // still isn't the file the earlier one left out.
+      write('before.bin', 'small by now\n');
+      await mgr.restoreKept('s1', wt, copy);
+      expect(read('a.ts')).toBe('two\n');
+      expect(read('before.bin')).toBe('small by now\n');
+    });
+
+    it('stops a rewind that would delete it, and goes in when git tracks it', async () => {
+      write('data', 'a file\n');
+      writeLarge('tracked.bin');
+      run(['add', 'tracked.bin'], wt);
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      expect(run(['ls-tree', '--name-only', 'refs/grove/checkpoints/s1/turn/1'], wt)).toContain('tracked.bin');
+      fs.rmSync(path.join(wt, 'data'));
+      writeLarge('data/new.bin');
+
+      await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow('data/new.bin is in no copy, as checkpoints leave it out, and restoring data would delete it');
+      expect(size('data/new.bin')).toBeGreaterThan(100 * 1024 * 1024);
+    });
+
+    it('is left out of a thread that runs in a folder of the repository', async () => {
+      writeLarge('sub/in.bin');
+      writeLarge('outside.bin');
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', path.join(wt, 'sub'), 'u1');
+      write('sub/a.ts', 'new\n');
+
+      expect((await mgr.history('s1', path.join(wt, 'sub'))).leftOut?.map((l) => l.path).sort()).toEqual(['outside.bin', 'sub/in.bin']);
+      await mgr.restore('s1', path.join(wt, 'sub'), 'u1');
+      expect(exists('sub/a.ts')).toBe(false);
+      expect(size('sub/in.bin')).toBeGreaterThan(100 * 1024 * 1024);
+    });
   });
 
   it('captures and rewinds where git refuses files whose line endings it would change', async () => {
@@ -756,7 +824,7 @@ describe('checkpoints with real git', () => {
     write('lib/x.ts', 'not committed anywhere\n');
     write('a.ts', 'two\n');
 
-    await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow(/none were restored: lib is now a git repository of its own/);
+    await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow(/none were restored: lib is in no copy, as it's a git repository of its own/);
     expect(read('lib/x.ts')).toBe('not committed anywhere\n');
     expect(read('a.ts')).toBe('two\n');
   });

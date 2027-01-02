@@ -14,7 +14,7 @@ At the top of the list, **All turns** shows the cumulative diff of everything th
 
 While it is open, the tab keeps up as the agent works, when a turn ends, and when you come back to the window or the thread. The turn you picked stays picked.
 
-If git couldn't take the snapshot for a message, its row says **No snapshot** and can't be picked. What its turn changed is shown with the checkpoint before it, which says so. A git repository inside your project that has no commits yet (a new `git init`) is left out of checkpoints, as git can't take it in: the tab names it, and a rewind leaves it as it is.
+If git couldn't take the snapshot for a message, its row says **No snapshot** and can't be picked. What its turn changed is shown with the checkpoint before it, which says so. A git repository inside your project that has no commits yet (a new `git init`) is left out of checkpoints, as git can't take it in. So is a file git can't read, usually as another program has it open, and a file over 100 MB that git doesn't track. The tab names them, and a rewind leaves them as they are.
 
 If the list or its counts can't be read, the tab says why and offers **Try again**.
 

@@ -10,7 +10,7 @@
   import { conversationAgent } from '../lib/session-sprite-state.js';
   import { panelStore } from '../stores/panels.svelte.js';
   import PanelToggle from './PanelToggle.svelte';
-  import type { DiffStats, GitStatusEntry, RewindOptions } from '../../shared/types.js';
+  import type { DiffStats, GitStatusEntry, LeftOutPath, RewindOptions } from '../../shared/types.js';
   import { canRewindThread } from '../lib/agent-commands.js';
   import { FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
   import { otherThreadsHere } from '../lib/folder-sharers.js';
@@ -26,6 +26,7 @@
   import { endedSince, reopenFollowUps } from '../lib/rewind-follow-ups.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { keepFocus } from '../lib/return-focus.js';
+  import { nameList } from '../lib/name-list.js';
 
   let { sessionId }: { sessionId: string } = $props();
 
@@ -68,6 +69,7 @@
   let isFullThread = $derived(selectedUuid === FULL_THREAD_UUID);
   let statsByUuid = $derived(new Map(history.entries.map(e => [e.uuid, e])));
   let hasAnyChanges = $derived(history.total.filesChanged > 0);
+  const leftOut = (why: LeftOutPath['why']) => (history.leftOut ?? []).filter((l) => l.why === why).map((l) => l.path);
 
   function getMessageText(uuid: string): string {
     // Prefer text stored in the checkpoint itself (persisted in git commit message),
@@ -273,7 +275,15 @@
   {#if history.leftOut?.length}
     <Notice tone="warning" class="shrink-0 border-b border-b-border">
       <p>
-        Checkpoints leave out {history.leftOut.join(', ')}: {history.leftOut.length === 1 ? 'a git repository' : 'git repositories'} with no commits yet, which git can't take in.
+        {#if leftOut('no-commits').length > 0}
+          Checkpoints leave out {nameList(leftOut('no-commits'))}: {leftOut('no-commits').length === 1 ? 'a git repository' : 'git repositories'} with no commits yet, which git can't take in.
+        {/if}
+        {#if leftOut('unreadable').length > 0}
+          Checkpoints leave out {nameList(leftOut('unreadable'))}, which couldn't be read: another program may have {leftOut('unreadable').length === 1 ? 'it' : 'them'} open.
+        {/if}
+        {#if leftOut('too-large').length > 0}
+          Checkpoints leave out {nameList(leftOut('too-large'))}, as {leftOut('too-large').length === 1 ? 'a file' : 'files'} over 100 MB that git doesn't track.
+        {/if}
         Changes in there aren't shown here, and a rewind leaves them as they are.
       </p>
     </Notice>
