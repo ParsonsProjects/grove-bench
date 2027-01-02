@@ -2990,10 +2990,10 @@ class AgentSessionManager {
     emit({ type: 'mode_sync', mode: session.permissionMode, source: 'session' });
   }
 
-  /** Say in the thread what a Stop that ended the agent took with it, of what
-   *  ran in the `background` then. Not what ended, and said so, since the
+  /** Say in the thread what a Stop that ended the agent took with it (or what
+   *  `how` tells of), of what ran in the `background` then. Not what ended, and said so, since the
    *  history was `asked` long. */
-  private sayEnded(session: ManagedSession, background: { taskId?: string; what: string }[], asked: number): void {
+  private sayEnded(session: ManagedSession, background: { taskId?: string; what: string }[], asked: number, how = `To stop the turn, ${session.adapter.displayName} had to be restarted. That also ended what it had in the background`): void {
     const ended = new Set(session.eventHistory.slice(asked).map((e) => (e.type === 'task_notification' ? e.taskId : null)));
     const lost = background.flatMap((b) => (b.taskId && ended.has(b.taskId) ? [] : [b.what]));
     if (lost.length === 0) return;
@@ -3001,7 +3001,7 @@ class AgentSessionManager {
     session.emit?.({
       type: 'status',
       level: 'warning',
-      message: `To stop the turn, ${session.adapter.displayName} had to be restarted. That also ended what it had in the background: ${named.join(', ')}.`,
+      message: `${how}: ${named.join(', ')}.`,
     });
   }
 
@@ -4283,7 +4283,12 @@ class AgentSessionManager {
     // Its background agents would too, and an interrupt leaves them running.
     // Their process goes with them, as it does at the end, so that none of
     // their commands is still writing.
+    let background: ReturnType<typeof inBackground> = [];
+    const asked = session.eventHistory.length;
     if (runningAgents(session).length > 0) {
+      // While they still run: one refused must not have ended their work.
+      if (!options?.conversationOnly) await session.checkpoints.checkRestore(id, session.worktreePath, userMessageId);
+      background = inBackground(session);
       await this.stopQuery(id, undefined, { killTree: true });
       // The cut below may take out what showed them, and the restart then
       // doesn't tell the window they are gone.
@@ -4292,7 +4297,10 @@ class AgentSessionManager {
 
     const copy = options?.conversationOnly
       ? null
-      : await this.restoreKeeping(session, () => session.checkpoints.restore(id, session.worktreePath, userMessageId));
+      : await this.restoreKeeping(session, () => session.checkpoints.restore(id, session.worktreePath, userMessageId)).catch((err: unknown) => {
+        this.sayEnded(session, background, asked, `The rewind didn't finish, but it ended what ${session.adapter.displayName} had in the background`);
+        throw err;
+      });
 
     // Remove orphaned checkpoint refs for turns after the rewind point
     await session.checkpoints.pruneAfter(id, session.worktreePath, userMessageId);

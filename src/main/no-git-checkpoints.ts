@@ -2,7 +2,7 @@ import type { CheckpointManager } from './checkpoints.js';
 
 /** The checkpoint operations a conversation uses. */
 export type Checkpoints = Pick<CheckpointManager,
-  | 'capture' | 'captureBaseline' | 'markCleared' | 'resume' | 'cleanup' | 'pruneAfter' | 'restore' | 'restoreKept' | 'restoreNoted' | 'unfinishedRestore'
+  | 'capture' | 'captureBaseline' | 'markCleared' | 'resume' | 'cleanup' | 'pruneAfter' | 'checkRestore' | 'restore' | 'restoreKept' | 'restoreNoted' | 'unfinishedRestore'
   | 'list' | 'history' | 'diff' | 'files' | 'fileDiff' | 'fileLines'>;
 
 const NO_GIT = 'This project isn\'t a git repository, so there are no checkpoints: files the agent changed can\'t be restored.';
@@ -19,6 +19,7 @@ export const noGitCheckpoints: Checkpoints = {
   resume: async () => {},
   cleanup: async () => {},
   pruneAfter: async () => {},
+  checkRestore: async () => { throw new Error(NO_GIT); },
   restore: async () => { throw new Error(NO_GIT); },
   restoreKept: async () => { throw new Error(NO_GIT); },
   restoreNoted: async () => {},

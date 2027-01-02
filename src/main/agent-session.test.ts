@@ -151,6 +151,7 @@ vi.mock('./checkpoints.js', () => {
     capture = vi.fn().mockResolvedValue(true);
     captureBaseline = vi.fn().mockResolvedValue(true);
     restore = vi.fn().mockResolvedValue('kept-copy');
+    checkRestore = vi.fn().mockResolvedValue(undefined);
     restoreKept = vi.fn().mockResolvedValue('kept-copy-2');
     restoreNoted = vi.fn().mockResolvedValue(undefined);
     unfinishedRestore = vi.fn(async () => leftRestore.value);
@@ -7438,6 +7439,25 @@ describe('AgentSessionManager.rewindFiles()', () => {
     await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
     expect(session.queryHandle).not.toBe(handle);
     await sessionManager.destroySession('test-rewind-ends-agents');
+  });
+
+  it('leaves the background agents running when the files can\'t be restored', async () => {
+    const { session, uuid, handle } = await withBackgroundAgent('test-rewind-refused');
+    vi.mocked(session.checkpoints.checkRestore).mockRejectedValueOnce(new Error("A merge started since then isn't finished."));
+    await expect(sessionManager.rewindFiles('test-rewind-refused', uuid)).rejects.toThrow("isn't finished");
+    expect(session.queryHandle).toBe(handle);
+    expect(session.checkpoints.restore).not.toHaveBeenCalled();
+    expect(session.eventHistory.some((e) => e.type === 'user_message' && e.uuid === uuid)).toBe(true);
+    await sessionManager.destroySession('test-rewind-refused');
+  });
+
+  it('says what a rewind ended when it fails after that', async () => {
+    const { session, uuid } = await withBackgroundAgent('test-rewind-fails-late');
+    vi.mocked(session.checkpoints.restore).mockRejectedValueOnce(new Error('disk full'));
+    await expect(sessionManager.rewindFiles('test-rewind-fails-late', uuid)).rejects.toThrow('disk full');
+    const said = session.eventHistory.flatMap((e) => (e.type === 'status' && e.message.includes('in the background') ? [e.message] : []));
+    expect(said).toEqual([expect.stringMatching(/^The rewind didn't finish, but it ended what .+ had in the background: subagent/)]);
+    await sessionManager.destroySession('test-rewind-fails-late');
   });
 
   it('leaves an idle agent alone when restoring files only', async () => {

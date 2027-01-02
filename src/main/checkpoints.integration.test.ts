@@ -861,8 +861,14 @@ describe('checkpoints with real git', () => {
     // Git has a repository with a commit at its path, where the file goes:
     // only one of them can be there, so nothing is restored.
     const refused = file === 'thing' && has === 'a commit';
+    const why = "thing is in no copy, as it's a git repository of its own";
+    const check = mgr.checkRestore('s1', wt, 'u1');
+    if (refused) await expect(check).rejects.toThrow(why);
+    else await check;
+    expect(read('a.ts')).toBe('two\n');
+    expect(run(['for-each-ref', 'refs/grove/checkpoints/s1/kept'], wt)).toBe('');
     const restored = mgr.restore('s1', wt, 'u1');
-    if (refused) await expect(restored).rejects.toThrow("thing is in no copy, as it's a git repository of its own");
+    if (refused) await expect(restored).rejects.toThrow(why);
     else await restored;
 
     expect(read('a.ts')).toBe(refused ? 'two\n' : 'one\n');
@@ -983,6 +989,7 @@ describe('checkpoints with real git', () => {
       conflict(kind, 'main');
       const was = { status: run(['status', '--porcelain'], wt), a: read('a.ts') };
 
+      await expect(mgr.checkRestore('s1', wt, 'u1')).rejects.toThrow(`A ${kind} started since then isn't finished`);
       await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow(`A ${kind} started since then isn't finished`);
 
       expect({ status: run(['status', '--porcelain'], wt), a: read('a.ts') }).toEqual(was);

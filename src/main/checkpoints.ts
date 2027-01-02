@@ -375,6 +375,11 @@ function whyFailed(err: unknown): string {
   return (typeof stderr === 'string' && gitReason(stderr)) || (err instanceof Error ? err.message : String(err));
 }
 
+/** Say that `err` stopped a restore before it changed anything. */
+function notKept(err: unknown): never {
+  throw new Error(`Couldn't keep a copy of the files as they are, so none were restored: ${whyFailed(err)}`, { cause: err });
+}
+
 /** Files a restore couldn't put back or delete, and why. */
 type Unrestored = Map<string, string>;
 
@@ -927,13 +932,26 @@ export class CheckpointManager {
    * it back).
    */
   async restore(sessionId: string, cwd: string, uuid: string): Promise<string> {
-    const ref = await this.resolveRef(sessionId, cwd, uuid);
-    if (!ref) throw new Error(`No checkpoint found for uuid=${uuid}`);
-
-    const oid = (await git(['rev-parse', ref], cwd)).trim();
+    const oid = await this.checkpointOid(sessionId, cwd, uuid);
     const copy = await this.queued(sessionId, () => this.keepThenRestore(sessionId, cwd, oid));
     logger.debug(`[checkpoints] restored session=${sessionId} uuid=${uuid}`);
     return copy;
+  }
+
+  /** Throw what would stop restore() before it changes a file, and change
+   *  nothing: for what can't be undone that has to come before it. */
+  async checkRestore(sessionId: string, cwd: string, uuid: string): Promise<void> {
+    const oid = await this.checkpointOid(sessionId, cwd, uuid);
+    await this.queued(sessionId, async () => {
+      await this.refuseOverOperation(cwd, oid);
+      await this.planFor(sessionId, cwd, oid).catch(notKept);
+    });
+  }
+
+  private async checkpointOid(sessionId: string, cwd: string, uuid: string): Promise<string> {
+    const ref = await this.resolveRef(sessionId, cwd, uuid);
+    if (!ref) throw new Error(`No checkpoint found for uuid=${uuid}`);
+    return (await git(['rev-parse', ref], cwd)).trim();
   }
 
   /**
@@ -992,13 +1010,7 @@ export class CheckpointManager {
    *  files marked skip-worktree: what is there now is in no copy. */
   private async keepThenRestore(sessionId: string, cwd: string, oid: string): Promise<string> {
     await this.refuseOverOperation(cwd, oid);
-    let copy: string;
-    let plan: RestorePlan;
-    try {
-      ({ copy, plan } = await this.keepFiles(sessionId, cwd, oid));
-    } catch (err) {
-      throw new Error(`Couldn't keep a copy of the files as they are, so none were restored: ${whyFailed(err)}`, { cause: err });
-    }
+    const { copy, plan } = await this.keepFiles(sessionId, cwd, oid).catch(notKept);
     let failed: Unrestored;
     try {
       const assumed = await assumedUnchanged(cwd);
@@ -1145,10 +1157,7 @@ export class CheckpointManager {
    *  back, for as long as the thread has its refs, and what is staged. Also
    *  returns what restoring `oid` is to do. */
   private async keepFiles(sessionId: string, cwd: string, oid: string): Promise<{ copy: string; plan: RestorePlan }> {
-    const { tree, leftOut } = await this.snapshotTree(sessionId, cwd);
-    const leave = new Set(await this.leftByRewind(cwd, oid, leftOut));
-    const treeOid = await this.withOverwritten(sessionId, cwd, tree, oid, leave);
-    const plan = await this.planRestore(cwd, treeOid, oid, leave);
+    const { treeOid, leftOut, plan } = await this.planFor(sessionId, cwd, oid);
     const staged = await this.keepStaged(cwd);
     const before = (await git(['for-each-ref', '--format=%(objectname)', keptRef(sessionId)], cwd)).trim();
     // No uuid= in the message: the checkpoint list, history and resume
@@ -1158,6 +1167,15 @@ export class CheckpointManager {
     )).trim();
     await git(['update-ref', '--stdin'], cwd, { input: [keptRef(sessionId), restoringRef(sessionId)].map((ref) => `update ${ref} ${commitOid}\n`).join('') });
     return { copy: commitOid, plan };
+  }
+
+  /** The files as they are now, as the tree to keep, what it leaves out, and
+   *  what restoring `oid` is to do to them. */
+  private async planFor(sessionId: string, cwd: string, oid: string): Promise<{ treeOid: string; leftOut: readonly LeftOutPath[]; plan: RestorePlan }> {
+    const { tree, leftOut } = await this.snapshotTree(sessionId, cwd);
+    const leave = new Set(await this.leftByRewind(cwd, oid, leftOut));
+    const treeOid = await this.withOverwritten(sessionId, cwd, tree, oid, leave);
+    return { treeOid, leftOut, plan: await this.planRestore(cwd, treeOid, oid, leave) };
   }
 
   /**
