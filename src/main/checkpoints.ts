@@ -1,7 +1,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, fileDiffArgs, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit, imageAt, imageDiff, withGitEnv } from './git.js';
 import { changed, filesBrought, headMoves, withBrought, type BroughtIn, type HeadMove } from './brought-in.js';
 import { copyIndex } from './index-copy.js';
@@ -329,37 +329,99 @@ async function stageFrom(cwd: string, source: string): Promise<void> {
   await git(['restore', '--source', source, '--staged', '--', '.'], cwd);
 }
 
-/** Write `files` (from the top of the worktree) as `source` has them. Files
- *  inside submodules are left as they are, even with `submodule.recurse` on:
- *  a checkpoint has only a submodule's commit, so its uncommitted edits would
- *  be lost for good. */
-async function writeFiles(cwd: string, source: string, files: readonly string[]): Promise<void> {
-  for (let i = 0; i < files.length;) {
-    const paths: string[] = [];
-    for (let chars = 0; i < files.length && (paths.length === 0 || chars + files[i].length < MAX_PATHS_CHARS); i++) {
-      const spec = `:(top,literal)${files[i]}`;
-      paths.push(spec);
-      chars += spec.length + 3;
-    }
-    await git(['restore', '--no-recurse-submodules', '--source', source, '--worktree', '--', ...paths], cwd);
-  }
+/** Why git failed: the first of its own words in `stderr`. */
+const gitReason = (stderr: string) => (/^(?:error|fatal): (.+?)\r?$/m.exec(stderr)?.[1] ?? stderr.trim().split(/\r?\n/)[0]).trim();
+
+/** Why something failed, without the command: its paths can fill a screen. */
+function whyFailed(err: unknown): string {
+  const stderr = (err as { stderr?: unknown } | null)?.stderr;
+  return (typeof stderr === 'string' && gitReason(stderr)) || (err instanceof Error ? err.message : String(err));
 }
 
-/** Delete `files` (relative to `cwd`), and the folders that leaves empty. */
-async function deleteFiles(cwd: string, files: string[]): Promise<void> {
+/** Files a restore couldn't put back or delete, and why. */
+type Unrestored = Map<string, string>;
+
+/** Most times git is started again past a file it stops at. */
+const MAX_STOPS = 20;
+
+/** Write `files` (relative to `cwd`) as `source` has them, going past those
+ *  that can't be written, which it returns. Files inside submodules are left
+ *  as they are, even with `submodule.recurse` on, which checkout-index doesn't
+ *  read: a checkpoint has only a submodule's commit, so its uncommitted edits
+ *  would be lost for good.
+ *
+ *  Through an index of its own: `git restore` compares every file with every
+ *  path it is given, which takes long for thousands. */
+async function writeFiles(cwd: string, source: string, files: readonly string[]): Promise<Unrestored> {
+  const failed: Unrestored = new Map();
+  if (files.length === 0) return failed;
+  const index = path.join(os.tmpdir(), `grove-idx-out-${randomUUID()}`);
+  const env = { GIT_INDEX_FILE: index };
+  try {
+    await gitEnv(['read-tree', source], cwd, env);
+    for (let left = [...files]; left.length > 0;) {
+      const { exitCode, stderr } = await gitExit(['checkout-index', '-f', '-u', '-z', '--stdin'], cwd, { env, input: left.map((rel) => `${rel}\0`).join('') });
+      // Older git exits 0 past a file it couldn't write.
+      if (exitCode === 0 && !/^error: /m.test(stderr)) break;
+      await gitExit(['update-index', '-q', '--refresh'], cwd, { env });
+      const differ = new Set((await gitEnv(['diff-files', '--name-only', '--relative', '--ignore-submodules=all', '-z'], cwd, env)).split('\0'));
+      left = left.filter((rel) => differ.has(rel));
+      // 128: git stopped there, at the first of these or one after it, and
+      // didn't try the rest.
+      const given = exitCode === 128 && failed.size < MAX_STOPS ? left.splice(0, 1) : left.splice(0);
+      for (const rel of given) failed.set(rel, gitReason(stderr));
+    }
+  } finally {
+    await removeTemp(index);
+  }
+  return failed;
+}
+
+/** Delete `files` (relative to `cwd`), and the folders that leaves empty.
+ *  Returns those that can't be deleted. */
+async function deleteFiles(cwd: string, files: readonly string[]): Promise<Unrestored> {
+  const failed: Unrestored = new Map();
   const folders = new Set<string>();
   for (const rel of files) {
-    // Not through a link that is there by now, nor a folder.
-    const found = await inTheWay(cwd, rel);
-    if (found?.path !== rel || found.folder) continue;
-    await fs.promises.rm(path.join(cwd, rel), { force: true });
-    for (let dir = path.posix.dirname(rel); dir !== '.'; dir = path.posix.dirname(dir)) folders.add(dir);
+    try {
+      // Not through a link that is there by now, nor a folder.
+      const found = await inTheWay(cwd, rel);
+      if (found?.path !== rel || found.folder) continue;
+      await fs.promises.rm(path.join(cwd, rel), { force: true });
+    } catch (err) {
+      failed.set(rel, whyFailed(err));
+      continue;
+    }
+    for (const dir of foldersOf(rel)) folders.add(dir);
   }
   // The longest path first, so a folder goes before the one it is in. One
   // that still holds something can't be removed, and stays.
   for (const dir of [...folders].sort((a, b) => b.length - a.length)) {
     await fs.promises.rmdir(path.join(cwd, dir)).catch(() => {});
   }
+  return failed;
+}
+
+/** How long to wait before a file that couldn't be changed is tried again: an
+ *  antivirus or the search indexer holds one for a moment only. */
+const LOCKED_WAIT_MS = 400;
+
+/** `act` on `files`, and again on the ones it failed on, which it returns. */
+async function tryTwice(files: readonly string[], act: (files: readonly string[]) => Promise<Unrestored>): Promise<Unrestored> {
+  const failed = await act(files);
+  if (failed.size === 0) return failed;
+  await new Promise((r) => setTimeout(r, LOCKED_WAIT_MS));
+  return act([...failed.keys()]);
+}
+
+/** Some of `files` for a sentence: "a, b, c and 4 more". */
+const someOf = (files: readonly string[], most = 3) => `${files.slice(0, most).join(', ')}${files.length > most ? ` and ${files.length - most} more` : ''}`;
+
+/** What to say of the files a restore couldn't change. */
+function unrestoredMessage(failed: Unrestored): string {
+  const [why] = failed.values();
+  const open = /\b(EBUSY|EPERM|EACCES)\b|permission denied|unable to unlink|cannot unlink/i.test(why);
+  return `Couldn't restore ${someOf([...failed.keys()])}: ${open ? `another program may have ${failed.size === 1 ? 'it' : 'them'} open` : why}. Everything else went back. ${open ? 'Close that program, then try' : 'Try'} again.`;
 }
 
 /** The files that say how git treats others: which it ignores, and how it
@@ -846,7 +908,8 @@ export class CheckpointManager {
    *  set the working tree to `oid`: tracked files restored, files it doesn't
    *  have removed, ignored files left alone, nothing staged but what was when
    *  `oid`, a kept copy, was made. Returns the copy; a restore that fails
-   *  partway throws with it (`copy`) as the way back.
+   *  partway throws with it (`copy`) as the way back. A file that can't be
+   *  written or deleted (open in another program) stays, the others don't.
    *
    *  Only files that differ are written. Git would write each one it has no
    *  record of as staged, changed or not: with other line endings where
@@ -867,8 +930,9 @@ export class CheckpointManager {
     try {
       ({ copy, plan } = await this.keepFiles(sessionId, cwd, oid));
     } catch (err) {
-      throw new Error(`Couldn't keep a copy of the files as they are, so none were restored: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      throw new Error(`Couldn't keep a copy of the files as they are, so none were restored: ${whyFailed(err)}`, { cause: err });
     }
+    let failed: Unrestored;
     try {
       const assumed = await assumedUnchanged(cwd);
       // First, so nothing has changed yet if another git has the index locked.
@@ -876,21 +940,34 @@ export class CheckpointManager {
       const prefix = await prefixOf(cwd);
       const inCwd = (files: string[]) => files.map((file) => file.slice(prefix.length));
       const isRules = (file: string) => RULES_FILE.test(file);
-      await writeFiles(cwd, oid, plan.write.filter(isRules));
-      await deleteFiles(cwd, inCwd(plan.remove.filter(isRules)));
+      const write = inCwd(plan.write);
+      // One that can't be is tried again with the rest.
+      await writeFiles(cwd, oid, write.filter(isRules));
+      const remove = (files: readonly string[]) => tryTwice(files, (some) => deleteFiles(cwd, some));
+      const undeleted = await remove(inCwd(plan.remove.filter(isRules)));
       const others = inCwd(plan.remove.filter((file) => !isRules(file)));
       const ignored = new Set(await ignoredFiles(cwd, others, { tracked: true }));
       // Before the rest is written: on Windows, a file renamed only in letter
       // case is the same file under both names.
-      await deleteFiles(cwd, others.filter((rel) => !ignored.has(rel)));
-      await writeFiles(cwd, oid, plan.write);
+      for (const [rel, why] of await remove(others.filter((rel) => !ignored.has(rel)))) undeleted.set(rel, why);
+      // A file still there, where one to write has a folder or the other way
+      // round, stays, and so does what is beside it.
+      const holding = new Set([...undeleted.keys()].flatMap(foldersOf));
+      const blocked = new Set(write.filter((rel) => holding.has(rel) || foldersOf(rel).some((dir) => undeleted.has(dir))));
+      const unwritten = await tryTwice(write.filter((rel) => !blocked.has(rel)), (some) => writeFiles(cwd, oid, some));
+      const [inUse = ''] = undeleted.values();
+      failed = new Map([...undeleted, ...unwritten, ...[...blocked].map((rel): [string, string] => [rel, inUse])]);
       await this.stageAgain(cwd, oid);
       await this.assumeUnchanged(cwd, assumed);
     } catch (err) {
       throw Object.assign(
-        new Error(`Couldn't finish restoring the files, so some may have changed: ${err instanceof Error ? err.message : String(err)}`),
+        new Error(`Couldn't finish restoring the files, so some may have changed: ${whyFailed(err)}`),
         { copy },
       );
+    }
+    if (failed.size > 0) {
+      logger.warn(`[checkpoints] couldn't restore ${failed.size} files session=${sessionId}:`, [...failed].slice(0, 20));
+      throw Object.assign(new Error(unrestoredMessage(failed)), { copy });
     }
     return copy;
   }

@@ -89,10 +89,15 @@ const noAnswer = (e: unknown): boolean => isSkipped(e) || (e as { timedOut?: unk
 /** `git <args>`'s exit code and error output, without throwing on a non-zero
  *  exit: for commands whose exit code is the answer (merge-base --is-ancestor).
  *  One stopped at its time limit has none, so that throws. */
-export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<{ exitCode: number; stderr: string }> {
+export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOptions, 'timeout' | 'input'> & { env?: Record<string, string> }): Promise<{ exitCode: number; stderr: string }> {
   let result: ProcessResult;
   try {
-    result = await runProcess('git', args, { cwd, reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
+    result = await runProcess('git', args, {
+      cwd, reject: false,
+      ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+      ...(opts?.input !== undefined ? { input: opts.input } : {}),
+      ...(opts?.env ? { env: { ...process.env, ...opts.env } } : {}),
+    });
   } catch (e) {
     // On Windows a missing git throws all the same (findOnPathOnly). Threads
     // run without one.

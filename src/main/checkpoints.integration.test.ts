@@ -1010,6 +1010,58 @@ describe('checkpoints with real git', () => {
     expect(files.filter((file) => read(file) !== 'before\n')).toEqual([]);
   });
 
+  describe('a file it can\'t change', () => {
+    const files = ['a.ts', 'b.ts', 'c.ts', 'z/d.ts'];
+
+    it('is left, named, and all the others go back', async () => {
+      const mgr = new CheckpointManager();
+      for (const file of files) write(file, `${file} before\n`);
+      await mgr.capture('s1', wt, 'u1');
+      for (const file of files) write(file, 'after\n');
+      write('data/app.db', 'in use\n');
+      write('new.ts', 'new\n');
+      // Where the checkpoint has a file, so this one stops that too.
+      fs.rmSync(path.join(wt, 'c.ts'));
+      write('c.ts/held.db', 'in use\n');
+      const rm = fs.promises.rm.bind(fs.promises);
+      const held = vi.spyOn(fs.promises, 'rm').mockImplementation(async (file, opts) => {
+        if (String(file).endsWith('.db')) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${String(file)}'`), { code: 'EBUSY' });
+        return rm(file, opts);
+      });
+
+      const err = await mgr.restore('s1', wt, 'u1').then(() => null, (e: unknown) => e as Error & { copy?: string });
+      held.mockRestore();
+      expect(err?.message).toMatch(/^Couldn't restore (c\.ts\/held\.db, data\/app\.db|data\/app\.db, c\.ts\/held\.db), c\.ts: another program may have them open\. /);
+      for (const file of ['a.ts', 'b.ts', 'z/d.ts']) expect(read(file)).toBe(`${file} before\n`);
+      expect(exists('new.ts')).toBe(false);
+      expect([read('data/app.db'), read('c.ts/held.db')]).toEqual(['in use\n', 'in use\n']);
+
+      // Once it can, the rest goes too, and the first copy still has it all.
+      await mgr.restore('s1', wt, 'u1');
+      expect(read('c.ts')).toBe('c.ts before\n');
+      expect(exists('data')).toBe(false);
+      await mgr.restoreKept('s1', wt, err?.copy ?? '');
+      expect([read('a.ts'), read('new.ts'), read('c.ts/held.db')]).toEqual(['after\n', 'new\n', 'in use\n']);
+    });
+
+    it('is named without the command git was given', async () => {
+      const mgr = new CheckpointManager();
+      for (const file of files) write(file, `${file} before\n`);
+      await mgr.capture('s1', wt, 'u1');
+      for (const file of files) write(file, 'after\n');
+      // Git can't write what it no longer has.
+      const blob = run(['rev-parse', 'refs/grove/checkpoints/s1/turn/1:b.ts'], wt);
+      const object = path.join(tmp, 'repo', '.git', 'objects', blob.slice(0, 2), blob.slice(2));
+      fs.chmodSync(object, 0o666);
+      fs.rmSync(object);
+
+      const err = await mgr.restore('s1', wt, 'u1').then(() => null, (e: unknown) => e as Error);
+      expect(err?.message).toMatch(/^Couldn't restore b\.ts: .+ Everything else went back\. Try again\.$/);
+      expect(err?.message).not.toMatch(/checkout-index|Command failed/);
+      for (const file of ['a.ts', 'c.ts', 'z/d.ts']) expect(read(file)).toBe(`${file} before\n`);
+    });
+  });
+
   // The copy has only the repository's commit, so nothing else has its edits.
   it('restores nothing when a repository is where the checkpoint has a file', async () => {
     write('lib', 'a file\n');

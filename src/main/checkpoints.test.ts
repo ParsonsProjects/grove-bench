@@ -27,13 +27,14 @@ vi.mock('node:fs', () => ({
   },
 }));
 
-import { git, gitEnv, gitPatch, dotGitDir, inTheWay } from './git.js';
+import { git, gitEnv, gitExit, gitPatch, dotGitDir, inTheWay } from './git.js';
 import { CheckpointManager } from './checkpoints.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const mockGit = vi.mocked(git);
 const mockGitEnv = vi.mocked(gitEnv);
+const mockGitExit = vi.mocked(gitExit);
 
 /** What diff-tree --raw gives for these paths, each one changed (M) or only
  *  in the tree it compares from (D). */
@@ -58,6 +59,8 @@ beforeEach(() => {
   // didn't use would be handed to the next test's git call.
   mockGit.mockReset();
   mockGitEnv.mockReset();
+  mockGitExit.mockReset();
+  mockGitExit.mockResolvedValue({ exitCode: 0, stderr: '' });
   vi.mocked(gitPatch).mockReset();
 });
 
@@ -435,6 +438,10 @@ describe('CheckpointManager', () => {
         return '';
       });
       mockGitEnv.mockImplementation(async (args: string[]) => (args[0] === 'commit-tree' ? 'kept1\n' : 'tree'));
+      mockGitExit.mockImplementation(async (args: string[]) => {
+        order.push(args[0]);
+        return { exitCode: 0, stderr: '' };
+      });
       vi.mocked(inTheWay).mockImplementation(async (_cwd, rel) => ({ path: rel, folder: false }));
       vi.mocked(fs.promises.rm).mockClear();
 
@@ -444,14 +451,15 @@ describe('CheckpointManager', () => {
       expect(mockGit).toHaveBeenCalledWith(
         ['rev-parse', expect.stringContaining('refs/grove/checkpoints/sess1/')], '/repo'
       );
-      expect(mockGit).toHaveBeenCalledWith(
-        ['restore', '--no-recurse-submodules', '--source', 'abc123', '--worktree', '--', ':(top,literal)src/a.ts'], '/repo'
+      expect(mockGitEnv).toHaveBeenCalledWith(['read-tree', 'abc123'], '/repo', expect.anything());
+      expect(mockGitExit).toHaveBeenCalledWith(
+        ['checkout-index', '-f', '-u', '-z', '--stdin'], '/repo', expect.objectContaining({ input: 'src/a.ts\0' })
       );
       expect(mockGit).toHaveBeenCalledWith(
         ['reset', '--quiet', '--', '.'], '/repo'
       );
       expect(order.indexOf('reset')).toBeLessThan(order.indexOf('check-ignore'));
-      expect(order.indexOf('check-ignore')).toBeLessThan(order.indexOf('restore'));
+      expect(order.indexOf('check-ignore')).toBeLessThan(order.indexOf('checkout-index'));
       const deleted = vi.mocked(fs.promises.rm).mock.calls.map(([file]) => file);
       expect(deleted).toContain(path.join('/repo', 'src/new.ts'));
       expect(deleted).not.toContain(path.join('/repo', '.env.local'));
@@ -500,7 +508,7 @@ describe('CheckpointManager', () => {
       await expect(mgr.restore('sess1', '/repo', 'uuid-1'))
         .rejects.toThrow("Couldn't keep a copy of the files as they are, so none were restored: disk full");
       const commands = mockGit.mock.calls.map(([args]) => args[0]);
-      expect(commands).not.toContain('restore');
+      expect(mockGitExit).not.toHaveBeenCalled();
       expect(commands).not.toContain('reset');
     });
 
@@ -526,7 +534,7 @@ describe('CheckpointManager', () => {
       vi.mocked(fs.promises.rm).mockImplementation(async () => {});
       vi.mocked(inTheWay).mockImplementation(async () => null);
       expect(err).toMatchObject({ copy: 'kept1' });
-      expect((err as Error).message).toBe("Couldn't finish restoring the files, so some may have changed: EBUSY: resource busy or locked");
+      expect((err as Error).message).toBe("Couldn't restore locked.ts: another program may have it open. Everything else went back. Close that program, then try again.");
     });
 
     // A checkpoint taken mid-restore would record half-restored files.
