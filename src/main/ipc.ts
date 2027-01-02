@@ -820,7 +820,7 @@ export function registerHandlers() {
             const { hookError, notice, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
             unlinked.delete(plan.repoPath);
             perfSteps.step(id, `link ${project}`);
-            if (notice) warn(`${project}: ${notice}`);
+            for (const said of [plan.notice, notice]) if (said) warn(`${project}: ${said}`);
             if (hookError) warn(linkHookFailed(project, hookError));
             const submoduleError = await linkSubmodules(link.path, project, signal,
               () => emitPrelaunch({ type: 'status', message: `Setting up ${project}'s submodules…` }));

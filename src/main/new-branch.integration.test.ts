@@ -12,7 +12,7 @@ vi.mock('./adapters/index.js', () => ({
 }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
-import { checkNewBranch } from './new-branch.js';
+import { checkNewBranch, findBranch } from './new-branch.js';
 import { worktreeManager } from './worktree-manager.js';
 import { currentBranch } from './git.js';
 
@@ -129,6 +129,48 @@ describe('opening a branch that exists', () => {
     git(other, 'push', '-q', 'origin', '--delete', 'pr');
     const made = await worktreeManager.create({ repoPath: repo, branchName: 'pr', useExisting: true, id: 'aaaaaaa1' });
     expect(made.notice).toBeUndefined();
+  });
+});
+
+describe('findBranch', () => {
+  it('finds one pushed since the last fetch, whose commits a worktree then has', async () => {
+    const latest = pushed('feature/x', 'a.txt');
+    expect(await findBranch(repo, 'feature/x')).toEqual({ exists: true });
+    const made = await worktreeManager.create({ repoPath: repo, branchName: 'feature/x', useExisting: true, id: 'aaaaaaa1' });
+    expect(head(made.path)).toBe(latest);
+  });
+
+  it("doesn't go on with one origin has deleted, but does with yours", async () => {
+    pushed('old', 'a.txt');
+    git(repo, 'fetch', '-q');
+    git(other, 'push', '-q', 'origin', '--delete', 'old');
+    expect(await findBranch(repo, 'old')).toEqual({ exists: false });
+    git(repo, 'branch', '-q', 'old', 'origin/old');
+    const yours = git(repo, 'rev-parse', 'old');
+    expect(await findBranch(repo, 'old')).toEqual({ exists: true });
+    expect(git(repo, 'rev-parse', 'old')).toBe(yours);
+  });
+
+  it("goes by what was last fetched when origin doesn't answer, and says so of one it may have", async () => {
+    pushed('known', 'a.txt');
+    git(repo, 'fetch', '-q');
+    git(repo, 'remote', 'set-url', 'origin', path.join(tmp, 'gone.git'));
+    expect(await findBranch(repo, 'known')).toEqual({ exists: true });
+    expect(await findBranch(repo, 'feat')).toEqual({ exists: false, notice: expect.stringMatching(/^Couldn't ask origin whether it has a branch feat, so this starts a new one\. Git said: /) });
+    // Nobody else can have made this thread's placeholder.
+    expect(await findBranch(repo, 'grove/a1b2c3d4')).toEqual({ exists: false });
+  });
+
+  it('asks nothing of a project with no origin', async () => {
+    git(repo, 'remote', 'rename', 'origin', 'upstream');
+    expect(await findBranch(repo, 'feat')).toEqual({ exists: false });
+  });
+
+  it("says when origin's couldn't be fetched", async () => {
+    pushed('feat', 'a.txt');
+    // As a clone of one branch: others are fetched, but not kept.
+    git(repo, 'config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+    expect(await findBranch(repo, 'feat')).toEqual({ exists: false, notice: expect.stringContaining("origin has a branch feat, but it couldn't be fetched") });
   });
 });
 

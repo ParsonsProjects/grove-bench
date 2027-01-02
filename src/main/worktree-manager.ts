@@ -266,7 +266,7 @@ async function findListed(listed: ReadonlyMap<string, string>, wtPath: string): 
 }
 
 /** What a failed git command printed, without its progress lines. */
-function gitOutput(e: unknown): string {
+export function gitOutput(e: unknown): string {
   const err = e as { stderr?: string; message?: string } | null;
   const lines = (err?.stderr || err?.message || String(e)).split(/\r?\n/);
   return lines.filter((l) => !/^(Preparing worktree|HEAD is now at|Switched to) /.test(l)).join('\n').trim().slice(0, 500);

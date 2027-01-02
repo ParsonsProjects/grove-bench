@@ -3,7 +3,8 @@
  * so the draft gets the reason rather than a thread that never starts.
  */
 import { branchExists, git, gitToOrigin, isRefArg, localBranchExists, remoteTrackingRef, validateBranchName } from './git.js';
-import { worktreeManager } from './worktree-manager.js';
+import { isTempBranch } from '../shared/temp-branch.js';
+import { gitOutput, worktreeManager } from './worktree-manager.js';
 
 /** How long origin has to say whether it still has a branch. */
 const ASK_ORIGIN_MS = 10_000;
@@ -29,6 +30,31 @@ async function onOrigin(repoPath: string, branch: string): Promise<boolean> {
   // 2: origin answered, and has none.
   return gitToOrigin(['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], repoPath, { timeout: ASK_ORIGIN_MS })
     .then(() => true, (e: { exitCode?: number } | null) => e?.exitCode !== 2);
+}
+
+/** Whether a project a thread also works in has `branch` to continue, here or
+ *  on origin. Origin is asked, as someone may have pushed it, or deleted it,
+ *  since the last fetch. When it doesn't answer, this goes by what was last
+ *  fetched, and `notice` says so, unless making the worktree will. */
+export async function findBranch(repoPath: string, branch: string): Promise<{ exists: boolean; notice?: string }> {
+  if (await localBranchExists(repoPath, branch)) return { exists: true };
+  const tracked = await remoteTrackingRef(repoPath, branch);
+  // A placeholder is this thread's alone, so origin can't have it.
+  if (isTempBranch(branch) || (tracked && tracked !== `origin/${branch}`)) return { exists: tracked !== null };
+  const remotes = await git(['remote'], repoPath).catch(() => '');
+  if (!remotes.split(/\r?\n/).includes('origin')) return { exists: tracked !== null };
+  try {
+    await gitToOrigin(['ls-remote', '--exit-code', 'origin', `refs/heads/${branch}`], repoPath, { timeout: ASK_ORIGIN_MS });
+  } catch (e) {
+    // 2: origin answered, and has none.
+    if ((e as { exitCode?: number } | null)?.exitCode === 2) return { exists: false };
+    if (tracked) return { exists: true };
+    return { exists: false, notice: `Couldn't ask origin whether it has a branch ${branch}, so this starts a new one. Git said: ${gitOutput(e) || 'nothing'}` };
+  }
+  if (tracked) return { exists: true };
+  const failed = await worktreeManager.fetchBranch(repoPath, branch);
+  if (await remoteTrackingRef(repoPath, branch)) return { exists: true };
+  return { exists: false, notice: `origin has a branch ${branch}, but it couldn't be fetched, so this starts a new one without its commits.${failed ? ` Git said: ${failed}` : ''}` };
 }
 
 /** Throws, in words for the user, when `branch` can't be made in `repoPath`

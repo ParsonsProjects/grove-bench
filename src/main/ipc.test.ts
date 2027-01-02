@@ -127,6 +127,11 @@ vi.mock('./git.js', async (importOriginal) => {
   ];
   return { ...actual, ...Object.fromEntries(runsGit.map((n) => [n, vi.fn()])) };
 });
+// Asks origin: here, what the branchExistsAnywhere stand-in says.
+vi.mock('./new-branch.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./new-branch.js')>()),
+  findBranch: vi.fn(async (repoPath: string, branch: string) => ({ exists: await git.branchExistsAnywhere(repoPath, branch) })),
+}));
 vi.mock('./publish-project.js', () => ({ publishChoices: vi.fn(), publishProject: vi.fn(), pushBase: vi.fn(), readyToPush: vi.fn() }));
 vi.mock('./gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./gh.js')>()),
