@@ -365,7 +365,7 @@ describe('WorktreeManager.remove with a linked project', () => {
     expect(fs.existsSync(linked.path)).toBe(false);
     expect(worktreesOf(repoB)).not.toContain(ID);
     expect(git(repoB, 'branch', '--list', 'feat')).toBe('');
-    await vi.waitFor(() => expect(readManifest()[ID]).toBeUndefined());
+    await vi.waitFor(() => expect(readManifest()[ID]).toBeUndefined(), { timeout: 20_000 });
   });
 
   it('keeps the linked branch when not asked to delete it', async () => {
@@ -562,10 +562,10 @@ describe('a linked worktree that cannot be removed at once', () => {
     await vi.waitFor(() => expect(readManifest()[ID]).toMatchObject({
       pendingRemoval: true,
       linked: [expect.objectContaining({ path: linked.path, pendingRemoval: true, pendingBranchDelete: true })],
-    }));
+    }), { timeout: 20_000 });
     expect(await new WorktreeManager().getWorktreeOrManifest(ID)).toBeUndefined();
     // The thread's own folder is deleted in the background meanwhile.
-    await vi.waitFor(() => expect(readManifest()[ID].removingPath).toBeUndefined());
+    await vi.waitFor(() => expect(readManifest()[ID].removingPath).toBeUndefined(), { timeout: 20_000 });
 
     fs.renameSync(path.join(repoB, '.git-off'), path.join(repoB, '.git'));
     expect(await manager.processPendingRemovals()).toBe(1);

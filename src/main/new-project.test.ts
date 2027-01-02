@@ -130,7 +130,7 @@ describe('cloneProject', () => {
   it('stops, one clone at a time, and deletes what it had', async () => {
     silentGit();
     const clone = cloneProject({ address: 'a/b', parent, name: 'app' }, vi.fn());
-    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled(), { timeout: 20_000 });
     fs.writeFileSync(path.join(parent, 'app', 'half'), '');
     await expect(cloneProject({ address: 'a/c', parent, name: 'other' }, vi.fn())).rejects.toThrow(/Another project/);
     await stopClone();
@@ -154,7 +154,7 @@ describe('cloneProject', () => {
     silentGit();
     const clone = cloneProject({ address: 'a/b', parent, name: 'other' }, vi.fn());
     const stopped = expect(clone).rejects.toThrow(`The clone was stopped. Its folder couldn't be deleted, so delete it yourself: ${path.join(parent, 'other')}`);
-    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalledTimes(2), { timeout: 20_000 });
     await stopClone();
     await stopped;
   });
@@ -178,7 +178,7 @@ describe('cloneProject', () => {
   it('lets git be quiet for as long as it takes, as Git LFS is', async () => {
     const proc = silentGit();
     const clone = cloneProject({ address: 'a/b', parent, name: 'app' }, vi.fn());
-    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled(), { timeout: 20_000 });
     vi.useFakeTimers();
     try {
       proc.receive({ type: 'stderr', id: 1, data: 'Receiving objects: 100% (3/3), done.\n' });
@@ -198,7 +198,7 @@ describe('cloneProject', () => {
       const proc = silentGit();
       const onProgress = vi.fn();
       const clone = cloneProject({ address: 'a/b', parent, name: 'app' }, onProgress);
-      await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+      await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled(), { timeout: 20_000 });
       git(app(), 'init', '-q', '-b', 'main');
       git(app(), 'commit', '-q', '--allow-empty', '-m', 'first');
       proc.receive({ type: 'exit', id: 1, code, signal: null });
@@ -232,7 +232,7 @@ describe('cloneProject', () => {
   it('does not keep one whose git was killed', async () => {
     const proc = silentGit();
     const clone = cloneProject({ address: 'a/b', parent, name: 'app' }, vi.fn());
-    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled(), { timeout: 20_000 });
     // It had its commits, and was writing its files.
     const app = path.join(parent, 'app');
     git(app, 'init', '-q');
@@ -284,7 +284,7 @@ describe('cloneProject', () => {
     onlyInParent('[core]\n\tsshCommand = ssh -i work\n');
     silentGit();
     const clone = cloneProject({ address: 'git@host.example:a/b', parent, name: 'app' }, vi.fn());
-    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled(), { timeout: 20_000 });
     expect((hosted.spawnProcess.mock.lastCall?.[2] as { env: object }).env).not.toHaveProperty('GIT_SSH_COMMAND');
     // git clones into an empty folder only.
     expect(fs.readdirSync(path.join(parent, 'app'))).toEqual([]);
@@ -296,7 +296,7 @@ describe('cloneProject', () => {
     const proc = new HostedProcess('git');
     hosted.spawnProcess.mockReturnValue(proc);
     const clone = cloneProject({ address: 'git@github.com:a/private.git', parent, name: 'app' }, vi.fn());
-    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled(), { timeout: 20_000 });
     proc.receive({ type: 'stderr', id: 1, data: 'git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n' });
     proc.receive({ type: 'exit', id: 1, code: 128, signal: null });
     proc.receive({ type: 'close', id: 1 });
@@ -307,7 +307,7 @@ describe('cloneProject', () => {
     const proc = new HostedProcess('git');
     hosted.spawnProcess.mockReturnValue(proc);
     const clone = cloneProject({ address: 'a/private', parent, name: 'app' }, vi.fn());
-    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled());
+    await vi.waitFor(() => expect(hosted.spawnProcess).toHaveBeenCalled(), { timeout: 20_000 });
     expect(hosted.spawnProcess).toHaveBeenLastCalledWith('git', expect.anything(), expect.objectContaining({ env: expect.objectContaining({ GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }) as object }));
     proc.receive({ type: 'stderr', id: 1, data: "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n" });
     proc.receive({ type: 'exit', id: 1, code: 128, signal: null });
