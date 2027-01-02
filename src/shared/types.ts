@@ -2029,7 +2029,9 @@ export interface InstalledPlugin {
   id: string;
   version: string;
   scope: McpConfigScope;
-  enabled: boolean;
+  /** Not there when Claude Code couldn't say: a project's plugin whose folder
+   *  has gone, or wasn't read in time. */
+  enabled?: boolean;
   installPath: string;
   installedAt: string;
   lastUpdated: string;

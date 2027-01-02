@@ -58,6 +58,7 @@ import { within } from '../within.js';
 import { windowsExeName } from '../process-memory.js';
 import { extractJsonObject } from '../extract-json.js';
 import { existsSync } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 
@@ -1742,6 +1743,14 @@ function uncheckedServer(name: string, config: Record<string, unknown>): McpConf
     statusHint: "Claude Code ran out of time before it said how this one is. A server that doesn't answer holds up the others: remove it if you don't need it, then refresh.",
   };
 }
+
+/** An installed plugin as the CLI lists it. */
+type ListedPlugin = { id: string; name?: string; enabled?: boolean; scope?: string; projectPath?: string };
+
+/** How long asking about plugins in their projects' folders may hold up the
+ *  list, for all of them, and how many folders are asked at once. */
+const PROJECT_PLUGINS_TIMEOUT_MS = 10_000;
+const PROJECT_PLUGINS_AT_ONCE = 4;
 
 /** The scopes `claude mcp remove` names when it won't pick one itself:
  *  `claude mcp remove <name> -s <scope>`, a line each. */
@@ -3428,9 +3437,42 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (!isRecord(parsed)) throw new Error("Claude Code's answer wasn't a list of plugins. Updating Claude Code may help.");
     // The CLI's own JSON: a part that isn't there, or isn't a list, reads as empty.
     return {
-      installed: Array.isArray(parsed.installed) ? parsed.installed as Array<{ id: string; name?: string; enabled?: boolean }> : [],
+      installed: await this.withProjectStates(Array.isArray(parsed.installed) ? parsed.installed as ListedPlugin[] : []),
       available: Array.isArray(parsed.available) ? parsed.available : [],
     };
+  }
+
+  /** `installed` with whether each project's plugins are on, which the CLI
+   *  only says in the project's folder: anywhere else it says off. Left unsaid
+   *  for a folder that has gone, or that isn't read in time. */
+  private async withProjectStates(installed: ListedPlugin[]): Promise<ListedPlugin[]> {
+    const folders = [...new Set(installed.map((p) => p?.projectPath).filter((p) => typeof p === 'string'))];
+    if (folders.length === 0) return installed;
+    const until = Date.now() + PROJECT_PLUGINS_TIMEOUT_MS;
+    const lists = new Map<string, ListedPlugin[]>();
+    const readNext = async (): Promise<void> => {
+      const folder = folders.shift();
+      if (folder === undefined) return;
+      const left = until - Date.now();
+      if (left <= 0) return;
+      try {
+        // A folder on a network drive can take long just to be looked up.
+        if (await within(access(folder), left)) {
+          const { stdout } = await runClaudeCli('claude', ['plugin', 'list', '--json'], { cwd: folder, idempotent: true, timeout: Math.max(1, until - Date.now()), ...this.cliEnv() });
+          const parsed: unknown = JSON.parse(stdout);
+          const list = isRecord(parsed) ? parsed.installed : parsed;
+          if (Array.isArray(list)) lists.set(folder, list as ListedPlugin[]);
+        }
+      } catch { /* left unsaid */ }
+      return readNext();
+    };
+    await Promise.all(Array.from({ length: PROJECT_PLUGINS_AT_ONCE }, readNext));
+    return installed.map((plugin) => {
+      const { projectPath, id, scope } = plugin ?? {};
+      if (typeof projectPath !== 'string') return plugin;
+      const there = lists.get(projectPath)?.find((p) => p?.id === id && p.scope === scope && p.projectPath === projectPath);
+      return { ...plugin, enabled: there?.enabled };
+    });
   }
 
   async installPlugin(pluginId: string, scope = 'user'): Promise<void> {

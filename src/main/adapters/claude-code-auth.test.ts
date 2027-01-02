@@ -328,6 +328,71 @@ describe('ClaudeCodeAdapter MCP and plugin commands', () => {
     expect(ran()).toHaveLength(1);
   });
 
+  describe("whether a project's plugins are on", () => {
+    let root: string;
+    beforeEach(() => { root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'grove-plugins-'))); });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      agentRunMock.mockReset();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    const folder = (name: string) => {
+      const dir = path.join(root, name);
+      fs.mkdirSync(dir);
+      return dir;
+    };
+    const row = (id: string, enabled: boolean, projectPath?: string) => ({ id, scope: projectPath ? 'project' : 'user', enabled, ...(projectPath ? { projectPath } : {}) });
+    /** The list as the CLI gives it: by the folder it runs in. `inFolder` is
+     *  the list there. */
+    const listsAs = (outside: object[], inFolder: (cwd: string) => Promise<unknown>) => agentRunMock.mockImplementation(async (_file: string, _args: string[], { cwd }: { cwd?: string }) => ({
+      stdout: JSON.stringify(cwd ? await inFolder(cwd) : { installed: outside, available: [] }), stderr: '', exitCode: 0, failed: false, timedOut: false,
+    }));
+    const states = async () => (await adapter.listPlugins()).installed.map((p) => [p.id, p.enabled]);
+
+    it('asks in each project folder once, as Claude Code says off for them anywhere else', async () => {
+      const [a, b] = [folder('a'), folder('b')];
+      const rows = (cwd?: string) => [row('p@m', cwd === a, a), row('q@m', false, a), row('p@m', cwd === b, b), row('u@m', !cwd)];
+      // A list by itself, or beside what can be installed: read both.
+      listsAs(rows(), async (cwd) => (cwd === a ? rows(a) : { installed: rows(b) }));
+      expect(await states()).toEqual([['p@m', true], ['q@m', false], ['p@m', true], ['u@m', true]]);
+      expect(ran().slice(1).map(([, args, opts]) => [args, opts.cwd]).sort((x, y) => (x[1] < y[1] ? -1 : 1)))
+        .toEqual([[['plugin', 'list', '--json'], a], [['plugin', 'list', '--json'], b]]);
+    });
+
+    it("doesn't say on or off for a folder that has gone or doesn't answer", async () => {
+      const [a, slow] = [folder('a'), folder('slow')];
+      const gone = path.join(root, 'gone');
+      const rows = [row('p@m', false, a), row('p@m', false, slow), row('p@m', false, gone), row('u@m', true)];
+      listsAs(rows, async (cwd) => {
+        if (cwd === slow) throw Object.assign(new Error('timed out'), { timedOut: true });
+        return [row('p@m', true, a)];
+      });
+      expect(await states()).toEqual([['p@m', true], ['p@m', undefined], ['p@m', undefined], ['u@m', true]]);
+      expect(ran().map(([, , opts]) => opts.cwd)).not.toContain(gone);
+      for (const [, , opts] of ran().slice(1)) expect(opts.timeout).toBeLessThanOrEqual(10_000);
+    });
+
+    it('asks in a few folders at a time, and in no more once the time is up', async () => {
+      const dirs = Array.from({ length: 9 }, (_, i) => folder(`p${i}`));
+      let now = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      let running = 0;
+      let most = 0;
+      listsAs(dirs.map((d) => row('p@m', false, d)), async (cwd) => {
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => { setImmediate(resolve); });
+        running--;
+        now += 3_000;
+        return [row('p@m', true, cwd)];
+      });
+      const on = (await states()).filter(([, enabled]) => enabled === true).length;
+      expect(most).toBeGreaterThan(1);
+      expect(most).toBeLessThanOrEqual(4);
+      expect(on).toBeGreaterThan(0);
+      expect(on).toBeLessThan(9);
+    });
+  });
+
   it('gives the scopes of a server set in several, for the user to pick one', async () => {
     agentRunMock.mockRejectedValueOnce(Object.assign(new Error('exit 1'), { stderr: 'MCP server "same" exists in multiple scopes:\n  - Local config\n\nTo remove from a specific scope, use:\n  claude mcp remove same -s local\n  claude mcp remove same -s user\n' }));
     expect(await adapter.removeConfiguredMcpServer('same', undefined, '/repo')).toEqual(['local', 'user']);

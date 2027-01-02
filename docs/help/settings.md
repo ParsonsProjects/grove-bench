@@ -221,7 +221,7 @@ View the MCP servers configured for an agent and add new ones without leaving th
 
 ## Seed packets (Plugins)
 
-Browse and manage MCP server plugins that extend the agent's capabilities. Plugins can provide additional tools like web search, database access, or integration with external services. **Installed** lists yours, where you can turn each one off or remove it (Remove asks to confirm); **Discover** lists plugins you can install, the first 100 at a time: search for others. A plugin installed for a project shows the project's folder, and is changed only there. The ones that come with Claude Code can be turned off but not removed. One action runs at a time; if it fails, the plugin's card says why.
+Browse and manage MCP server plugins that extend the agent's capabilities. Plugins can provide additional tools like web search, database access, or integration with external services. **Installed** lists yours, where you can turn each one off or remove it (Remove asks to confirm); **Discover** lists plugins you can install, the first 100 at a time: search for others. A plugin installed for a project shows the project's folder, and is changed only there. It shows **not checked** when that folder has gone or takes too long to read. The ones that come with Claude Code can be turned off but not removed. One action runs at a time; if it fails, the plugin's card says why.
 
 ## Hedges (Privacy)
 

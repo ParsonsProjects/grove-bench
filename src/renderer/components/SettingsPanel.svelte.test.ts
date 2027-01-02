@@ -1434,6 +1434,16 @@ describe('SettingsPanel plugins', () => {
     await waitFor(() => expect(mockGroveBench.pluginUninstall).toHaveBeenCalledWith('lint@market', { scope: 'user' }));
   });
 
+  it("says so when it isn't known whether a project's plugin is on", async () => {
+    mockGroveBench.pluginList.mockResolvedValue({
+      installed: [{ id: 'lint@market', version: '1.0.0', scope: 'project', projectPath: '/gone/app' }], available: [],
+    } as never);
+    await renderPanel();
+    await openSection('Plugins');
+    expect(await screen.findByText('not checked')).toHaveAttribute('title', expect.stringMatching(/folder/));
+    expect(screen.queryByText('disabled')).toBeNull();
+  });
+
   it('lists one plugin in two places, and changes the one clicked', async () => {
     const copy = { id: 'lint@market', version: '1.0.0', enabled: true };
     mockGroveBench.pluginList.mockResolvedValue({
