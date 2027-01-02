@@ -2555,9 +2555,9 @@
             aria-valuemin={0}
             aria-valuemax={cleanupStore.total}
             aria-valuenow={cleanupStore.settled}
-            class="h-1 bg-muted"
+            class="h-1 bg-muted" data-block="empty"
           >
-            <div class="h-full bg-status-working transition-[width] duration-200" style="width: {cleanupProgressPct}%"></div>
+            <div class="h-full bg-status-working transition-[width] duration-200" data-block="full" style="width: {cleanupProgressPct}%"></div>
           </div>
           <ul class="flex flex-col gap-1 max-h-64 overflow-auto" aria-label="Threads being removed">
             {#each run.items as item (item.id)}
