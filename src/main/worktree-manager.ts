@@ -2132,13 +2132,14 @@ export class WorktreeManager {
    * then. Only a name made for the thread: one it switched to, such as a
    * colleague's branch, says nothing of the other projects. One whose
    * rename stopped half way is put right first, whatever the thread is on.
+   * `pushing`: worktrees being pushed from, which are left as they are.
    */
-  async nameLinks(id: string): Promise<LinksNamed> {
+  async nameLinks(id: string, pushing: readonly string[] = []): Promise<LinksNamed> {
     return this.withThreadLock(id, async () => {
       const info = this.worktrees.get(id);
       const placeholder = tempBranchName(id);
       const done: LinksNamed = { named: [], left: [] };
-      const free = (info?.linked ?? []).filter((l) => l.branch === placeholder);
+      const free = (info?.linked ?? []).filter((l) => l.branch === placeholder && !pushing.includes(l.path));
       if (!info || free.length === 0) return done;
       const couldNot = (link: LinkedCheckout, e: unknown) => {
         logger.warn(`Could not rename ${placeholder} in ${link.repoPath}:`, e);

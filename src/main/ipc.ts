@@ -1440,9 +1440,10 @@ export function registerHandlers() {
    *  branch its agent named itself: they get that name. */
   async function nameLinkedBranches(id: string): Promise<void> {
     const onPlaceholder = (worktreeManager.getWorktree(id)?.linked ?? []).filter((l) => l.branch === tempBranchName(id));
-    // As below: not under a git command of the agent's, or a push.
-    if (onPlaceholder.length === 0 || sessionManager.isWorking(id) || isPushing(id)) return;
-    const naming = worktreeManager.nameLinks(id);
+    // As below: not under a git command of the agent's, or a push from there.
+    if (onPlaceholder.length === 0 || sessionManager.isWorking(id)) return;
+    const pushing = [...pushes].filter((p) => !p.naming).map((p) => p.path);
+    const naming = worktreeManager.nameLinks(id, pushing);
     autoRenames.set(naming, onPlaceholder.map((l) => l.path));
     const { named, left } = await naming.finally(() => autoRenames.delete(naming));
     const live = sessionManager.getSession(id);
@@ -1462,6 +1463,14 @@ export function registerHandlers() {
     }
   }
 
+  /** Take the branch a thread's worktree is on now as the thread's, if its
+   *  agent changed it. That branch, or null when it didn't. */
+  async function takeBranch(id: string): Promise<string | null> {
+    const moved = await worktreeManager.syncBranch(id);
+    for (const sharer of moved?.sessionIds ?? []) sessionManager.setBranch(sharer, moved!.branch);
+    return moved?.branch ?? null;
+  }
+
   ipcMain.handle(IPC.BRANCH_AUTO_NAME, async (_event, sessionId: string): Promise<string | null> => {
     const live = sessionManager.getSession(sessionId);
     if (live) await nameLinkedBranches(sessionId);
@@ -1476,11 +1485,10 @@ export function registerHandlers() {
     const attempts = branchAutoNameAttempts.get(sessionId);
     if (attempts >= MAX_BRANCH_AUTO_NAME_ATTEMPTS) return null;
     // The agent may have named the branch itself in the turn that just ended.
-    const moved = await worktreeManager.syncBranch(sessionId);
-    if (moved) {
-      for (const id of moved.sessionIds) sessionManager.setBranch(id, moved.branch);
+    const moved = await takeBranch(sessionId);
+    if (moved !== null) {
       await nameLinkedBranches(sessionId);
-      return moved.branch;
+      return moved;
     }
     // As the chat showed it: attached files as a name label, not their content,
     // which would otherwise crowd the typed task out of the prompt.
@@ -2479,7 +2487,14 @@ export function registerHandlers() {
 
   /** A push under way, until the PR it is for is made too. `stop` while it
    *  can still be stopped: making the PR can't be. */
-  interface RunningPush { id: string; path: string; stop?: AbortController; ended: Promise<void> }
+  interface RunningPush {
+    id: string;
+    path: string;
+    stop?: AbortController;
+    /** Its branch is still to be named: nothing has gone out yet. */
+    naming?: boolean;
+    ended: Promise<void>;
+  }
   const pushes = new Set<RunningPush>();
   /** The automatic branch renames under way, each with the worktrees it is
    *  for: a push from one of those waits for it. */
@@ -2517,15 +2532,27 @@ export function registerHandlers() {
     pushes.add(entry);
     try {
       if (name) {
+        entry.naming = true;
         const stopped = new Promise<never>((_resolve, reject) => {
           stop.signal.addEventListener('abort', () => reject(stop.signal.reason as Error), { once: true });
         });
-        await Promise.race([name(), stopped]);
+        // From then on no rename starts there, and those under way go first.
+        const settled = name().then(() => {
+          delete entry.naming;
+          return renamesAt(path);
+        });
+        await Promise.race([settled, stopped]);
       }
       return await run(stop.signal, () => { delete entry.stop; });
     } finally {
       pushes.delete(entry);
       end();
+      // A turn that ended meanwhile left the linked project pushed from as it
+      // was. Where the push failed, it can still have the thread's name.
+      const threadId = threadOf(id);
+      if (!deletingThreads.has(threadId)) {
+        nameLinkedBranches(threadId).catch((e: unknown) => logger.warn(`Could not name the linked branches of ${threadId} after a push:`, e));
+      }
     }
   }
 
@@ -2542,6 +2569,21 @@ export function registerHandlers() {
     for (const { stop } of running) stop?.abort(WORKTREE_GOING);
     if (running.length > 0 && !(await within(Promise.all(running.map((p) => p.ended)), PUSH_END_WAIT_MS))) {
       logger.warn(`A push from ${running.map((p) => p.path).join(', ')} hasn't ended, though its worktree is being deleted`);
+    }
+  }
+
+  /** Settle the name of the branch a push from `path` is for: wait for the
+   *  automatic renames there, and give a linked project still on the
+   *  placeholder the thread's name, as it can't be renamed once pushed. */
+  async function settleBranchName(id: string, path: string): Promise<void> {
+    await renamesAt(path);
+    const threadId = threadOf(id);
+    if (threadId === id || checkoutOf(id)?.branch !== tempBranchName(threadId) || sessionManager.isWorking(threadId)) return;
+    try {
+      await takeBranch(threadId);
+      await nameLinkedBranches(threadId);
+    } catch (e) {
+      logger.warn(`Could not name the branch of ${path} before its push:`, e);
     }
   }
 
@@ -2565,7 +2607,7 @@ export function registerHandlers() {
       }
       pushed();
       return then(checkout, branch);
-    }, () => renamesAt(checkout.path));
+    }, () => settleBranchName(id, checkout.path));
   }
 
   ipcMain.handle(IPC.GIT_PUSH, (_event, id: string) => pushCheckout(id, () => {}));

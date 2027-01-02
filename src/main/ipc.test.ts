@@ -5,7 +5,7 @@
  * mocked except pure helpers (event search, auto-naming, git status parsing,
  * prompt text) and the file system, which is a temp directory.
  */
-import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, type Mock } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll, type Mock } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1705,7 +1705,7 @@ describe('BRANCH_AUTO_NAME', () => {
       m.worktreeManager.nameLinks.mockResolvedValue({ named: [], left: [] });
       expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000201')).toBe('fix-login');
       expect(m.sessionManager.setBranch).toHaveBeenCalledWith('a0000201', 'fix-login');
-      expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith('a0000201');
+      expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith('a0000201', []);
       expect(generateBranchName).not.toHaveBeenCalled();
     });
 
@@ -3340,7 +3340,7 @@ describe('pull requests', () => {
       let taken!: (done: unknown) => void;
       m.worktreeManager.nameLinks.mockResolvedValue({ named: [], left: [] }).mockImplementationOnce(() => new Promise((resolve) => { taken = resolve; }));
       const naming = invoke(IPC.BRANCH_AUTO_NAME, id);
-      await vi.waitFor(() => expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith(id), { timeout: 5000 });
+      await vi.waitFor(() => expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith(id, []), { timeout: 5000 });
       vi.mocked(git.push).mockClear();
       const pushed = invoke(IPC.GIT_PUSH, linked);
       await new Promise((resolve) => { setTimeout(resolve, 50); });
@@ -3372,6 +3372,55 @@ describe('pull requests', () => {
       expect(git.push).toHaveBeenCalledTimes(1);
       renamed();
       await naming;
+    });
+
+    describe('from a linked project still on the placeholder', () => {
+      const B = checkoutId('s1', '/b');
+      let link: { repoPath: string; path: string; branch: string };
+      const nameIt = async () => {
+        link.branch = 'feat';
+        return { named: [link], left: [] };
+      };
+      beforeEach(() => {
+        link = { repoPath: '/b', path: '/wt/b/s1', branch: 'grove/s1' };
+        m.worktreeManager.getWorktree.mockImplementation(() => ({ ...wtInfo(), linked: [link] }));
+        m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', repoPath: '/repo', worktreePath: wt, adapter: { id: 'x' } });
+        m.sessionManager.isWorking.mockReturnValue(false);
+        m.worktreeManager.syncBranch.mockResolvedValue(null);
+        m.worktreeManager.nameLinks.mockReset().mockImplementation(nameIt);
+        vi.mocked(git.currentBranch).mockImplementation(async (cwd) => (cwd === link.path ? link.branch : 'feat'));
+      });
+      afterEach(() => {
+        m.worktreeManager.nameLinks.mockReset();
+        vi.mocked(git.currentBranch).mockReset().mockResolvedValue('feat');
+      });
+
+      it("gives it the thread's name first, also while the thread's own branch is pushed", async () => {
+        const end = slowPush();
+        const own = invoke(IPC.GIT_PUSH, 's1');
+        await started();
+        await invoke(IPC.GIT_PUSH, B);
+        expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith('s1', [wt]);
+        expect(git.push).toHaveBeenLastCalledWith(link.path, 'feat', expect.any(AbortSignal));
+        end();
+        await own;
+      });
+
+      it('leaves it alone while it is pushed, and tries again when the push ends', async () => {
+        m.worktreeManager.nameLinks.mockImplementation(async () => ({ named: [], left: [] }));
+        vi.mocked(git.push).mockImplementationOnce((_cwd, _branch, signal) => new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason as Error));
+        }));
+        const ended = expect(invoke(IPC.GIT_PUSH, B)).rejects.toThrow(PUSH_STOPPED);
+        await started();
+        await invoke(IPC.BRANCH_AUTO_NAME, 's1');
+        expect(m.worktreeManager.nameLinks).toHaveBeenLastCalledWith('s1', [link.path]);
+        m.worktreeManager.nameLinks.mockImplementation(nameIt);
+        await invoke(IPC.GIT_PUSH_STOP, B);
+        await ended;
+        await vi.waitFor(() => expect(link.branch).toBe('feat'));
+        expect(m.worktreeManager.nameLinks).toHaveBeenLastCalledWith('s1', []);
+      });
     });
 
     it('waits for a rename that came first', async () => {

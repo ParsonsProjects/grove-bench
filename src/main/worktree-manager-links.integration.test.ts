@@ -233,6 +233,9 @@ describe("branches an agent names itself in a thread's projects", () => {
     git(repoB, 'update-ref', `refs/remotes/origin/${TEMP}`, 'main');
     expect(await why()).toEqual(['the branch was pushed already']);
     git(repoB, 'update-ref', '-d', `refs/remotes/origin/${TEMP}`);
+    // Not one that is being pushed from, which takes it afterwards.
+    expect(await manager.nameLinks(ID, [linked.path])).toEqual({ named: [], left: [] });
+    expect(on(linked.path)).toBe(TEMP);
     expect(await why()).toEqual([]);
     expect(on(linked.path)).toBe('fix-login');
   });
