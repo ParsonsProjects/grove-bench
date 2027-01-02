@@ -294,12 +294,18 @@
                 {#if jsonParsed.leftOut?.has(server.name)}
                   <p class="text-amber-400">Left out: <span class="font-mono">{jsonParsed.leftOut.get(server.name)?.join(', ')}</span>. Grove Bench can't add these, and the server may not work without them.</p>
                 {/if}
+                {#if jsonParsed.asksFor?.has(server.name)}
+                  <p class="text-amber-400">Put the value itself in place of <span class="font-mono">{jsonParsed.asksFor.get(server.name)?.join(', ')}</span>. The server gets it as it is written here otherwise.</p>
+                {/if}
                 {#if jsonParsed.turnedOff?.includes(server.name)}
                   <p class="text-amber-400">Turned off in this config. Adding it here turns it on.</p>
                 {/if}
               </li>
             {/each}
           </ul>
+          {#if jsonParsed.inputsLost}
+            <p class="text-xs text-amber-400">Left out: <span class="font-mono">inputs</span>. Grove Bench can't ask for this config's inputs, as VS Code does.</p>
+          {/if}
         {/if}
       {/if}
 

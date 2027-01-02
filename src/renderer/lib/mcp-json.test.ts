@@ -72,6 +72,30 @@ describe('parseMcpJson()', () => {
     expect(parseMcpJson('{"mcpServers":{"a":{"command":"x","enabled":false}}}')).toMatchObject({ turnedOff: ['a'] });
   });
 
+  it("names a VS Code config's inputs, which go with the file, and what still asks for one", () => {
+    const text = JSON.stringify({
+      inputs: [{ type: 'promptString', id: 'key', password: true }],
+      servers: {
+        gh: { type: 'http', url: 'https://g.example/mcp?t=${input:team}', headers: { Authorization: 'Bearer ${input:key}', 'X-Again': '${input:key}' } },
+        files: { command: 'npx', args: ['--root', '${input:root}'], env: { KEY: '${input:key}' } },
+        plain: { command: 'x', env: { HOME: '${HOME}' } },
+      },
+    });
+    const parsed = parseMcpJson(text);
+    expect(parsed).toMatchObject({
+      ok: true,
+      inputsLost: true,
+      asksFor: new Map([['gh', ['${input:team}', '${input:key}']], ['files', ['${input:root}', '${input:key}']]]),
+    });
+    expect(parsed.ok && parsed.servers[0].headers).toContain('Authorization: Bearer ${input:key}');
+
+    const without = parseMcpJson('{"inputs":[],"servers":{"a":{"command":"x"}}}');
+    expect(without).not.toHaveProperty('inputsLost');
+    expect(without).not.toHaveProperty('asksFor');
+    // A server may be called that.
+    expect(parseMcpJson('{"inputs":{"command":"x"}}')).toEqual({ ok: true, servers: [{ name: 'inputs', transport: 'stdio', commandOrUrl: 'x' }] });
+  });
+
   it('rejects what the CLI would reject', () => {
     expect(parseMcpJson('not json')).toMatchObject({ ok: false, error: expect.stringMatching(/Not valid JSON/) });
     expect(parseMcpJson('{"mcpServers":{"my.server":{"command":"x"}}}', '', CLAUDE_NAMES)).toMatchObject({ ok: false, error: expect.stringMatching(/letters, numbers/) });

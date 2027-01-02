@@ -53,6 +53,17 @@ describe('McpAddDialog', () => {
     await waitFor(() => expect(addMany).toHaveBeenCalledWith([{ name: 'a', ...sent }, { name: 'b', ...sent }]), { timeout: 5000 });
   });
 
+  it("says before adding that a VS Code config's inputs are lost, and which value is still to fill in", async () => {
+    render(McpAddDialog, { projectItems: createRawSnippet(() => ({ render: () => '<div></div>' })), onclose: () => {}, onadded: () => {} });
+    await fireEvent.click(screen.getByRole('radio', { name: 'Paste JSON' }));
+    const value = JSON.stringify({ inputs: [{ id: 'key', type: 'promptString' }], servers: { gh: { url: 'https://g.example/mcp', headers: { Authorization: 'Bearer ${input:key}' } }, b: { command: 'npx' } } });
+    await fireEvent.input(await screen.findByLabelText('JSON config'), { target: { value } });
+    const [gh, b] = await screen.findAllByRole('listitem');
+    expect(gh).toHaveTextContent('Put the value itself in place of ${input:key}');
+    expect(b).not.toHaveTextContent('Put the value');
+    expect(screen.getByText(/can't ask for this config's/)).toHaveTextContent("Left out: inputs. Grove Bench can't ask for this config's inputs, as VS Code does.");
+  });
+
   it('asks before Escape drops what was typed; a second Escape keeps it', async () => {
     const onclose = vi.fn();
     render(McpAddDialog, { projectItems: createRawSnippet(() => ({ render: () => '<div></div>' })), onclose, onadded: () => {} });

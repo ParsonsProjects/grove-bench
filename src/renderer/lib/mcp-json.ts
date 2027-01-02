@@ -12,6 +12,12 @@ export type McpJsonParseResult = (
     leftOut?: Map<string, string[]>;
     /** Servers the config has turned off. Added, they are on. */
     turnedOff?: string[];
+    /** The config has VS Code's `inputs`: values it asks for and keeps, which
+     *  no add command has an option for. */
+    inputsLost?: true;
+    /** The `${input:...}` a server would be saved with as they are, by its
+     *  name: only VS Code fills them in. */
+    asksFor?: Map<string, string[]>;
   }
   | { ok: false; error: string }
 ) & { /** A single config with no name of its own, named or not: ask for one. */ needsName?: boolean };
@@ -64,6 +70,7 @@ export function parseMcpJson(text: string, fallbackName = '', nameRule?: McpName
   const servers: ParsedMcpServer[] = [];
   const leftOut = new Map<string, string[]>();
   const turnedOff: string[] = [];
+  const asksFor = new Map<string, string[]>();
   for (const [name, config] of entries) {
     if (nameRe && !nameRe.test(name)) return { ok: false, error: `"${name}": ${nameRule!.rule.charAt(0).toLowerCase()}${nameRule!.rule.slice(1)}`, ...unnamed };
     const parsed = toServer(name, config);
@@ -73,8 +80,12 @@ export function parseMcpJson(text: string, fallbackName = '', nameRule?: McpName
     if (disabled === true || enabled === false) turnedOff.push(name);
     const unread = Object.keys(rest).filter((key) => !READ_FIELDS[parsed.transport === 'stdio' ? 'stdio' : 'remote'].has(key));
     if (unread.length > 0) leftOut.set(name, unread);
+    const asks = [parsed.commandOrUrl, ...parsed.args ?? [], ...Object.values(parsed.env ?? {}), ...parsed.headers ?? []]
+      .flatMap((value) => value.match(/\$\{input:[^}]*\}/g) ?? []);
+    if (asks.length > 0) asksFor.set(name, [...new Set(asks)]);
   }
-  return { ok: true, servers, ...(leftOut.size > 0 ? { leftOut } : {}), ...(turnedOff.length > 0 ? { turnedOff } : {}), ...unnamed };
+  const inputsLost = wrapped !== null && Array.isArray(data.inputs) && data.inputs.length > 0;
+  return { ok: true, servers, ...(leftOut.size > 0 ? { leftOut } : {}), ...(turnedOff.length > 0 ? { turnedOff } : {}), ...(inputsLost ? { inputsLost } : {}), ...(asksFor.size > 0 ? { asksFor } : {}), ...unnamed };
 }
 
 /** The fields toServer takes from a config. */
