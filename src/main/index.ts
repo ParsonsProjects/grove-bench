@@ -7,6 +7,7 @@ import { worktreeManager } from './worktree-manager.js';
 import { keepOnScreen, loadWindowState, trackWindowState } from './window-state.js';
 import { flushPendingSaves, loadTrayIntroduced, saveTrayIntroduced } from './app-state.js';
 import { closeToTray } from './close-to-tray.js';
+import { restoreAttentionBadge } from './attention-badge.js';
 import * as settings from './settings.js';
 import { catalogs } from './catalogs.js';
 import { logger } from './logger.js';
@@ -171,7 +172,10 @@ function createWindow() {
   // Close to tray (close-to-tray.ts): hides the window instead of closing
   // it when the setting says so, or first offers that.
   mainWindow.on('close', (event) => closeToTray.onClose(event));
-  mainWindow.on('show', () => closeToTray.onShow());
+  mainWindow.on('show', () => {
+    closeToTray.onShow();
+    if (mainWindow) restoreAttentionBadge(mainWindow);
+  });
   // Windows is logging off or shutting down: it closes for real. Electron
   // emits no before-quit then ("will not be emitted if the app is closed due
   // to a shutdown/restart of the system or a user logout"), so what a quit

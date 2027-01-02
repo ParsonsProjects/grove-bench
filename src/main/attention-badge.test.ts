@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { app, nativeImage, type BrowserWindow } from 'electron';
-import { applyAttentionBadge, badgeDescription } from './attention-badge.js';
+import { applyAttentionBadge, badgeDescription, restoreAttentionBadge } from './attention-badge.js';
 
 function makeWin() {
   return { setOverlayIcon: vi.fn(), isDestroyed: vi.fn(() => false) } as unknown as BrowserWindow;
@@ -48,5 +48,39 @@ describe('applyAttentionBadge', () => {
     const win = makeWin();
     (win.setOverlayIcon as any).mockImplementation(() => { throw new Error('no taskbar'); });
     expect(() => applyAttentionBadge(win, 1, 'data:x', 'win32')).not.toThrow();
+  });
+});
+
+describe('restoreAttentionBadge', () => {
+  it('puts the badge as it was last set back on, and again once the taskbar has made the button', () => {
+    vi.useFakeTimers();
+    try {
+      const win = makeWin();
+      applyAttentionBadge(win, 2, 'data:image/png;base64,AAA', 'win32');
+      vi.mocked(win.setOverlayIcon).mockClear();
+      restoreAttentionBadge(win, 'win32');
+      expect(win.setOverlayIcon).toHaveBeenCalledExactlyOnceWith(expect.anything(), '2 threads need attention');
+
+      // Gone down meanwhile: the later one doesn't bring the old count back.
+      applyAttentionBadge(win, 0, null, 'win32');
+      vi.runAllTimers();
+      expect(win.setOverlayIcon).toHaveBeenLastCalledWith(null, '');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a window alone that has closed since', () => {
+    vi.useFakeTimers();
+    try {
+      const win = makeWin();
+      restoreAttentionBadge(win, 'win32');
+      vi.mocked(win.setOverlayIcon).mockClear();
+      vi.mocked(win.isDestroyed).mockReturnValue(true);
+      vi.runAllTimers();
+      expect(win.setOverlayIcon).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
