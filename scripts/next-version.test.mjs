@@ -112,6 +112,17 @@ describe('nextVersion', () => {
   });
 
   it('accepts pre-release parts that only start with a digit', () => {
-    expect(nextVersion({ base: '0.0.0-alpha.8', last: null, changed: true, override: '1.0.0-0abc.0' })).toEqual({ version: '1.0.0-0abc.0' });
+    expect(nextVersion({ base: '0.0.0-alpha.8', last: null, changed: true, override: '1.0.0-alpha.0abc' })).toEqual({ version: '1.0.0-alpha.0abc' });
+  });
+
+  it('releases only alphas, betas and full versions, the ones installs update between', () => {
+    for (const version of ['1.0.0-alpha.1', '1.0.0-beta', '1.0.0-beta.2', '1.0.0']) {
+      expect(nextVersion({ base: version, last: '0.0.0-alpha.9', changed: true })).toEqual({ version });
+    }
+    for (const version of ['1.0.0-rc.1', '1.0.0-0', '1.0.0-alphabet.1', '1.0.0-Beta.1']) {
+      expect(() => nextVersion({ base: version, last: '0.0.0-alpha.9', changed: true }), version).toThrow(/not a valid version/);
+      expect(() => nextVersion({ base: '0.0.0-alpha.8', last: '0.0.0-alpha.9', changed: true, override: version }), version).toThrow(/not a valid version/);
+    }
+    expect(() => nextVersion({ base: '0.0.0-alpha.8', last: '1.0.0-rc.1', changed: true })).toThrow(/not a valid version/);
   });
 });

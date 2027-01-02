@@ -13,13 +13,15 @@ const NUMERIC = /^\d+$/;
 // A version `npm version` writes back as given: no leading zeros and no build
 // metadata (it turns 1.0.0-alpha.01 into 1.0.0-alpha.1, and drops +build.1).
 // Anything else would tag the release with one version and build the
-// installer as another.
+// installer as another. A pre-release is an alpha or a beta: electron-updater
+// offers any other (-rc.1) only to installs of the same kind, and never offers
+// those a full version (GitHubProvider.getLatestVersion).
 const IDENTIFIER = '(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)';
-const RELEASABLE = new RegExp(`^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-${IDENTIFIER}(?:\\.${IDENTIFIER})*)?$`);
+const RELEASABLE = new RegExp(`^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-(?:alpha|beta)(?:\\.${IDENTIFIER})*)?$`);
 
 function checkReleasable(version, what) {
   if (!RELEASABLE.test(version)) {
-    throw new Error(`${what} "${version}" is not a valid version to release. Use 1.2.3 or 1.2.3-alpha.4, with no leading zeros or build metadata.`);
+    throw new Error(`${what} "${version}" is not a valid version to release. Use 1.2.3, 1.2.3-alpha.4 or 1.2.3-beta.5, with no leading zeros or build metadata.`);
   }
 }
 
@@ -111,5 +113,7 @@ export function nextVersion({ base, last, changed, bumpOnly = false, override })
   if (parse(last).pre.length === 0) {
     return { skip: `The last release, ${last}, is a full version. Bump package.json to release the next one.` };
   }
-  return { version: incrementPrerelease(last) };
+  const version = incrementPrerelease(last);
+  checkReleasable(version, 'The version after the last release,');
+  return { version };
 }
