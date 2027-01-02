@@ -3133,7 +3133,10 @@ describe('pull requests', () => {
     await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('No branch is checked out, so nothing was pushed. Commits made like this are on no branch: make a branch to keep them, or switch back to feat.');
     await expect(invoke(IPC.PR_CREATE, 's1', { title: 't', body: 'b' })).rejects.toThrow('No branch is checked out');
     vi.mocked(git.gitOperation).mockResolvedValue({ kind: 'rebase' } as never);
-    await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('A rebase is in progress, so nothing was pushed.');
+    await expect(invoke(IPC.GIT_PUSH, 's1')).rejects.toThrow('A rebase is in progress, so nothing was pushed. Finish or abort it in the Changes tab first.');
+    // The Changes tab can't do that in a linked project.
+    m.worktreeManager.getWorktree.mockReturnValue({ id: 's1', path: wt, branch: 'feat', repoPath: '/repo', linked: [{ repoPath: '/b', path: '/wt/b', branch: 'feat' }] });
+    await expect(invoke(IPC.GIT_PUSH, checkoutId('s1', '/b'))).rejects.toThrow("A rebase is in progress in b, so nothing was pushed. Ask the agent to finish or abort it, or do that in a terminal in the thread's worktree of b: /wt/b");
     vi.mocked(git.gitOperation).mockResolvedValue(null);
     expect(git.push).not.toHaveBeenCalled();
     expect(gh.prCreate).not.toHaveBeenCalled();

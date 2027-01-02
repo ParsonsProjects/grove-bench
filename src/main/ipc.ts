@@ -2402,11 +2402,16 @@ export function registerHandlers() {
   /** The branch to push from a checkout: the one checked out now. The
    *  recorded one can be behind (the agent switched), or not be checked out
    *  at all, and pushing it then would leave the new commits out unsaid. */
-  async function branchToPush(checkout: Checkout): Promise<string> {
+  async function branchToPush(id: string, checkout: Checkout): Promise<string> {
     const branch = await currentBranch(checkout.path);
     if (branch) return branch;
     // Throws what git says when the folder can't be read, which isn't this.
     const op = await gitOperation(checkout.path);
+    // Changes can only finish or abort the thread's own.
+    if (op && parseCheckoutId(id).linkedRepo !== null) {
+      const name = path.basename(checkout.repoPath);
+      throw new Error(`A ${op.kind} is in progress in ${name}, so nothing was pushed. Ask the agent to finish or abort it, or do that in a terminal in the thread's worktree of ${name}: ${checkout.path}`);
+    }
     throw new Error(op
       ? `A ${op.kind} is in progress, so nothing was pushed. Finish or abort it in the Changes tab first.`
       : `No branch is checked out, so nothing was pushed. Commits made like this are on no branch: make a branch to keep them, or switch back to ${checkout.branch}.`);
@@ -2465,7 +2470,7 @@ export function registerHandlers() {
     if (!checkout) throw new Error(`Worktree not found for session ${id}`);
     return whilePushing(id, checkout.path, async (signal, pushed) => {
       await Promise.allSettled(autoRenames);
-      const branch = await branchToPush(checkout);
+      const branch = await branchToPush(id, checkout);
       await readyToPush(checkout.repoPath, signal);
       try {
         await push(checkout.path, branch, signal);
