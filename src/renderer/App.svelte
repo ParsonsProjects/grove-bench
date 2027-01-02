@@ -22,7 +22,7 @@
   import { sessionSpriteState, threadWaitsForYou } from './lib/session-sprite-state.js';
   import { TurnEndWatcher, flagsUnread } from './lib/turn-end.js';
   import { lastTurnFailed } from './lib/turns.js';
-  import { notifyAgentEnded, notifyOs } from './lib/os-notify.js';
+  import { errorJustSaid, notifyAgentEnded, notifyOs } from './lib/os-notify.js';
   import Sidebar from './components/Sidebar.svelte';
   import WorkspacePane from './components/WorkspacePane.svelte';
   import ErrorToast from './components/ErrorToast.svelte';
@@ -755,7 +755,7 @@
         // Its agent didn't start: what is queued waits for the user, and a
         // new message goes first and tries again.
         messageStore.pauseQueue(sessionId);
-        if (before !== undefined && before !== 'error') notifyOs('turn_complete', sessionId, "The agent couldn't start");
+        if (before !== undefined && before !== 'error') notifyOs('turn_complete', sessionId, "The agent couldn't start", { said: errorJustSaid(sessionId) });
       } else if (status === 'stopped') {
         messageStore.markSessionStopped(sessionId, { agentGone: true });
       }

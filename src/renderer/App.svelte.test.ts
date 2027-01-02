@@ -20,7 +20,7 @@ import { previewStore } from './stores/preview.svelte.js';
 import { sessionPreviewStore } from './stores/sessionPreviews.svelte.js';
 import { snoozeStore } from './stores/snooze.svelte.js';
 import { TURN_SETTLE_MS } from './lib/turn-end.js';
-import { AGENTS_ENDED_MS, notifyOs } from './lib/os-notify.js';
+import { AGENTS_ENDED_MS, notifyOs, sayError } from './lib/os-notify.js';
 import { sessionSpriteState } from './lib/session-sprite-state.js';
 import { mockGroveBench } from './__mocks__/setup.js';
 import { threadActionsStore } from './stores/threadActions.svelte.js';
@@ -1232,6 +1232,24 @@ describe('App: an agent that ends by itself', () => {
     expect(mockGroveBench.notify.mock.calls).toEqual([[expect.objectContaining({ sessionId: 'nostart', body: "The agent couldn't start" })]]);
     expect(messageStore.isQueuePaused('nostart')).toBe(true);
     expect(messageStore.submitMessage('nostart', { displayText: 'Again', outgoing: 'Again' })).toBe('sent');
+  });
+
+  it("doesn't read out that the open thread's agent couldn't start right after why", async () => {
+    const onStatus = await renderThreads(['whynot', 'other']);
+    mockGroveBench.notify.mockResolvedValue(true);
+    announcer.lines = [];
+    try {
+      store.activeSessionId = 'whynot';
+      flushSync();
+      sayError('whynot', 'spawn failed');
+      onStatus('whynot', 'error');
+      onStatus('other', 'error');
+      await vi.waitFor(() => expect(announcer.lines.map((l) => l.text)).toEqual(['spawn failed', "feat-other: The agent couldn't start"]), { timeout: 5000 });
+      expect(mockGroveBench.notify).toHaveBeenCalledTimes(2);
+    } finally {
+      mockGroveBench.notify.mockResolvedValue(false);
+      announcer.lines = [];
+    }
   });
 });
 

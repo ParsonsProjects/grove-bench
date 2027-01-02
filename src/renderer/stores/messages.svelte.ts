@@ -4,7 +4,7 @@ import { CONTROL_IDS, DEFAULT_DENY_MESSAGE, subagentParent } from '../../shared/
 import { attachedFilesFromSent, mergeSent, type SentBlock } from '../../shared/prompt-text.js';
 import { userMessageLabel } from '../lib/message-label.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
-import { notifyOs } from '../lib/os-notify.js';
+import { errorJustSaid, notifyOs } from '../lib/os-notify.js';
 import { nextOpening } from './dock.svelte.js';
 import { checkpointStore } from './checkpoints.svelte.js';
 import { backgroundTaskStore } from './backgroundTask.svelte.js';
@@ -4124,6 +4124,8 @@ class MessageStore {
         'turn_complete',
         sessionId,
         event.isError ? 'Agent turn ended with an error' : 'Agent finished a turn',
+        // The error read out says more, unless the agent went on after it.
+        { said: event.isError && errorJustSaid(sessionId) && this.getMessages(sessionId).at(-1)?.kind === 'error' },
       );
     }
 

@@ -43,7 +43,7 @@ export const AGENTS_ENDED_MS = 500;
 
 let endedTogether: string[] = [];
 
-/** How long before an agent's end its error still counts as saying why. */
+/** How long before a turn's or an agent's end its error still counts as saying why. */
 const ERROR_SAID_MS = 5_000;
 
 let errorSaid: { sessionId: string; at: number } | null = null;
@@ -55,6 +55,12 @@ export function sayError(sessionId: string, message: string): void {
   if (sessionStore.activeSessionId !== sessionId) return;
   announcer.say(message);
   errorSaid = { sessionId, at: Date.now() };
+}
+
+/** Whether an error in this thread was read out just now: a line that only
+ *  says something failed there needn't be as well. */
+export function errorJustSaid(sessionId: string): boolean {
+  return errorSaid?.sessionId === sessionId && Date.now() - errorSaid.at < ERROR_SAID_MS;
 }
 
 /** The agent of an open thread ended by itself and cut its work off. The
@@ -71,7 +77,7 @@ export function notifyAgentEnded(sessionId: string): void {
     const others = ids.length - 1;
     const also = others === 0 ? '' : others === 1 ? ', and so did 1 other thread' : `, and so did ${others} other threads`;
     notifyOs('turn_complete', ids[0], `The agent stopped before it finished${also}`, {
-      said: others === 0 && errorSaid?.sessionId === ids[0] && Date.now() - errorSaid.at < ERROR_SAID_MS,
+      said: others === 0 && errorJustSaid(ids[0]),
     });
   }, AGENTS_ENDED_MS);
 }
