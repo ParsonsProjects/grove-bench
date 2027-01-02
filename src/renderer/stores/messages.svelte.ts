@@ -405,6 +405,8 @@ const ANSWERED = new Set<AgentEvent['type']>([
  *  after a Stop, it waits its turn as the others do. */
 interface Reading {
   then?: 'send' | 'steer';
+  /** The files that couldn't be read. */
+  unread: Set<string>;
   done: Promise<void>;
 }
 
@@ -1750,9 +1752,11 @@ class MessageStore {
     const refs = Array.isArray(item.refs) ? item.refs.filter((r) => typeof r === 'string') : [];
     // Steers go in the order they were written.
     const before = then === 'steer' ? this.reading.get(queue[this.steersAhead(sessionId) - 1]?.id)?.done : undefined;
+    const unread = new Set<string>();
     const reading: Reading = {
       then,
-      done: Promise.all([buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref)).catch(() => []), before])
+      unread,
+      done: Promise.all([buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref), (ref) => unread.add(ref)).catch(() => []), before])
         .then(([tags]) => this.refsRead(sessionId, id, reading, tags)),
     };
     this.reading.set(id, reading);
@@ -1774,6 +1778,10 @@ class MessageStore {
     if (undo) this.queueUndoBySession = { ...this.queueUndoBySession, [sessionId]: { ...undo, queue: undo.queue.map(read) } };
     // Removed, or its thread is gone.
     if (!this.getQueue(sessionId).some((m) => m.id === id)) return;
+    if (reading.unread.size > 0) {
+      const one = reading.unread.size === 1;
+      unsentStore.say(sessionId, `Couldn't read ${[...reading.unread].join(', ')}. The agent gets ${one ? 'its name' : 'their names'}, but not what is in ${one ? 'it' : 'them'}.`, true, true);
+    }
     this.setQueue(sessionId, this.getQueue(sessionId).map(read));
     if (reading.then === 'steer' && this.getIsRunning(sessionId)) this.steerQueued(sessionId, id);
     else if (reading.then === 'send') this.sendQueuedNow(sessionId, id);

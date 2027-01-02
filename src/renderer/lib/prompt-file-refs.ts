@@ -30,15 +30,20 @@ function withinLimit<T>(read: Promise<T>): Promise<T> {
  * Read each @-reference and wrap it in a `<file>`/`<folder>` tag. `readFile`
  * gives null for one that names nothing in the project, such as a decorator in
  * pasted code or an e-mail address: it has no tag. One that is there but can't
- * be read has a tag saying so.
+ * be read has a tag saying so, and is given to `onUnread`, as the message
+ * shows only its name.
  */
 export async function buildRefTags(
   refs: string[],
   readFile: (path: string) => Promise<string | null>,
+  onUnread?: (path: string) => void,
 ): Promise<string[]> {
   const tags = await Promise.all(
     refs.map(async (ref) => {
-      const content = await withinLimit(readFile(ref)).catch(() => COULD_NOT_READ);
+      const content = await withinLimit(readFile(ref)).catch(() => {
+        onUnread?.(ref);
+        return COULD_NOT_READ;
+      });
       if (content === null) return [];
       return [buildContentBlock(ref.endsWith('/') ? 'folder' : 'file', ref, content)];
     }),
