@@ -336,6 +336,20 @@ describe('saveProviderSessionId / getProviderSessionId', () => {
     expect((savedManifest as any)['wt-123'].providerSessionId).toBeUndefined();
   });
 
+  it('keeps where a thread was rewound to until it has a session again', async () => {
+    mockFs.readFile.mockImplementation(async () => JSON.stringify(savedManifest));
+    savedManifest = { 'wt-123': { repoPath: '/repo', branch: 'feature', createdAt: 1000, providerSessionId: 'old' } };
+
+    await manager.saveRewoundSession('wt-123', { sessionId: 'old', at: 'msg-1' });
+    expect(await manager.getRewoundSession('wt-123')).toEqual({ sessionId: 'old', at: 'msg-1' });
+    // An older version of the app reads only this, and would bring back all of it.
+    expect(await manager.getProviderSessionId('wt-123')).toBe('');
+
+    await manager.saveProviderSessionId('wt-123', 'fork');
+    expect(await manager.getRewoundSession('wt-123')).toBeUndefined();
+    expect(await manager.getProviderSessionId('wt-123')).toBe('fork');
+  });
+
   it('retrieves persisted session ID', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({
       'wt-123': { repoPath: '/repo', branch: 'feature', createdAt: 1000, providerSessionId: 'session-456' },

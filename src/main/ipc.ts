@@ -964,6 +964,8 @@ export function registerHandlers() {
 
       // Look up saved provider session ID for conversation resumption
       const providerSessionId = await worktreeManager.getProviderSessionId(id);
+      // ...or the one it was rewound in, and where to
+      const rewound = await worktreeManager.getRewoundSession(id);
       // Restore the model the session last ran with (falls back to default if unset)
       const savedModel = await worktreeManager.getModel(id);
       // ...in the permission mode it was in
@@ -982,7 +984,8 @@ export function registerHandlers() {
         linked: worktree.linked ?? [],
         repoPath,
         window: win,
-        resumeSessionId: providerSessionId,
+        resumeSessionId: rewound?.sessionId ?? providerSessionId,
+        resumeAt: rewound?.at,
         model: savedModel,
         savedMode,
         adapterType,

@@ -27,7 +27,7 @@ const m = vi.hoisted(() => {
     ),
     worktreeManager: fns(
       'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'copyPatterns', 'defaultCopyPatterns',
-      'copyConfigFiles', 'saveSettingUp', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
+      'copyConfigFiles', 'saveSettingUp', 'getProviderSessionId', 'getRewoundSession', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'nameLinks', 'list', 'register', 'clearHalfMadeLinks', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote', 'fetchBranch',
@@ -1345,6 +1345,16 @@ describe('conversation lifecycle', () => {
       expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1', resumeSessionId: 'prov-1' }));
       expect(m.sessionManager.closeSession.mock.invocationCallOrder[0]).toBeLessThan(m.sessionManager.createSession.mock.invocationCallOrder[0]);
     }
+  });
+
+  it('SESSION_RESUME takes a thread closed after a rewind back to where it was rewound to', async () => {
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(wtInfo());
+    m.worktreeManager.getProviderSessionId.mockResolvedValue('');
+    m.worktreeManager.getRewoundSession.mockResolvedValueOnce({ sessionId: 'prov-1', at: 'msg-1' });
+
+    await invoke(IPC.SESSION_RESUME, 's1', '/repo');
+
+    expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1', resumeSessionId: 'prov-1', resumeAt: 'msg-1' }));
   });
 
   it('SESSION_RESUME restarts on the saved provider session, model, mode and agent', async () => {

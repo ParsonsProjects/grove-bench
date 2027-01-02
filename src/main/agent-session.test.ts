@@ -74,6 +74,7 @@ vi.mock('./worktree-manager.js', () => ({
   worktreeManager: {
     isInWorktreeFolder: vi.fn(async (dir: string) => dir.includes('grove-worktrees')),
     saveProviderSessionId: vi.fn().mockResolvedValue(undefined),
+    saveRewoundSession: vi.fn().mockResolvedValue(undefined),
     updateLastActive: vi.fn().mockResolvedValue(undefined),
     getProviderSessionId: vi.fn().mockResolvedValue(undefined),
     saveModel: vi.fn().mockResolvedValue(undefined),
@@ -7726,12 +7727,23 @@ describe('AgentSessionManager.rewindFiles()', () => {
     // Started, but not forked yet: that comes with the first prompt.
     expect(session?.pendingResumeAt).toBe('sdk-uuid-1');
 
-    // The persisted id is blanked so a crash before the forked session's
-    // system_init degrades to a fresh conversation, never the old one.
+    // Saved with the point to cut it at, for a thread closed before the
+    // forked session's system_init.
     const { worktreeManager } = await import('./worktree-manager.js');
-    expect(vi.mocked(worktreeManager.saveProviderSessionId)).toHaveBeenCalledWith('test-rewind-fork', '');
+    expect(vi.mocked(worktreeManager.saveRewoundSession)).toHaveBeenCalledWith('test-rewind-fork', { sessionId: 'mock-session-id', at: 'sdk-uuid-1' });
+    expect(vi.mocked(worktreeManager.saveProviderSessionId)).toHaveBeenLastCalledWith('test-rewind-fork', 'mock-session-id');
 
     await sessionManager.destroySession('test-rewind-fork');
+  });
+
+  it('goes back to the same point in a thread closed right after a rewind', async () => {
+    await sessionManager.createSession({
+      id: 'test-rewind-reopened', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+      resumeSessionId: 'old-session', resumeAt: 'sdk-uuid-1',
+    });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    expect(mockAdapter.lastConfig).toMatchObject({ resumeSessionId: 'old-session', resumeAtUuid: 'sdk-uuid-1' });
+    await sessionManager.destroySession('test-rewind-reopened');
   });
 
   it('cancels any pending memory auto-save on rewind', async () => {

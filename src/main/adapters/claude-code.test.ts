@@ -818,6 +818,9 @@ describe('missingConversationError()', () => {
     // Still recognised if a CLI version prefixes the text.
     expect(missingConversationError(sdk({ ...missing, errors: ['Error: No conversation found with session ID: x'] })))
       .toBe('Error: No conversation found with session ID: x');
+    // Rewound to a message it no longer has.
+    expect(missingConversationError(sdk({ ...missing, errors: ['No message found with message.uuid of: x'] })))
+      .toBe('No message found with message.uuid of: x');
   });
 
   it('ignores other results', () => {

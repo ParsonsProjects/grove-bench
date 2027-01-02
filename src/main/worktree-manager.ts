@@ -89,12 +89,22 @@ function isUsd(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+/** A session of the agent's to go back to, up to one of its messages. */
+export interface RewoundSession {
+  sessionId: string;
+  at: string;
+}
+
 interface ManifestEntry {
   repoPath: string;
   branch: string;
   createdAt: number;
   lastActiveAt?: number;
   providerSessionId?: string;
+  /** Rewound, with no prompt sent since: the session to go back to and the
+   *  point to cut it at. Beside an empty providerSessionId, as resuming that
+   *  session whole would bring the rewound messages back. */
+  rewound?: RewoundSession;
   /** @deprecated Use providerSessionId — kept for migration from older manifests. */
   claudeSessionId?: string;
   /** Last model the session ran with, so it can be restored after app restart. */
@@ -1051,8 +1061,24 @@ export class WorktreeManager {
     await this.withManifest((manifest) => {
       if (manifest[worktreeId]) {
         manifest[worktreeId].providerSessionId = sessionId;
+        delete manifest[worktreeId].rewound;
       }
     });
+  }
+
+  /** Persist the session a rewound thread goes back to, cut where it was
+   *  rewound to, until saveProviderSessionId has the one that comes of it. */
+  async saveRewoundSession(worktreeId: string, rewound: RewoundSession): Promise<void> {
+    await this.withManifest((manifest) => {
+      if (!manifest[worktreeId]) return;
+      manifest[worktreeId].providerSessionId = '';
+      manifest[worktreeId].rewound = rewound;
+    });
+  }
+
+  /** What saveRewoundSession saved, if the thread still waits on it. */
+  async getRewoundSession(worktreeId: string): Promise<RewoundSession | undefined> {
+    return (await this.loadManifest())[worktreeId]?.rewound;
   }
 
   /** Update the last-active timestamp for a worktree (persisted to manifest). */

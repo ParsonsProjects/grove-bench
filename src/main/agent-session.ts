@@ -609,6 +609,9 @@ class AgentSessionManager {
     repoPath: string;
     window: BrowserWindow;
     resumeSessionId?: string;
+    /** Where to cut that session: the thread was rewound, and closed before
+     *  its next prompt. */
+    resumeAt?: string;
     permissionMode?: PermissionMode;
     /** The mode the thread was in when last saved, when it is reopened. */
     savedMode?: PermissionMode;
@@ -752,7 +755,7 @@ class AgentSessionManager {
       alwaysAllowedTools: new Set(),
       memorySeen: new Map(),
       providerSessionId: opts.resumeSessionId || null,
-      pendingResumeAt: null,
+      pendingResumeAt: (opts.resumeSessionId && opts.resumeAt) || null,
       model: initialModel,
       window: win,
       eventHistory,
@@ -4342,11 +4345,14 @@ class AgentSessionManager {
       session.pendingResumeAt = null;
     }
 
-    // Persist an empty provider session id in both cases. If the app dies
-    // before the restarted query's system_init persists the forked session's
-    // new id, an app-restart resume of the OLD id would bring the rewound
-    // messages back; degrading to a fresh conversation is the safe fallback.
-    worktreeManager.saveProviderSessionId(id, '').catch(() => { /* non-fatal */ });
+    // The restarted query's system_init, which has the forked session's new
+    // id, comes only with the next prompt. Until then, the old id is saved
+    // with the point to cut it at, and never alone: a reopened thread would
+    // bring the rewound messages back.
+    const save = session.providerSessionId && session.pendingResumeAt
+      ? worktreeManager.saveRewoundSession(id, { sessionId: session.providerSessionId, at: session.pendingResumeAt })
+      : worktreeManager.saveProviderSessionId(id, '');
+    save.catch(() => { /* non-fatal */ });
 
     // Restart the query. stopQuery() tears down the current handle and calls
     // runQuery(), which picks up pendingResumeAt (truncated fork resume) or —
