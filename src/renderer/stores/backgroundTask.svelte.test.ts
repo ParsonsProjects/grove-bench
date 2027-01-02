@@ -32,6 +32,8 @@ describe('backgroundTaskStore', () => {
     expect(t.summary).toBe('Reading docs');
     expect(t.totalTokens).toBe(500);
     expect(t.status).toBe('running');
+    // When it said so, for what counts on from its time (agent-monitor.ts).
+    expect(t.reportedAt).toBe(Date.now());
   });
 
   it('progress keeps the name it started with, and its step apart', () => {

@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessage, ChatToolCallMessage } from '../stores/messages.svelte.js';
 import type { BackgroundTask } from '../stores/backgroundTask.svelte.js';
 import { isActive, monitorThread, RECENT_CALLS, searchText, type MonitorSource } from './agent-monitor.js';
+
+afterEach(() => { vi.useRealTimers(); });
 
 let n = 0;
 function call(toolName: string, toolInput: unknown, extra: Partial<ChatToolCallMessage> = {}): ChatToolCallMessage {
@@ -87,6 +89,18 @@ describe('monitorThread: subagents', () => {
     const t = monitorThread(source({ messages: [agent], tasks: [task({ toolUseId: 'agent-3' })] }));
     expect(t.subagents[0].background).toBe(false);
     expect(t.subagents[0].taskId).toBeUndefined();
+  });
+
+  it('counts on from the time its task last said, through a long tool call', () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const reported = { durationMs: 20_000, reportedAt: 1_000_000 };
+    const src = source({
+      messages: [agentCall('agent-2', false)],
+      tasks: [task({ taskId: 'bg-1', toolUseId: 'agent-2', ...reported }), task({ taskId: 'wf', taskType: 'local_workflow', ...reported })],
+    });
+    expect(monitorThread(src).subagents.map((a) => a.durationMs)).toEqual([20_000, 20_000]);
+    vi.advanceTimersByTime(600_000);
+    expect(monitorThread(src).subagents.map((a) => a.durationMs)).toEqual([620_000, 620_000]);
   });
 
   it('leaves out finished subagents', () => {

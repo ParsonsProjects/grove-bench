@@ -162,6 +162,12 @@ function threadDoing(src: MonitorSource): MonitorDoing {
   return { kind: 'working' };
 }
 
+/** How long a task has run: what it last said, and the time since. */
+function ranFor(task: BackgroundTask | undefined): { durationMs?: number } {
+  if (!task?.durationMs) return {};
+  return { durationMs: task.durationMs + (task.reportedAt ? Math.max(0, Date.now() - task.reportedAt) : 0) };
+}
+
 function subagentOf(src: MonitorSource, calls: readonly ChatToolCallMessage[], call: ChatToolCallMessage): MonitorSubagent | null {
   const task = src.tasks.find((t) => t.toolUseId === call.toolUseId);
   const taskRunning = task?.status === 'running';
@@ -186,7 +192,7 @@ function subagentOf(src: MonitorSource, calls: readonly ChatToolCallMessage[], c
     recent: recentCalls(own, call.toolUseId),
     toolUses: Math.max(own.length, task?.toolUses ?? 0),
     ...(task?.totalTokens ? { tokens: task.totalTokens } : {}),
-    ...(task?.durationMs ? { durationMs: task.durationMs } : {}),
+    ...ranFor(task),
   };
 }
 
@@ -206,7 +212,7 @@ function subagentFromTask(task: BackgroundTask): MonitorSubagent {
     recent: [],
     toolUses: task.toolUses,
     ...(task.totalTokens ? { tokens: task.totalTokens } : {}),
-    ...(task.durationMs ? { durationMs: task.durationMs } : {}),
+    ...ranFor(task),
   };
 }
 
