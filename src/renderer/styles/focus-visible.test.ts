@@ -50,6 +50,9 @@ describe('focus marks', () => {
       expect({ active, rule: block.includes(active) && rule(active) }).toEqual({ active, rule: expect.stringContaining('outline: 2px solid Highlight') });
     }
     expect(rule('.size-1\\.5')).toContain('forced-color-adjust: none');
+    // The blocks of a meter (PixelMeter.svelte): lit ones filled, the rest an edge.
+    expect(rule('[data-block] {')).toMatch(/forced-color-adjust: none;[\s\S]*background-color: CanvasText;[\s\S]*outline: 1px solid CanvasText;/);
+    expect(rule('[data-block="empty"]')).toContain('background-color: Canvas;');
   });
 
   it('have a state on each list row the arrow keys mark, which that outline goes by', () => {
