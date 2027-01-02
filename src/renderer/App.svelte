@@ -4,6 +4,8 @@
   import { gitStatusStore } from './stores/gitStatus.svelte.js';
   import { messageStore } from './stores/messages.svelte.js';
   import { settingsStore } from './stores/settings.svelte.js';
+  import { helpStore } from './stores/help.svelte.js';
+  import { typedInSettings } from './lib/unsaved-key.svelte.js';
   import { agentsStore } from './stores/agents.svelte.js';
   import { prStore } from './stores/pr.svelte.js';
   import { reviewRequestsStore } from './stores/reviewRequests.svelte.js';
@@ -809,6 +811,9 @@
     const unsubFocus = window.groveBench.onFocusSession((sessionId) => {
       if (store.sessions.find((s) => s.id === sessionId)) {
         store.activeSessionId = sessionId;
+        // They would cover it. Settings save themselves as they close.
+        if (!typedInSettings()) settingsStore.panelOpen = false;
+        helpStore.close();
       }
     });
 

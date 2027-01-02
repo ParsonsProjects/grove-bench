@@ -672,10 +672,11 @@
       </ul>
     {/if}
     <div class="flex items-center gap-2 max-w-2xl">
-      <Input type="text" bind:ref={acpNameInput} bind:value={acpName} placeholder="Name" aria-label="Agent name" class="w-32" />
-      <Input type="text" bind:ref={acpCommandInput} bind:value={acpCommand} placeholder="Command" aria-label="Agent command" class="w-40" />
+      <Input type="text" data-own-button bind:ref={acpNameInput} bind:value={acpName} placeholder="Name" aria-label="Agent name" class="w-32" />
+      <Input type="text" data-own-button bind:ref={acpCommandInput} bind:value={acpCommand} placeholder="Command" aria-label="Agent command" class="w-40" />
       <Input
         type="text"
+        data-own-button
         bind:value={acpArgs}
         placeholder='Arguments ("C:\My Files" for one with spaces)'
         aria-label="Agent arguments"

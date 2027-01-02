@@ -9,6 +9,7 @@ import App from './App.svelte';
 import { announcer } from './stores/announcer.svelte.js';
 import { store } from './stores/sessions.svelte.js';
 import { messageStore } from './stores/messages.svelte.js';
+import { helpStore } from './stores/help.svelte.js';
 import { settingsStore } from './stores/settings.svelte.js';
 import { agentsStore } from './stores/agents.svelte.js';
 import { draftStore } from './stores/draft.svelte.js';
@@ -1435,6 +1436,71 @@ describe('App: back in the window', () => {
     } finally {
       refresh.mockRestore();
     }
+  });
+});
+
+describe('App: a notification that is clicked', () => {
+  async function renderWith(ids: string[]): Promise<(id: string) => void> {
+    render(App);
+    await screen.findByText('Add a project to get started.', {}, { timeout: 5000 });
+    const calls = (mockGroveBench as unknown as { onFocusSession: ReturnType<typeof vi.fn> }).onFocusSession.mock.calls;
+    store.sessions = ids.map((id) => ({ id, branch: id, repoPath: '/repo', status: 'running' })) as never;
+    flushSync();
+    return calls.at(-1)![0] as (id: string) => void;
+  }
+  const extra: HTMLElement[] = [];
+  const add = (html: string) => {
+    const el = document.createElement('div');
+    el.innerHTML = html;
+    document.body.append(el);
+    extra.push(el);
+    return el;
+  };
+
+  afterEach(() => {
+    for (const el of extra.splice(0)) el.remove();
+    settingsStore.unsavedKeys.clear();
+    settingsStore.panelOpen = false;
+    helpStore.close();
+  });
+
+  it('closes Settings and Help over its thread', async () => {
+    const click = await renderWith(['asked']);
+    settingsStore.panelOpen = true;
+    helpStore.show();
+    click('asked');
+    expect(store.activeSessionId).toBe('asked');
+    expect(settingsStore.panelOpen).toBe(false);
+    expect(helpStore.open).toBe(false);
+  });
+
+  it('leaves Settings open with something typed that closing would drop', async () => {
+    const click = await renderWith(['asked']);
+    const keeps = () => {
+      settingsStore.panelOpen = true;
+      click('asked');
+      return settingsStore.panelOpen;
+    };
+    settingsStore.unsavedKeys.set('k', { name: 'the key', lost: false });
+    expect(keeps()).toBe(true);
+    settingsStore.unsavedKeys.clear();
+
+    const field = add('<input data-own-button>').querySelector('input')!;
+    expect(keeps()).toBe(false);
+    field.value = 'npm *';
+    expect(keeps()).toBe(true);
+    field.value = '';
+
+    // A dialog over it, with a form of its own.
+    add('<div aria-modal="true"></div><div aria-modal="true"></div>');
+    expect(keeps()).toBe(true);
+  });
+
+  it('leaves both open for a thread that is gone', async () => {
+    const click = await renderWith(['asked']);
+    settingsStore.panelOpen = true;
+    click('deleted');
+    expect(settingsStore.panelOpen).toBe(true);
   });
 });
 

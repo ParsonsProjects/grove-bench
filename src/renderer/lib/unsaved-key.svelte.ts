@@ -1,4 +1,6 @@
 import { onDestroy } from 'svelte';
+import { modalCount } from './keyboard-shortcuts.js';
+import { helpStore } from '../stores/help.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 
 /**
@@ -43,4 +45,12 @@ export function noteUnsavedKey({ id, typed, saving }: {
       else keys.set(key.id, { name: key.name, lost: true });
     },
   };
+}
+
+/** Whether closing Settings would drop something typed: a key, a field that
+ *  waits for its own button (`data-own-button`), or a dialog opened from it. */
+export function typedInSettings(): boolean {
+  return settingsStore.unsavedKeys.size > 0
+    || modalCount() > (helpStore.open ? 2 : 1) // Settings and Help are dialogs too
+    || [...document.querySelectorAll<HTMLInputElement>('[data-own-button]')].some((field) => field.value.trim() !== '');
 }

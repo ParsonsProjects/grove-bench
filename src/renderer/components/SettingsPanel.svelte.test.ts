@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import SettingsPanel from './SettingsPanel.svelte';
+import { typedInSettings } from '../lib/unsaved-key.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import { mcpConfigStore } from '../stores/mcpConfig.svelte.js';
@@ -423,6 +424,7 @@ describe('SettingsPanel permission rules', () => {
     const allow = () => screen.getByRole('textbox', { name: 'Tool allow rules' });
     await fireEvent.input(allow(), { target: { value: 'shell' } });
     await fireEvent.focusOut(allow(), { relatedTarget: null });
+    expect(typedInSettings()).toBe(true);
     expect(screen.getByRole('status')).toHaveTextContent('Not added yet.');
     await openSection('General');
     await openSection('Permissions');
@@ -874,6 +876,14 @@ describe('SettingsPanel other agents (ACP)', () => {
     await waitFor(() => expect(lastSaved().acpAgents).toEqual([
       { id: 'muse-code', name: 'Muse Code', command: 'C:\\muse.exe', args: ['acp'], env: { MUSE_EXPERIMENTAL_ACP: 'enc:on' } },
     ]));
+  });
+
+  it.each(['Agent name', 'Variable name', 'Variable value'])('counts one not added yet as typed: %s', async (field) => {
+    await openForm();
+    for (const name of ['Agent name', 'Agent command', 'Agent arguments']) await type(name, '');
+    expect(typedInSettings()).toBe(false);
+    await type(field, 'Kiro');
+    expect(typedInSettings()).toBe(true);
   });
 
   it('refuses a name another agent has', async () => {

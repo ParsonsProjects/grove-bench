@@ -105,8 +105,8 @@
     </ul>
   {/if}
   <div class="flex items-center gap-2">
-    <Input type="text" bind:ref={nameInput} bind:value={name} placeholder="Variable name" aria-label="Variable name" spellcheck={false} autocomplete="off" onkeydown={onEnter} class="w-56 font-mono" />
-    <Input type="password" bind:value placeholder="Value" aria-label="Variable value" spellcheck={false} autocomplete="off" onkeydown={onEnter} class="flex-1" />
+    <Input type="text" data-own-button bind:ref={nameInput} bind:value={name} placeholder="Variable name" aria-label="Variable name" spellcheck={false} autocomplete="off" onkeydown={onEnter} class="w-56 font-mono" />
+    <Input type="password" data-own-button bind:value placeholder="Value" aria-label="Variable value" spellcheck={false} autocomplete="off" onkeydown={onEnter} class="flex-1" />
     <Button variant="subtle" onclick={add} {busy} disabled={!name.trim() || !value.trim()}>Add variable</Button>
   </div>
   {#if error}<p class="text-xs text-destructive" role="alert">{error}</p>{/if}
