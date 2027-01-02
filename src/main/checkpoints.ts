@@ -456,6 +456,13 @@ function foldersOf(file: string): string[] {
   return dirs;
 }
 
+/** The folders of plain files that were repositories at the checkpoint (`to`).
+ *  It doesn't have what was in them, so a rewind leaves the files as they are. */
+function wereRepositories(differs: readonly (readonly [string, { from: string; to: string }])[]): Set<string> {
+  const were = new Set(differs.filter(([, { from, to }]) => isNestedRepo(to) && !isNestedRepo(from)).map(([file]) => file));
+  return were.size > 0 ? new Set(differs.flatMap(([file]) => foldersOf(file)).filter((dir) => were.has(dir))) : were;
+}
+
 /** What a restore does, in paths from the top of the worktree. */
 interface RestorePlan {
   write: string[];
@@ -1000,12 +1007,13 @@ export class CheckpointManager {
     for (const dir of await repositoriesOver(cwd, differs.map(([file]) => file.slice(prefix.length)))) nested.push(prefix + dir);
     // With the files of what is a repository of its own by now.
     const stays = new Set([...leave, ...nested]);
+    const were = wereRepositories(differs);
     const writes = new Set<string>();
     const remove: string[] = [];
     for (const [file, { to }] of differs) {
       if (!to.startsWith('000000 ')) {
         if (!isIn(file, leave) && !foldersOf(file).some((dir) => stays.has(dir))) writes.add(file);
-      } else if (!isIn(file, stays)) remove.push(file);
+      } else if (!isIn(file, stays) && !isIn(file, were)) remove.push(file);
     }
     for (const file of stays) {
       const taken = [file, ...foldersOf(file)].find((dir) => writes.has(dir));
@@ -1173,9 +1181,10 @@ export class CheckpointManager {
 
     const { tree, leftOut } = await this.writeWorkingTree(sessionId, cwd);
     const left = new Set(await this.leftByRewind(cwd, ref, leftOut));
-    const differs = left.size > 0 ? [...(await changed(cwd, ref, tree, ['--', '.'])).keys()] : [];
+    const differs = [...await changed(cwd, tree, ref, ['--', '.'])];
+    const were = wereRepositories(differs);
     let chars = 0;
-    const but = differs.filter((file) => isIn(file, left)).map((file) => `:(top,exclude,literal)${file}`)
+    const but = [...were, ...differs.map(([file]) => file).filter((file) => isIn(file, left) && !isIn(file, were))].map((file) => `:(top,exclude,literal)${file}`)
       .filter((spec) => (chars += spec.length + 3) < MAX_PATHS_CHARS);
     // --no-color: the preview is plain text, whatever color.ui says.
     const range = ['--no-color', ref, tree, '--', '.', ...but];

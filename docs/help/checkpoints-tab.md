@@ -57,7 +57,7 @@ Background agents the thread itself still has running would go on changing the f
 
 If the thread's agent marked follow-ups done or closed since then, their work goes back with the files. **Rewind all** and **Restore files** name them and offer to reopen them, ticked; they are reopened once the rewind is done. **Thread only** doesn't, as that work is still in the files. Nor do follow-ups you marked yourself or ones in a linked project show there.
 
-Files inside a submodule, or another git repository in your project, are left as they are, whichever commit the project goes back to. By turn doesn't show edits in there that aren't committed, and lists its new commits as one change to its folder, under **Since here** too, though a rewind doesn't undo them.
+Files inside a submodule, or another git repository in your project, are left as they are, whichever commit the project goes back to. So are the files in a folder that was one at the checkpoint and isn't any more. By turn doesn't show edits in there that aren't committed, and lists its new commits as one change to its folder, under **Since here** too, though a rewind doesn't undo them.
 
 A commit doesn't stop a rewind: Rewind all still takes the files on disk back, so they then show as changes that undo the commit. The commit itself stays in the branch's history.
 

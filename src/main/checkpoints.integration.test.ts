@@ -701,6 +701,30 @@ describe('checkpoints with real git', () => {
     expect(exists('lib/.git')).toBe(true);
   });
 
+  it('leaves the files of a folder that was a repository at the checkpoint', async () => {
+    write('demo/x.ts', 'x\n');
+    initRepo(path.join(wt, 'demo'));
+    run(['add', '.'], path.join(wt, 'demo'));
+    run(['commit', '-qm', 'x'], path.join(wt, 'demo'));
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.rmSync(path.join(wt, 'demo', '.git'), { recursive: true, maxRetries: 5, retryDelay: 200 });
+    write('demo/y/new.ts', 'y\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'the project has it now'], wt);
+    write('a.ts', 'two\n');
+
+    const preview = await mgr.diff('s1', wt, 'u1');
+    expect(preview).toContain('+two');
+    expect(preview).not.toContain('demo');
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('a.ts')).toBe('one\n');
+    expect([read('demo/x.ts'), read('demo/y/new.ts')]).toEqual(['x\n', 'y\n']);
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect([read('a.ts'), read('demo/x.ts')]).toEqual(['two\n', 'x\n']);
+  });
+
   it('touches nothing in a repository made in a folder whose files it had', async () => {
     write('thing/old.ts', 'old\n');
     const mgr = new CheckpointManager();

@@ -593,7 +593,7 @@ describe('CheckpointManager', () => {
       mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('currentTreeOid'); // write-tree
-      mockGit.mockResolvedValueOnce('').mockResolvedValueOnce(''); // the checkpoint's subject, ls-files -v
+      mockGit.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce(''); // the checkpoint's subject, ls-files -v, diff-tree
       mockGit.mockResolvedValueOnce('diff --git a/new.ts b/new.ts\n+added line'); // git diff
 
       const result = await mgr.diff('sess1', '/repo', 'uuid-1');
@@ -627,7 +627,7 @@ describe('CheckpointManager', () => {
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('currentTreeOid'); // write-tree
       vi.mocked(gitPatch).mockResolvedValueOnce(null); // the diff, over the limit
-      mockGit.mockResolvedValueOnce('').mockResolvedValueOnce(''); // the checkpoint's subject, ls-files -v
+      mockGit.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce(''); // the checkpoint's subject, ls-files -v, diff-tree
       mockGit.mockResolvedValueOnce(' big.txt | 20000 ++++----\n 1 file changed');
       expect(await mgr.diff('sess1', '/repo', 'uuid-1')).toBe('The full diff is too long to show here. The files it changes:\n\n big.txt | 20000 ++++----\n 1 file changed');
       expect(gitPatch).toHaveBeenCalledWith(['diff', '--no-color', expect.stringContaining('refs/grove/checkpoints/sess1/'), 'currentTreeOid', '--', '.'], '/repo', 250_000);
@@ -652,7 +652,7 @@ describe('CheckpointManager', () => {
       mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('currentTreeOid'); // write-tree
-      mockGit.mockResolvedValueOnce('').mockResolvedValueOnce(''); // the checkpoint's subject, ls-files -v
+      mockGit.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce(''); // the checkpoint's subject, ls-files -v, diff-tree
       mockGit.mockResolvedValueOnce(''); // empty diff
 
       const result = await mgr.diff('sess1', '/repo', 'uuid-1');
