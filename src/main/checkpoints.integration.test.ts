@@ -756,7 +756,7 @@ describe('checkpoints with real git', () => {
     expect(read('later.ts')).toBe('later\n');
   });
 
-  it.each([['thing', 'no commits'], ['thing/old.ts', 'no commits'], ['thing', 'a commit'], ['thing/old.ts', 'a commit']])('leaves a repository alone where %s would come back (%s)', async (file, has) => {
+  it.each([['thing', 'no commits'], ['thing/old.ts', 'no commits'], ['thing', 'a commit'], ['thing/old.ts', 'a commit']])('never touches a repository where %s would come back (%s)', async (file, has) => {
     write(file, 'old\n');
     const mgr = new CheckpointManager();
     await mgr.capture('s1', wt, 'u1');
@@ -771,9 +771,14 @@ describe('checkpoints with real git', () => {
 
     write('a.ts', 'two\n');
 
-    await mgr.restore('s1', wt, 'u1');
+    // Git has a repository with a commit at its path, where the file goes:
+    // only one of them can be there, so nothing is restored.
+    const refused = file === 'thing' && has === 'a commit';
+    const restored = mgr.restore('s1', wt, 'u1');
+    if (refused) await expect(restored).rejects.toThrow("thing is in no copy, as it's a git repository of its own");
+    else await restored;
 
-    expect(read('a.ts')).toBe('one\n');
+    expect(read('a.ts')).toBe(refused ? 'two\n' : 'one\n');
     expect(fs.readdirSync(path.join(wt, 'thing')).sort()).toEqual(['.git', 'work.ts']);
     expect(read('thing/work.ts')).toBe('nowhere else\n');
     expect(exists('thing/.git')).toBe(true);
