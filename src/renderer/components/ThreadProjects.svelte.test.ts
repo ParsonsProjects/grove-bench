@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 
 import PrButton from './PrButton.svelte';
 import PrPanel from './PrPanel.svelte';
@@ -157,6 +158,24 @@ describe('The projects in a thread', () => {
     linkedStore.linksChanged(SID, ['/code/billing']);
     await waitFor(() => expect(screen.getByTestId('thread-project-button').textContent).toContain('billing'));
     await waitFor(() => expect(linkedStore.uncommitted(SID)).toBe(3));
+  });
+
+  it('reads again after a turn that ends during a read, which may have looked too soon', async () => {
+    const reads: ((statuses: LinkedProjectStatus[]) => void)[] = [];
+    groveBench().getLinkedStatus.mockImplementation(() => new Promise((resolve) => { reads.push(resolve); }));
+    messageStore.setIsRunning(SID, true);
+    render(ThreadProjects, { sessionId: SID });
+    await waitFor(() => expect(reads).toHaveLength(1), { timeout: 5000 });
+    messageStore.setIsRunning(SID, false);
+    await tick();
+    window.dispatchEvent(new Event('focus'));
+    expect(reads).toHaveLength(1);
+
+    reads[0]([status({ uncommitted: 3 })]);
+    await waitFor(() => expect(reads).toHaveLength(2), { timeout: 5000 });
+    reads[1]([status({ uncommitted: 0 })]);
+    await waitFor(() => expect(linkedStore.uncommitted(SID)).toBe(0), { timeout: 5000 });
+    expect(reads).toHaveLength(2);
   });
 
   it("drops a link main doesn't have, once the thread is set up", async () => {
