@@ -675,6 +675,87 @@ describe('checkpoints with real git', () => {
     expect(read('nested/n.ts')).toBe('n\n');
   });
 
+  it('shows and rewinds past a folder that was turned into a submodule', async () => {
+    write('lib/a.js', 'a\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'lib'], wt);
+    const sub = path.join(tmp, 'sub');
+    fs.mkdirSync(sub);
+    initRepo(sub);
+    fs.writeFileSync(path.join(sub, 'a.js'), 'a\n');
+    run(['add', '.'], sub);
+    run(['commit', '-qm', 'sub'], sub);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    run(['rm', '-rq', 'lib'], wt);
+    run(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'lib'], wt);
+    write('lib/a.js', 'only here\n');
+    write('a.ts', 'two\n');
+
+    expect((await mgr.files('s1', wt, 'u1', 'since')).entries.map((e) => e.filePath)).toContain('lib/a.js');
+    expect((await mgr.history('s1', wt)).entries).toHaveLength(1);
+    await mgr.restore('s1', wt, 'u1');
+
+    expect(read('a.ts')).toBe('one\n');
+    expect(read('lib/a.js')).toBe('only here\n');
+    expect(exists('lib/.git')).toBe(true);
+  });
+
+  it('touches nothing in a repository made in a folder whose files it had', async () => {
+    write('thing/old.ts', 'old\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('a.ts', 'two\n');
+    const thing = path.join(wt, 'thing');
+    initRepo(thing);
+    write('thing/work.ts', 'work\n');
+    write('thing/old.ts', 'newer\n');
+    run(['add', '.'], thing);
+    run(['commit', '-qm', 'work'], thing);
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('a.ts')).toBe('one\n');
+    expect(read('thing/work.ts')).toBe('work\n');
+    expect(read('thing/old.ts')).toBe('newer\n');
+    expect(run(['status', '--porcelain'], thing)).toBe('');
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('a.ts')).toBe('two\n');
+    expect(run(['status', '--porcelain'], thing)).toBe('');
+  });
+
+  it('keeps the skip-worktree mark of a file that was never committed', async () => {
+    write('local.json', 'shared\n');
+    run(['add', 'local.json'], wt);
+    run(['update-index', '--skip-worktree', 'local.json'], wt);
+    write('local.json', 'mine\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('a.ts', 'two\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(run(['ls-files', '-v', 'local.json'], wt)).toBe('S local.json');
+    await mgr.restoreKept('s1', wt, copy);
+
+    expect(read('local.json')).toBe('mine\n');
+    expect(read('a.ts')).toBe('two\n');
+    expect(run(['ls-files', '-v', 'local.json'], wt)).toBe('S local.json');
+  });
+
+  it('brings files back where every file git tracks is marked skip-worktree', async () => {
+    write('local.json', 'mine\n');
+    run(['add', 'local.json'], wt);
+    run(['update-index', '--skip-worktree', '.gitignore', 'a.ts', 'local.json'], wt);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('later.ts', 'later\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(exists('later.ts')).toBe(false);
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('later.ts')).toBe('later\n');
+  });
+
   // A project can be a folder inside a repository: git names files from the
   // top of the repository unless asked not to.
   it('rewinds a thread that runs in a folder of the repository', async () => {

@@ -275,7 +275,33 @@ async function ignoredFiles(cwd: string, files: string[], { tracked = false } = 
   } catch (err) {
     // 1: none of them.
     if ((err as { exitCode?: number } | null)?.exitCode === 1) return [];
-    throw err;
+    // It refuses them all for one that is in a submodule by now, where this
+    // repository's rules don't reach.
+    const submodules = new Set((await gitPaths(['ls-files', '-s', '-z'], cwd)).filter(isNestedRepo).map((line) => line.slice(line.indexOf('\t') + 1)));
+    const rest = files.filter((rel) => !isIn(rel, submodules));
+    if (rest.length === files.length) throw err;
+    return ignoredFiles(cwd, rest, { tracked });
+  }
+}
+
+/** The folders of `files` (relative to `cwd`) that are git repositories of
+ *  their own, whether or not this one has them as such: it goes on tracking
+ *  the files of a folder `git init` was run in. */
+async function repositoriesOver(cwd: string, files: readonly string[]): Promise<Set<string>> {
+  const folders = [...new Set(files.flatMap(foldersOf))];
+  return new Set(await filterFiles(folders, (dir) => fs.promises.lstat(path.join(cwd, dir, '.git')).then(() => true, () => false)));
+}
+
+/** Unstage everything from `cwd` down, but for files marked skip-worktree,
+ *  which are left as they are: one never committed would lose its mark. */
+async function unstageAll(cwd: string): Promise<void> {
+  const marked = new Set(await skipWorktree(cwd));
+  const staged = marked.size > 0 ? await gitPaths(['diff', '--cached', '--name-only', '--no-renames', '-z'], cwd) : [];
+  const but = staged.filter((file) => marked.has(file)).map((file) => `:(top,exclude,literal)${file}`);
+  if (but.join(' ').length > MAX_PATHS_CHARS) {
+    await git(['reset', '--quiet', '--pathspec-from-file=-', '--pathspec-file-nul'], cwd, { input: ['.', ...but].join('\0') });
+  } else {
+    await git(['reset', '--quiet', '--', '.', ...but], cwd);
   }
 }
 
@@ -293,11 +319,13 @@ async function skipWorktree(cwd: string): Promise<string[]> {
   return (await git(['ls-files', '-v', '-z', '--full-name'], cwd)).split('\0').filter((line) => /^s /i.test(line)).map((line) => line.slice(2));
 }
 
-/** Stage what `source` has from `cwd` down, and nothing else. */
+/** Stage what `source` has from `cwd` down, and nothing else, but for files
+ *  marked skip-worktree, which git passes over. */
 async function stageFrom(cwd: string, source: string): Promise<void> {
-  // Git refuses `.` when it matches nothing: a project with no files yet at
-  // the checkpoint, and none in the index now.
-  if (!(await git(['ls-tree', '--name-only', source], cwd)) && !(await git(['ls-files', '-z', '--', '.'], cwd))) return;
+  const differ = await gitPaths(['diff', '--cached', '--name-only', '--no-renames', '-z', source, '--', '.'], cwd);
+  const marked = new Set(differ.length > 0 ? await skipWorktree(cwd) : []);
+  // Git refuses `.` when it matches nothing else.
+  if (differ.every((file) => marked.has(file))) return;
   await git(['restore', '--source', source, '--staged', '--', '.'], cwd);
 }
 
@@ -844,7 +872,7 @@ export class CheckpointManager {
     try {
       const assumed = await assumedUnchanged(cwd);
       // First, so nothing has changed yet if another git has the index locked.
-      await git(['reset', '--quiet', '--', '.'], cwd);
+      await unstageAll(cwd);
       const prefix = await prefixOf(cwd);
       const inCwd = (files: string[]) => files.map((file) => file.slice(prefix.length));
       const isRules = (file: string) => RULES_FILE.test(file);
@@ -872,7 +900,9 @@ export class CheckpointManager {
    *  repository in the worktree, which `tree` has only the commit of. */
   private async planRestore(cwd: string, tree: string, oid: string, leave: ReadonlySet<string>): Promise<RestorePlan> {
     const differs = [...await changed(cwd, tree, oid, ['--', '.'])];
+    const prefix = await prefixOf(cwd);
     const nested = differs.filter(([, { from, to }]) => isNestedRepo(from) && !isNestedRepo(to)).map(([file]) => file);
+    for (const dir of await repositoriesOver(cwd, differs.map(([file]) => file.slice(prefix.length)))) nested.push(prefix + dir);
     // With the files of what is a repository of its own by now.
     const stays = new Set([...leave, ...nested]);
     const writes = new Set<string>();
@@ -882,7 +912,6 @@ export class CheckpointManager {
         if (!isIn(file, leave) && !foldersOf(file).some((dir) => stays.has(dir))) writes.add(file);
       } else if (!isIn(file, stays)) remove.push(file);
     }
-    const prefix = await prefixOf(cwd);
     for (const file of stays) {
       const taken = [file, ...foldersOf(file)].find((dir) => writes.has(dir));
       if (!taken || !(await inTheWay(cwd, taken.slice(prefix.length)))?.folder) continue;
@@ -996,8 +1025,10 @@ export class CheckpointManager {
   private async withOverwritten(sessionId: string, cwd: string, tree: string, oid: string, leave: ReadonlySet<string>): Promise<string> {
     const there = new Set<string>();
     const prefix = leave.size > 0 ? await prefixOf(cwd) : '';
-    for (const rel of await addedFiles(cwd, tree, oid)) {
-      if (isIn(prefix + rel, leave)) continue;
+    const added = await addedFiles(cwd, tree, oid);
+    const repositories = await repositoriesOver(cwd, added);
+    for (const rel of added) {
+      if (isIn(prefix + rel, leave) || isIn(rel, repositories)) continue;
       const found = await inTheWay(cwd, rel);
       if (!found) continue;
       if (!found.folder) {
