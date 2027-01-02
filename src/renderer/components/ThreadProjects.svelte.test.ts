@@ -277,6 +277,19 @@ describe('Removing a project from a thread', () => {
     expect(screen.getByTestId('remove-unmerged-failed')).toHaveTextContent("Couldn't check whether its branch has commits that aren't on the default branch.");
   });
 
+  it("doesn't warn about commits a squash merged PR there has", async () => {
+    withLinkedPr({ state: 'MERGED' });
+    groveBench().getLinkedStatus.mockResolvedValue([status()]);
+    const commits = vi.mocked(window.groveBench.getBranchCommits).mockResolvedValue({ commits: [{ subject: 'since', body: '' }] });
+    await openProjects();
+    await askRemove();
+    await screen.findByTestId('remove-uncommitted');
+    await fireEvent.click(screen.getByLabelText(/Also delete the branch/));
+    expect(screen.getByText(/1 commit on fix-login/)).toBeInTheDocument();
+    expect(commits).toHaveBeenCalledWith(LINKED, 'main', expect.objectContaining({ merged: ['abc1234'] }));
+    commits.mockReset().mockResolvedValue({ commits: [] });
+  });
+
   it('checks again, warns about uncommitted files and unmerged commits, then removes it', async () => {
     groveBench().getLinkedStatus.mockResolvedValue([status()]);
     groveBench().unlinkProject.mockClear();

@@ -1,6 +1,7 @@
 import { prStore } from '../stores/pr.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
-import type { PrInfo } from '../../shared/types.js';
+import { checkoutId } from '../../shared/checkout-id.js';
+import type { LinkedProjectStatus, PrInfo } from '../../shared/types.js';
 
 /** How long GitHub may take to list a thread's PRs before the count is
  *  given without them: a dialog waits on it. */
@@ -50,4 +51,18 @@ export async function unmergedCommits(sessionId: string, base: string, opts: { t
   const rest = await window.groveBench.getBranchCommits(sessionId, base, { ...opts, merged: mergedHeads });
   if (rest.error || rest.commits.length === count) return { count, mergedIn: null, mergedHeads: [] };
   return { count: rest.commits.length, mergedIn: prs[0].number, mergedHeads };
+}
+
+/** A thread's linked projects with their `unmerged` counted the same way:
+ *  without the commits a merged PR of theirs holds. One where that can't be
+ *  told keeps the count it has. */
+export async function withoutMerged(sessionId: string, statuses: readonly LinkedProjectStatus[], opts: { timeout: number }): Promise<LinkedProjectStatus[]> {
+  return Promise.all(statuses.map(async (l) => {
+    if (!l.unmerged || !l.base) return l;
+    const id = checkoutId(sessionId, l.repoPath);
+    const merged = (await mergedPrs(id, l.base)).map((pr) => pr.headSha!);
+    if (merged.length === 0) return l;
+    const rest = await window.groveBench.getBranchCommits(id, l.base, { ...opts, merged }).catch(() => null);
+    return !rest || rest.error ? l : { ...l, unmerged: Math.min(l.unmerged, rest.commits.length) };
+  }));
 }
