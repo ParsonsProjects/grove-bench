@@ -1406,7 +1406,9 @@ export function registerHandlers() {
     if (!worktreeManager.getWorktree(id)?.linked?.some((l) => l.branch === tempBranchName(id))) return;
     // As below: not under a git command of the agent's, or a push.
     if (sessionManager.isWorking(id) || isPushing(id)) return;
-    const left = await worktreeManager.nameLinks(id);
+    const naming = worktreeManager.nameLinks(id);
+    autoRenames.add(naming);
+    const left = await naming.finally(() => autoRenames.delete(naming));
     if (left.length === 0 || toldOfPlaceholder.has(id)) return;
     toldOfPlaceholder.add(id);
     const among = threadProjects(worktreeManager.getWorktree(id) ?? live);

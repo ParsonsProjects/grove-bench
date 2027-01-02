@@ -3306,6 +3306,25 @@ describe('pull requests', () => {
       expect(generateBranchName).toHaveBeenCalledTimes(1);
     });
 
+    it("waits for linked projects to take the thread's branch name", async () => {
+      const id = 'a00000f3';
+      onPlaceholder(id);
+      m.sessionManager.getSession.mockReturnValue({ id, branch: 'fix-login', repoPath: '/repo', worktreePath: wt, adapter: { id: 'x' } });
+      m.worktreeManager.getWorktree.mockImplementation(() => ({ ...wtInfo(), linked: [{ repoPath: '/b', path: '/wt/b', branch: `grove/${id}` }] }));
+      let taken!: (left: never[]) => void;
+      m.worktreeManager.nameLinks.mockImplementationOnce(() => new Promise((resolve) => { taken = resolve; }));
+      const naming = invoke(IPC.BRANCH_AUTO_NAME, id);
+      await vi.waitFor(() => expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith(id), { timeout: 5000 });
+      vi.mocked(git.push).mockClear();
+      const pushed = invoke(IPC.GIT_PUSH, 's1');
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+      expect(git.push).not.toHaveBeenCalled();
+      taken([]);
+      await naming;
+      await pushed;
+      expect(git.push).toHaveBeenCalledTimes(1);
+    });
+
     it('waits for a rename that came first', async () => {
       const id = 'a00000f2';
       onPlaceholder(id);
