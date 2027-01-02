@@ -89,6 +89,7 @@ afterEach(() => {
   // Back to its default (an empty patch): a test may leave one that never answers.
   mockGroveBench.getFileDiff.mockReset();
   mockGroveBench.stageFile.mockReset();
+  mockGroveBench.unstageFile.mockReset();
 });
 
 describe('ChangesReviewPanel — live diff while the agent is running', () => {
@@ -471,6 +472,36 @@ describe('ChangesReviewPanel: staging', () => {
     await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
     expect(await view.findByText('Left out vendor/x: a git repository of its own.')).toBeInTheDocument();
     expect(mockGroveBench.stageFile.mock.calls).toEqual([[SID, 'new.ts']]);
+  });
+
+  const refuse = (message: string) => Promise.reject(new Error(`Error invoking remote method 'file:stage': Error: ${message}`));
+
+  it("says why a file couldn't be unstaged", async () => {
+    mockGroveBench.unstageFile.mockImplementationOnce(() => refuse('Unstage b/a.ts first.'));
+    const view = show([entry('b', { staged: true })]);
+    await fireEvent.click(view.getByRole('button', { name: 'Unstage' }));
+    expect(await view.findByRole('alert')).toHaveTextContent(/^Unstage b\/a\.ts first\.$/);
+  });
+
+  it("says which files couldn't be staged all at once, and why, and goes on with the others", async () => {
+    mockGroveBench.stageFile.mockImplementation(((_id: string, file: string) => (file === 'b.ts' ? refuse('b.ts has changed.') : Promise.resolve())) as never);
+    const view = show([entry('a.ts'), entry('b.ts'), entry('c.ts')]);
+    await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
+    expect(await view.findByRole('alert')).toHaveTextContent(/^Couldn't stage b\.ts: b\.ts has changed\.$/);
+    expect((mockGroveBench.stageFile.mock.calls as unknown[][]).map(([, file]) => file)).toEqual(['a.ts', 'b.ts', 'c.ts']);
+
+    // The next one starts afresh.
+    mockGroveBench.stageFile.mockResolvedValue(undefined);
+    await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
+    await waitFor(() => expect(view.queryByRole('alert')).toBeNull());
+  });
+
+  it("stops at a locked index, which main waited for already, and unstages a folder's files before one that had its name", async () => {
+    mockGroveBench.unstageFile.mockImplementation(((_id: string, file: string) => (file === 'b.ts' ? refuse('Another git command is using this folder (index.lock).') : Promise.resolve())) as never);
+    const view = show(['a', 'a/x.ts', 'b.ts', 'c.ts'].map((file) => entry(file, { staged: true })));
+    await fireEvent.click(view.getByRole('button', { name: 'unstage all' }));
+    expect(await view.findByRole('alert')).toHaveTextContent("Couldn't unstage b.ts, a/x.ts and a: Another git command is using this folder");
+    expect((mockGroveBench.unstageFile.mock.calls as unknown[][]).map(([, file]) => file)).toEqual(['c.ts', 'b.ts']);
   });
 });
 

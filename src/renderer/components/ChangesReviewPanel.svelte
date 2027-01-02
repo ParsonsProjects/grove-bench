@@ -229,35 +229,67 @@
   }
 
   // ── Staging ──
-  /** Why staging the selected file failed, by the entry's key: main refuses
-   *  to mark a conflict resolved while it still has conflict markers. */
+  /** Why staging or unstaging the selected file failed, by the entry's key:
+   *  main refuses to mark a conflict resolved while it still has conflict
+   *  markers, say. */
   let stageError = $state<{ key: string; message: string } | null>(null);
+  function clearStagingErrors() {
+    stageError = null;
+    stageAllNote = '';
+    stageAllError = '';
+  }
   function stageEntry(entry: GitStatusEntry) {
     const key = `${entry.filePath}:${entry.staged}`;
-    stageError = null;
+    clearStagingErrors();
     gitStatusStore.stageFile(sessionId, entry.filePath).catch(e => {
       console.error('Failed to stage:', e);
-      stageError = { key, message: stripIpcErrorPrefix(e instanceof Error ? e.message : String(e)) };
+      stageError = { key, message: errorMessage(e) };
     });
   }
   function unstageEntry(entry: GitStatusEntry) {
-    gitStatusStore.unstageFile(sessionId, entry.filePath).catch(e => console.error('Failed to unstage:', e));
+    const key = `${entry.filePath}:${entry.staged}`;
+    clearStagingErrors();
+    gitStatusStore.unstageFile(sessionId, entry.filePath).catch(e => {
+      console.error('Failed to unstage:', e);
+      stageError = { key, message: errorMessage(e) };
+    });
   }
   /** What Stage all left out, which isn't staged one by one either. */
   let stageAllNote = $state('');
+  /** Why Stage all or Unstage all left some files as they were. */
+  let stageAllError = $state('');
+  async function stageEach(paths: string[], verb: 'stage' | 'unstage', act: (path: string) => Promise<void>) {
+    const failed: string[] = [];
+    let why = '';
+    for (const [i, path] of paths.entries()) {
+      try {
+        await act(path);
+      } catch (e) {
+        console.error(`Failed to ${verb}:`, e);
+        why ||= errorMessage(e);
+        failed.push(path);
+        // Main waited for another git to be done: not once more for each file.
+        if (errorMessage(e).includes('index.lock')) {
+          failed.push(...paths.slice(i + 1));
+          break;
+        }
+      }
+    }
+    if (failed.length > 0) stageAllError = `Couldn't ${verb} ${nameList(failed)}: ${why}`;
+  }
   async function stageAll(entries: GitStatusEntry[]) {
+    clearStagingErrors();
     const left = entries.filter(isOwnRepository).map(e => e.filePath.replace(/\/$/, ''));
     stageAllNote = left.length === 0 ? '' : `Left out ${nameList(left)}: ${left.length === 1 ? 'a git repository of its own' : 'git repositories of their own'}.`;
     const paths = [...new Set(entries.filter(e => !isOwnRepository(e)).map(e => e.filePath))];
-    for (const p of paths) {
-      try { await gitStatusStore.stageFile(sessionId, p); } catch (e) { console.error('Failed to stage:', e); }
-    }
+    await stageEach(paths, 'stage', (path) => gitStatusStore.stageFile(sessionId, path));
   }
   async function unstageAll(entries: GitStatusEntry[]) {
-    const paths = [...new Set(entries.map(e => e.filePath))];
-    for (const p of paths) {
-      try { await gitStatusStore.unstageFile(sessionId, p); } catch (e) { console.error('Failed to unstage:', e); }
-    }
+    clearStagingErrors();
+    // Last first: a file comes before those in a folder now in its place,
+    // and git can't take it back while they are staged.
+    const paths = [...new Set(entries.map(e => e.filePath))].reverse();
+    await stageEach(paths, 'unstage', (path) => gitStatusStore.unstageFile(sessionId, path));
   }
 
   // ── Commit ──
@@ -522,6 +554,7 @@
 {#snippet sidebarFooter()}
   {#if unpushed > 0}<UnpushedNote count={unpushed} />{/if}
   {#if stageAllNote && !isBranchScope}<Notice tone="warning" class="shrink-0"><p class="break-words">{stageAllNote}</p></Notice>{/if}
+  {#if stageAllError && !isBranchScope}<Notice tone="danger" class="shrink-0"><p class="break-words">{stageAllError}</p></Notice>{/if}
   {@render commitBox()}
   {@render prReviewBox()}
 {/snippet}

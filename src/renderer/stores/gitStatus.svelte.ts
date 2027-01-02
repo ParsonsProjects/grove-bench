@@ -406,16 +406,23 @@ class GitStatusStore {
     }
   }
 
-  /** Stage a file (git add) */
+  /** Stage a file (git add). Refreshed even when it fails: the file may have
+   *  changed under the list. */
   async stageFile(sessionId: string, filePath: string): Promise<void> {
-    await window.groveBench.stageFile(sessionId, filePath);
-    this.refreshAfterAction(sessionId);
+    try {
+      await window.groveBench.stageFile(sessionId, filePath);
+    } finally {
+      this.refreshAfterAction(sessionId);
+    }
   }
 
   /** Unstage a file (git reset HEAD) */
   async unstageFile(sessionId: string, filePath: string): Promise<void> {
-    await window.groveBench.unstageFile(sessionId, filePath);
-    this.refreshAfterAction(sessionId);
+    try {
+      await window.groveBench.unstageFile(sessionId, filePath);
+    } finally {
+      this.refreshAfterAction(sessionId);
+    }
   }
 
   /** Commit what the list shows as staged. Main commits nothing when that

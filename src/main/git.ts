@@ -885,6 +885,28 @@ function refuseOverStaged(records: PorcelainRecord[], relPath: string, but?: str
   if (inside) throw new Error(`Git can't have both ${relPath} and ${inside.path} staged. Unstage ${inside.path} first, then try again.`);
 }
 
+/** Waits between tries at the index while another git has it locked. */
+const INDEX_BUSY_DELAYS_MS = [100, 200, 400, 800, 1500];
+
+/** git, for a command that stages or unstages: while another git has the index
+ *  locked, as the agent's often do for a moment, this waits for it. Not for
+ *  one that writes over files, which may be edited meanwhile. */
+async function gitWrite(args: string[], cwd: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await git(args, cwd);
+      return;
+    } catch (e) {
+      // The file's name: git's words around it can be translated.
+      if (!/\bindex\.lock\b/.test(String((e as { stderr?: unknown } | null)?.stderr ?? ''))) throw e;
+      if (attempt === INDEX_BUSY_DELAYS_MS.length) {
+        throw new Error("Another git command is using this folder. Try again once it's done. If none is running, one was cut off and left the file index.lock in git's folder: delete it.", { cause: e });
+      }
+      await new Promise((r) => setTimeout(r, INDEX_BUSY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
 /** What is on disk where git would write `rel` (with forward slashes): `rel`
  *  itself, or a file or link that is where one of its folders goes. Null
  *  when nothing is. */
@@ -999,7 +1021,7 @@ export async function stageFile(cwd: string, relPath: string): Promise<void> {
     }
     // A new folder where the file was, whose files `git add` would take too.
     if (mode !== SUBMODULE_MODE) {
-      await git(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
+      await gitWrite(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
       return;
     }
   }
@@ -1007,7 +1029,7 @@ export async function stageFile(cwd: string, relPath: string): Promise<void> {
   if (await hasLeftoverConflictMarkers(cwd, relPath)) {
     throw new Error(`${relPath} still has conflict markers. Edit them out, then mark it resolved.`);
   }
-  await git(['add', '--', literal(relPath)], cwd);
+  await gitWrite(['add', '--', literal(relPath)], cwd);
 }
 
 /** Whether a file in conflict still has the markers git wrote into it.
@@ -1029,7 +1051,7 @@ export async function unstageFile(cwd: string, relPath: string): Promise<void> {
   if (record?.xy[0] === 'A' || record?.xy[0] === 'C') {
     // Not reset: where its name was a folder's, that unstages the files
     // deleted in it too.
-    await git(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
+    await gitWrite(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
     return;
   }
   const renamedFrom = record?.xy[0] === 'R' ? record.origPath : undefined;
@@ -1037,7 +1059,7 @@ export async function unstageFile(cwd: string, relPath: string): Promise<void> {
   // Of two names where one is the other's folder, the old one back is enough:
   // the new one can't stay beside it.
   const paths = renamedFrom && (isInside(relPath, renamedFrom) || isInside(renamedFrom, relPath)) ? [renamedFrom] : [relPath, ...(renamedFrom ? [renamedFrom] : [])];
-  await git(['reset', '-q', 'HEAD', '--', ...paths.map(literal)], cwd);
+  await gitWrite(['reset', '-q', 'HEAD', '--', ...paths.map(literal)], cwd);
 }
 
 /** What is staged: a record per file with its old and new content's ids, to
@@ -1131,9 +1153,6 @@ export async function commit(cwd: string, message: string, shown: string): Promi
     for (const file of [copy, `${copy}.lock`]) await withLockRetry(() => fs.rm(file, { force: true })).catch(() => {});
   }
 }
-
-/** Waits between tries at the index while another git has it locked. */
-const INDEX_BUSY_DELAYS_MS = [100, 200, 400, 800, 1500];
 
 /** Stage in the real index what hooks staged or unstaged in the copy a commit
  *  was made from (`env`), as they would have without one. Without it, a

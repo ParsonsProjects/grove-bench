@@ -804,6 +804,26 @@ describe('a name with pattern characters', () => {
   });
 });
 
+describe('staging while another git has the index locked', () => {
+  const lock = () => path.join(repo, '.git', 'index.lock');
+
+  it('waits for it to finish', async () => {
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'edited\n');
+    for (const [act, then] of [[stageFile, 'M  base.txt'], [unstageFile, 'M base.txt']] as const) {
+      fs.writeFileSync(lock(), '');
+      setTimeout(() => fs.rmSync(lock(), { force: true }), 250);
+      await act(repo, 'base.txt');
+      expect(run('status', '--porcelain')).toBe(then);
+    }
+  });
+
+  it('says so once that takes too long', async () => {
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'edited\n');
+    fs.writeFileSync(lock(), '');
+    await expect(stageFile(repo, 'base.txt')).rejects.toThrow(/^Another git command is using this folder\. Try again once it's done\./);
+  });
+});
+
 describe('a folder where a file was, and the other way round', () => {
   const at = (rel: string) => path.join(repo, rel);
   const status = () => execFileSync('git', ['status', '--porcelain', '--no-renames', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' }).split('\n').filter(Boolean);
