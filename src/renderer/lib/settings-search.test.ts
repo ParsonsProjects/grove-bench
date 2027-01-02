@@ -20,6 +20,25 @@ describe('searchSettings', () => {
     expect(ids('caveman')).toContain('response-style');
   });
 
+  it('finds a setting by its words in any order, and by words from its label and its section', () => {
+    expect(ids('rules allow')).toEqual(['allow-rules']);
+    expect(ids('reports crash')).toEqual(['crash-reports']);
+    expect(ids('desktop notifications')).toContain('notify-turn-complete');
+    expect(ids("today’s spend")).toContain('daily-spend-limit');
+  });
+
+  it('finds the setting people mean by the usual words for it', () => {
+    expect(ids('dark mode')).toContain('theme');
+    expect(ids('default effort')).toContain('default-controls');
+    expect(ids('export CSV')).toEqual(['usage-report']);
+    expect(ids('add server')).toContain('mcp-add');
+  });
+
+  it('leaves out a setting that only has some of the words', () => {
+    expect(ids('crash branch')).toEqual([]);
+    expect(ids('idle threads')).toEqual(['idle-sleep']);
+  });
+
   it('finds every setting in a section by the section name', () => {
     expect(ids('notif').sort()).toEqual(
       SETTINGS_INDEX.filter((e) => e.section === 'notifications').map((e) => e.id).sort(),
@@ -36,6 +55,7 @@ describe('searchSettings', () => {
 
   it('returns nothing for an empty query', () => {
     expect(ids('   ')).toEqual([]);
+    expect(ids('...')).toEqual([]);
   });
 
   it('has a unique id for every setting', () => {

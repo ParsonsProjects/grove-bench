@@ -30,6 +30,7 @@
   import PluginSettings from './settings/PluginSettings.svelte';
   import PrivacySettings from './settings/PrivacySettings.svelte';
   import DiagnosticsSettings from './settings/DiagnosticsSettings.svelte';
+  import { PLAIN_MODEL_PROVIDER_INFO, plainModelBaseUrl } from '../../shared/plain-model.js';
 
   interface Props {
     open: boolean;
@@ -118,6 +119,11 @@
     return !!repo && !store.isFolderProject(repo) && !store.isMissingProject(repo);
   }
 
+  /** Whether the Model API has an address, its provider's or a typed one. */
+  function hasModelApi(): boolean {
+    return plainModelBaseUrl(settingsStore.draft.plainModel) !== null;
+  }
+
   /** Settings that only show in some setups, and when they do: search
    *  shouldn't offer a row that isn't there. */
   const SHOWN_WHEN: Record<string, () => boolean> = {
@@ -132,6 +138,10 @@
     'project-branch-rule': projectHasGit,
     'project-copy-files': projectHasGit,
     'project-setup-command': projectHasGit,
+    'plain-model-address': () => settingsStore.draft.plainModel.provider === 'custom',
+    'plain-model-key': () => hasModelApi() && PLAIN_MODEL_PROVIDER_INFO[settingsStore.draft.plainModel.provider || 'custom'].key !== 'none',
+    'plain-model-model': hasModelApi,
+    'plain-model-jobs': hasModelApi,
   };
   const results = $derived(
     searchSettings(query, visibleSections.map((s) => s.id)).filter((e) => SHOWN_WHEN[e.id]?.() ?? true),
