@@ -14,6 +14,8 @@ const CONFIG = {
   // The page uses no feature flags, and reset() would ask PostHog for the new
   // ID's flags just as the visitor declines.
   advanced_disable_feature_flags: true,
+  // The banner doesn't ask for it, so no setting in PostHog may turn it on.
+  disable_session_recording: true,
 };
 
 /**
