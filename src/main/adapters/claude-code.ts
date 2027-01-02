@@ -33,7 +33,7 @@ import { z } from 'zod';
 import { asarUnpackedPath, cleanEnv, isPathInside, toolCallSpecifier, readableStreamToAsyncIterable } from '../agent-utils.js';
 import { decideToolCall, editsInsideWorktree, filesToEdit, groveServersOf, hidesFromDenyRules, refusedToolCall, type PolicyCall, type PolicyDecision } from '../tool-policy.js';
 import { mayUseProjectSettings } from '../project-trust.js';
-import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
+import { claudeMcpServers, claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
 import { nonNegative } from '../../shared/limits.js';
 import { WRITTEN_BY_GROVE } from '../../shared/project-settings.js';
@@ -1730,6 +1730,19 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
   return servers;
 }
 
+/** A server as it is set up, for a list whose check ran out of time. */
+function uncheckedServer(name: string, config: Record<string, unknown>): McpConfiguredServer {
+  const words = typeof config.url === 'string' ? [config.url] : [config.command, ...(Array.isArray(config.args) ? config.args : [])];
+  const transport = typeof config.url === 'string' && typeof config.type === 'string' ? config.type.toUpperCase() : undefined;
+  return {
+    name,
+    target: withoutKeys(words.filter((w) => typeof w === 'string').join(' ')),
+    ...(transport ? { transport } : {}),
+    status: 'not-checked',
+    statusHint: "Claude Code ran out of time before it said how this one is. A server that doesn't answer holds up the others: remove it if you don't need it, then refresh.",
+  };
+}
+
 /** The scopes `claude mcp remove` names when it won't pick one itself:
  *  `claude mcp remove <name> -s <scope>`, a line each. */
 function scopesToPickFrom(e: unknown): McpConfigScope[] {
@@ -3331,13 +3344,30 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // `claude mcp list` health-checks each server, so this can take seconds.
     // It starts those of the folder it runs in, so without a project it runs
     // in the user's own, not Grove's, which may be some project's.
-    const { stdout } = await runClaudeCli('claude', ['mcp', 'list'], {
-      cwd: cwd ?? homedir(),
-      timeout: 60_000,
-      idempotent: true,
-      ...this.cliEnv(),
-    });
-    const servers = parseMcpListOutput(stdout);
+    try {
+      const { stdout } = await runClaudeCli('claude', ['mcp', 'list'], {
+        cwd: cwd ?? homedir(),
+        timeout: 60_000,
+        idempotent: true,
+        ...this.cliEnv(),
+      });
+      return await this.withTrustHints(parseMcpListOutput(stdout), cwd);
+    } catch (e) {
+      // It checks a few at a time and waits half a minute for one that hangs,
+      // so some of those can use up the time. The list has to come all the
+      // same: it is where the user removes them.
+      const { timedOut, stdout } = e as Partial<ProcessResult>;
+      if (!timedOut) throw e;
+      const printed = await this.withTrustHints(parseMcpListOutput(stdout ?? ''), cwd);
+      const configured = await claudeMcpServers(cwd, this.account?.configDir).catch(() => new Map<string, Record<string, unknown>>());
+      const rest = [...configured].filter(([name]) => !printed.some((s) => s.name === name)).map(([name, config]) => uncheckedServer(name, config));
+      if (printed.length + rest.length === 0) throw e;
+      return [...printed, ...rest];
+    }
+  }
+
+  /** Why Claude Code didn't check some of a project's servers. */
+  private async withTrustHints(servers: McpConfiguredServer[], cwd: string | undefined): Promise<McpConfiguredServer[]> {
     if (!cwd || !servers.some((s) => s.status === 'not-checked' || s.status === 'needs-approval')) return servers;
     // Neither is checked in a folder the user hasn't trusted in Claude Code,
     // where one approved already still reads as waiting for approval.

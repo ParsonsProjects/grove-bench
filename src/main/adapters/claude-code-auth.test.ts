@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -238,6 +239,63 @@ describe('ClaudeCodeAdapter MCP and plugin commands', () => {
       ['claude', ['mcp', 'add', '-s', 'user', '-t', 'stdio', 'my-server', '--', 'npx', '"some mcp"'], { shell: true, cwd: '/repo', timeout: 30_000 }],
       ['claude', ['mcp', 'remove', '-s', 'user', 'my-server'], { shell: true, cwd: '/repo', timeout: 30_000 }],
     ]);
+  });
+
+  describe('when a hung server uses up the time for the check', () => {
+    let root: string;
+    let configDir: string;
+    let repo: string;
+    const timedOut = (stdout: string) => Object.assign(new Error('Command timed out after 60000 milliseconds: claude mcp list'), { stdout, stderr: '', timedOut: true });
+    const account = () => new ClaudeCodeAdapter(undefined, { id: 'claude-account-work', name: 'Work', configDir });
+
+    beforeEach(() => {
+      root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'grove-mcp-list-')));
+      configDir = path.join(root, 'config');
+      repo = path.join(root, 'repo');
+      fs.mkdirSync(configDir);
+      fs.mkdirSync(repo);
+    });
+
+    afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+    it('lists what was printed, and the other servers set up there as not checked', async () => {
+      fs.writeFileSync(path.join(configDir, '.claude.json'), JSON.stringify({
+        mcpServers: { good: { command: 'node', args: ['x'] }, hung: { type: 'stdio', command: 'npx', args: ['hung', '--api-key', 'k1'] } },
+        projects: {
+          // As Claude Code writes a folder on Windows.
+          [repo.replaceAll('\\', '/')]: { mcpServers: { mine: { type: 'sse', url: 'https://a.example/sse' } } },
+          [path.join(root, 'other')]: { mcpServers: { elsewhere: { command: 'x' } } },
+        },
+      }));
+      fs.writeFileSync(path.join(repo, '.mcp.json'), JSON.stringify({ mcpServers: { team: { type: 'http', url: 'https://t.example/mcp' } } }));
+      agentRunMock.mockRejectedValueOnce(timedOut('Checking MCP server health…\n\ngood: node x - ✔ Connected'));
+      const unchecked = { status: 'not-checked', statusHint: expect.stringMatching(/ran out of time/) };
+      const listed = await account().listConfiguredMcpServers(repo);
+      expect(listed).toHaveLength(4);
+      expect(listed).toEqual(expect.arrayContaining([
+        { name: 'good', target: 'node x', status: 'connected' },
+        { name: 'hung', target: 'npx hung --api-key ***', ...unchecked },
+        { name: 'mine', target: 'https://a.example/sse', transport: 'SSE', ...unchecked },
+        { name: 'team', target: 'https://t.example/mcp', transport: 'HTTP', ...unchecked },
+      ]));
+    });
+
+    it("lists only the user's own without a project", async () => {
+      fs.writeFileSync(path.join(configDir, '.claude.json'), JSON.stringify({
+        mcpServers: { hung: { command: 'npx' } },
+        projects: { [repo]: { mcpServers: { mine: { command: 'x' } } } },
+      }));
+      agentRunMock.mockRejectedValueOnce(timedOut(''));
+      expect((await account().listConfiguredMcpServers()).map((s) => s.name)).toEqual(['hung']);
+    });
+
+    it('still fails when there is nothing to list, and for any other failure', async () => {
+      agentRunMock.mockRejectedValueOnce(timedOut(''));
+      await expect(account().listConfiguredMcpServers(repo)).rejects.toMatchObject({ timedOut: true });
+      fs.writeFileSync(path.join(configDir, '.claude.json'), JSON.stringify({ mcpServers: { good: { command: 'node' } } }));
+      agentRunMock.mockRejectedValueOnce(Object.assign(new Error('exit 1'), { stdout: 'good: node - ✔ Connected', exitCode: 1, timedOut: false }));
+      await expect(account().listConfiguredMcpServers(repo)).rejects.toThrow('exit 1');
+    });
   });
 
   it("removes a server listed without a project from the user's own folder, where it was listed", async () => {

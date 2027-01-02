@@ -346,7 +346,10 @@ describe('the claude CLI starts in the agent host, its lookup in the process hos
     respondSpawn = () => ({ hold: true });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const listed = new ClaudeCodeAdapter().listConfiguredMcpServers('/repo').catch((e: unknown) => e);
+      // A folder that isn't there: the servers set up on this PC would be listed.
+      const configDir = path.join(os.tmpdir(), 'grove-no-such-config');
+      const account = new ClaudeCodeAdapter(undefined, { id: 'claude-account-work', name: 'Work', configDir });
+      const listed = account.listConfiguredMcpServers('/repo').catch((e: unknown) => e);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(await listed).toMatchObject({ timedOut: true });
       // cmd.exe, which the claude CLI runs under, and what it started.

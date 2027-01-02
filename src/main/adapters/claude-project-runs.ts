@@ -376,17 +376,33 @@ export async function claudeProjectRuns(cwd: string, linked: readonly LinkedFold
   return entries.length === 0 ? null : { entries, fingerprint: fingerprintOf(entries) };
 }
 
-/** Whether the user accepted Claude Code's own trust question for `folder`
- *  (its interactive CLI asks; nothing Grove starts can answer it). Only for
- *  this folder: trust in one above it may be about something else. */
-export async function claudeTrustsFolder(folder: string, configDir = process.env.CLAUDE_CONFIG_DIR || os.homedir()): Promise<boolean> {
+/** What Claude Code keeps about `folder` in its own config: its trust answer
+ *  and the MCP servers set up for that folder alone. */
+function keptFor(config: unknown, folder: string): Record<string, unknown>[] {
   const key = (p: string) => {
     const full = path.resolve(p).replace(/\\/g, '/');
     return process.platform === 'win32' ? full.toLowerCase() : full;
   };
+  if (!isRecord(config) || !isRecord(config.projects)) return [];
+  return Object.entries(config.projects).filter(([p]) => key(p) === key(folder)).map(([, v]) => v).filter(isRecord);
+}
+
+/** Whether the user accepted Claude Code's own trust question for `folder`
+ *  (its interactive CLI asks; nothing Grove starts can answer it). Only for
+ *  this folder: trust in one above it may be about something else. */
+export async function claudeTrustsFolder(folder: string, configDir = process.env.CLAUDE_CONFIG_DIR || os.homedir()): Promise<boolean> {
   const config = await readObject(path.join(configDir, '.claude.json'));
-  if (!isRecord(config) || !isRecord(config.projects)) return false;
-  return Object.entries(config.projects).some(([p, v]) => isRecord(v) && v.hasTrustDialogAccepted === true && key(p) === key(folder));
+  return keptFor(config, folder).some((v) => v.hasTrustDialogAccepted === true);
+}
+
+/** The MCP servers set up for the user and, with `cwd`, for that project, by
+ *  name, without starting any. One set up in several places is the nearest. */
+export async function claudeMcpServers(cwd?: string, configDir = process.env.CLAUDE_CONFIG_DIR || os.homedir()): Promise<Map<string, Record<string, unknown>>> {
+  const config = await readObject(path.join(configDir, '.claude.json'));
+  const project = cwd ? await readObject(path.join(cwd, '.mcp.json')) : null;
+  const places = [config, project, ...keptFor(config, cwd ?? os.homedir())].map((place) => (isRecord(place) ? place.mcpServers : null));
+  const servers = places.filter(isRecord).flatMap((place) => Object.entries(place));
+  return new Map(servers.filter((s): s is [string, Record<string, unknown>] => isRecord(s[1])));
 }
 
 /** What a thread that leaves the project's settings out still takes from
