@@ -15,7 +15,7 @@ describe('trackWindowState', () => {
     let minimized = true;
     const win = Object.assign(new EventEmitter(), {
       isDestroyed: () => false, isMinimized: () => minimized, isMaximized: () => false,
-      getBounds: () => ({ x: -32000, y: -32000, width: 160, height: 28 }),
+      getNormalBounds: () => ({ x: 100, y: 100, width: 1400, height: 900 }),
     });
     trackWindowState(win as unknown as BrowserWindow);
     win.emit('close');
@@ -23,6 +23,25 @@ describe('trackWindowState', () => {
     minimized = false;
     win.emit('close');
     expect(write).toHaveBeenCalledOnce();
+  });
+
+  it('saves where the window goes back to while it is maximised or full screen, on the display it is on now', () => {
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => {});
+    // Where it was before it was maximised on the second display.
+    vi.spyOn(fs, 'readFileSync').mockReturnValue(JSON.stringify({ x: 100, y: 50, width: 1000, height: 700, isMaximized: false }));
+    let maximized = true;
+    const win = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false, isMinimized: () => false, isMaximized: () => maximized,
+      getBounds: () => ({ x: 1912, y: -8, width: 2576, height: 1416 }),
+      getNormalBounds: () => ({ x: 2020, y: 50, width: 1400, height: 900 }),
+    });
+    const saved = () => JSON.parse(write.mock.lastCall![1] as string) as unknown;
+    trackWindowState(win as unknown as BrowserWindow);
+    win.emit('close');
+    expect(saved()).toEqual({ x: 2020, y: 50, width: 1400, height: 900, isMaximized: true });
+    maximized = false;
+    win.emit('close');
+    expect(saved()).toEqual({ x: 2020, y: 50, width: 1400, height: 900, isMaximized: false });
   });
 });
 
