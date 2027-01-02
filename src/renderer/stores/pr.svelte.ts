@@ -1667,13 +1667,15 @@ class PrStore {
   // ── Detection + auto policy ──
 
   private handleDetection(sessionId: string): void {
-    // Alerts are only raised for sessions with a live agent — an old/stopped
-    // session has nothing actionable behind the alert. A sleeping one counts
-    // as live: a message wakes it. Detection is skipped entirely (not
+    // Alerts are only raised for open threads — a closed one counts as dealt
+    // with. One whose agent isn't there yet (not opened since the launch)
+    // alerts too: a pull request is often left waiting over a restart. Its
+    // automatic turns wait until it is opened (sessionIdle). Detection is skipped entirely (not
     // run-and-suppressed) so the watch state doesn't advance: feedback that
-    // arrives while a session is stopped still flags the next time the
+    // arrives while a session is closed still flags the next time the
     // session is running.
-    if (!this.isLive(sessionId)) return;
+    const thread = sessionStore.sessions.find((s) => s.id === threadOf(sessionId));
+    if (!this.isLive(sessionId) && !(thread?.status === 'stopped' && sessionStore.isOpenTab(thread))) return;
 
     // Only the primary PR is watched. Each PR keeps its own state so that
     // becoming primary later seeds from its current feedback, not from

@@ -117,6 +117,52 @@ describe('PR alert gating by session status', () => {
     );
   });
 
+  /** An open thread as a restart leaves it: its agent starts once it is opened. */
+  const restored = () => {
+    setStatus('stopped');
+    sessionStore.deferResume(SID);
+  };
+
+  it('alerts a thread not opened since the launch, from what it finds first on, and not again as it opens', async () => {
+    restored();
+    try {
+      const old = pr({ commentSignature: ['c1'], checks: { total: 2, passed: 1, failed: 1, pending: 0 }, failingChecks: ['lint'] });
+      await refreshWith(old);
+      expect(mockGroveBench.notify).not.toHaveBeenCalled();
+
+      const now = pr({ headSha: 'sha-2', commentSignature: ['c1', 'c2'], checks: { total: 2, passed: 1, failed: 1, pending: 0 }, failingChecks: ['build'] });
+      await refreshWith(now);
+      expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'ci_failed', checks: ['build'] }, { kind: 'new_comments', count: 1 }]);
+      expect(mockGroveBench.notify).toHaveBeenCalledTimes(2);
+      expect(sessionStore.needsAttention[SID]).toBe(true);
+
+      setStatus('running');
+      await refreshWith(now);
+      expect(mockGroveBench.notify).toHaveBeenCalledTimes(2);
+    } finally {
+      sessionStore.clearDeferredResume(SID);
+    }
+  });
+
+  it('starts no automatic turn, and no agent, in a thread not opened since the launch', async () => {
+    vi.useFakeTimers();
+    restored();
+    prStore.setAuto(SID, { fixCi: true, addressReviews: true });
+    try {
+      await refreshWith(pr());
+      await refreshWith(pr({ commentSignature: ['c1'], checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['build'] }));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'ci_failed' }, { kind: 'new_comments', count: 1 }]);
+      expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      expect(mockGroveBench.resumeSession).not.toHaveBeenCalled();
+      expect(mockGroveBench.wakeSession).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      prStore.clear(SID);
+      sessionStore.clearDeferredResume(SID);
+    }
+  });
+
   it('says an edited comment is edited, not new', async () => {
     setStatus('running');
     const bodies = () => (mockGroveBench.notify.mock.calls as unknown as [{ body: string }][]).map(([req]) => req.body);
