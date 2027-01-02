@@ -303,6 +303,7 @@
 
   /** How far the other toasts move up while an error shows (ErrorToast). */
   let errorToastHeight = $state(0);
+  const errorRoom = $derived(store.error ? errorToastHeight + 8 : 0);
 
   // Detect a completed turn: running, then idle for a moment, so a turn that
   // carries on straight after a result doesn't flag the conversation unread
@@ -1094,23 +1095,27 @@
 <ErrorToast bind:height={errorToastHeight} />
 <!-- Toasts share one stack above the message box, so two at once sit one
      above the other instead of on top of each other. An error is apart, as it
-     sits above dialogs too: the stack makes room for it. -->
-<div style:margin-bottom={store.error ? `${errorToastHeight + 8}px` : null} class="fixed bottom-24 right-4 z-50 flex max-w-md flex-col items-end gap-2 pointer-events-none *:pointer-events-auto" data-region data-notice>
-  <PlanUsageToast />
-  <MemoryToast />
-  <CleanupToast />
-  <AddProjectToast />
-  <TrashedThreadsToast />
-  <SettingsLeftOutToast />
-  <SaveTroubleToast />
-  <DoneToast />
-  <BackgroundStartToast />
-  <CutOffToast
-    threads={cutOffToastThreads}
-    onContinueAll={continueAllCutOffs}
-    onShow={() => { const first = cutOffToastThreads[0]; if (first) store.activeSessionId = first.id; }}
-    onClose={() => { cutOffToastClosed = true; }}
-  />
+     sits above dialogs too: the stack makes room for it. More than the window
+     has room for under its title bar scroll. The padding keeps their shadows
+     in the part that scrolls, and adds nothing to the stack's own size. -->
+<div style:margin-bottom={errorRoom ? `${errorRoom}px` : null} class="fixed bottom-24 right-4 z-50 max-w-md pointer-events-none" data-region data-notice>
+  <div style:max-height="calc(100vh - 7rem - {errorRoom}px)" class="-m-4 flex flex-col items-end gap-2 overflow-x-hidden overflow-y-auto p-4 *:shrink-0 *:pointer-events-auto">
+    <PlanUsageToast />
+    <MemoryToast />
+    <CleanupToast />
+    <AddProjectToast />
+    <TrashedThreadsToast />
+    <SettingsLeftOutToast />
+    <SaveTroubleToast />
+    <DoneToast />
+    <BackgroundStartToast />
+    <CutOffToast
+      threads={cutOffToastThreads}
+      onContinueAll={continueAllCutOffs}
+      onShow={() => { const first = cutOffToastThreads[0]; if (first) store.activeSessionId = first.id; }}
+      onClose={() => { cutOffToastClosed = true; }}
+    />
+  </div>
 </div>
 
 <SpellcheckMenu />
