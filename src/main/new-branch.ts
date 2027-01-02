@@ -70,11 +70,36 @@ export async function checkNewBranch(repoPath: string, branch: string, base: str
   }
 
   const start = base?.trim() || 'HEAD';
-  if (isRefArg(start) && (await isCommit(repoPath, start) || await remoteTrackingRef(repoPath, start))) return;
-  if (!(await git(['rev-list', '-n', '1', '--all'], repoPath).catch(() => 'unknown'))?.trim()) {
-    throw new Error("This project has no commits yet, so there is nothing for a branch to start from. Commit something first, or pick Project folder to work there.");
+  switch (await startOf(repoPath, start)) {
+    case 'empty': throw new Error("This project has no commits yet, so there is nothing for a branch to start from. Commit something first, or pick Project folder to work there.");
+    case 'missing': throw new Error(`There is no branch, tag or commit "${start}" in this project to start from. Pick another base branch.`);
   }
+}
+
+/** Throws, as checkNewBranch does, when a project called `name` that a thread
+ *  also works in can't have `branch`. `exists`: it continues its own or
+ *  origin's (findBranch), rather than making one from `base`. */
+export async function checkLinkedBranch(repoPath: string, name: string, branch: string, { exists, base }: { exists: boolean; base?: string }): Promise<void> {
+  if (exists && await localBranchExists(repoPath, branch)) return;
+  const clash = await clashing(repoPath, branch);
+  if (clash) throw new Error(`Git can't have a branch "${branch}" beside "${clash}", which ${name} has. Pick another branch name, or leave ${name} out.`);
+  if (exists) return;
+  if (await git(['show-ref', '--verify', '--quiet', `refs/tags/${branch}`], repoPath).then(() => true, () => false)) {
+    throw new Error(`${name} has a tag "${branch}", which git would mix up with a branch of that name. Pick another branch name, or leave ${name} out.`);
+  }
+  const start = base?.trim() || 'HEAD';
+  switch (await startOf(repoPath, start)) {
+    case 'empty': throw new Error(`${name} has no commits yet, so there is nothing for a branch to start from. Commit something there first, or leave ${name} out.`);
+    case 'missing': throw new Error(`There is no branch, tag or commit "${start}" in ${name} to start from. Pick another base branch for it in Settings > Projects.`);
+  }
+}
+
+/** Whether a branch can start from `start`: a branch, tag or commit here, or
+ *  a branch on origin. */
+async function startOf(repoPath: string, start: string): Promise<'there' | 'empty' | 'missing'> {
+  if (isRefArg(start) && (await isCommit(repoPath, start) || await remoteTrackingRef(repoPath, start))) return 'there';
+  if (!(await git(['rev-list', '-n', '1', '--all'], repoPath).catch(() => 'unknown'))?.trim()) return 'empty';
   // Pushed since the last fetch, perhaps.
-  if (isRefArg(start) && !(await worktreeManager.fetchBranch(repoPath, start)) && await remoteTrackingRef(repoPath, start)) return;
-  throw new Error(`There is no branch, tag or commit "${start}" in this project to start from. Pick another base branch.`);
+  if (isRefArg(start) && !(await worktreeManager.fetchBranch(repoPath, start)) && await remoteTrackingRef(repoPath, start)) return 'there';
+  return 'missing';
 }

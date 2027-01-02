@@ -130,6 +130,7 @@ vi.mock('./git.js', async (importOriginal) => {
 // Asks origin: here, what the branchExistsAnywhere stand-in says.
 vi.mock('./new-branch.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./new-branch.js')>()),
+  checkLinkedBranch: vi.fn(async () => {}),
   findBranch: vi.fn(async (repoPath: string, branch: string) => ({ exists: await git.branchExistsAnywhere(repoPath, branch) })),
 }));
 vi.mock('./publish-project.js', () => ({ publishChoices: vi.fn(), publishProject: vi.fn(), pushBase: vi.fn(), readyToPush: vi.fn() }));
@@ -162,6 +163,7 @@ import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, Sessi
 import { localDay } from '../shared/limits.js';
 import * as git from './git.js';
 import * as gh from './gh.js';
+import { checkLinkedBranch } from './new-branch.js';
 import * as publish from './publish-project.js';
 import { generateBranchName } from './branch-name.js';
 import { generateGoal } from './session-goal.js';
@@ -815,6 +817,13 @@ describe('SESSION_CREATE', () => {
       vi.mocked(git.branchExistsAnywhere).mockImplementation(async (cwd: string) => cwd === '/b');
       vi.mocked(git.worktreeBranches).mockResolvedValue(new Map([['feat', '/b']]));
       await expect(create({ branchName: 'feat', linkedRepos: ['/b'] })).rejects.toThrow('feat is checked out at /b in b.');
+      expect(m.worktreeManager.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses, before any setup, a name the other project can\'t have', async () => {
+      vi.mocked(git.branchExistsAnywhere).mockResolvedValue(false);
+      vi.mocked(checkLinkedBranch).mockRejectedValueOnce(new Error('b has a tag "feat"'));
+      await expect(create({ branchName: 'feat', linkedRepos: ['/b'] })).rejects.toThrow('b has a tag "feat"');
       expect(m.worktreeManager.create).not.toHaveBeenCalled();
     });
 

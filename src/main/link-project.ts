@@ -15,7 +15,7 @@ import { listProjects } from './app-state.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { getDefaultBranch, worktreeBranches } from './git.js';
 import { logger } from './logger.js';
-import { findBranch } from './new-branch.js';
+import { checkLinkedBranch, findBranch } from './new-branch.js';
 import { projectKind } from './project-path.js';
 import * as settings from './settings.js';
 import { leftRunningNote, runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
@@ -106,6 +106,7 @@ async function planLink(linkRepo: string, branch: string): Promise<LinkPlan> {
     }
   }
   const baseBranch = exists ? undefined : await linkBase(linkRepo).catch(() => undefined);
+  await checkLinkedBranch(linkRepo, name, branch, { exists, base: baseBranch });
   return { repoPath: linkRepo, useExisting: exists, ...(baseBranch ? { baseBranch } : {}), ...(notice ? { notice } : {}) };
 }
 

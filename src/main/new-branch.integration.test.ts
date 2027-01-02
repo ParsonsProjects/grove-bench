@@ -12,7 +12,7 @@ vi.mock('./adapters/index.js', () => ({
 }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
-import { checkNewBranch, findBranch } from './new-branch.js';
+import { checkLinkedBranch, checkNewBranch, findBranch } from './new-branch.js';
 import { worktreeManager } from './worktree-manager.js';
 import { currentBranch } from './git.js';
 
@@ -208,5 +208,33 @@ describe('checkNewBranch', () => {
     git(tmp, 'init', '-q', '-b', 'trunk', empty);
     await expect(checkNewBranch(empty, 'feat', 'trunk')).rejects.toThrow('has no commits yet');
     expect(await currentBranch(empty)).toBe('trunk');
+  });
+});
+
+describe('checkLinkedBranch', () => {
+  const check = (branch: string, more: { exists?: boolean; base?: string } = {}) => checkLinkedBranch(repo, 'api', branch, { exists: false, base: 'main', ...more });
+
+  it('takes a free name, and a branch the project or its origin has', async () => {
+    await expect(check('feat')).resolves.toBeUndefined();
+    await expect(check('feat', { base: undefined })).resolves.toBeUndefined();
+    await expect(check('main', { exists: true })).resolves.toBeUndefined();
+    // Origin's can be checked out beside a tag of its name.
+    git(repo, 'tag', 'v1');
+    await expect(check('v1', { exists: true })).resolves.toBeUndefined();
+  });
+
+  it("says in which project git can't have the name", async () => {
+    git(repo, 'branch', '-q', 'feat');
+    git(repo, 'tag', 'v1');
+    await expect(check('feat/login')).rejects.toThrow('Git can\'t have a branch "feat/login" beside "feat", which api has.');
+    await expect(check('feat/login', { exists: true })).rejects.toThrow('beside "feat", which api has.');
+    await expect(check('v1')).rejects.toThrow('api has a tag "v1"');
+  });
+
+  it('says when there is nothing to start from', async () => {
+    await expect(check('feat', { base: 'nope' })).rejects.toThrow('There is no branch, tag or commit "nope" in api to start from.');
+    const empty = path.join(tmp, 'empty');
+    git(tmp, 'init', '-q', '-b', 'main', empty);
+    await expect(checkLinkedBranch(empty, 'api', 'feat', { exists: false, base: 'main' })).rejects.toThrow('api has no commits yet');
   });
 });

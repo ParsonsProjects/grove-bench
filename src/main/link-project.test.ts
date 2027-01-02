@@ -16,7 +16,8 @@ const held = vi.hoisted(() => new Map<string, string>());
 vi.mock('./project-path.js', () => ({ projectKind: async () => 'git' }));
 vi.mock('./git.js', () => ({ getDefaultBranch: async () => 'main', worktreeBranches: async () => held }));
 const findBranch = vi.hoisted(() => vi.fn(async (_repo: string, branch: string): Promise<{ exists: boolean; notice?: string }> => ({ exists: held.has(branch) })));
-vi.mock('./new-branch.js', () => ({ findBranch }));
+const checkLinkedBranch = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('./new-branch.js', () => ({ findBranch, checkLinkedBranch }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock('./worktree-manager.js', () => ({ worktreeManager: manager, ThreadBranchMovedError: class extends Error {} }));
 vi.mock('./app-state.js', () => ({ listProjects: (repos: string[]) => repos }));
@@ -99,6 +100,13 @@ describe('linkProject', () => {
   it("says when origin may have commits on the branch that its worktree lacks", async () => {
     findBranch.mockResolvedValueOnce({ exists: false, notice: "Couldn't ask origin" });
     expect((await linkProject(open(), api)).warning).toBe("Couldn't ask origin");
+  });
+
+  it("makes nothing in a project that can't have the branch, and says why", async () => {
+    checkLinkedBranch.mockRejectedValueOnce(new Error('api has a tag "feat"'));
+    await expect(linkProject(open(), api)).rejects.toThrow('api has a tag "feat"');
+    expect(checkLinkedBranch).toHaveBeenLastCalledWith(api, 'api', 'feat', { exists: false, base: 'main' });
+    expect(manager.createLink).not.toHaveBeenCalled();
   });
 
   it('makes one link for two that ask at once', async () => {
