@@ -116,7 +116,7 @@
   <span dir="auto" class="text-xs text-muted-foreground truncate shrink-[3] min-w-0" title={whyNotAdd ? `${session?.repoPath ?? ''}. ${whyNotAdd}` : session?.repoPath}>{project}</span>
 {:else}
   <div class="contents" bind:this={rootEl} {onfocusout}>
-  <StatusBarPopover bind:open side="below" align="left" surface="list" panelClass="w-md max-h-[70vh] overflow-y-auto" class="-ml-1.5 min-w-20 shrink-[2]" label="Projects in this thread" testid="thread-projects">
+  <StatusBarPopover bind:open side="below" align="left" surface="list" panelClass="w-md max-h-[70vh] overflow-y-auto" class="-ml-1.5 min-w-20 shrink-[2] group-data-narrow/header:min-w-7" label="Projects in this thread" testid="thread-projects">
     {#snippet trigger()}
       <Button
         variant="quiet"
@@ -129,7 +129,7 @@
         data-popover-trigger
         data-testid="thread-project-button"
       >
-        <span dir="auto" class="truncate">{project}</span>{#if linked.length > 0}<span class="shrink-0">+</span><span dir="auto" class="truncate">{store.nameInThread(sessionId, linked[0])}</span>{/if}{#if linked.length > 1}<span class="shrink-0">+{linked.length - 1}</span>{/if}<ChevronDownIcon class="shrink-0" />
+        <span dir="auto" class="truncate">{project}</span>{#if linked.length > 0}<span class="shrink-0 group-data-narrow/header:sr-only">+</span><span dir="auto" class="truncate">{store.nameInThread(sessionId, linked[0])}</span>{/if}{#if linked.length > 1}<span class="shrink-0 group-data-narrow/header:sr-only">+{linked.length - 1}</span>{/if}<ChevronDownIcon class="shrink-0" />
       </Button>
     {/snippet}
     <div class="px-2 pt-1.5 pb-1"><SectionLabel as="h2">Projects in this thread</SectionLabel></div>

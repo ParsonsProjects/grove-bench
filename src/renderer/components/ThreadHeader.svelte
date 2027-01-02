@@ -3,8 +3,10 @@
    * The line above a thread: its name and its projects (ThreadProjects), then Done, what opens beside it
    * (Changes, Branch, Terminal, Preview, and Files once it has some) and the menu with everything else about it.
    * While one of those is open its panel has them all as tabs, so the buttons here go and leave the name their room.
-   * With no room for a button, it is a line of the menu instead, which always stays.
+   * With no room for a button, it is a line of the menu instead, which always stays, as does the way back to a chat
+   * under the work.
    */
+  import { untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { goalStore } from '../stores/goals.svelte.js';
@@ -26,6 +28,7 @@
   import StatusBarMcp from './StatusBarMcp.svelte';
   import StatusBarSkills from './StatusBarSkills.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
+  import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
   import CheckIcon from '@lucide/svelte/icons/check';
   import FileDiffIcon from '@lucide/svelte/icons/file-diff';
   import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
@@ -99,9 +102,13 @@
   let folded = $state.raw<string[]>([]);
   /** As little of a cut-off name as says which thread this is (px). */
   const NAME_MIN = 32;
+  /** In the corner of the way back once that is an icon, as on the others. */
+  const backPulse = 'group-data-narrow/header:absolute group-data-narrow/header:top-1 group-data-narrow/header:right-1';
 
-  /** Hides the last button, then the one before, until the rest fit. All in
-   *  one go, so nothing is drawn in between. */
+  /** Hides the last button, then the one before, until the rest fit. What the
+   *  menu can't have shrinks after that (data-narrow): `compact` leaves the way
+   *  back its icon and the projects their arrow, `bare` leaves only the way
+   *  back and the menu. All in one go, so nothing is drawn in between. */
   function foldButtons() {
     const header = headerEl;
     const buttons = buttonsEl;
@@ -109,15 +116,25 @@
     if (!header?.clientWidth || !buttons) return;
     const all = [...buttons.querySelectorAll<HTMLElement>('[data-fold]')];
     for (const el of all) el.hidden = false;
+    delete header.dataset.narrow;
     const name = header.querySelector('h1')!;
     const edge = header.getBoundingClientRect().right - (parseFloat(getComputedStyle(header).paddingRight) || 0) + 0.5;
     const crowded = () => buttons.getBoundingClientRect().right > edge || (name.clientWidth < NAME_MIN && name.scrollWidth > name.clientWidth);
     const gone: string[] = [];
+    /** The keyboard goes on to the menu from what is about to go. */
+    const handOn = (el: Element | null) => {
+      if (el?.contains(document.activeElement)) menuEl?.querySelector<HTMLElement>('[data-popover-trigger]')?.focus();
+    };
     while (all.length > 0 && crowded()) {
       const el = all.pop()!;
-      if (el.contains(document.activeElement)) menuEl?.querySelector<HTMLElement>('[data-popover-trigger]')?.focus();
+      handOn(el);
       el.hidden = true;
       gone.unshift(el.dataset.fold!);
+    }
+    if (crowded()) header.dataset.narrow = 'compact';
+    if (crowded()) {
+      handOn(header.querySelector('[data-thread-projects]'));
+      header.dataset.narrow = 'bare';
     }
     if (gone.join() !== folded.join()) folded = gone;
   }
@@ -128,6 +145,11 @@
     observer.observe(headerEl);
     observer.observe(buttonsEl);
     return () => observer.disconnect();
+  });
+  // A hidden button that goes for good changes no width.
+  $effect(() => {
+    void mcpHealth;
+    untrack(foldButtons);
   });
 
   /** Those buttons' lines in the menu: the work's own have tabs while it's open. */
@@ -182,22 +204,25 @@
 <StatusBarMcp {sessionId} bind:count={mcpCount} bind:health={mcpHealth} bind:connected={mcpConnected} bind:drawerOpen={mcpDrawerOpen} />
 <StatusBarSkills {sessionId} bind:count={skillCount} bind:enabled={skillsOn} bind:suggestions={skillSuggestions} bind:listed={skillsListed} />
 
-<header bind:this={headerEl} class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0 {className}" data-thread-header>
-  <h1 dir="auto" class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
-  <ThreadProjects {sessionId} {onopen} />
+<header bind:this={headerEl} class="group/header flex items-center gap-3 h-11 pl-4 pr-2 data-[narrow=bare]:px-1 border-b border-border shrink-0 min-w-0 {className}" data-thread-header>
+  <h1 dir="auto" class="text-sm font-medium text-foreground truncate min-w-0 group-data-[narrow=bare]/header:sr-only" {title}>{title}</h1>
+  <div class="contents group-data-[narrow=bare]/header:hidden" data-thread-projects><ThreadProjects {sessionId} {onopen} /></div>
   <div bind:this={buttonsEl} class="ml-auto flex items-center gap-0.5 shrink-0">
     {#if covered}
       <!-- What the chat is up to, while it can't be seen. -->
-      <Button variant="quiet" size="sm" class="px-2 gap-1.5" onclick={() => messageStore.setActiveTab(sessionId, 'activity')} title="Back to the thread (Alt+1)">
-        Thread
-        {#if needsInput}<Pulse tone="attention" size="sm" />{:else if isRunning}<Pulse size="sm" />{/if}
+      <Button variant="quiet" size="sm" class="relative px-2 gap-1.5" onclick={() => messageStore.setActiveTab(sessionId, 'activity')} title="Back to the thread (Alt+1)">
+        <ArrowLeftIcon class="hidden group-data-narrow/header:block" />
+        <span class="group-data-narrow/header:sr-only">Thread</span>
+        {#if needsInput}<Pulse tone="attention" size="sm" class={backPulse} />{:else if isRunning}<Pulse size="sm" class={backPulse} />{/if}
       </Button>
     {/if}
     {#if mcpCount > 0 && mcpHealth !== 'ok'}
       <!-- Only when something is wrong: the agent is missing tools you gave it. -->
-      <Button variant="quiet" size="sm" class="px-2 gap-1.5 {HEALTH_TEXT[mcpHealth]}" onclick={() => (mcpDrawerOpen = true)} title="MCP servers: {mcpStatus}. Click to sign in or reconnect" data-testid="mcp-down">
-        <span class="size-1.5 shrink-0 {HEALTH_DOT[mcpHealth]}"></span>MCP {mcpConnected}/{mcpCount}
-      </Button>
+      <div class="contents" data-fold="mcp">
+        <Button variant="quiet" size="sm" class="px-2 gap-1.5 {HEALTH_TEXT[mcpHealth]}" onclick={() => (mcpDrawerOpen = true)} title="MCP servers: {mcpStatus}. Click to sign in or reconnect" data-testid="mcp-down">
+          <span class="size-1.5 shrink-0 {HEALTH_DOT[mcpHealth]}"></span>MCP {mcpConnected}/{mcpCount}
+        </Button>
+      </div>
     {/if}
     <div class="contents" data-fold="done">
       <Button
@@ -280,7 +305,7 @@
         <Button
           variant="quiet"
           size="sm"
-          class="px-2 {menuOpen ? 'bg-accent text-foreground' : ''}"
+          class="relative px-2 {menuOpen ? 'bg-accent text-foreground' : ''}"
           onclick={toggleMenu}
           aria-expanded={menuOpen}
           aria-haspopup="dialog"
@@ -289,6 +314,7 @@
           data-popover-trigger
         >
           <EllipsisIcon />
+          {#if folded.includes('mcp') && mcpHealth !== 'ok'}<span class="absolute top-1 right-1 size-1.5 {HEALTH_DOT[mcpHealth]}" aria-hidden="true"></span>{/if}
         </Button>
       {/snippet}
       {#if foldedRows.length > 0}

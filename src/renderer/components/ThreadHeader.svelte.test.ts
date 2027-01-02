@@ -77,7 +77,7 @@ describe('ThreadHeader', () => {
 
   describe('with no room for all of it', () => {
     // jsdom has no layout: each button that isn't hidden is 40px, beside 200px
-    // of everything else.
+    // of everything else, or less of it once that shrinks.
     const observer = globalThis.ResizeObserver;
     const rect = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect')!;
     let width = 0;
@@ -91,7 +91,8 @@ describe('ThreadHeader', () => {
       });
       Object.defineProperty(Element.prototype, 'getBoundingClientRect', { ...rect, value(this: HTMLElement) {
         const buttons = [...this.querySelectorAll<HTMLElement>('[data-fold]')].filter((b) => !b.hidden).length;
-        return { right: this.tagName === 'HEADER' ? width : 200 + buttons * 40 };
+        const narrow = this.closest<HTMLElement>('header')?.dataset.narrow;
+        return { right: this.tagName === 'HEADER' ? width : (narrow === 'bare' ? 40 : narrow ? 120 : 200) + buttons * 40 };
       } });
       Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => width });
     });
@@ -99,6 +100,8 @@ describe('ThreadHeader', () => {
       vi.stubGlobal('ResizeObserver', observer);
       Object.defineProperty(Element.prototype, 'getBoundingClientRect', rect);
       delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+      store.activeSessionId = null;
+      delete messageStore.mcpLiveBySession['t1'];
     });
     const gone = () => [...document.querySelectorAll<HTMLElement>('[data-fold]')].filter((b) => b.hidden).map((b) => b.dataset.fold);
 
@@ -137,6 +140,60 @@ describe('ThreadHeader', () => {
       const menu = await openMenu();
       expect(within(menu).getByRole('button', { name: 'Done' })).toBeInTheDocument();
       expect(within(menu).queryByRole('button', { name: 'Terminal' })).toBeNull();
+    });
+
+    it('keeps the way back to the thread and the menu when nothing else fits, and brings the rest back', async () => {
+      store.repos = ['/repo', '/other'];
+      store.activeSessionId = 't1';
+      thread('claude-code');
+      messageStore.mcpLiveBySession['t1'] = [{ name: 'linear', status: 'failed' }] as never;
+      render(ThreadHeader, props({ workOpen: true, covered: true }));
+      const header = document.querySelector<HTMLElement>('[data-thread-header]')!;
+      await resize(600);
+      const mcp = await screen.findByTestId('mcp-down');
+      expect(gone()).toEqual([]);
+
+      mcp.focus();
+      await resize(210);
+      expect(gone()).toEqual(expect.arrayContaining(['mcp', 'done']));
+      expect(header.dataset.narrow).toBeUndefined();
+      expect(screen.getByRole('button', { name: 'About this thread' })).toHaveFocus();
+      expect(within(await openMenu()).getByRole('button', { name: /^MCP servers/ })).toBeInTheDocument();
+
+      await resize(130);
+      expect(header.dataset.narrow).toBe('compact');
+      const back = screen.getByRole('button', { name: 'Thread' });
+      expect(back).toHaveAttribute('title', 'Back to the thread (Alt+1)');
+      back.focus();
+
+      await resize(60);
+      expect(header.dataset.narrow).toBe('bare');
+      expect(screen.getByRole('button', { name: 'Thread' })).toHaveFocus();
+      expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
+
+      await resize(130);
+      screen.getByTestId('thread-project-button').focus();
+      await resize(60);
+      expect(screen.getByRole('button', { name: 'About this thread' })).toHaveFocus();
+
+      await resize(600);
+      expect(header.dataset.narrow).toBeUndefined();
+      expect(gone()).toEqual([]);
+    });
+
+    it('brings a button back when one that had gone as well is no longer needed', async () => {
+      store.activeSessionId = 't1';
+      thread('claude-code');
+      messageStore.mcpLiveBySession['t1'] = [{ name: 'linear', status: 'failed' }] as never;
+      render(ThreadHeader, props({ workOpen: true }));
+      await resize(600);
+      await screen.findByTestId('mcp-down');
+      // jsdom counts the hidden work's buttons too: room for all but one.
+      const all = document.querySelectorAll('[data-fold]').length;
+      await resize(200 + (all - 1) * 40);
+      expect(gone()).toHaveLength(1);
+      messageStore.mcpLiveBySession['t1'] = [{ name: 'linear', status: 'connected' }] as never;
+      await vi.waitFor(() => expect(gone()).toEqual([]), { timeout: 5000 });
     });
   });
 
