@@ -235,8 +235,8 @@
   let stageError = $state<{ key: string; message: string } | null>(null);
   function clearStagingErrors() {
     stageError = null;
-    stageAllNote = '';
-    stageAllError = '';
+    stageAllLeft = [];
+    stageAllFailed = null;
   }
   function stageEntry(entry: GitStatusEntry) {
     const key = `${entry.filePath}:${entry.staged}`;
@@ -255,32 +255,44 @@
     });
   }
   /** What Stage all left out, which isn't staged one by one either. */
-  let stageAllNote = $state('');
-  /** Why Stage all or Unstage all left some files as they were. */
-  let stageAllError = $state('');
+  let stageAllLeft = $state.raw<string[]>([]);
+  let stageAllNote = $derived(stageAllLeft.length === 0 ? '' : `Left out ${nameList(stageAllLeft.map((p) => p.replace(/\/$/, '')))}: ${stageAllLeft.length === 1 ? 'a git repository of its own' : 'git repositories of their own'}.`);
+  /** The files Stage all or Unstage all left as they were, and why. */
+  let stageAllFailed = $state.raw<{ verb: 'stage' | 'unstage'; files: { path: string; why: string }[] } | null>(null);
+  let stageAllError = $derived(stageAllFailed ? `Couldn't ${stageAllFailed.verb} ${nameList(stageAllFailed.files.map((f) => f.path))}: ${stageAllFailed.files[0].why}` : '');
+  // Both are said of files in the list: one staged, committed or deleted
+  // since is dropped for good, so it can't be named again with its next edit.
+  $effect(() => {
+    if (!entries || isBranchScope || gitStatus.error !== undefined) return;
+    const list = entries;
+    const left = stageAllLeft.filter((p) => list.some((e) => e.filePath === p && isOwnRepository(e)));
+    if (left.length < stageAllLeft.length) stageAllLeft = left;
+    if (!stageAllFailed) return;
+    const { verb, files } = stageAllFailed;
+    const still = files.filter((f) => list.some((e) => e.filePath === f.path && e.staged === (verb === 'unstage')));
+    if (still.length < files.length) stageAllFailed = still.length > 0 ? { verb, files: still } : null;
+  });
   async function stageEach(paths: string[], verb: 'stage' | 'unstage', act: (path: string) => Promise<void>) {
-    const failed: string[] = [];
-    let why = '';
+    const failed: { path: string; why: string }[] = [];
     for (const [i, path] of paths.entries()) {
       try {
         await act(path);
       } catch (e) {
         console.error(`Failed to ${verb}:`, e);
-        why ||= errorMessage(e);
-        failed.push(path);
+        const why = errorMessage(e);
+        failed.push({ path, why });
         // Main waited for another git to be done: not once more for each file.
-        if (errorMessage(e).includes('index.lock')) {
-          failed.push(...paths.slice(i + 1));
+        if (why.includes('index.lock')) {
+          failed.push(...paths.slice(i + 1).map((p) => ({ path: p, why })));
           break;
         }
       }
     }
-    if (failed.length > 0) stageAllError = `Couldn't ${verb} ${nameList(failed)}: ${why}`;
+    if (failed.length > 0) stageAllFailed = { verb, files: failed };
   }
   async function stageAll(entries: GitStatusEntry[]) {
     clearStagingErrors();
-    const left = entries.filter(isOwnRepository).map(e => e.filePath.replace(/\/$/, ''));
-    stageAllNote = left.length === 0 ? '' : `Left out ${nameList(left)}: ${left.length === 1 ? 'a git repository of its own' : 'git repositories of their own'}.`;
+    stageAllLeft = entries.filter(isOwnRepository).map(e => e.filePath);
     const paths = [...new Set(entries.filter(e => !isOwnRepository(e)).map(e => e.filePath))];
     await stageEach(paths, 'stage', (path) => gitStatusStore.stageFile(sessionId, path));
   }

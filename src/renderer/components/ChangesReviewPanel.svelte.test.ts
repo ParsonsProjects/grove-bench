@@ -23,7 +23,7 @@ import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
 import { openPanel } from '../lib/open-panel.js';
-import type { GitStatusEntry } from '../../shared/types.js';
+import type { GitStatusEntry, GitStatusResult } from '../../shared/types.js';
 
 // Counts syntax-highlight calls; otherwise the real module. The real
 // large-diff rule decides, with line counts scaled by 100 so that over 20
@@ -520,6 +520,35 @@ describe('ChangesReviewPanel: staging', () => {
     mockGroveBench.stageFile.mockResolvedValue(undefined);
     await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
     await waitFor(() => expect(view.queryByRole('alert')).toBeNull());
+  });
+
+  it('drops what it said of a file once that is no longer true, and only then', async () => {
+    const own = entry('vendor/x/', { status: 'untracked' });
+    mockGroveBench.stageFile.mockImplementation(((_id: string, file: string) => refuse(`${file} is busy.`)) as never);
+    const view = show([entry('b.ts', { status: 'untracked' }), entry('c.ts', { status: 'untracked' }), own]);
+    const now = async (entries: GitStatusEntry[], over: Partial<GitStatusResult> = {}) => {
+      gitStatusStore.statusBySession = { [SID]: { entries, ...over } };
+      await tick();
+    };
+    await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
+    const alert = await view.findByRole('alert');
+    expect(alert).toHaveTextContent("Couldn't stage b.ts and c.ts: b.ts is busy.");
+
+    await now([entry('b.ts', { status: 'untracked', contentHash: 'edited' }), entry('c.ts', { status: 'untracked' }), own]);
+    expect(view.getByRole('alert')).toHaveTextContent("Couldn't stage b.ts and c.ts: b.ts is busy.");
+    // A status that failed says nothing of the files.
+    await now([], { error: 'git timed out' });
+    await now([entry('b.ts', { staged: true, status: 'added' }), entry('c.ts', { status: 'untracked' }), own]);
+    expect(view.getByRole('alert')).toHaveTextContent(/^Couldn't stage c\.ts: c\.ts is busy\.$/);
+    expect(view.getByText('Left out vendor/x: a git repository of its own.')).toBeInTheDocument();
+
+    await now([entry('a.ts')]);
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(view.queryByText(/^Left out/)).toBeNull();
+    // Nor does it come back with the file.
+    await now([entry('c.ts', { status: 'untracked' }), own]);
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(view.queryByText(/^Left out/)).toBeNull();
   });
 
   it("stops at a locked index, which main waited for already, and unstages a folder's files before one that had its name", async () => {
