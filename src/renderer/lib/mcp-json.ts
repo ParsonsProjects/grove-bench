@@ -4,7 +4,15 @@ import type { McpAddServerOpts } from '../../shared/types.js';
 export type ParsedMcpServer = Omit<McpAddServerOpts, 'scope' | 'cwd'>;
 
 export type McpJsonParseResult = (
-  | { ok: true; servers: ParsedMcpServer[] }
+  | {
+    ok: true;
+    servers: ParsedMcpServer[];
+    /** What a server's config has that the add command has no option for, by
+     *  its name: added without it, the server may not work. */
+    leftOut?: Map<string, string[]>;
+    /** Servers the config has turned off. Added, they are on. */
+    turnedOff?: string[];
+  }
   | { ok: false; error: string }
 ) & { /** A single config with no name of its own, named or not: ask for one. */ needsName?: boolean };
 
@@ -54,19 +62,32 @@ export function parseMcpJson(text: string, fallbackName = '', nameRule?: McpName
 
   const nameRe = nameRule ? new RegExp(nameRule.pattern) : null;
   const servers: ParsedMcpServer[] = [];
+  const leftOut = new Map<string, string[]>();
+  const turnedOff: string[] = [];
   for (const [name, config] of entries) {
     if (nameRe && !nameRe.test(name)) return { ok: false, error: `"${name}": ${nameRule!.rule.charAt(0).toLowerCase()}${nameRule!.rule.slice(1)}`, ...unnamed };
     const parsed = toServer(name, config);
     if ('error' in parsed) return { ok: false, error: parsed.error, ...unnamed };
     servers.push(parsed);
+    const { disabled, enabled, ...rest } = config as Record<string, unknown>;
+    if (disabled === true || enabled === false) turnedOff.push(name);
+    const unread = Object.keys(rest).filter((key) => !READ_FIELDS[parsed.transport === 'stdio' ? 'stdio' : 'remote'].has(key));
+    if (unread.length > 0) leftOut.set(name, unread);
   }
-  return { ok: true, servers, ...unnamed };
+  return { ok: true, servers, ...(leftOut.size > 0 ? { leftOut } : {}), ...(turnedOff.length > 0 ? { turnedOff } : {}), ...unnamed };
 }
+
+/** The fields toServer takes from a config. */
+const READ_FIELDS = {
+  stdio: new Set(['type', 'transport', 'command', 'args', 'env']),
+  remote: new Set(['type', 'transport', 'url', 'headers']),
+};
 
 function toServer(name: string, config: unknown): ParsedMcpServer | { error: string } {
   if (!isObject(config)) return { error: `"${name}": expected an object with "command" or "url"` };
 
-  const type = typeof config.type === 'string' ? config.type.toLowerCase() : undefined;
+  const given = config.type ?? config.transport;
+  const type = typeof given === 'string' ? given.toLowerCase() : undefined;
   const transport = type === undefined
     ? (typeof config.command === 'string' ? 'stdio' : typeof config.url === 'string' ? 'http' : undefined)
     : type === 'stdio' ? 'stdio'
@@ -74,7 +95,7 @@ function toServer(name: string, config: unknown): ParsedMcpServer | { error: str
     : type === 'http' || type === 'streamable-http' || type === 'streamablehttp' ? 'http'
     : undefined;
   if (!transport) {
-    return { error: type ? `"${name}": transport "${config.type}" is not supported (use stdio, http or sse)` : `"${name}": needs a "command" or a "url"` };
+    return { error: type ? `"${name}": transport "${String(given)}" is not supported (use stdio, http or sse)` : `"${name}": needs a "command" or a "url"` };
   }
 
   if (transport === 'stdio') {

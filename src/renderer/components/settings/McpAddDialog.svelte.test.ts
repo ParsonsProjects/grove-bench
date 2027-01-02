@@ -38,6 +38,21 @@ describe('McpAddDialog', () => {
     await waitFor(() => expect(addMany).toHaveBeenCalledWith([expect.objectContaining({ name: 'my-server', commandOrUrl: 'npx' })]), { timeout: 5000 });
   });
 
+  it('says before adding what of a config is left out, and that one turned off there is added turned on', async () => {
+    const addMany = vi.spyOn(mcpConfigStore, 'addMany').mockResolvedValue(['a', 'b']);
+    render(McpAddDialog, { projectItems: createRawSnippet(() => ({ render: () => '<div></div>' })), onclose: () => {}, onadded: () => {} });
+    await fireEvent.click(screen.getByRole('radio', { name: 'Paste JSON' }));
+    const value = JSON.stringify({ mcpServers: { a: { command: 'npx', cwd: 'C:\\work', oauth: {}, disabled: true }, b: { command: 'npx' } } });
+    await fireEvent.input(await screen.findByLabelText('JSON config'), { target: { value } });
+    const [a, b] = await screen.findAllByRole('listitem');
+    expect(a).toHaveTextContent('Left out: cwd, oauth');
+    expect(a).toHaveTextContent('Turned off in this config');
+    expect(b).not.toHaveTextContent(/left out|turned off/i);
+    await fireEvent.click(screen.getByRole('button', { name: 'Add 2 servers' }));
+    const sent = { transport: 'stdio', commandOrUrl: 'npx', scope: 'user', cwd: undefined };
+    await waitFor(() => expect(addMany).toHaveBeenCalledWith([{ name: 'a', ...sent }, { name: 'b', ...sent }]), { timeout: 5000 });
+  });
+
   it('asks before Escape drops what was typed; a second Escape keeps it', async () => {
     const onclose = vi.fn();
     render(McpAddDialog, { projectItems: createRawSnippet(() => ({ render: () => '<div></div>' })), onclose, onadded: () => {} });

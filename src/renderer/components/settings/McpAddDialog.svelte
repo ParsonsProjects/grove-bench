@@ -291,6 +291,12 @@
                 <span class="font-mono truncate" title={[server.commandOrUrl, ...(server.args ?? [])].join(' ')}>{[server.commandOrUrl, ...(server.args ?? [])].join(' ')}</span>
                 {#if server.env} · {Object.keys(server.env).length} env{/if}
                 {#if server.headers} · {server.headers.length} header{server.headers.length === 1 ? '' : 's'}{/if}
+                {#if jsonParsed.leftOut?.has(server.name)}
+                  <p class="text-amber-400">Left out: <span class="font-mono">{jsonParsed.leftOut.get(server.name)?.join(', ')}</span>. Grove Bench can't add these, and the server may not work without them.</p>
+                {/if}
+                {#if jsonParsed.turnedOff?.includes(server.name)}
+                  <p class="text-amber-400">Turned off in this config. Adding it here turns it on.</p>
+                {/if}
               </li>
             {/each}
           </ul>

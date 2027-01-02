@@ -44,6 +44,34 @@ describe('parseMcpJson()', () => {
     expect(r).toMatchObject({ ok: true, servers: [{ transport: 'http' }] });
   });
 
+  it('takes the transport from "transport" too, as some clients write it', () => {
+    expect(parseMcpJson('{"mcpServers":{"s":{"transport":"sse","url":"https://s.example/sse"}}}')).toEqual({
+      ok: true, servers: [{ name: 's', transport: 'sse', commandOrUrl: 'https://s.example/sse' }],
+    });
+    expect(parseMcpJson('{"mcpServers":{"s":{"transport":"ws","url":"wss://s"}}}')).toMatchObject({ ok: false, error: expect.stringMatching(/"ws" is not supported/) });
+  });
+
+  it("names what it leaves out and a server that is off, beside the servers, which are sent as they are", () => {
+    const text = JSON.stringify({
+      mcpServers: {
+        files: { command: 'npx', cwd: 'C:\\work', disabled: true },
+        docs: { url: 'https://d.example/mcp', oauth: { clientId: 'x' }, headersHelper: 'get.cmd', disabled: false },
+        plain: { type: 'stdio', command: 'x', args: [], env: {} },
+      },
+    });
+    expect(parseMcpJson(text)).toEqual({
+      ok: true,
+      servers: [
+        { name: 'files', transport: 'stdio', commandOrUrl: 'npx' },
+        { name: 'docs', transport: 'http', commandOrUrl: 'https://d.example/mcp' },
+        { name: 'plain', transport: 'stdio', commandOrUrl: 'x' },
+      ],
+      leftOut: new Map([['files', ['cwd']], ['docs', ['oauth', 'headersHelper']]]),
+      turnedOff: ['files'],
+    });
+    expect(parseMcpJson('{"mcpServers":{"a":{"command":"x","enabled":false}}}')).toMatchObject({ turnedOff: ['a'] });
+  });
+
   it('rejects what the CLI would reject', () => {
     expect(parseMcpJson('not json')).toMatchObject({ ok: false, error: expect.stringMatching(/Not valid JSON/) });
     expect(parseMcpJson('{"mcpServers":{"my.server":{"command":"x"}}}', '', CLAUDE_NAMES)).toMatchObject({ ok: false, error: expect.stringMatching(/letters, numbers/) });
