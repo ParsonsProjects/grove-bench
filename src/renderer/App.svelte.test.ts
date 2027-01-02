@@ -1442,6 +1442,31 @@ describe('App New follow-up dialog', () => {
   });
 });
 
+describe('App: Follow-ups with no thread open', () => {
+  it("takes its width from the room beside the sidebar, not from the sidebar's too", async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    // jsdom has no layout: an 800px window with a 320px sidebar.
+    const observer = globalThis.ResizeObserver;
+    const rect = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect')!;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private cb: () => void) {}
+      observe(el: Element) { if (el.tagName === 'MAIN') this.cb(); }
+      unobserve() {}
+      disconnect() {}
+    });
+    Object.defineProperty(Element.prototype, 'getBoundingClientRect', { ...rect, value: () => ({ left: 320, right: 800, top: 0, bottom: 0, width: 480, height: 0 }) });
+    try {
+      render(App);
+      followUpsStore.toggleDrawer(true);
+      await vi.waitFor(() => expect(document.querySelector<HTMLElement>('[data-dock="followups"]')?.style.width).toBe('256px'), { timeout: 5000 });
+    } finally {
+      followUpsStore.toggleDrawer(false);
+      Object.defineProperty(Element.prototype, 'getBoundingClientRect', rect);
+      vi.stubGlobal('ResizeObserver', observer);
+    }
+  });
+});
+
 describe('App: threads out of sight', () => {
   it('reads out what happens in them, in a live region that is there from the start, and counts them in the window title', async () => {
     mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));

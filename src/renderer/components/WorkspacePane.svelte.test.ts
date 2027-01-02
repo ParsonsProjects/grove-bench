@@ -267,6 +267,25 @@ describe('WorkspacePane with room for both', () => {
     expect(dock()).toBe(mounted);
   });
 
+  it('keeps the message box whole under a panel once there is no room for it beside', async () => {
+    render(WorkspacePane, { sessionId: SID });
+    resize!(600);
+    markdownPreviewStore.show('# Plan', 'PLAN.md', SID);
+    flushSync();
+    const box = screen.getByRole('region', { name: 'Message box' });
+    const header = document.querySelector('[data-thread-header]');
+    expect(dock()).toHaveAttribute('data-dock', 'focus');
+    expect(dock()).toHaveClass('row-span-3');
+    expect(box).not.toHaveClass('col-span-2');
+
+    resize!(480);
+    expect(dock()).toHaveClass('row-start-2');
+    expect(dock()).not.toHaveClass('row-span-3');
+    expect(box).toHaveClass('col-span-2');
+    expect(header).toHaveClass('col-span-2');
+    expect(thread()).not.toHaveClass('hidden');
+  });
+
   it('opens Files with Alt+7', async () => {
     render(WorkspacePane, { sessionId: SID });
     resize!(1100);

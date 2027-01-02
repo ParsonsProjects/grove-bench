@@ -75,6 +75,71 @@ describe('ThreadHeader', () => {
     for (const name of ['Done', 'About this thread']) expect(screen.getByRole('button', { name }).closest('[data-open-work]')).toBeNull();
   });
 
+  describe('with no room for all of it', () => {
+    // jsdom has no layout: each button that isn't hidden is 40px, beside 200px
+    // of everything else.
+    const observer = globalThis.ResizeObserver;
+    const rect = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect')!;
+    let width = 0;
+    let resized: (() => void)[] = [];
+    const resize = async (px: number) => { width = px; resized.forEach((cb) => cb()); await tick(); };
+    beforeEach(() => {
+      resized = [];
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(cb: () => void) { resized.push(cb); }
+        observe() {} unobserve() {} disconnect() {}
+      });
+      Object.defineProperty(Element.prototype, 'getBoundingClientRect', { ...rect, value(this: HTMLElement) {
+        const buttons = [...this.querySelectorAll<HTMLElement>('[data-fold]')].filter((b) => !b.hidden).length;
+        return { right: this.tagName === 'HEADER' ? width : 200 + buttons * 40 };
+      } });
+      Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => width });
+    });
+    afterEach(() => {
+      vi.stubGlobal('ResizeObserver', observer);
+      Object.defineProperty(Element.prototype, 'getBoundingClientRect', rect);
+      delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    });
+    const gone = () => [...document.querySelectorAll<HTMLElement>('[data-fold]')].filter((b) => b.hidden).map((b) => b.dataset.fold);
+
+    it('puts the last buttons in the menu, and brings them back with the room', async () => {
+      thread('claude-code');
+      const onopen = vi.fn();
+      render(ThreadHeader, props({ onopen }));
+      await resize(400);
+      expect(gone()).toEqual([]);
+
+      const preview = screen.getByRole('button', { name: 'Preview' });
+      preview.focus();
+      await resize(330);
+      expect(gone()).toEqual(['terminal', 'preview']);
+      // The button with the keyboard went into the menu, so the menu has it.
+      expect(screen.getByRole('button', { name: 'About this thread' })).toHaveFocus();
+
+      const menu = await openMenu();
+      expect(within(menu).queryByRole('button', { name: 'Changes' })).toBeNull();
+      await fireEvent.click(within(menu).getByRole('button', { name: 'Terminal' }));
+      expect(onopen).toHaveBeenLastCalledWith('terminal');
+      expect(screen.queryByRole('dialog', { name: 'About this thread' })).toBeNull();
+
+      await resize(210);
+      expect(gone()).toEqual(['done', 'changes', 'pr', 'terminal', 'preview']);
+      expect(within(await openMenu()).getByRole('button', { name: 'Done' })).toBeInTheDocument();
+      await resize(400);
+      expect(gone()).toEqual([]);
+      expect(within(screen.getByRole('dialog', { name: 'About this thread' })).queryByRole('button', { name: 'Terminal' })).toBeNull();
+    });
+
+    it("leaves the work's own out of the menu while its tabs are open", async () => {
+      thread('claude-code');
+      render(ThreadHeader, props({ workOpen: true }));
+      await resize(210);
+      const menu = await openMenu();
+      expect(within(menu).getByRole('button', { name: 'Done' })).toBeInTheDocument();
+      expect(within(menu).queryByRole('button', { name: 'Terminal' })).toBeNull();
+    });
+  });
+
   it('has a Files button once the thread has files', async () => {
     thread('claude-code');
     const onopen = vi.fn();

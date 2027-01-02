@@ -144,6 +144,17 @@
   /** Whether the open thread's pane shows: Bookmarks docks there if so. */
   let threadPaneShown = $derived(!!store.activeSession && isLive(store.activeSession));
 
+  /** The width main and the dock beside it have between them (px), so the dock
+   *  doesn't take the sidebar's for room. */
+  let dockRoom = $state(0);
+  $effect(() => {
+    const el = mainEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => { dockRoom = Math.round(el.parentElement!.getBoundingClientRect().right - el.getBoundingClientRect().left); });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
   // ── Global error handling ──
   // Uncaught renderer errors (window.onerror / unhandledrejection / a Svelte
   // error boundary) and forwarded main-process errors all land here: one
@@ -982,7 +993,7 @@
   <!-- Bookmarks, docked here when no thread shows (the draft, the landing, a
        thread still reconnecting). In a thread it docks in the thread's pane,
        above its bottom bar. -->
-  <SideDock shared={!threadPaneShown} />
+  <SideDock shared={!threadPaneShown} room={dockRoom} />
 </div>
 <AnalyticsConsent visible={showAnalyticsConsent} />
 </div>

@@ -1378,7 +1378,7 @@
       {@const historyExpanded = editHistoryExpanded.has(key)}
 
       <!-- Diff header -->
-      <PanelHeader class="group/diff-hdr">
+      <PanelHeader class="group/diff-hdr @max-sm:flex-wrap @max-sm:gap-y-1 @max-sm:[&>:first-child]:basis-full @max-sm:[&>:last-child]:shrink">
         <span class="text-xs font-bold {badge.color}">{badge.label}</span>
 
         <button
@@ -1430,7 +1430,7 @@
         {/if}
 
         {#snippet actions()}
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 @max-sm:flex-wrap @max-sm:gap-y-1">
             {#if selectedHunkCount > 1 && !diffHeldBack}
               <div class="flex items-center">
                 <Button size="icon-xs" variant="quiet" onclick={() => gotoHunk(-1)} title="Previous hunk (P)" aria-label="Previous hunk" aria-keyshortcuts="p">
