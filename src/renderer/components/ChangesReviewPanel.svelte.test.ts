@@ -231,6 +231,18 @@ describe('ChangesReviewPanel — review features', () => {
     expect(container.querySelector('[data-expander]')!.textContent).toContain('18 hidden lines');
   });
 
+  it('opens a long stretch of hidden lines in steps, and says so on the button', async () => {
+    mockGroveBench.getFileLines.mockResolvedValue({ lines: Array.from({ length: 1500 }, (_, i) => `line ${i + 1}`) });
+    const { container } = render(ChangesReviewPanel, { sessionId: SID });
+    await waitFor(() => expect(container.querySelectorAll('[data-expander]').length).toBe(2));
+    const last = () => [...container.querySelectorAll<HTMLElement>('[data-expander]')].at(-1)!;
+    const button = () => [...last().querySelectorAll('button')].at(-1)!;
+    await fireEvent.click(button());
+    // 12 lines are in the hunk or above it.
+    await waitFor(() => expect(last()).toHaveTextContent('488 hidden lines'));
+    expect(button()).toHaveTextContent(/^all$/);
+  });
+
   it('tracks viewed files, clears on content change, and advances to the next file', async () => {
     const { container, getByLabelText } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(diffText(container)).toContain('bar'));

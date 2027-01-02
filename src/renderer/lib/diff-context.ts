@@ -3,6 +3,10 @@ import type { ContextGap, DiffLine } from './diff-types.js';
 /** How many lines one click on an expander reveals. */
 export const EXPAND_STEP = 20;
 
+/** At most this many with "all". Drawing them holds the window up: 5,000 took
+ *  0.8 s in headless Chromium, 50,000 took 8 s. */
+export const EXPAND_ALL_MAX = 1000;
+
 /** New-side ranges (inclusive) the user has revealed, per file. */
 export type RevealedRanges = Array<[number, number]>;
 
@@ -25,9 +29,9 @@ export function reveal(ranges: RevealedRanges, from: number, to: number): Reveal
 
 /** The range one expander click reveals: `up` takes lines from the bottom of
  *  the gap (just above the next hunk), `down` from the top (just below the
- *  previous hunk), `all` the whole gap. */
+ *  previous hunk), `all` the whole gap, or the top of a long one. */
 export function expansionFor(gap: ContextGap, dir: 'up' | 'down' | 'all'): [number, number] {
-  if (dir === 'all') return [gap.fromNew, gap.toNew];
+  if (dir === 'all') return [gap.fromNew, Math.min(gap.toNew, gap.fromNew + EXPAND_ALL_MAX - 1)];
   if (dir === 'up') return [Math.max(gap.fromNew, gap.toNew - EXPAND_STEP + 1), gap.toNew];
   return [gap.fromNew, Math.min(gap.toNew, gap.fromNew + EXPAND_STEP - 1)];
 }

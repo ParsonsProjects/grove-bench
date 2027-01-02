@@ -78,7 +78,7 @@
 <script lang="ts">
   import { languageForPath, highlightLine, highlightLineUncached, linesToColour, markRanges } from '../lib/diff-highlight.js';
   import { whenOnScreen } from '../lib/code-highlight.js';
-  import { EXPAND_STEP } from '../lib/diff-context.js';
+  import { EXPAND_ALL_MAX, EXPAND_STEP } from '../lib/diff-context.js';
   import { keepFocus } from '../lib/return-focus.js';
   import { visibleCode } from '../lib/visible-text.js';
   import ReviewCommentCard from './ReviewCommentCard.svelte';
@@ -401,7 +401,7 @@
         </button>
       {/if}
       <span class="ml-1">{gapLabel(gap)}</span>
-      <button tabindex="-1" onclick={() => expand(gap, 'all')} class="hover:text-cyan-200 px-1 ml-1" title="Show all hidden lines">all</button>
+      <button tabindex="-1" onclick={() => expand(gap, 'all')} class="hover:text-cyan-200 px-1 ml-1" title={n > EXPAND_ALL_MAX ? `Show up to ${EXPAND_ALL_MAX} of the hidden lines` : 'Show all hidden lines'}>{n > EXPAND_ALL_MAX ? `next ${EXPAND_ALL_MAX}` : 'all'}</button>
     {/if}
   </div>
 {/snippet}
