@@ -65,6 +65,9 @@ function isSamePlace(was: CommentSurroundings, is: CommentSurroundings): boolean
   return same(was.old, is.old) || sameLandmark(was.above, is.above) || sameLandmark(was.below, is.below) || (!!was.atEnd && !!is.atEnd);
 }
 
+/** Whether anything around the lines tells them from others. */
+const saysWhere = ({ above, below, old, atEnd }: CommentSurroundings) => !!above || !!below || old !== undefined || !!atEnd;
+
 /** A commented line's text, and how far it is from the first. */
 interface Wrote { at: number; text: string }
 
@@ -120,8 +123,12 @@ export function placer(lines: DiffLine[]): (c: CommentLines) => CommentPlace {
     const wrote = wroteOf(c);
     const now = wrote.map((w) => shown.text.get(c.startLine + w.at));
     const same = now.every((text, i) => text === undefined || read(text) === wrote[i].text);
-    // Drawn under its last line, which has to be there for that.
-    if (same && shown.ends.has(c.endLine)) return { at: 'here', startLine: c.startLine, endLine: c.endLine };
+    // Drawn under its last line, which has to be there for that. Other code
+    // that says the same can have come to the same number, which shows in
+    // what is around it.
+    if (same && shown.ends.has(c.endLine) && (!c.around || !saysWhere(c.around) || isSamePlace(c.around, surroundings(shown, c.startLine, c.endLine)))) {
+      return { at: 'here', startLine: c.startLine, endLine: c.endLine };
+    }
     // Elsewhere, if it can only be there and what was around it is too: many
     // lines (`return null;`) are in other code as well.
     if (!c.repeated && c.around && saysSomething(c.snippet)) {
@@ -131,6 +138,8 @@ export function placer(lines: DiffLine[]): (c: CommentLines) => CommentPlace {
         return { at: 'here', startLine: starts[0], endLine };
       }
     }
-    return { at: same ? 'hidden' : 'changed' };
+    // A diff shows every added line, so one it doesn't show has gone.
+    const gone = lines.length > 0 && c.side === 'new' && !!c.around && c.around.old === undefined;
+    return { at: same && !shown.ends.has(c.endLine) && !gone ? 'hidden' : 'changed' };
   };
 }
