@@ -6,6 +6,7 @@ import { IPC } from '../shared/types.js';
 import type { GroveBenchSettings, UpdateInfo, UpdateState, UpdateStatus } from '../shared/types.js';
 import { getSettings } from './settings.js';
 import { logger } from './logger.js';
+import { noteUpdateStarting } from './update-note.js';
 import { noRoomToInstall } from './update-space.js';
 
 /** Wait until session restore has settled before touching the network. */
@@ -227,6 +228,7 @@ export function applyUpdateSettings(settings: Pick<GroveBenchSettings, 'autoDown
  *  app itself when it's done. False without one, when the caller does. */
 export function reopenWithUpdate(): boolean {
   if (!app.isPackaged || standing?.state !== 'downloaded' || installerGone() || whyNotInstall()) return false;
+  if (installer) noteUpdateStarting(standing.info.version, installer);
   autoUpdater.quitAndInstall(true, true);
   return true;
 }
@@ -235,9 +237,11 @@ export function reopenWithUpdate(): boolean {
  *  has, unless there is no room to. The update is then kept, and the next
  *  run finds it, downloaded, and says what it needs. */
 export function installOnQuit(): void {
-  if (!app.isPackaged || standing?.state !== 'downloaded') return;
+  // After Restart to update, the installer already runs.
+  if (!app.isPackaged || standing?.state !== 'downloaded' || restarting) return;
   const cantInstall = whyNotInstall();
   if (cantInstall) logger.warn(`Not installing ${standing.info.version}: ${cantInstall}`);
+  else if (installer && !installerGone()) noteUpdateStarting(standing.info.version, installer);
   autoUpdater.autoInstallOnAppQuit = !cantInstall;
 }
 
@@ -268,8 +272,10 @@ export async function restartToUpdate(): Promise<void> {
     return;
   }
   restarting = true;
-  logger.info(`Restarting to install ${status.info.version}`);
+  const { version } = status.info;
+  logger.info(`Restarting to install ${version}`);
   await shutdown();
+  if (installer) noteUpdateStarting(version, installer);
   // Silent, since the user has already chosen to update; reopen afterwards.
   autoUpdater.quitAndInstall(true, true);
 }

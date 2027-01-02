@@ -5,11 +5,12 @@ import type { UpdateStatus } from '../shared/types.js';
 
 type Handler = (...args: unknown[]) => void;
 
-const { updater, settings, noRoom } = vi.hoisted(() => {
+const { updater, settings, noRoom, noteStarting } = vi.hoisted(() => {
   const handlers = new Map<string, Handler[]>();
   return {
     settings: { autoDownloadUpdates: true },
     noRoom: vi.fn<(where: { tempDir: string; installDir: string; installer: string }) => string | null>(),
+    noteStarting: vi.fn(),
     updater: {
       autoDownload: false,
       autoInstallOnAppQuit: false,
@@ -32,6 +33,7 @@ const { updater, settings, noRoom } = vi.hoisted(() => {
 vi.mock('electron-updater', () => ({ autoUpdater: updater }));
 vi.mock('./settings.js', () => ({ getSettings: () => settings }));
 vi.mock('./update-space.js', () => ({ noRoomToInstall: noRoom }));
+vi.mock('./update-note.js', () => ({ noteUpdateStarting: noteStarting }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 type Updater = typeof import('./auto-updater.js');
@@ -81,6 +83,7 @@ beforeEach(() => {
   updater.checkForUpdates.mockReset();
   updater.downloadUpdate.mockReset().mockResolvedValue([]);
   updater.quitAndInstall.mockReset();
+  noteStarting.mockReset();
   noRoom.mockReset().mockReturnValue(null);
   win = { webContents: { send: vi.fn() }, isDestroyed: () => false, on: vi.fn() };
   shutdown = vi.fn(async () => {});
@@ -375,6 +378,39 @@ describe('auto-updater', () => {
     expect(updater.autoInstallOnAppQuit).toBe(true);
     await mod.restartToUpdate();
     expect(updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+  });
+
+  it('notes that an installer is starting, each way one starts, for the app opened meanwhile', async () => {
+    const ready = { ...RELEASE, downloadedFile: process.execPath };
+    await init();
+    mod.installOnQuit();
+    expect(noteStarting).not.toHaveBeenCalled();
+    updater.emit('update-available', RELEASE);
+    updater.emit('update-downloaded', ready);
+    mod.installOnQuit();
+    expect(noteStarting).toHaveBeenCalledExactlyOnceWith('1.2.0', process.execPath);
+    mod.reopenWithUpdate();
+    expect(noteStarting).toHaveBeenCalledTimes(2);
+
+    noteStarting.mockImplementation(() => expect(updater.quitAndInstall).toHaveBeenCalledTimes(1));
+    await mod.restartToUpdate();
+    expect(noteStarting).toHaveBeenCalledTimes(3);
+    expect(updater.quitAndInstall).toHaveBeenCalledTimes(2);
+    // Quitting for that restart: the installer already runs.
+    mod.installOnQuit();
+    expect(noteStarting).toHaveBeenCalledTimes(3);
+  });
+
+  it('notes no installer when there is no room, or it has gone', async () => {
+    await init();
+    updater.emit('update-available', RELEASE);
+    updater.emit('update-downloaded', { ...RELEASE, downloadedFile: '/gone/setup.exe' });
+    mod.installOnQuit();
+    noRoom.mockReturnValue('No room.');
+    updater.emit('update-downloaded', { ...RELEASE, downloadedFile: process.execPath });
+    mod.installOnQuit();
+    await mod.restartToUpdate();
+    expect(noteStarting).not.toHaveBeenCalled();
   });
 
   it('looks for room again at the restart, as it may have gone since the download', async () => {

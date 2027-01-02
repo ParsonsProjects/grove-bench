@@ -15,6 +15,7 @@ import { previewManager } from './preview.js';
 import { IPC, type CutOffReason } from '../shared/types.js';
 import { followDefaultAgent, initAdapters, refreshAgentModels } from './adapters/index.js';
 import { initAutoUpdater, installOnQuit, reopenWithUpdate } from './auto-updater.js';
+import { tellUpdateUnderway, updateUnderway } from './update-note.js';
 import { installProcessErrorHandlers, reloadWhenPageCrashes, tellOfDamagedFiles } from './crash-handling.js';
 import { removeOldTempFiles, takeDamagedFiles } from './json-file.js';
 import { appMenuTemplate } from './app-menu.js';
@@ -58,6 +59,16 @@ if (!isFirstCopy) {
   logger.info(message);
   console.log(message);
   app.quit();
+}
+
+// The version an installer is putting in place right now. This copy then says
+// so and closes, before any thread comes back: the installer stops whatever
+// runs from the install folder. The lock is let go, as the installer may open
+// the new version at any moment.
+const updatingTo = isFirstCopy && app.isPackaged ? updateUnderway(app.getVersion()) : null;
+if (updatingTo) {
+  logger.info(`Version ${updatingTo} is being installed; closing until it is`);
+  app.releaseSingleInstanceLock();
 }
 
 // Set the App User Model ID so Windows can associate the pinned taskbar
@@ -207,6 +218,10 @@ app.on('second-instance', () => {
 void app.whenReady().then(() => {
   // A second copy only hands over (above), and opens nothing.
   if (!isFirstCopy) return;
+  if (updatingTo) {
+    void tellUpdateUnderway(updatingTo).finally(() => app.exit(0));
+    return;
+  }
   // git and gh launch from here on in utility processes, so a slow launch
   // can't freeze the window (process-host.ts). First, before the window
   // starts asking for git status: what it asks for before the host is up
