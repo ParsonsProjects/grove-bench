@@ -1440,11 +1440,12 @@ export function registerHandlers() {
    *  branch its agent named itself: they get that name. */
   async function nameLinkedBranches(live: ManagedSession): Promise<void> {
     const { id } = live;
-    if (!worktreeManager.getWorktree(id)?.linked?.some((l) => l.branch === tempBranchName(id))) return;
+    const onPlaceholder = (worktreeManager.getWorktree(id)?.linked ?? []).filter((l) => l.branch === tempBranchName(id));
+    if (onPlaceholder.length === 0) return;
     // As below: not under a git command of the agent's, or a push.
     if (sessionManager.isWorking(id) || isPushing(id)) return;
     const naming = worktreeManager.nameLinks(id);
-    autoRenames.add(naming);
+    autoRenames.set(naming, onPlaceholder.map((l) => l.path));
     const left = await naming.finally(() => autoRenames.delete(naming));
     if (left.length === 0 || toldOfPlaceholder.has(id)) return;
     toldOfPlaceholder.add(id);
@@ -1507,7 +1508,7 @@ export function registerHandlers() {
         return null;
       }
       const renaming = worktreeManager.renameBranch(sessionId, name);
-      autoRenames.add(renaming);
+      autoRenames.set(renaming, checkoutPaths(sessionId));
       const newName = await renaming.finally(() => autoRenames.delete(renaming));
       sessionManager.setBranch(sessionId, newName);
       logger.info(`Named branch for ${sessionId}: ${newName}`);
@@ -2471,26 +2472,47 @@ export function registerHandlers() {
    *  can still be stopped: making the PR can't be. */
   interface RunningPush { id: string; path: string; stop?: AbortController; ended: Promise<void> }
   const pushes = new Set<RunningPush>();
-  /** The automatic branch renames under way, which a push waits for. */
-  const autoRenames = new Set<Promise<unknown>>();
+  /** The automatic branch renames under way, each with the worktrees it is
+   *  for: a push from one of those waits for it. */
+  const autoRenames = new Map<Promise<unknown>, string[]>();
+
+  /** Wait for the automatic renames of the branch checked out at `path`. */
+  async function renamesAt(path: string): Promise<void> {
+    for (;;) {
+      const there = [...autoRenames].flatMap(([rename, paths]) => (paths.includes(path) ? [rename] : []));
+      if (there.length === 0) return;
+      await Promise.allSettled(there);
+    }
+  }
+
+  /** The folders a thread's checkouts are in, its own first. */
+  function checkoutPaths(threadId: string): string[] {
+    const worktree = worktreeManager.getWorktree(threadId);
+    return worktree ? [worktree.path, ...(worktree.linked ?? []).map((l) => l.path)] : [];
+  }
 
   /** Whether one of the thread's checkouts is being pushed, by it or by
    *  another thread there. */
   function isPushing(threadId: string): boolean {
-    const worktree = worktreeManager.getWorktree(threadId);
-    const paths = [worktree?.path, ...(worktree?.linked ?? []).map((l) => l.path)];
+    const paths = checkoutPaths(threadId);
     return [...pushes].some((p) => paths.includes(p.path));
   }
 
   /** Run a push from `path` that stopPush can stop, until it says it has
-   *  `pushed`. */
-  async function whilePushing<T>(id: string, path: string, run: (signal: AbortSignal, pushed: () => void) => Promise<T>): Promise<T> {
+   *  `pushed`. `name` comes first: what settles the branch's name. */
+  async function whilePushing<T>(id: string, path: string, run: (signal: AbortSignal, pushed: () => void) => Promise<T>, name?: () => Promise<void>): Promise<T> {
     refuseIfDeleting(threadOf(id));
     const stop = new AbortController();
     let end!: () => void;
     const entry: RunningPush = { id, path, stop, ended: new Promise((resolve) => { end = resolve; }) };
     pushes.add(entry);
     try {
+      if (name) {
+        const stopped = new Promise<never>((_resolve, reject) => {
+          stop.signal.addEventListener('abort', () => reject(stop.signal.reason as Error), { once: true });
+        });
+        await Promise.race([name(), stopped]);
+      }
       return await run(stop.signal, () => { delete entry.stop; });
     } finally {
       pushes.delete(entry);
@@ -2519,7 +2541,6 @@ export function registerHandlers() {
     const checkout = checkoutOf(id);
     if (!checkout) throw new Error(`Worktree not found for session ${id}`);
     return whilePushing(id, checkout.path, async (signal, pushed) => {
-      await Promise.allSettled(autoRenames);
       const branch = await branchToPush(id, checkout);
       await readyToPush(checkout.repoPath, signal);
       try {
@@ -2535,7 +2556,7 @@ export function registerHandlers() {
       }
       pushed();
       return then(checkout, branch);
-    });
+    }, () => renamesAt(checkout.path));
   }
 
   ipcMain.handle(IPC.GIT_PUSH, (_event, id: string) => pushCheckout(id, () => {}));

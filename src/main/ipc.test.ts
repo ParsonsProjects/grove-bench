@@ -3316,23 +3316,47 @@ describe('pull requests', () => {
       expect(generateBranchName).toHaveBeenCalledTimes(1);
     });
 
-    it("waits for linked projects to take the thread's branch name", async () => {
+    it("waits for a linked project to take the thread's branch name", async () => {
       const id = 'a00000f3';
       onPlaceholder(id);
       m.sessionManager.getSession.mockReturnValue({ id, branch: 'fix-login', repoPath: '/repo', worktreePath: wt, adapter: { id: 'x' } });
       m.worktreeManager.getWorktree.mockImplementation(() => ({ ...wtInfo(), linked: [{ repoPath: '/b', path: '/wt/b', branch: `grove/${id}` }] }));
-      let taken!: (left: never[]) => void;
-      m.worktreeManager.nameLinks.mockImplementationOnce(() => new Promise((resolve) => { taken = resolve; }));
+      const linked = checkoutId(id, '/b');
+      let taken!: (done: unknown) => void;
+      m.worktreeManager.nameLinks.mockResolvedValue([]).mockImplementationOnce(() => new Promise((resolve) => { taken = resolve; }));
       const naming = invoke(IPC.BRANCH_AUTO_NAME, id);
       await vi.waitFor(() => expect(m.worktreeManager.nameLinks).toHaveBeenCalledWith(id), { timeout: 5000 });
       vi.mocked(git.push).mockClear();
-      const pushed = invoke(IPC.GIT_PUSH, 's1');
+      const pushed = invoke(IPC.GIT_PUSH, linked);
       await new Promise((resolve) => { setTimeout(resolve, 50); });
       expect(git.push).not.toHaveBeenCalled();
+      // It can be stopped meanwhile.
+      const stopped = expect(invoke(IPC.GIT_PUSH, linked)).rejects.toThrow(PUSH_STOPPED);
+      await flush();
+      expect(await invoke(IPC.GIT_PUSH_STOP, linked)).toBe(true);
+      await stopped;
+      await expect(pushed).rejects.toThrow(PUSH_STOPPED);
+
+      const after = invoke(IPC.GIT_PUSH, linked);
       taken([]);
       await naming;
-      await pushed;
+      await after;
       expect(git.push).toHaveBeenCalledTimes(1);
+    });
+
+    it("doesn't wait for another thread's rename elsewhere", async () => {
+      const id = 'a00000f4';
+      onPlaceholder(id);
+      m.worktreeManager.getWorktree.mockImplementation((of: string) => (of === id ? { ...wtInfo(), id, path: '/wt/other' } : wtInfo()));
+      let renamed!: () => void;
+      m.worktreeManager.renameBranch.mockImplementation(() => new Promise((resolve) => { renamed = () => resolve('feat/dark-mode'); }));
+      const naming = invoke(IPC.BRANCH_AUTO_NAME, id);
+      await vi.waitFor(() => expect(m.worktreeManager.renameBranch).toHaveBeenCalled());
+      vi.mocked(git.push).mockResolvedValue();
+      await invoke(IPC.GIT_PUSH, 's1');
+      expect(git.push).toHaveBeenCalledTimes(1);
+      renamed();
+      await naming;
     });
 
     it('waits for a rename that came first', async () => {
