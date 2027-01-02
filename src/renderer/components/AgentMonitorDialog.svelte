@@ -193,7 +193,8 @@
                     <span class="pointer-events-none flex min-w-0 items-center gap-2 pl-4">
                       <Pulse size="xs" />
                       <BotIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <span class="shrink-0 text-purple-400">{a.type}</span>
+                      <!-- A plugin's subagent can have a long name: it leaves half for what it was asked. -->
+                      <span class="max-w-1/2 shrink-0 truncate text-purple-400">{a.type}</span>
                       <span class="truncate text-muted-foreground">{a.description}</span>
                     </span>
                     <span class="pointer-events-none min-w-0"><AgentMonitorDoing doing={a.doing} /></span>

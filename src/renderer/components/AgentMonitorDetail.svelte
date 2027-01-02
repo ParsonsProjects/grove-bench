@@ -142,7 +142,7 @@
             <li>
               <button class="flex w-full min-w-0 items-center gap-2 px-1.5 py-1 text-left hover:bg-accent" onclick={() => monitor.select({ kind: 'subagent', threadId: t.id, toolUseId: a.toolUseId })}>
                 <Pulse size="xs" />
-                <span class="shrink-0 text-purple-400">{a.type}</span>
+                <span class="max-w-1/2 shrink-0 truncate text-purple-400">{a.type}</span>
                 <span class="truncate text-muted-foreground">{a.description}</span>
                 <span class="ml-auto shrink-0 text-muted-foreground">&rsaquo;</span>
               </button>

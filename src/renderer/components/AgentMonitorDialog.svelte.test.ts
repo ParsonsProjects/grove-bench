@@ -129,6 +129,15 @@ describe('AgentMonitorDialog', () => {
     await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Show npm start' })).toHaveFocus());
   });
 
+  it("leaves room for what a subagent was asked, however long its kind's name", async () => {
+    messageStore.messagesBySession = { work: [call('fg', 'Agent', { subagent_type: 'pr-review-toolkit:silent-failure-hunter', description: 'Check the errors', prompt: 'p' }, { pending: true })] };
+    const dialog = await openMonitor();
+    // In the list, and under its thread in the side pane.
+    const names = within(dialog).getAllByText('pr-review-toolkit:silent-failure-hunter');
+    expect(names).toHaveLength(2);
+    for (const name of names) expect(name).toHaveClass('truncate', 'max-w-1/2');
+  });
+
   it("shows a subagent's ask, and opens the thread it is in", async () => {
     const dialog = await openMonitor();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Show Find the callers' }));
