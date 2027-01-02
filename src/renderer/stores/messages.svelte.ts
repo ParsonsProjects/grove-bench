@@ -790,6 +790,14 @@ class MessageStore {
    *  (sayFinished) or the thread works, stops or fails. */
   private finishedTurns = $state<Record<string, boolean>>({});
 
+  /** Of those, the ones whose agent is about to go on by itself: a background
+   *  agent ended, which it reports on in a turn of its own, or that turn has
+   *  begun and it hasn't said anything yet. */
+  private goesOn = $state<Record<string, boolean>>({});
+  private goesOnTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** How long that is waited for, as main does (reportWaitMs). */
+  goesOnMs = 30_000;
+
   /** The reply that shows in part, as something else came while it streamed
    *  or its turn ended: its messages and their text (see showReply). `index`:
    *  main kept it in the history, there. */
@@ -1123,6 +1131,7 @@ class MessageStore {
     if (value) {
       delete this.endedAtWork[sessionId];
       delete this.finishedTurns[sessionId];
+      this.expectNoMore(sessionId);
       this.turnsStarted.set(sessionId, this.turnCount(sessionId) + 1);
       this.clearPromptSuggestion(sessionId);
     }
@@ -1131,9 +1140,24 @@ class MessageStore {
   /** Whether the thread's turn finished and nothing queued is about to go
    *  after it: one waiting for the user (paused, or open in the box) isn't. */
   finishedTurn(sessionId: string): boolean {
-    if (!this.finishedTurns[sessionId]) return false;
+    if (!this.finishedTurns[sessionId] || this.goesOn[sessionId]) return false;
     const next = this.getQueue(sessionId)[0];
     return !next || this.isQueuePaused(sessionId) || this.queuedEditBySession[sessionId]?.id === next.id;
+  }
+
+  /** The agent is about to go on after a turn that finished: that isn't said
+   *  until it has, or doesn't after all. */
+  private expectMore(sessionId: string) {
+    if (this._replayBuffer !== null || !this.finishedTurns[sessionId]) return;
+    this.goesOn[sessionId] = true;
+    clearTimeout(this.goesOnTimers.get(sessionId));
+    this.goesOnTimers.set(sessionId, setTimeout(() => this.expectNoMore(sessionId), this.goesOnMs));
+  }
+
+  private expectNoMore(sessionId: string) {
+    clearTimeout(this.goesOnTimers.get(sessionId));
+    this.goesOnTimers.delete(sessionId);
+    delete this.goesOn[sessionId];
   }
 
   /** Say on the desktop that it finished (App, once nothing follows). */
@@ -3077,6 +3101,7 @@ class MessageStore {
     this.streamingThinking[sessionId] = '';
     this.setIsRunning(sessionId, false);
     delete this.finishedTurns[sessionId];
+    this.expectNoMore(sessionId);
     delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
     delete this.unanswered[sessionId];
@@ -3768,6 +3793,7 @@ class MessageStore {
     if (!this.awaitingResponse[sessionId]) {
       this.setIsRunning(sessionId, false);
     }
+    this.expectMore(sessionId);
     // The next turn begins once the stop is done (onModeSync), so the stopped
     // one can't report any more.
     if (!this.stoppingSession[sessionId]) delete this.stoppedTurns[sessionId];
@@ -4176,8 +4202,8 @@ class MessageStore {
   private onResult(sessionId: string, event: Extract<AgentEvent, { type: 'result' }>) {
     // The turn before's (a stopped one's, say), with the next message already
     // on its way: that one's turn is only starting.
+    const stopped = this.stoppedTurns[sessionId];
     if (this._replayBuffer === null) {
-      const stopped = this.stoppedTurns[sessionId];
       delete this.stoppedTurns[sessionId];
       if (stopped && this.awaitingResponse[sessionId]) return;
     }
@@ -4202,8 +4228,10 @@ class MessageStore {
     this.flushStreamingText(sessionId);
     this.setIsRunning(sessionId, false);
     if (this._replayBuffer === null) {
-      if (event.isError) delete this.finishedTurns[sessionId];
+      // One that was stopped ends without an error too, and didn't finish.
+      if (event.isError || stopped || this.stoppingSession[sessionId]) delete this.finishedTurns[sessionId];
       else this.finishedTurns[sessionId] = true;
+      this.expectNoMore(sessionId);
     }
     delete this.endedAtWork[sessionId];
     // The agent may start the next turn itself, about something else.
@@ -4339,6 +4367,7 @@ class MessageStore {
       : { label: event.taskStatus === 'completed' ? 'completed' : event.taskStatus === 'failed' ? 'failed' : 'stopped', text: event.summary };
     // Its tool call's line says how one the turn waited on went.
     if (this.foregroundTasks[sessionId]?.delete(event.taskId) || foreground) return;
+    this.expectMore(sessionId);
     const call = event.toolUseId ? this.findToolCall(sessionId, event.toolUseId) : undefined;
     const name = text || (call && toolViewOf(call).summary);
     this.pushMessage(sessionId, {
@@ -4867,6 +4896,7 @@ class MessageStore {
 
     // Delete every per-session entry. Reassign each $state record so Svelte
     // reliably drops derived subscriptions referencing this session.
+    clearTimeout(this.goesOnTimers.get(sessionId));
     for (const record of this.perSessionRecords()) delete record[sessionId];
     for (const map of this.perSessionMaps()) map.delete(sessionId);
     unsentStore.forget(sessionId);
@@ -4903,12 +4933,12 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.foregroundTasks, this.shownReply, this.endedAtWork, this.finishedTurns, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.foregroundTasks, this.shownReply, this.endedAtWork, this.finishedTurns, this.goesOn, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
   private perSessionMaps(): Map<string, unknown>[] {
-    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.steersInFlight, this.rewinding, this.contextChanges];
+    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.goesOnTimers, this.steersInFlight, this.rewinding, this.contextChanges];
   }
 
   /** Live events that arrived while a pane was loading the history page,

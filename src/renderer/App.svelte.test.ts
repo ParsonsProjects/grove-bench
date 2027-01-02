@@ -1302,14 +1302,55 @@ describe('App: an agent that ends by itself', () => {
       expect(said()).toEqual(['Agent finished a turn']);
     });
 
-    it('is said once the agents it left in the background are done', async () => {
+    const agentStarts = (id: string) => messageStore.ingestEvent(id, { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+    const agentEnds = (id: string) => {
+      messageStore.ingestEvent(id, { type: 'task_notification', taskId: 'a1', taskStatus: 'completed', summary: 'Done', outputFile: '' });
+      flushSync();
+    };
+    /** The agent begins a turn, and hasn't said anything in it yet. */
+    const turnOpens = (id: string) => {
+      messageStore.ingestEvent(id, { type: 'system_init', sessionId: id, model: 'opus', tools: [] });
+      flushSync();
+    };
+
+    it('is said once the agent has reported on those it left in the background, however slowly it starts', async () => {
       await renderThreads(['bg']);
-      messageStore.ingestEvent('bg', { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+      agentStarts('bg');
       end('bg');
       await settled();
+      agentEnds('bg');
+      await settled();
+      turnOpens('bg');
+      await settled();
       expect(said()).toEqual([]);
-      messageStore.ingestEvent('bg', { type: 'task_notification', taskId: 'a1', taskStatus: 'completed', summary: 'Done', outputFile: '' });
+      messageStore.ingestEvent('bg', { type: 'partial_text', text: 'They found it' });
       flushSync();
+      end('bg');
+      await settled();
+      expect(said()).toEqual(['Agent finished a turn']);
+    });
+
+    it('is said after a while when the agent has nothing to report on them', async () => {
+      const { goesOnMs } = messageStore;
+      messageStore.goesOnMs = 300;
+      try {
+        await renderThreads(['quiet']);
+        agentStarts('quiet');
+        end('quiet');
+        agentEnds('quiet');
+        await vi.waitFor(() => expect(said()).toEqual(['Agent finished a turn']), { timeout: 5000 });
+      } finally {
+        messageStore.goesOnMs = goesOnMs;
+      }
+    });
+
+    it('waits for a turn the agent begins right after another', async () => {
+      await renderThreads(['next']);
+      end('next');
+      turnOpens('next');
+      await settled();
+      expect(said()).toEqual([]);
+      end('next');
       await settled();
       expect(said()).toEqual(['Agent finished a turn']);
     });
@@ -1344,6 +1385,15 @@ describe('App: an agent that ends by itself', () => {
       flushSync();
       await settled();
       expect(said()).toEqual(['The agent stopped before it finished']);
+    });
+
+    it('is not said of a turn that was stopped, whose result comes after the stop', async () => {
+      await renderThreads(['by-hand', 'at-limit']);
+      messageStore.markSessionStopped('by-hand', { byUser: true, keepBackground: true });
+      messageStore.markSessionStopped('at-limit', { byUser: false });
+      for (const id of ['by-hand', 'at-limit']) end(id);
+      await settled();
+      expect(said()).toEqual([]);
     });
   });
 
