@@ -216,6 +216,9 @@ export interface ManagedSession {
   /** The last checkpoint capture failed. The thread is told once per run of
    *  failures (git missing, a broken repository), not on every message. */
   checkpointFailing?: boolean;
+  /** The files the last checkpoint left out as git couldn't read them. The
+   *  thread names each once, until it can be read again. */
+  checkpointUnread?: ReadonlySet<string>;
   /** Status to go back to when a sleeping session wakes: 'running', or
    *  'starting' when its query had not reported system_init yet. */
   statusBeforeSleep: SessionStatus | null;

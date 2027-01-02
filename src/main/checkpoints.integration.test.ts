@@ -380,7 +380,9 @@ describe('checkpoints with real git', () => {
         expect((await mgr.files('s1', wt, 'u1', scope)).entries.map((e) => e.filePath)).toEqual(['a.ts']);
       }
       expect((await mgr.history('s1', wt)).total).toEqual({ filesChanged: 1, additions: 1, deletions: 1 });
-      expect(await mgr.diff('s1', wt, 'u1')).not.toContain('.bin');
+      const [note, , ...patch] = (await mgr.diff('s1', wt, 'u1')).split('\n');
+      expect(note).toMatch(/^A rewind leaves these as they are, as checkpoints leave them out: .*data\/grows\.bin \(over 100 MB\)/);
+      expect(patch.join('\n')).not.toContain('.bin');
 
       const copy = await mgr.restore('s1', wt, 'u1');
       expect(read('a.ts')).toBe('one\n');

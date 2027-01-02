@@ -161,7 +161,7 @@ vi.mock('./checkpoints.js', () => {
     list = vi.fn().mockResolvedValue([]);
     diff = vi.fn().mockResolvedValue('');
   }
-  return { CheckpointManager: MockCheckpointManager };
+  return { CheckpointManager: MockCheckpointManager, someOf: (files: readonly string[]) => files.join(', ') };
 });
 
 // Mock the adapter registry with a controllable mock adapter
@@ -6619,7 +6619,7 @@ describe('AgentSessionManager.sendMessage()', () => {
     });
     // The checkpoint is labelled as the chat shows the message.
     const session = sessionManager.getSession('test-send-files')!;
-    expect(session.checkpoints.capture).toHaveBeenLastCalledWith('test-send-files', expect.any(String), expect.any(String), '[spec.pdf] Summarise');
+    expect(session.checkpoints.capture).toHaveBeenLastCalledWith('test-send-files', expect.any(String), expect.any(String), '[spec.pdf] Summarise', expect.any(Function));
 
     await sessionManager.destroySession('test-send-files');
   });
@@ -8002,7 +8002,7 @@ describe('AgentSessionManager checkpoint capture', () => {
     finishCapture(true);
     expect(await pending).toBe(true);
     expect(session.queryHandle!.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'Edit the files' }));
-    expect(session.checkpoints.capture).toHaveBeenCalledWith('test-cp-order', expect.any(String), expect.any(String), 'Edit the files');
+    expect(session.checkpoints.capture).toHaveBeenCalledWith('test-cp-order', expect.any(String), expect.any(String), 'Edit the files', expect.any(Function));
 
     await sessionManager.destroySession('test-cp-order');
   });
@@ -8055,6 +8055,31 @@ describe('AgentSessionManager checkpoint capture', () => {
     expect(errorCount()).toBe(2);
 
     await sessionManager.destroySession('test-cp-repeat');
+  });
+
+  it('names each file the checkpoint could not read once, until it can be read again', async () => {
+    await sessionManager.createSession({
+      id: 'test-cp-unread', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 's', model: 'm', tools: [] });
+    await new Promise((r) => setTimeout(r, 50));
+    const session = sessionManager.getSession('test-cp-unread')!;
+    const unread = [['app.mdf'], ['app.mdf', 'app.ldf'], [], ['app.mdf']];
+    for (const files of unread) {
+      vi.mocked(session.checkpoints.capture).mockImplementationOnce(async (_id, _cwd, _uuid, _text, onLeftOut) => {
+        onLeftOut?.([...files.map((file) => ({ path: file, why: 'unreadable' as const })), { path: 'big.iso', why: 'too-large' }]);
+        return true;
+      });
+      await sessionManager.sendMessage('test-cp-unread', 'hello');
+    }
+    expect(session.eventHistory.flatMap((e) => (e.type === 'status' && e.message.startsWith("Couldn't read") ? [e.message] : []))).toEqual([
+      "Couldn't read app.mdf for this message's checkpoint, as another program may have it open. A rewind to here leaves it as it is.",
+      "Couldn't read app.ldf for this message's checkpoint, as another program may have it open. A rewind to here leaves it as it is.",
+      "Couldn't read app.mdf for this message's checkpoint, as another program may have it open. A rewind to here leaves it as it is.",
+    ]);
+
+    await sessionManager.destroySession('test-cp-unread');
   });
 });
 

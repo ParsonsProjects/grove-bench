@@ -42,7 +42,7 @@ import { lastRunningCost, lastRunningModels, lastRunningTokens } from './adapter
 import { getGitIdentity } from './git.js';
 import { capToolResult, findRewindForkPoint, isAuthFailure, lastTurnUuid } from './agent-utils.js';
 import { apiKeyVersion, hasApiKey, isApiKeyRejected, markApiKeyRejected } from './credentials.js';
-import { CheckpointManager } from './checkpoints.js';
+import { CheckpointManager, someOf } from './checkpoints.js';
 import type { EventSearchHit, EventSearchOptions } from './event-search.js';
 import { noGitCheckpoints } from './no-git-checkpoints.js';
 import { within } from './within.js';
@@ -2177,11 +2177,23 @@ class AgentSessionManager {
       // throws; a false result means there is no checkpoint for this message,
       // which the thread shows so a later rewind attempt is not a surprise.
       // Label the checkpoint with what the chat shows, not attached file content.
-      const captured = await session.checkpoints.capture(id, session.worktreePath, uuid, userEventText(userEvent));
+      const unread = new Set<string>();
+      const captured = await session.checkpoints.capture(id, session.worktreePath, uuid, userEventText(userEvent), (leftOut) => {
+        for (const l of leftOut) if (l.why === 'unreadable') unread.add(l.path);
+      });
       if (session.destroying) return false;
       // Without git there are no checkpoints to capture, so nothing failed.
       if (captured) {
         session.checkpointFailing = false;
+        const files = [...unread].filter((file) => !session.checkpointUnread?.has(file));
+        session.checkpointUnread = unread;
+        if (files.length > 0) {
+          session.emit?.({
+            type: 'status',
+            level: 'warning',
+            message: `Couldn't read ${someOf(files)} for this message's checkpoint, as another program may have ${files.length === 1 ? 'it' : 'them'} open. A rewind to here leaves ${files.length === 1 ? 'it as it is' : 'them as they are'}.`,
+          });
+        }
       } else if (session.gitBacked) {
         logger.warn(`Checkpoint capture failed for ${id} uuid=${uuid}`);
         if (!session.checkpointFailing) {

@@ -328,6 +328,26 @@ describe('CheckpointManager', () => {
   });
 
   describe('files git cannot read', () => {
+    it('names them first in the Rewind preview, if they may have changed since', async () => {
+      const leftOut = ['edited.ts', 'deleted.ts', 'as-it-was.ts'].map((file) => ({ path: file, why: 'unreadable' }));
+      const note = `left-out=${encodeURIComponent(JSON.stringify(leftOut))}`;
+      mockGitEnv.mockResolvedValue('tree');
+      mockGit.mockImplementation(async (args: string[]) => {
+        if (args.includes('--format=%ct %s')) return `1000 grove checkpoint turn=1 uuid=uuid-1 ${note}`;
+        if (args.includes('--format=%(refname) %(subject)')) return `refs/grove/checkpoints/sess1/turn/1 grove checkpoint turn=1 uuid=uuid-1 ${note}`;
+        return '';
+      });
+      const at = (ms: number) => ({ isDirectory: () => false, mtimeMs: ms, ctimeMs: ms }) as fs.Stats;
+      vi.mocked(fs.promises.lstat).mockImplementation(async (file) => {
+        if (String(file).endsWith('edited.ts')) return at(1_000_500);
+        if (String(file).endsWith('as-it-was.ts')) return at(999_000);
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+      const preview = await new CheckpointManager().diff('sess1', '/repo', 'uuid-1');
+      vi.mocked(fs.promises.lstat).mockImplementation(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+      expect(preview).toBe("A rewind leaves these as they are, as checkpoints leave them out: edited.ts (couldn't be read), deleted.ts (couldn't be read).\n\n(no changes)");
+    });
+
     const failed = (stderr: string) => Object.assign(new Error('Command failed with exit code 128'), { stderr, stdout: '' });
     const unreadable = (file: string) => `error: open("${file}"): Permission denied\nerror: unable to index file '${file}'\n`;
     /** What each `git add` in turn fails with, until one goes through. */
@@ -342,7 +362,9 @@ describe('CheckpointManager', () => {
 
     it('leaves them out, goes on, and notes which in the checkpoint', async () => {
       failAdds(`${unreadable('app.mdf')}fatal: adding files failed\n`, unreadable('app.mdf') + unreadable("data/it's.ldf"));
-      expect(await new CheckpointManager().capture('sess1', '/repo', 'uuid-1', 'hello')).toBe(true);
+      const onLeftOut = vi.fn();
+      expect(await new CheckpointManager().capture('sess1', '/repo', 'uuid-1', 'hello', onLeftOut)).toBe(true);
+      expect(onLeftOut).toHaveBeenCalledWith([{ path: 'app.mdf', why: 'unreadable' }, { path: "data/it's.ldf", why: 'unreadable' }]);
 
       const adds = mockGitEnv.mock.calls.map(([args]) => args).filter((args) => args.includes('add'));
       expect(adds.at(-1)).toEqual(['-c', 'core.safecrlf=false', 'add', '-A', '--verbose', '--ignore-errors', '--', ':/', ':(top,exclude,literal)app.mdf', ":(top,exclude,literal)data/it's.ldf"]);

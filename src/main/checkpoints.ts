@@ -453,7 +453,7 @@ async function tryTwice(files: readonly string[], act: (files: readonly string[]
 }
 
 /** Some of `files` for a sentence: "a, b, c and 4 more". */
-const someOf = (files: readonly string[], most = 3) => `${files.slice(0, most).join(', ')}${files.length > most ? ` and ${files.length - most} more` : ''}`;
+export const someOf = (files: readonly string[], most = 3) => `${files.slice(0, most).join(', ')}${files.length > most ? ` and ${files.length - most} more` : ''}`;
 
 /** What to say of the files a restore couldn't change. */
 function unrestoredMessage(failed: Unrestored): string {
@@ -626,12 +626,13 @@ export class CheckpointManager {
    * Never throws: resolves true when the checkpoint ref was written, false
    * when the capture failed (the failure is logged) or was skipped.
    * @param text Optional user message text to store in the checkpoint for display.
+   * @param onLeftOut Given what the checkpoint leaves out, if anything.
    */
-  async capture(sessionId: string, cwd: string, uuid: string, text?: string): Promise<boolean> {
+  async capture(sessionId: string, cwd: string, uuid: string, text?: string, onLeftOut?: (leftOut: readonly LeftOutPath[]) => void): Promise<boolean> {
     const s = this.getOrCreate(sessionId);
     // Queue captures to prevent concurrent git index corruption
     const result = s.captureQueue.then(() =>
-      this._doCapture(s, sessionId, cwd, uuid, text)
+      this._doCapture(s, sessionId, cwd, uuid, text, onLeftOut)
     ).then((written) => written, (err: unknown) => {
       logger.warn(`[checkpoints] capture failed session=${sessionId} uuid=${uuid}:`, err);
       return false;
@@ -680,7 +681,7 @@ export class CheckpointManager {
   }
 
   private async _doCapture(
-    s: SessionCheckpoints, sessionId: string, cwd: string, uuid: string, text?: string
+    s: SessionCheckpoints, sessionId: string, cwd: string, uuid: string, text?: string, onLeftOut?: (leftOut: readonly LeftOutPath[]) => void,
   ): Promise<boolean> {
     // Before the first number is given out: a reopened thread has checkpoints
     // already, and Claude Code only reports in (which is when resume() runs)
@@ -718,6 +719,7 @@ export class CheckpointManager {
 
     s.uuidToRef.set(uuid, ref);
     if (s.view) s.view.at = 0;
+    if (leftOut.length > 0) onLeftOut?.(leftOut);
     logger.debug(`[checkpoints] captured session=${sessionId} turn=${turn} uuid=${uuid}`);
     return true;
   }
@@ -1203,7 +1205,8 @@ export class CheckpointManager {
   /**
    * The Rewind preview: a unified diff between a checkpoint and the current
    * working tree, or, when that is over PREVIEW_MAX_CHARS, a note and git's
-   * --stat list of the files it changes.
+   * --stat list of the files it changes. Files checkpoints leave out that may
+   * have changed since are named first, as a rewind leaves them.
    *
    * Builds a tree object from the current working tree (incl. untracked files,
    * excl. ignored; see snapshotTree), then diffs the checkpoint ref against it.
@@ -1220,7 +1223,10 @@ export class CheckpointManager {
     if (!ref) throw new Error('There is no checkpoint for this message');
 
     const { tree, leftOut } = await this.writeWorkingTree(sessionId, cwd);
-    const left = new Set(await this.leftByRewind(cwd, ref, leftOut));
+    const [takenAt, ...subject] = (await git(['log', '-1', '--format=%ct %s', ref], cwd)).trim().split(' ');
+    const out = [...new Map([...leftOut, ...leftOutIn(subject.join(' '))].map((l) => [l.path, l])).values()];
+    const left = new Set([...out.map((l) => l.path), ...await skipWorktree(cwd)]);
+    const note = await this.leftNote(cwd, out, Number(takenAt) * 1000);
     const differs = [...await changed(cwd, tree, ref, ['--', '.'])];
     const were = wereRepositories(differs);
     let chars = 0;
@@ -1229,11 +1235,27 @@ export class CheckpointManager {
     // --no-color: the preview is plain text, whatever color.ui says.
     const range = ['--no-color', ref, tree, '--', '.', ...but];
     const patch = await gitPatch(['diff', ...range], cwd, PREVIEW_MAX_CHARS);
-    if (patch !== null) return patch || '(no changes)';
+    if (patch !== null) return note + (patch || '(no changes)');
     // Too long to show: the files it changes and by how much. Git lists the
     // first PREVIEW_MAX_FILES, then "...", and always the totals.
     const stat = await git(['diff', '--stat', `--stat-count=${PREVIEW_MAX_FILES}`, ...range], cwd);
-    return `The full diff is too long to show here. The files it changes:\n\n${stat}`;
+    return `${note}The full diff is too long to show here. The files it changes:\n\n${stat}`;
+  }
+
+  /** Names those of `leftOut`, left out of a checkpoint taken at `since` or of
+   *  the files now, that may have changed after it: '' for none. */
+  private async leftNote(cwd: string, leftOut: readonly LeftOutPath[], since: number): Promise<string> {
+    if (leftOut.length === 0) return '';
+    const top = await topOf(cwd);
+    const named: string[] = [];
+    for (const { path: file, why } of leftOut) {
+      const stat = await fs.promises.lstat(path.join(top, file)).catch(() => null);
+      // A folder's own time doesn't say whether a file in it changed.
+      if (stat && !stat.isDirectory() && Math.max(stat.mtimeMs, stat.ctimeMs) < since) continue;
+      named.push(`${file} (${{ 'no-commits': 'a git repository with no commits', unreadable: "couldn't be read", 'too-large': 'over 100 MB' }[why]})`);
+    }
+    if (named.length === 0) return '';
+    return `A rewind leaves ${named.length === 1 ? 'this as it is, as checkpoints leave it' : 'these as they are, as checkpoints leave them'} out: ${someOf(named, 10)}.\n\n`;
   }
 
   /** What a rewind to `oid` doesn't touch, though snapshots may differ in it:
