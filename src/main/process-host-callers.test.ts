@@ -9,6 +9,7 @@
  * this process instead would show up there.
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
@@ -318,7 +319,7 @@ describe('the claude CLI starts in the agent host, its lookup in the process hos
     expect(spawns()).toEqual([
       { type: 'spawn', id: expect.any(Number), file: 'claude', args: ['mcp', 'list'], cwd: '/repo', shell: true },
       { type: 'spawn', id: expect.any(Number), file: 'claude', args: ['mcp', 'add', '-s', 'user', '-t', 'http', 'docs', 'https://example.com/mcp'], shell: true },
-      { type: 'spawn', id: expect.any(Number), file: 'claude', args: ['mcp', 'remove', '-s', 'user', 'docs'], shell: true },
+      { type: 'spawn', id: expect.any(Number), file: 'claude', args: ['mcp', 'remove', '-s', 'user', 'docs'], cwd: os.homedir(), shell: true },
     ]);
   });
 

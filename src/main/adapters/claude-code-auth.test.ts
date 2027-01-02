@@ -240,6 +240,11 @@ describe('ClaudeCodeAdapter MCP and plugin commands', () => {
     ]);
   });
 
+  it("removes a server listed without a project from the user's own folder, where it was listed", async () => {
+    await adapter.removeConfiguredMcpServer('my-server');
+    expect(ran()).toEqual([['claude', ['mcp', 'remove', 'my-server'], { shell: true, cwd: os.homedir(), timeout: 30_000 }]]);
+  });
+
   it('lists, installs, uninstalls, enables and disables plugins through the CLI in the agent host', async () => {
     agentRunMock.mockResolvedValueOnce({ stdout: '{"installed":[{"id":"p@m"}],"available":[]}', stderr: '', exitCode: 0, failed: false, timedOut: false });
     expect(await adapter.listPlugins()).toEqual({ installed: [{ id: 'p@m' }], available: [] });

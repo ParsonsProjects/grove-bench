@@ -112,7 +112,8 @@ class McpConfigStore {
     this.actionKind = 'remove';
     this.clearError();
     try {
-      const scopes = await window.groveBench.mcpConfigRemove(name, scope, this.cwd, this.adapterType);
+      // With the project left out, the list is the one for no project.
+      const scopes = await window.groveBench.mcpConfigRemove(name, scope, this.projectLeftOut ? undefined : this.cwd, this.adapterType);
       if (scopes) this.pickScope = { name, scopes };
       else await this.refresh();
     } catch (e) {

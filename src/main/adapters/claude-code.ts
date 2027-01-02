@@ -3369,7 +3369,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const args = ['mcp', 'remove', ...(scope ? ['-s', validateConfigScope(scope)] : []), quoteArg(name)];
     try {
       await runClaudeCli('claude', args, {
-        ...(cwd ? { cwd } : {}),
+        // Where the list without a project came from: a server can be set up
+        // for that folder alone.
+        cwd: cwd ?? homedir(),
         timeout: 30_000,
         ...this.cliEnv(),
       });
