@@ -217,10 +217,10 @@
       {#each map.rooms as room (room.repo)}
         <section class="absolute" style="left: {room.x}px; top: {room.y}px; width: {room.w}px; height: {room.h}px" aria-label={room.name}>
           <!-- The room's sign, on its back wall. Part of the scenery, so in its colours. -->
-          <div class="room-sign absolute left-1/2 -translate-x-1/2 top-1.5 flex items-center gap-2 px-2.5 py-1 whitespace-nowrap">
+          <div class="room-sign absolute inset-x-0 mx-auto w-fit max-w-full top-1.5 flex items-center gap-2 px-2.5 py-1 whitespace-nowrap">
             {#if room.color}<span class="size-2 shrink-0" style="background: {room.color}" aria-hidden="true"></span>{/if}
-            <h2 class="font-pixel text-base leading-4">{room.name}</h2>
-            <span class="text-caption room-sign-count">{room.threads} {room.threads === 1 ? 'thread' : 'threads'}</span>
+            <h2 class="min-w-0 truncate font-pixel text-base leading-4" title={room.name}>{room.name}</h2>
+            <span class="shrink-0 text-caption room-sign-count">{room.threads} {room.threads === 1 ? 'thread' : 'threads'}</span>
           </div>
 
           {#each map.helpers.filter((h) => h.repo === room.repo) as h (h.key)}

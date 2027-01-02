@@ -72,6 +72,26 @@ describe('DiskSpaceDialog', () => {
     expect(row('big')).toHaveTextContent('no packages or caches');
   });
 
+  it('leaves the rows where they are while it deletes', async () => {
+    const order = () => [...document.querySelectorAll('[data-disk-row]')].map((r) => r.getAttribute('data-disk-row'));
+    let done = () => {};
+    api.freeThreadSpace.mockImplementation(() => new Promise((resolve) => { done = () => resolve({ inUse: [], pending: [] }); }));
+    await open();
+    await fireEvent.click(box('big'));
+    await fireEvent.click(deleteButton());
+    expect(deleteButton()).toHaveTextContent('Deleting…');
+    expect(order()).toEqual(['big', 'open', 'small']);
+    // One started meanwhile goes last, measured or not.
+    sizes.new = packages(900);
+    add('new', 'running');
+    flushSync();
+    expect(order()).toEqual(['big', 'open', 'small', 'new']);
+    await waitFor(() => expect(row('new')).toHaveTextContent('900.0 MB in node_modules'), { timeout: 5000 });
+    expect(order()).toEqual(['big', 'open', 'small', 'new']);
+    done();
+    await waitFor(() => expect(order()).toEqual(['new', 'big', 'open', 'small']), { timeout: 5000 });
+  });
+
   it('goes on after a thread that fails, and says why', async () => {
     api.freeThreadSpace.mockImplementationOnce(async () => { throw new Error('The thread is open. Close it first.'); })
       .mockImplementationOnce(async () => ({ inUse: [{ path: 'node_modules' }], pending: [] }));

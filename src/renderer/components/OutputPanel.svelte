@@ -7,6 +7,8 @@
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import XIcon from '@lucide/svelte/icons/x';
   import MarkdownBlock from './MarkdownBlock.svelte';
+  import LinkQuestion from './LinkQuestion.svelte';
+  import type { AskedLink } from '$lib/link-address.js';
   import ThreadMessage from './ThreadMessage.svelte';
   import ThreadTurn from './ThreadTurn.svelte';
   import MessageSearchBar from './MessageSearchBar.svelte';
@@ -62,6 +64,9 @@
   // Nor does a hidden pane draw its live reply (re-parsed on every flush);
   // shown again, it draws what has arrived so far.
   let paneShown = $derived(threadOpen && messageStore.isThreadShown(sessionId));
+  /** A link in the reply being written that waits for its answer: asked about
+   *  here, as that text goes once the reply is done. */
+  let asked = $state.raw<AskedLink | null>(null);
   let streamingThinking = $derived(messageStore.getStreamingThinking(sessionId));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
   let activity = $derived(messageStore.getActivity(sessionId));
@@ -1842,7 +1847,7 @@
     <!-- Streaming text (live) -->
     {#if streamingText}
       <div class="py-1 text-sm text-foreground">
-        {#if paneShown}<MarkdownBlock content={streamingText} streaming {sessionId} />{/if}
+        {#if paneShown}<MarkdownBlock content={streamingText} streaming {sessionId} onask={(link: AskedLink) => { asked = link; }} />{/if}
         <span class="inline-block w-1.5 h-4 bg-muted-foreground animate-pulse ml-0.5 align-text-bottom"></span>
       </div>
     {/if}
@@ -1890,6 +1895,10 @@
       <span>Working...</span>
     {/if}
   {/snippet}
+
+  {#if asked}
+    <LinkQuestion link={asked} within={scrollContainer} onanswer={() => { asked = null; }} />
+  {/if}
 
   <!-- `top` holds it at the foot of a thread too short to scroll, less the
        h-1 under it. In a longer one its place is below that already, so it

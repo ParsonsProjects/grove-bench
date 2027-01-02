@@ -18,7 +18,9 @@ npm run build     # builds into landing/dist
   crawlers. Keep the fallback's copy in step with `src/sections/content.js`.
 - `src/App.svelte`: the page plus the analytics consent banner
   (`ConsentBanner.svelte`, `lib/analytics.js`; nothing is sent before
-  consent, and posthog-js only downloads after it).
+  consent, and posthog-js only downloads after it). **analytics choices** in
+  the footer opens the banner again; declining there stops it and deletes
+  what PostHog stored.
 - `src/trail/`: the page layout (`Trail.svelte`) and the path (`Rail.svelte`).
 - `src/sections/`: the sections and their copy (`content.js`), the
   day-to-night palette and type (`day.css`, with the same colours in
@@ -63,7 +65,7 @@ build, set `VITE_POSTHOG_API_KEY` (and optionally `VITE_POSTHOG_HOST`).
 Type, buttons and labels come from the app, not from a generic product page:
 
 - Headings are plain sentence case in JetBrains Mono. The opening and
-  closing lines are messages you send, with the Thread tab's prompt mark,
+  closing lines are messages you send, with the thread's prompt mark,
   brand green bar and a blinking caret.
 - Each section is labelled with a branch name (`Branch.svelte`): the trail is
   main and the sections branch off it.

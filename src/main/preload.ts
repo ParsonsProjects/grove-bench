@@ -717,6 +717,13 @@ const api: GroveBenchAPI = {
       ipcRenderer.removeListener(IPC.WINDOW_FOCUS, handler);
     };
   },
+  onWindowBlur: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on(IPC.WINDOW_BLUR, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.WINDOW_BLUR, handler);
+    };
+  },
 
   // Error reporting
   onAppError: (callback: (report: import('../shared/types.js').AppErrorReport) => void) => {

@@ -41,7 +41,7 @@
     <div class="btns rise" use:arrive>
       <div>
         <a class="d-btn" href={links.releases} target="_blank" rel="noopener" onclick={() => trackLandingEvent('download_click', { location: 'trail-cta' })}>{@html DownloadIcon} Download for Windows</a>
-        <p class="btn-note">free · Windows 10 or later</p>
+        <p class="btn-note">free · Windows 10 or later, 64-bit (x64)</p>
       </div>
       <div>
         <a class="d-btn ghost" href={links.github} target="_blank" rel="noopener" onclick={() => trackLandingEvent('github_click', { location: 'trail-cta' })}>{@html GithubIcon} View source</a>

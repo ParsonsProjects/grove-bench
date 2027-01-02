@@ -18,6 +18,7 @@ import { AGENT_TASK_TYPES, type LiveBackgroundTask } from '../../shared/types.js
 import { toolViewOf } from '../../shared/tool-view.js';
 import type { AgentSpriteState } from './agent-sprite.js';
 import { agentCallInput, isAgentCall } from './message-view.js';
+import { sessionSubtitle } from './session-subtitle.js';
 import { triageForSprite } from './session-triage.js';
 import { toolCallSummary, toolLabel } from './tool-names.js';
 
@@ -60,6 +61,8 @@ export interface MonitorSubagent {
   /** From its task, when it has one that has reported. */
   tokens?: number;
   durationMs?: number;
+  /** It has finished, and its row stays a while (keepFinished). */
+  finishedAt?: number;
 }
 
 export interface MonitorShell {
@@ -70,6 +73,7 @@ export interface MonitorShell {
   /** What it runs, when the agent said and the description isn't it. */
   command?: string;
   stopping: boolean;
+  finishedAt?: number;
 }
 
 export interface MonitorThread {
@@ -89,6 +93,9 @@ export interface MonitorThread {
   /** Running subagents only. */
   subagents: MonitorSubagent[];
   shells: MonitorShell[];
+  finishedAt?: number;
+  /** It runs on but no longer matches the filter, and its row stays a while. */
+  leftAt?: number;
 }
 
 /** Everything about one thread the monitor reads, gathered from the stores. */
@@ -162,11 +169,26 @@ function threadDoing(src: MonitorSource): MonitorDoing {
   return { kind: 'working' };
 }
 
+/** How long a task has run: what it last said, and the time since. */
+function ranFor(task: BackgroundTask | undefined): { durationMs?: number } {
+  if (!task?.durationMs) return {};
+  return { durationMs: task.durationMs + (task.reportedAt ? Math.max(0, Date.now() - task.reportedAt) : 0) };
+}
+
+/** What a subagent's call waits for your answer on, in the thread's words. */
+function askOf(call: ChatToolCallMessage): string {
+  const ask = call.toolCategory === 'question'
+    ? { pendingTool: 'question' }
+    : { pendingTool: call.toolName, pendingToolView: call.toolView, pendingAsk: toolCallSummary(call) };
+  return sessionSubtitle({ isRunning: true, activity: { activity: 'idle' }, lastText: null, firstPrompt: null, ...ask })?.text ?? 'Waiting for you';
+}
+
 function subagentOf(src: MonitorSource, calls: readonly ChatToolCallMessage[], call: ChatToolCallMessage): MonitorSubagent | null {
   const task = src.tasks.find((t) => t.toolUseId === call.toolUseId);
   const taskRunning = task?.status === 'running';
   if (!call.pending && !taskRunning) return null;
   const own = calls.filter((c) => c.parentToolUseId === call.toolUseId);
+  const asks = own.find((c) => c.pending && c.awaitingPermission);
   const current = own.findLast((c) => c.pending);
   const seconds = current ? src.toolSeconds(current.toolUseId) : 0;
   const { agentType, prompt } = agentCallInput(call);
@@ -180,13 +202,13 @@ function subagentOf(src: MonitorSource, calls: readonly ChatToolCallMessage[], c
     background,
     ...(background && task ? { taskId: task.taskId } : {}),
     stopping: !!task?.stopping,
-    doing: current
+    doing: asks ? { kind: 'waiting', text: askOf(asks) } : current
       ? { kind: 'tool', name: toolLabel(current.toolName), summary: toolCallSummary(current), ...(seconds ? { seconds } : {}) }
       : { kind: 'working' },
     recent: recentCalls(own, call.toolUseId),
     toolUses: Math.max(own.length, task?.toolUses ?? 0),
     ...(task?.totalTokens ? { tokens: task.totalTokens } : {}),
-    ...(task?.durationMs ? { durationMs: task.durationMs } : {}),
+    ...ranFor(task),
   };
 }
 
@@ -206,7 +228,7 @@ function subagentFromTask(task: BackgroundTask): MonitorSubagent {
     recent: [],
     toolUses: task.toolUses,
     ...(task.totalTokens ? { tokens: task.totalTokens } : {}),
-    ...(task.durationMs ? { durationMs: task.durationMs } : {}),
+    ...ranFor(task),
   };
 }
 
@@ -263,6 +285,45 @@ export function isActive(t: MonitorThread): boolean {
   const triage = triageForSprite(t.state);
   return triage === 'working' || triage === 'needs-you'
     || t.turnRunning || t.doing.kind === 'waiting' || t.subagents.length > 0 || t.shells.length > 0;
+}
+
+/** How long a row that has finished, or left the filter, stays at most. */
+export const FINISHED_KEEP_MS = 10_000;
+
+/** `now` with the ones of `before` that have gone since, each after the one
+ *  it came after. `last`: such a row as it is now, gone since `at`. */
+function withGone<T extends { finishedAt?: number; leftAt?: number }>(before: readonly T[], now: readonly T[], key: (row: T) => string, at: number, last: (row: T, at: number) => T): T[] {
+  const out = [...now];
+  let place = -1;
+  for (const row of before) {
+    const here = out.findIndex((r) => key(r) === key(row));
+    const goneAt = row.finishedAt ?? row.leftAt ?? at;
+    if (here >= 0) place = here;
+    else if (at - goneAt < FINISHED_KEEP_MS) out.splice(++place, 0, last(row, goneAt));
+  }
+  return out;
+}
+
+/**
+ * The rows to draw while you are at the list: `shown`, and for a while the
+ * ones of `before` (what was drawn last) that have finished or left the
+ * filter, so the rest don't move up as you go to press one. `all` has each
+ * thread as it is now, shown or not: one that runs on can still be stopped.
+ */
+export function keepFinished(before: readonly MonitorThread[], shown: readonly MonitorThread[], all: readonly MonitorThread[], at: number): MonitorThread[] {
+  const drawn = new Map(before.map((t) => [t.id, t]));
+  const gone = (t: MonitorThread, goneAt: number): MonitorThread => {
+    const is = all.find((x) => x.id === t.id);
+    if (is && isActive(is)) return { ...is, leftAt: goneAt };
+    return { ...(is ?? { ...t, state: 'stopped', turnRunning: false, doing: { kind: 'idle' }, subagents: [], shells: [] }), finishedAt: goneAt };
+  };
+  return withGone(before, shown, (t) => t.id, at, gone).map((t) => {
+    const was = drawn.get(t.id);
+    if (!was) return t;
+    const subagents = withGone(was.subagents, t.subagents, (a) => a.toolUseId, at, (a, finishedAt): MonitorSubagent => ({ ...a, doing: { kind: 'idle' }, finishedAt }));
+    const shells = withGone(was.shells, t.shells, (sh) => sh.taskId, at, (sh, finishedAt) => ({ ...sh, finishedAt }));
+    return subagents.length === t.subagents.length && shells.length === t.shells.length ? t : { ...t, subagents, shells };
+  });
 }
 
 /** The text the filter box searches: names, tools, files, subagents, shells. */

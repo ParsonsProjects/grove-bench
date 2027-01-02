@@ -48,6 +48,12 @@ describe('UpdateSettings', () => {
     expect(await screen.findByText(/Version 1\.2\.0 is ready\..*Couldn't check for a newer one: offline/)).toBeInTheDocument();
   });
 
+  it("says why a ready update can't be installed", async () => {
+    startWith({ status: { state: 'downloaded', info: { version: '1.2.0' }, cantInstall: 'There is no room.' } });
+    render(UpdateSettings);
+    expect(await screen.findByText("Version 1.2.0 is ready, but it can't be installed. There is no room.")).toBeInTheDocument();
+  });
+
   it('checks on request and says what it found', async () => {
     groveBench().checkForUpdate.mockResolvedValue({ state: 'not-available', manual: true });
     render(UpdateSettings);

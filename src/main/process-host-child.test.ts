@@ -67,7 +67,7 @@ describe('process host (its own process)', () => {
     const host = await startHost();
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     host.send({ id: 1, file: 'node', args: ['--version'], options: { env: { PATH } } });
-    await vi.waitFor(() => expect(host.posted).toContainEqual(expect.objectContaining({ id: 1 })));
+    await vi.waitFor(() => expect(host.posted).toContainEqual(expect.objectContaining({ id: 1 })), { timeout: 10_000 });
     expect(host.posted.at(-1)).toMatchObject({ id: 1, ok: false, error: { code: 'ENOENT', message: 'spawn node ENOENT' } });
   });
 

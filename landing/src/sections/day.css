@@ -129,7 +129,7 @@
   font-size: clamp(27px, 1.6vw + 16px, 40px);
 }
 
-/* A message you send the agent, as the app's Thread tab shows it: a prompt
+/* A message you send the agent, as the app's thread shows it: a prompt
    mark and a bar in brand green. Used for the opening and closing lines. */
 .prompt {
   position: relative;

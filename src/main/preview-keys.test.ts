@@ -69,6 +69,25 @@ describe('previewKeyAction', () => {
     expect(previewKeyAction(key('2', { control: true, code: 'Numpad2' }))).toBeNull();
   });
 
+  it('goes by where a letter is on a layout with no Latin ones, and by the letter on one that moves them', () => {
+    // Russian.
+    expect(previewKeyAction(key('к', { control: true, code: 'KeyR' }))).toEqual({ kind: 'page', command: 'reload' });
+    expect(previewKeyAction(key('К', { control: true, shift: true, code: 'KeyR' }))).toEqual({ kind: 'page', command: 'hardReload' });
+    expect(previewKeyAction(key('Ш', { control: true, shift: true, code: 'KeyI' }))).toEqual({ kind: 'page', command: 'devtools' });
+    expect(previewKeyAction(key('д', { control: true, code: 'KeyL' }))).toEqual({ kind: 'focusAddress' });
+    expect(previewKeyAction(key('в', { alt: true, code: 'KeyD' }))).toEqual({ kind: 'focusAddress' });
+    // Greek.
+    expect(previewKeyAction(key('ρ', { control: true, code: 'KeyR' }))).toEqual({ kind: 'page', command: 'reload' });
+    // Dvorak types its r on the O key, and a p on the R key.
+    expect(previewKeyAction(key('r', { control: true, code: 'KeyO' }))).toEqual({ kind: 'page', command: 'reload' });
+    expect(previewKeyAction(key('p', { control: true, code: 'KeyR' }))).toBeNull();
+    // Turkish F has an r elsewhere, and a letter outside ASCII on the R key.
+    expect(previewKeyAction(key('ı', { control: true, code: 'KeyR' }))).toBeNull();
+    // Typing stays typing.
+    expect(previewKeyAction(key('к', { code: 'KeyR' }))).toBeNull();
+    expect(previewKeyAction(key('в', { code: 'KeyD' }))).toBeNull();
+  });
+
   it('keeps Ctrl+R in the page', () => {
     expect(previewKeyAction(key('r', { control: true }))).toEqual({ kind: 'page', command: 'reload' });
   });

@@ -4,6 +4,8 @@
   import { gitStatusStore } from './stores/gitStatus.svelte.js';
   import { messageStore } from './stores/messages.svelte.js';
   import { settingsStore } from './stores/settings.svelte.js';
+  import { helpStore } from './stores/help.svelte.js';
+  import { typedInSettings } from './lib/unsaved-key.svelte.js';
   import { agentsStore } from './stores/agents.svelte.js';
   import { prStore } from './stores/pr.svelte.js';
   import { reviewRequestsStore } from './stores/reviewRequests.svelte.js';
@@ -20,6 +22,8 @@
   import { installTooltips } from './lib/tooltip.js';
   import { sessionRepoColor } from './lib/session-repo-color.js';
   import { sessionSpriteState, threadWaitsForYou } from './lib/session-sprite-state.js';
+  import { markNews, threadInView, windowBack, windowLeft } from './lib/looking-at.js';
+  import { threadWorking } from './lib/thread-working.js';
   import { TurnEndWatcher, flagsUnread } from './lib/turn-end.js';
   import { lastTurnFailed } from './lib/turns.js';
   import { errorJustSaid, notifyAgentEnded, notifyOs } from './lib/os-notify.js';
@@ -301,6 +305,7 @@
 
   /** How far the other toasts move up while an error shows (ErrorToast). */
   let errorToastHeight = $state(0);
+  const errorRoom = $derived(store.error ? errorToastHeight + 8 : 0);
 
   // Detect a completed turn: running, then idle for a moment, so a turn that
   // carries on straight after a result doesn't flag the conversation unread
@@ -309,9 +314,7 @@
   const turnEnds = new TurnEndWatcher((sessionId) => {
     const session = store.sessions.find((s) => s.id === sessionId);
     if (!session) return;
-    if (flagsUnread(session, store.activeSessionId)) {
-      store.markNeedsAttention(sessionId);
-    }
+    if (flagsUnread(session, threadInView())) markNews(sessionId);
     // Also while it is on screen, where it isn't unread: you're back at it.
     snoozeStore.end(sessionId);
     // A turn that worked: its agent may be started again by itself once more.
@@ -324,6 +327,15 @@
   $effect(() => {
     for (const session of store.sessions) {
       turnEnds.update(session.id, messageStore.getIsRunning(session.id));
+    }
+  });
+
+  // Say that a turn finished once the agent is really done: no queued message
+  // about to go, and no agent of its own working on in the background.
+  const turnsDone = new TurnEndWatcher((sessionId) => messageStore.sayFinished(sessionId));
+  $effect(() => {
+    for (const session of store.sessions) {
+      turnsDone.update(session.id, !messageStore.finishedTurn(session.id) || threadWorking(session.id));
     }
   });
 
@@ -481,10 +493,11 @@
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     // The key is always taken, but behind a dialog it does nothing: what it
     // opens or changes would be out of sight. A key that opened the dialog
-    // still closes it, unless there is another one over it.
+    // still closes it, unless there is another one over it. It acts once a
+    // press, however long it is held.
     const press = (action: () => void, ownDialogOpen = false) => {
       e.preventDefault();
-      if (modalCount() <= (ownDialogOpen ? 1 : 0)) action();
+      if (!e.repeat && modalCount() <= (ownDialogOpen ? 1 : 0)) action();
     };
     if (e.shiftKey) {
       if (matchesKey(e, 't')) press(() => void reopenLastClosedTab());
@@ -618,7 +631,7 @@
     if (active) restartedIds.add(sessionId);
     messageStore.markSessionStopped(sessionId, { agentGone: true });
     if (!cutOffWork || appClosing) return;
-    if (!active) store.markNeedsAttention(sessionId);
+    markNews(sessionId);
     notifyAgentEnded(sessionId);
   }
 
@@ -693,6 +706,8 @@
     const unsubAppError = window.groveBench.onAppError(handleErrorReport);
     // Slow frames go to main's freeze log, so a reported freeze can be traced.
     const uninstallFreezeWatch = installFreezeWatch((report) => window.groveBench.reportFreeze(report));
+    const stopWindowBack = window.groveBench.onWindowFocus(windowBack);
+    const stopWindowLeft = window.groveBench.onWindowBlur(windowLeft);
     const stopFocusRefresh = gitStatusStore.refreshOnFocus(() => store.activeSessionId);
 
     // Git and agent checks run in the background and never block the app.
@@ -796,6 +811,9 @@
     const unsubFocus = window.groveBench.onFocusSession((sessionId) => {
       if (store.sessions.find((s) => s.id === sessionId)) {
         store.activeSessionId = sessionId;
+        // They would cover it. Settings save themselves as they close.
+        if (!typedInSettings()) settingsStore.panelOpen = false;
+        helpStore.close();
       }
     });
 
@@ -827,6 +845,8 @@
       uninstallTooltips();
       uninstallFreezeWatch();
       stopFocusRefresh();
+      stopWindowBack();
+      stopWindowLeft();
       stopIdleManager();
       reviewRequestsStore.stop();
       window.removeEventListener('keydown', handleGlobalKeydown);
@@ -1080,23 +1100,27 @@
 <ErrorToast bind:height={errorToastHeight} />
 <!-- Toasts share one stack above the message box, so two at once sit one
      above the other instead of on top of each other. An error is apart, as it
-     sits above dialogs too: the stack makes room for it. -->
-<div style:margin-bottom={store.error ? `${errorToastHeight + 8}px` : null} class="fixed bottom-24 right-4 z-50 flex max-w-md flex-col items-end gap-2 pointer-events-none *:pointer-events-auto" data-region data-notice>
-  <PlanUsageToast />
-  <MemoryToast />
-  <CleanupToast />
-  <AddProjectToast />
-  <TrashedThreadsToast />
-  <SettingsLeftOutToast />
-  <SaveTroubleToast />
-  <DoneToast />
-  <BackgroundStartToast />
-  <CutOffToast
-    threads={cutOffToastThreads}
-    onContinueAll={continueAllCutOffs}
-    onShow={() => { const first = cutOffToastThreads[0]; if (first) store.activeSessionId = first.id; }}
-    onClose={() => { cutOffToastClosed = true; }}
-  />
+     sits above dialogs too: the stack makes room for it. More than the window
+     has room for under its title bar scroll. The padding keeps their shadows
+     in the part that scrolls, and adds nothing to the stack's own size. -->
+<div style:margin-bottom={errorRoom ? `${errorRoom}px` : null} class="fixed bottom-24 right-4 z-50 max-w-md pointer-events-none" data-region data-notice>
+  <div style:max-height="calc(100vh - 7rem - {errorRoom}px)" class="-m-4 flex flex-col items-end gap-2 overflow-x-hidden overflow-y-auto p-4 *:shrink-0 *:pointer-events-auto">
+    <PlanUsageToast />
+    <MemoryToast />
+    <CleanupToast />
+    <AddProjectToast />
+    <TrashedThreadsToast />
+    <SettingsLeftOutToast />
+    <SaveTroubleToast />
+    <DoneToast />
+    <BackgroundStartToast />
+    <CutOffToast
+      threads={cutOffToastThreads}
+      onContinueAll={continueAllCutOffs}
+      onShow={() => { const first = cutOffToastThreads[0]; if (first) store.activeSessionId = first.id; }}
+      onClose={() => { cutOffToastClosed = true; }}
+    />
+  </div>
 </div>
 
 <SpellcheckMenu />

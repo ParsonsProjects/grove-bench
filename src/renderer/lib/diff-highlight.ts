@@ -1,5 +1,5 @@
+import { colourCode, escapeHtml } from './colour-code.js';
 import hljs from './hljs.js';
-import DOMPurify from 'dompurify';
 import { diffWordsWithSpace } from 'diff';
 import type { DiffLine } from './diff-types.js';
 import type { ToolView } from '../../shared/tool-view.js';
@@ -24,10 +24,6 @@ export function languageForPath(filePath: string): string | null {
   if (!m) return null;
   const lang = EXT_TO_LANG[m[1].toLowerCase()];
   return lang && hljs.getLanguage(lang) ? lang : null;
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /**
@@ -118,7 +114,7 @@ export function linesToColour(lines: DiffLine[]): Set<string> | null {
 
 function renderLine(text: string, lang: string): string {
   try {
-    return DOMPurify.sanitize(hljs.highlight(text, { language: lang }).value);
+    return colourCode(text, lang);
   } catch {
     return escapeHtml(text);
   }

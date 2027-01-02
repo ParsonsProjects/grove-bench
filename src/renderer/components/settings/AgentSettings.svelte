@@ -166,6 +166,9 @@
     return `Default ${control.id === CONTROL_IDS.permissionMode ? 'permission mode' : control.label.toLowerCase()}`;
   }
 
+  /** Said of what goes in an agent's instructions, which a conversation keeps. */
+  const CHANGE_REACHES = 'An open thread gets a change from its next /clear.';
+
   // Caveman mode trims the agent's wording, so its replies are shorter.
   const responseStyles: { value: CavemanMode; label: string; description?: string }[] = [
     { value: 'off', label: 'Normal' },
@@ -536,7 +539,7 @@
     setting="system-prompt"
     label="System prompt append"
     for={promptView === 'write' ? 'settings-prompt' : undefined}
-    description="Instructions added to every thread."
+    description="Instructions added to new threads. {CHANGE_REACHES}"
   >
     {#snippet actions()}
       <Segmented.Root bind:value={() => promptView, (v) => (promptView = v === 'preview' ? 'preview' : 'write')} aria-label="System prompt view">
@@ -581,7 +584,7 @@
         bind:value={settingsStore.draft.defaultSystemPromptAppend}
         bind:view={promptView}
         title="System prompt append"
-        description="Instructions added to every thread. Changes save as you type."
+        description="Instructions added to new threads. {CHANGE_REACHES} Changes save as you type."
         markdown
         spellcheck={settingsStore.current.spellcheck}
       />
@@ -606,7 +609,7 @@
     setting="response-style"
     label="Response style"
     for="settings-response-style"
-    description={responseStyle.description ? `${responseStyle.description}. Code blocks stay normal.` : undefined}
+    description="{responseStyle.description ? `${responseStyle.description}. Code blocks stay normal. ` : ''}For new threads. {CHANGE_REACHES}"
   >
     <Select.Root type="single" value={settingsStore.draft.cavemanMode} onValueChange={(v) => { if (v) settingsStore.draft.cavemanMode = v as CavemanMode; }}>
       <Select.Trigger id="settings-response-style" class="w-48">
@@ -669,10 +672,11 @@
       </ul>
     {/if}
     <div class="flex items-center gap-2 max-w-2xl">
-      <Input type="text" bind:ref={acpNameInput} bind:value={acpName} placeholder="Name" aria-label="Agent name" class="w-32" />
-      <Input type="text" bind:ref={acpCommandInput} bind:value={acpCommand} placeholder="Command" aria-label="Agent command" class="w-40" />
+      <Input type="text" data-own-button bind:ref={acpNameInput} bind:value={acpName} placeholder="Name" aria-label="Agent name" class="w-32" />
+      <Input type="text" data-own-button bind:ref={acpCommandInput} bind:value={acpCommand} placeholder="Command" aria-label="Agent command" class="w-40" />
       <Input
         type="text"
+        data-own-button
         bind:value={acpArgs}
         placeholder='Arguments ("C:\My Files" for one with spaces)'
         aria-label="Agent arguments"

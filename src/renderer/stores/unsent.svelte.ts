@@ -205,10 +205,10 @@ class UnsentStore {
     return notice;
   }
 
-  /** Have a message's box say something, once. */
-  say(id: string, text: string, isError: boolean): void {
+  /** Have a message's box say something, once, or each time (`again`). */
+  say(id: string, text: string, isError: boolean, again = false): void {
     const said = this.said.get(id) ?? new Set();
-    if (said.has(text)) return;
+    if (said.has(text) && !again) return;
     this.said.set(id, said.add(text));
     this.notices = { ...this.notices, [id]: { text, isError } };
   }

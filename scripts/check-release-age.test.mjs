@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { parseNpmrc, matchesPattern, changedPackages, checkAges } from './check-release-age.mjs';
+import fs from 'node:fs';
+import { parseNpmrc, matchesPattern, changedPackages, unexpectedSources, checkAges } from './check-release-age.mjs';
 
 const DAY_MS = 86_400_000;
 const NOW = Date.parse('2026-09-28T12:00:00Z');
@@ -106,6 +107,78 @@ describe('changedPackages', () => {
       'node_modules/b/node_modules/dup': entry('dup', '1.0.0'),
     });
     expect(changedPackages(null, head)).toEqual([{ name: 'dup', version: '1.0.0' }]);
+  });
+});
+
+describe('unexpectedSources', () => {
+  const messages = (base, head) => unexpectedSources(base, head).map(({ name, message }) => `${name}: ${message}`);
+
+  it('accepts added, updated, aliased, scoped, linked and bundled packages', () => {
+    const base = lock({
+      'node_modules/kept': entry('kept', '1.0.0', { integrity: 'sha512-a' }),
+      'node_modules/bumped': entry('bumped', '1.0.0', { integrity: 'sha512-b' }),
+    });
+    const head = lock({
+      'node_modules/kept': entry('kept', '1.0.0', { integrity: 'sha512-a' }),
+      'node_modules/bumped': entry('bumped', '1.1.0', { integrity: 'sha512-c' }),
+      'node_modules/a/node_modules/@scope/child': entry('@scope/child', '3.0.0-rc.1'),
+      'node_modules/alias': entry('real-name', '1.0.0', { name: 'real-name' }),
+      'packages/local': { version: '1.0.0' },
+      'node_modules/local': { resolved: 'packages/local', link: true },
+      'node_modules/a/node_modules/bundled': { version: '1.0.0', inBundle: true },
+    });
+    expect(unexpectedSources(base, head)).toEqual([]);
+  });
+
+  it('reports a package with no address, or one outside the registry', () => {
+    const head = lock({
+      'node_modules/none': { version: '1.0.0' },
+      'node_modules/git': { version: '1.0.0', resolved: 'git+ssh://git@github.com/o/r.git#abc' },
+      'node_modules/url': { version: '1.0.0', resolved: 'https://example.com/url/-/url-1.0.0.tgz' },
+    });
+    expect(messages(null, head)).toEqual([
+      'none: the lockfile doesn\'t say where it comes from ("resolved" is missing)',
+      `git: it comes from git+ssh://git@github.com/o/r.git#abc, not ${REGISTRY}git/-/git-1.0.0.tgz`,
+      `url: it comes from https://example.com/url/-/url-1.0.0.tgz, not ${REGISTRY}url/-/url-1.0.0.tgz`,
+    ]);
+  });
+
+  it("reports an address that is another package's or another version's", () => {
+    const head = lock({
+      'node_modules/a': { ...entry('b', '1.0.0') },
+      'node_modules/c': { ...entry('c', '2.0.0'), version: '1.0.0' },
+    });
+    expect(unexpectedSources(null, head).map((p) => p.name)).toEqual(['a', 'c']);
+  });
+
+  it('reports a version that stayed the same with another address or checksum', () => {
+    const base = lock({
+      'node_modules/a': entry('a', '1.0.0', { integrity: 'sha512-a' }),
+      'node_modules/b': entry('b', '1.0.0', { integrity: 'sha512-b' }),
+      'node_modules/c': entry('c', '1.0.0', { integrity: 'sha512-c' }),
+    });
+    const head = lock({
+      'node_modules/a': entry('a', '1.0.0', { integrity: 'sha512-z' }),
+      'node_modules/b': entry('b', '1.0.0'),
+      'node_modules/c': { ...entry('c', '1.0.0', { integrity: 'sha512-c' }), resolved: 'https://example.com/c.tgz' },
+    });
+    expect(messages(base, head)).toEqual([
+      'a: its checksum ("integrity") changed, but its version didn\'t',
+      'b: its checksum ("integrity") changed, but its version didn\'t',
+      `c: it comes from https://example.com/c.tgz, not ${REGISTRY}c/-/c-1.0.0.tgz`,
+    ]);
+  });
+
+  it('leaves alone what the base already has', () => {
+    const odd = lock({ 'node_modules/odd': { version: '1.0.0', resolved: 'https://example.com/odd.tgz' } });
+    expect(unexpectedSources(odd, odd)).toEqual([]);
+  });
+
+  it("accepts every entry of this repository's lockfiles", () => {
+    for (const file of ['package-lock.json', 'landing/package-lock.json', 'scripts/acp-spike/package-lock.json']) {
+      const head = JSON.parse(fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
+      expect(unexpectedSources(null, head), file).toEqual([]);
+    }
   });
 });
 

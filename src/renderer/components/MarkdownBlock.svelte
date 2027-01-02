@@ -1,16 +1,19 @@
 <script lang="ts" module>
   import { Marked, Renderer, type Tokens } from 'marked';
-  import DOMPurify from 'dompurify';
   import hljs from '../lib/hljs.js';
   import { sanitizeComment } from '$lib/comment-text.js';
+  import { OWN_MARK, sanitizeRendered } from '$lib/own-html.js';
+  import { saysAnotherAddress, webAddress, type AskedLink } from '$lib/link-address.js';
   import { openLink } from '$lib/preview-links.js';
   import { splitStreamingMarkdown } from '$lib/markdown-stream.js';
   import { tagRules, type TagRules } from '$lib/markdown-tags.js';
+  import { markdownLimits } from '../../shared/markdown-limits.js';
   import { writeRichText, encodeCopyText } from '$lib/clipboard.js';
   import { COPY_MARK, isRenderedCopyButton, renderedCode, renderedTable } from '$lib/copy-mark.js';
   import { HIGHLIGHT_MARK, highlightWhenVisible } from '$lib/code-highlight.js';
   import { localFilePath, localFileTarget, openWorktreeFile, pathFrom } from '$lib/worktree-files.js';
   import { worktreeFileUrl, worktreeImageType } from '../../shared/attachments.js';
+  import { withoutHidden } from '../../shared/drawn-text.js';
 
   const COPY_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>`;
 
@@ -26,14 +29,14 @@
     return {
       code({ text, lang }: { text: string; lang?: string }) {
         // Copies the block's own code text (see the click handler).
-        const copyBtn = `<button class="code-copy-btn" data-copy="${COPY_MARK}" title="Copy">${COPY_SVG}</button>`;
+        const copyBtn = `<button ${OWN_MARK} class="code-copy-btn" data-copy="${COPY_MARK}" title="Copy"></button>`;
 
         if (highlight && lang && hljs.getLanguage(lang)) {
-          return `<div class="code-block-wrapper"><pre class="hljs"><code class="language-${lang}" data-hl="${HIGHLIGHT_MARK}">${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
+          return `<div ${OWN_MARK} class="code-block-wrapper"><pre ${OWN_MARK} class="hljs"><code ${OWN_MARK} class="language-${lang}" data-hl="${HIGHLIGHT_MARK}">${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
         }
         // GitHub's change to put in place of the lines a comment is on (labelled in the styles).
-        const suggestion = lang === 'suggestion' ? ' class="language-suggestion"' : '';
-        return `<div class="code-block-wrapper"><pre class="hljs"><code${suggestion}>${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
+        const suggestion = lang === 'suggestion' ? ` ${OWN_MARK} class="language-suggestion"` : '';
+        return `<div ${OWN_MARK} class="code-block-wrapper"><pre ${OWN_MARK} class="hljs"><code${suggestion}>${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
       },
     };
   }
@@ -44,8 +47,8 @@
   const tableRenderer = {
     table(this: Renderer, token: Tokens.Table) {
       const encoded = encodeCopyText(token.raw.trim());
-      const copyBtn = `<button class="table-copy-btn" data-copy="${COPY_MARK}" data-code="${encoded}" aria-label="Copy table" title="Copy table (Shift+click for Markdown)">${COPY_SVG}</button>`;
-      return `<div class="table-wrapper"><div class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>${copyBtn}</div>`;
+      const copyBtn = `<button ${OWN_MARK} class="table-copy-btn" data-copy="${COPY_MARK}" data-code="${encoded}" aria-label="Copy table" title="Copy table (Shift+click for Markdown)"></button>`;
+      return `<div ${OWN_MARK} class="table-wrapper"><div ${OWN_MARK} class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>${copyBtn}</div>`;
     },
   };
 
@@ -55,7 +58,7 @@
     list(this: Renderer, token: Tokens.List) {
       const html = Renderer.prototype.list.call(this, token) as string;
       const last = token.ordered ? Number(token.start || 1) + token.items.length - 1 : 0;
-      return last >= 100 ? html.replace(/^<ol/, '<ol data-long') : html;
+      return last >= 100 ? html.replace(/^<ol/, `<ol ${OWN_MARK} data-long`) : html;
     },
   };
 
@@ -73,7 +76,7 @@
       if (local === null || !worktreeImageType(local)) return false;
       const alt = token.tokens ? this.parser.parseInline(token.tokens, this.parser.textRenderer) : token.text;
       const title = token.title ? ` title="${escapeAttr(token.title)}"` : '';
-      return `<img data-local-src="${escapeAttr(local)}" alt="${escapeAttr(alt)}"${title}>`;
+      return `<img ${OWN_MARK} data-local-src="${escapeAttr(local)}" alt="${escapeAttr(alt)}"${title}>`;
     },
   };
 
@@ -84,8 +87,7 @@
     link(this: Renderer, token: Tokens.Link) {
       const local = localFilePath(token.href);
       if (local === null) return false;
-      const title = token.title ? ` title="${escapeAttr(token.title)}"` : '';
-      return `<a href="#" data-local-href="${escapeAttr(token.href)}"${title}>${this.parser.parseInline(token.tokens)}</a>`;
+      return `<a ${OWN_MARK} href="#" data-local-href="${escapeAttr(token.href)}">${this.parser.parseInline(token.tokens)}</a>`;
     },
   };
 
@@ -95,6 +97,7 @@
     const instance = new Marked({ gfm: true, breaks: true });
     instance.use({ renderer: { ...codeRenderer(highlight), ...tableRenderer, ...listRenderer, ...imageRenderer, ...linkRenderer } });
     if (rules) instance.use(tagRules(rules));
+    instance.use(markdownLimits());
     return instance;
   }
 
@@ -110,28 +113,42 @@
   /** Raw HTML a reply can't use: a form would navigate the app window, and
    *  so would an image map's link, which the click handler doesn't see (it isn't an <a>).
    *  The rest would let it draw outside its own message, over a permission
-   *  prompt or in place of its command, or press one of the app's buttons
-   *  (a label's `for`). */
+   *  prompt or in place of its command. Of attributes, only those that say
+   *  what it holds and how that is laid out: the others can place it
+   *  elsewhere, press one of the app's buttons (a label's `for`), or pass it
+   *  off as part of the app (`role`, an id). Classes and the like are the
+   *  renderers' own (lib/own-html). */
   const SANITIZE = {
     FORBID_TAGS: ['form', 'style', 'dialog', 'map', 'area'],
-    FORBID_ATTR: ['style', 'popover', 'popovertarget', 'popovertargetaction', 'command', 'commandfor', 'for'],
+    ALLOWED_ATTR: [
+      'href', 'title', 'class', 'src', 'srcset', 'sizes', 'media', 'type', 'alt', 'width', 'height', 'loading',
+      'controls', 'poster', 'loop', 'muted', 'preload', 'open', 'checked', 'disabled', 'start', 'reversed', 'value',
+      'align', 'valign', 'colspan', 'rowspan', 'headers', 'scope', 'span', 'border', 'cellpadding', 'cellspacing',
+      'color', 'bgcolor', 'face', 'size', 'cite', 'datetime', 'dir', 'lang',
+    ],
   };
 
+  /** Our copy buttons, which get their icon last: the sanitizer leaves nothing
+   *  an SVG is drawn with. */
+  const COPY_BUTTON = new RegExp(`(<button [^>]*data-copy="${COPY_MARK}"[^>]*>)(?=</button>)`, 'g');
+
   export function renderMarkdown(content: string, opts: { highlight?: boolean; media?: boolean; tags?: TagRules['tags'] } = {}): string {
-    const sanitize = opts.media === false ? sanitizeComment : (html: string) => DOMPurify.sanitize(html, SANITIZE);
+    const sanitize = opts.media === false ? sanitizeComment : (html: string) => sanitizeRendered(html, SANITIZE);
     const instance = opts.media === false ? markedComment
       : opts.highlight === false ? markedStreaming
         : opts.tags === 'none' ? markedPlainTags : opts.tags === 'file' ? markedFile : markedInstance;
     try {
-      const raw = instance.parse(content) as string;
-      return sanitize(raw);
+      return sanitize(instance.parse(content) as string).replace(COPY_BUTTON, `$1${COPY_SVG}`);
     } catch {
-      return sanitize(content);
+      // As written: one that can't be drawn mustn't take the rest with it.
+      return `<p>${escapeHtml(opts.media === false ? withoutHidden(content) : content).replace(/\n/g, '<br>')}</p>`;
     }
   }
 </script>
 
 <script lang="ts">
+  import LinkQuestion from './LinkQuestion.svelte';
+
   /** `streaming`: the content is a live preview that re-renders on every
    *  flush, so skip syntax highlighting; the finalized message gets it. It
    *  is also rendered a block at a time: blocks that are done keep their
@@ -142,9 +159,12 @@
    *  from the worktree (its own folder); the worktree's when empty.
    *  `media` off: pictures and video become links, so showing it loads
    *  nothing (a PR comment, which anyone may write).
+   *  `onanchor`: opens a link within the text (`#x`), which does nothing without.
+   *  `onask`: asks about a link whose words say another address, in place of
+   *  the text: for text that goes before the answer may come.
    *  `tags`: which HTML tags in it work (lib/markdown-tags): a few useful ones
    *  unless set, `none` for the user's own words, `file` for a Markdown file. */
-  let { content, streaming = false, sessionId, baseDir = '', media = true, tags }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean; tags?: TagRules['tags'] } = $props();
+  let { content, streaming = false, sessionId, baseDir = '', media = true, onanchor, onask, tags }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean; onanchor?: (href: string) => void; onask?: (link: AskedLink) => void; tags?: TagRules['tags'] } = $props();
 
   let html = $derived(streaming ? '' : renderMarkdown(content, { media, tags }));
   let streamParts = $derived(streaming ? splitStreamingMarkdown(content) : null);
@@ -182,6 +202,18 @@
     } catch { /* ignore */ }
   }
 
+  let asked = $state.raw<AskedLink | null>(null);
+
+  /** Ask about a link, if its words say another address. */
+  function ask(anchor: HTMLAnchorElement, { ctrlKey, metaKey }: { ctrlKey: boolean; metaKey: boolean }): boolean {
+    const address = webAddress(anchor.getAttribute('href') ?? '');
+    if (!address || !saysAnotherAddress(anchor.textContent ?? '', address)) return false;
+    const link = { address, anchor, ctrlKey, metaKey };
+    if (onask) onask(link);
+    else asked = link;
+    return true;
+  }
+
   // One listener for the whole block, so content that re-renders (or grows
   // while streaming) needs nothing re-attached.
   $effect(() => {
@@ -198,15 +230,19 @@
       // browser. A file in the thread's worktree opens as main decides
       // (main/worktree-files.ts): a web page in the Preview tab, a Markdown
       // or other text file in the Focus panel, a PDF, video or spreadsheet in
-      // its default app; a click never runs a script. Every other link (`?x`, `#x`,
-      // mailto:) does nothing: followed, it would navigate or reload the app
+      // its default app; a click never runs a script. Every other link (`?x`, `#x`
+      // but for `onanchor`, mailto:) does nothing: followed, it would navigate or reload the app
       // window.
       const anchor = target.closest('a');
       if (!anchor) return;
       e.preventDefault();
       const href = anchor.getAttribute('href');
       if (href && /^https?:\/\//i.test(href)) {
-        openLink(href, e);
+        if (!ask(anchor, e)) openLink(href, e);
+        return;
+      }
+      if (onanchor && href?.startsWith('#') && anchor.dataset.localHref === undefined) {
+        onanchor(href);
         return;
       }
       const local = localFileTarget(anchor.dataset.localHref ?? href);
@@ -227,10 +263,17 @@
       note.textContent = `Image not found: ${img.dataset.localSrc}`;
       img.replaceWith(note);
     };
+    // The middle button opens a link in the system browser (main/window-guard.ts), as Ctrl+click does.
+    const onAuxClick = (e: MouseEvent) => {
+      const anchor = e.button === 1 ? (e.target as HTMLElement).closest('a') : null;
+      if (anchor && ask(anchor, { ctrlKey: true, metaKey: false })) e.preventDefault();
+    };
     container.addEventListener('click', onClick);
+    container.addEventListener('auxclick', onAuxClick);
     container.addEventListener('error', onError, true);
     return () => {
       container.removeEventListener('click', onClick);
+      container.removeEventListener('auxclick', onAuxClick);
       container.removeEventListener('error', onError, true);
     };
   });
@@ -272,6 +315,9 @@
     {@html html}
   {/if}
 </div>
+{#if asked}
+  <LinkQuestion link={asked} onanswer={() => { asked = null; }} />
+{/if}
 
 <style>
   .markdown-content {

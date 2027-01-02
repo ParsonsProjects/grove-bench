@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessage, ChatToolCallMessage } from '../stores/messages.svelte.js';
 import type { BackgroundTask } from '../stores/backgroundTask.svelte.js';
-import { isActive, monitorThread, RECENT_CALLS, searchText, type MonitorSource } from './agent-monitor.js';
+import { FINISHED_KEEP_MS, isActive, keepFinished, monitorThread, RECENT_CALLS, searchText, type MonitorSource, type MonitorThread } from './agent-monitor.js';
+
+afterEach(() => { vi.useRealTimers(); });
 
 let n = 0;
 function call(toolName: string, toolInput: unknown, extra: Partial<ChatToolCallMessage> = {}): ChatToolCallMessage {
@@ -89,6 +91,32 @@ describe('monitorThread: subagents', () => {
     expect(t.subagents[0].taskId).toBeUndefined();
   });
 
+  it('counts on from the time its task last said, through a long tool call', () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const reported = { durationMs: 20_000, reportedAt: 1_000_000 };
+    const src = source({
+      messages: [agentCall('agent-2', false)],
+      tasks: [task({ taskId: 'bg-1', toolUseId: 'agent-2', ...reported }), task({ taskId: 'wf', taskType: 'local_workflow', ...reported })],
+    });
+    expect(monitorThread(src).subagents.map((a) => a.durationMs)).toEqual([20_000, 20_000]);
+    vi.advanceTimersByTime(600_000);
+    expect(monitorThread(src).subagents.map((a) => a.durationMs)).toEqual([620_000, 620_000]);
+  });
+
+  it('says what a subagent waits for you on, whatever else it runs', () => {
+    const asks = (extra: Partial<ChatToolCallMessage>) => monitorThread(source({
+      waiting: 'Wants to run a command: npm run e2e',
+      messages: [
+        agentCall('agent-1', true), agentCall('agent-2', true),
+        call('Bash', { command: 'npm run e2e' }, { parentToolUseId: 'agent-1', pending: true, awaitingPermission: true, ...extra }),
+        call('Grep', { pattern: 'x' }, { parentToolUseId: 'agent-1', pending: true }),
+        call('Read', { file_path: '/repo/a.ts' }, { parentToolUseId: 'agent-2', pending: true }),
+      ],
+    })).subagents.map((a) => a.doing);
+    expect(asks({})).toEqual([{ kind: 'waiting', text: 'Wants to run a command: npm run e2e' }, expect.objectContaining({ kind: 'tool', name: 'Read' })]);
+    expect(asks({ toolCategory: 'question', toolName: 'AskUserQuestion', toolInput: { questions: [] } })[0]).toEqual({ kind: 'waiting', text: 'Waiting for your answer' });
+  });
+
   it('leaves out finished subagents', () => {
     const agent = agentCall('agent-4', false);
     const t = monitorThread(source({ messages: [agent], tasks: [task({ toolUseId: 'agent-4', status: 'completed' })] }));
@@ -146,6 +174,64 @@ describe('monitorThread: shells and monitors', () => {
       { taskId: 'b2', kind: 'monitor', description: 'Watch CI', command: 'gh run watch', stopping: false },
       { taskId: 'b3', kind: 'monitor', description: 'Watch the socket', stopping: false },
     ]);
+  });
+});
+
+describe('keepFinished', () => {
+  const thread = (id: string, extra: Partial<MonitorSource> = {}) => monitorThread(source({ id, title: id, ...extra }));
+  const shell = (taskId: string) => ({ taskId, description: taskId });
+  const ids = (threads: MonitorThread[]) => threads.map((t) => `${t.id}${t.finishedAt ? ' finished' : ''}`);
+
+  it('keeps a finished thread in its place, as it is now, for a while', () => {
+    const before = [thread('a'), thread('b'), thread('c')];
+    const now = [before[0], before[2]];
+    const ready = thread('b', { isRunning: false, state: 'ready' });
+    const kept = keepFinished(before, now, [...now, ready], 1000);
+    expect(ids(kept)).toEqual(['a', 'b finished', 'c']);
+    expect(kept[1]).toMatchObject({ state: 'ready', turnRunning: false });
+    expect(ids(keepFinished(kept, now, now, 1000 + FINISHED_KEEP_MS - 1))).toEqual(['a', 'b finished', 'c']);
+    expect(ids(keepFinished(kept, now, now, 1000 + FINISHED_KEEP_MS))).toEqual(['a', 'c']);
+  });
+
+  it('has one that runs again as running', () => {
+    const before = [thread('a'), thread('b')];
+    const ready = thread('b', { isRunning: false, state: 'ready' });
+    const kept = keepFinished(before, [before[0]], [before[0], ready], 1000);
+    expect(ids(kept)).toEqual(['a', 'b finished']);
+    expect(ids(keepFinished(kept, before, before, 2000))).toEqual(['a', 'b']);
+  });
+
+  it('keeps one that only left the filter as running, until it finishes', () => {
+    const before = [thread('a'), thread('b')];
+    const kept = keepFinished(before, [before[0]], before, 1000);
+    expect(ids(kept)).toEqual(['a', 'b']);
+    expect(kept[1]).toMatchObject({ turnRunning: true, leftAt: 1000 });
+    const ready = thread('b', { isRunning: false, state: 'ready' });
+    expect(ids(keepFinished(kept, [before[0]], [before[0], ready], 2000))).toEqual(['a', 'b finished']);
+    expect(ids(keepFinished(kept, [before[0]], before, 1000 + FINISHED_KEEP_MS))).toEqual(['a']);
+    expect(keepFinished(kept, before, before, 2000)[1].leftAt).toBeUndefined();
+  });
+
+  it('shows one that was closed as closed, with nothing left to stop', () => {
+    const before = [thread('a', { shells: [shell('sh')] }), thread('b')];
+    const [a] = keepFinished(before, [before[1]], [before[1]], 1000);
+    expect(a).toMatchObject({ id: 'a', state: 'stopped', turnRunning: false, doing: { kind: 'idle' }, finishedAt: 1000 });
+    expect(a.shells).toEqual([expect.objectContaining({ taskId: 'sh', finishedAt: 1000 })]);
+  });
+
+  it("keeps a thread's finished subagents and shells among the ones still running", () => {
+    const agents = (...pending: boolean[]) => pending.map((p, i) => agentCall(`agent-${i}`, p));
+    const before = [thread('a', { messages: agents(true, true), shells: [shell('s1'), shell('s2')] })];
+    const now = [thread('a', { messages: agents(false, true), shells: [shell('s2')] })];
+    const [a] = keepFinished(before, now, now, 1000);
+    expect(a.finishedAt).toBeUndefined();
+    expect(a.subagents.map((s) => [s.toolUseId, s.finishedAt, s.doing.kind])).toEqual([['agent-0', 1000, 'idle'], ['agent-1', undefined, 'working']]);
+    expect(a.shells.map((s) => [s.taskId, s.finishedAt])).toEqual([['s1', 1000], ['s2', undefined]]);
+  });
+
+  it('gives back the same rows when none has finished', () => {
+    const now = [thread('a')];
+    expect(keepFinished([thread('a')], now, now, 1000)[0]).toBe(now[0]);
   });
 });
 

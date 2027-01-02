@@ -41,7 +41,9 @@
       case 'not-available': return "You're up to date.";
       case 'available': return `Version ${status.info.version} is available.`;
       case 'downloading': return `Downloading version ${status.info.version} (${Math.round(status.percent)}%).`;
-      case 'downloaded': return `Version ${status.info.version} is ready. Restart from the title bar to install it, or it installs when you next quit.`;
+      case 'downloaded': return status.cantInstall
+        ? `Version ${status.info.version} is ready, but it can't be installed. ${status.cantInstall}`
+        : `Version ${status.info.version} is ready. Restart from the title bar to install it, or it installs when you next quit.`;
       case 'error': return status.during === 'download'
         ? `The download failed: ${status.message}`
         : `Couldn't check for updates: ${status.message}`;

@@ -778,6 +778,8 @@ class AgentSessionManager {
       runConventions: promptConventions,
       toldConventions: opts.resumeSessionId ? null : '',
       userAppendPrompt,
+      ownAppendPrompt: opts.appendSystemPrompt != null,
+      cavemanMode: appSettings.cavemanMode,
       customSystemPrompt: opts.customSystemPrompt ?? null,
       allowedTools: opts.allowedTools ? new Set(opts.allowedTools) : null,
       outputFormat: opts.outputFormat ?? null,
@@ -1882,31 +1884,77 @@ class AgentSessionManager {
     return this.pendingSetups.get(id);
   }
 
-  /**
-   * Resolve once the session has a live query handle. If none is installed
-   * but a new query is being initialized (e.g. right after stop), waits for it
-   * to become ready. An agent that is asleep, has ended or didn't start is
-   * started again first. Returns false when there is nothing to send to.
-   */
-  private async awaitQueryHandle(session: ManagedSession): Promise<boolean> {
-    const id = session.id;
-    const QUERY_READY_TIMEOUT_MS = 30_000;
-    // A Stop is under way. If the agent doesn't stop it is ended, and would
-    // take this prompt with it.
-    if (session.interruptSettled) await within(session.interruptSettled, QUERY_READY_TIMEOUT_MS);
+  /** Its agent ended by itself, or none started and none is starting. Not
+   *  read from the status: one restarted by a rewind says 'stopped' until its
+   *  first prompt. */
+  private hasNoAgent(session: ManagedSession): boolean {
+    return session.status !== 'sleeping' && (session.queryHandle ? !!session.agentEnded : !session.resolveQueryReady);
+  }
+
+  /** Stop an agent that a message should find started again, with what
+   *  changed in Settings since. */
+  private async startAfresh(session: ManagedSession): Promise<void> {
+    const { id } = session;
     // Its API key was changed in Settings since its agent started, which got
     // the old one: this message goes with the one saved now.
     if (session.keyVersion !== undefined && session.keyVersion !== apiKeyVersion(session.adapter.id) && !sleepRefusal(session)) {
       logger.info(`[sendMessage] session=${id} starts its agent again with the changed API key`);
       await this.sleepSession(id);
     }
+    // The first message since a /clear starts a conversation, which gets the
+    // instructions set in Settings now. An agent with them in its system
+    // prompt has to start again for that: not while that would end other work.
+    const cleared = session.justCleared;
+    session.justCleared = false;
+    if (cleared && !session.adapter.capabilities.instructionsByMessage && this.promptSettingsChanged(session)
+      // Nor while there is something in it: a steer the agent read counts.
+      && !session.eventHistory.some((e) => e.type === 'user_message' || e.type === 'assistant_text' || e.type === 'assistant_tool_use' || e.type === 'thinking')) {
+      const refusal = session.status === 'sleeping' || this.hasNoAgent(session) ? null : sleepRefusal(session);
+      if (refusal) {
+        logger.info(`[sendMessage] session=${id} keeps its instructions: ${refusal}`);
+        session.emit?.({ type: 'status', message: 'The instructions changed in Settings wait for a later /clear, so the work this agent still has under way isn\'t cut off.' });
+      } else {
+        logger.info(`[sendMessage] session=${id} starts its agent again with the changed instructions`);
+        // There is nothing in it to go on with, and its prompt is the old one.
+        session.providerSessionId = null;
+        worktreeManager.saveProviderSessionId(id, '').catch(() => { /* non-fatal */ });
+        if (!this.hasNoAgent(session)) await this.sleepSession(id);
+      }
+    }
+  }
+
+  /**
+   * Resolve once the session has a live query handle. If none is installed
+   * but a new query is being initialized (e.g. right after stop), waits for it
+   * to become ready. An agent that is asleep, has ended or didn't start is
+   * started again first. Returns false when there is nothing to send to.
+   * One message at a time, so they reach the agent in the order they came.
+   */
+  private async awaitQueryHandle(session: ManagedSession): Promise<boolean> {
+    const before = session.awaitingHandle;
+    const mine = (async () => {
+      await before?.catch(() => false);
+      return this.findQueryHandle(session);
+    })();
+    session.awaitingHandle = mine;
+    try {
+      return await mine;
+    } finally {
+      if (session.awaitingHandle === mine) session.awaitingHandle = null;
+    }
+  }
+
+  private async findQueryHandle(session: ManagedSession): Promise<boolean> {
+    const id = session.id;
+    const QUERY_READY_TIMEOUT_MS = 30_000;
+    // A Stop is under way. If the agent doesn't stop it is ended, and would
+    // take this prompt with it.
+    if (session.interruptSettled) await within(session.interruptSettled, QUERY_READY_TIMEOUT_MS);
+    await this.startAfresh(session);
     // A message for a sleeping conversation wakes it; the send then waits for
     // the restarted agent like a send right after a stop does.
     if (session.status === 'sleeping') this.wake(session);
-    // Its agent ended by itself, or none started and none is starting. Not
-    // read from the status: one restarted by a rewind says 'stopped' until its
-    // first prompt.
-    else if (!session.destroying && (session.queryHandle ? session.agentEnded : !session.resolveQueryReady)) this.restartEnded(session);
+    else if (!session.destroying && this.hasNoAgent(session)) this.restartEnded(session);
     if (!session.queryHandle && session.queryReady) {
       logger.debug(`[sendMessage] session=${id} waiting for queryHandle after stop`);
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -3220,15 +3268,31 @@ class AgentSessionManager {
 
   /**
    * Instructions for a conversation that starts afresh, with the project's
-   * conventions as they are now. Built again only when those changed: the
-   * same text keeps the provider's prompt cache.
+   * conventions, and the system prompt append and response style in Settings,
+   * as they are now. Built again only when those changed: the same text keeps
+   * the provider's prompt cache.
    */
   private freshInstructions(session: ManagedSession): string | null {
     const now = memory.conventionsDigest(session.repoPath);
-    if (now !== null && now !== session.promptConventions) this.rebuildAppendPrompt(session);
+    const changed = this.promptSettingsChanged(session);
+    if (changed) Object.assign(session, this.promptSettings(session));
+    if (changed || (now !== null && now !== session.promptConventions)) this.rebuildAppendPrompt(session);
     session.conventionsNote = null;
     this.toldConventions(session, session.adapter.capabilities.instructionsByMessage ? session.promptConventions : '');
     return session.appendSystemPrompt;
+  }
+
+  /** What Settings adds to the system prompt now, but for a thread with an
+   *  addition of its own. */
+  private promptSettings(session: ManagedSession): Pick<ManagedSession, 'userAppendPrompt' | 'cavemanMode'> {
+    const { defaultSystemPromptAppend, cavemanMode } = settings.getSettings();
+    return { userAppendPrompt: session.ownAppendPrompt ? session.userAppendPrompt : defaultSystemPromptAppend || null, cavemanMode };
+  }
+
+  /** Whether that isn't what the thread's prompt was built with. */
+  private promptSettingsChanged(session: ManagedSession): boolean {
+    const now = this.promptSettings(session);
+    return now.userAppendPrompt !== session.userAppendPrompt || now.cavemanMode !== session.cavemanMode;
   }
 
   /**
@@ -3291,14 +3355,15 @@ class AgentSessionManager {
 
   /** Grove's part of the system prompt, built again from what it is made of
    *  now: the thread's linked projects (as its agent is told about them),
-   *  memory, follow-ups, caveman mode and the user's own addition. */
+   *  memory and follow-ups. The response style and the user's own addition
+   *  stay those of the conversation (freshInstructions takes new ones). */
   private rebuildAppendPrompt(session: ManagedSession): void {
     const parts = appendedSystemPromptParts({
       threadId: session.id,
       cwd: session.worktreePath,
       repoPath: session.repoPath,
       userAppend: session.userAppendPrompt,
-      cavemanMode: settings.getSettings().cavemanMode,
+      cavemanMode: session.cavemanMode,
       linked: linkedProjectNotes(session.linked, session.adapter.capabilities.additionalDirectoryInstructions === true, threadProjects(session)),
       otherProjects: unlinkedProjects(session.otherProjects, session.linked),
     });
@@ -4173,6 +4238,7 @@ class AgentSessionManager {
       // What its own conversation said of the conventions isn't known now.
       this.toldConventions(session, back ? UNSURE_CONVENTIONS : '');
       session.pendingResumeAt = null;
+      session.justCleared = false;
       session.handoffSent = undefined;
       // So do its commands, which say what a message to it is (isSlashCommand).
       this.setSystemInfo(session, NO_SYSTEM_INFO);
@@ -4555,6 +4621,7 @@ class AgentSessionManager {
     const now = handle.getSessionId();
     session.providerSessionId = now && now !== session.providerSessionId ? now : null;
     session.pendingResumeAt = null;
+    session.justCleared = true;
     session.memorySeen.clear();
     this.conventionsForgotten(session, 'all');
     worktreeManager.saveProviderSessionId(session.id, session.providerSessionId ?? '').catch((e) => {

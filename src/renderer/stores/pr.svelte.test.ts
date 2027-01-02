@@ -4,6 +4,7 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 import { prStore, prActionError, updateBranchNote } from './pr.svelte.js';
 import { store as sessionStore } from './sessions.svelte.js';
 import { messageStore } from './messages.svelte.js';
+import { windowBack, windowLeft } from '../lib/looking-at.js';
 import { settingsStore } from './settings.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
@@ -115,6 +116,93 @@ describe('PR alert gating by session status', () => {
     expect(mockGroveBench.notify).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'pr_alert', sessionId: SID }),
     );
+  });
+
+  /** An open thread as a restart leaves it: its agent starts once it is opened. */
+  const restored = () => {
+    setStatus('stopped');
+    sessionStore.deferResume(SID);
+  };
+
+  it('alerts a thread not opened since the launch, from what it finds first on, and not again as it opens', async () => {
+    restored();
+    try {
+      const old = pr({ commentSignature: ['c1'], checks: { total: 2, passed: 1, failed: 1, pending: 0 }, failingChecks: ['lint'] });
+      await refreshWith(old);
+      expect(mockGroveBench.notify).not.toHaveBeenCalled();
+
+      const now = pr({ headSha: 'sha-2', commentSignature: ['c1', 'c2'], checks: { total: 2, passed: 1, failed: 1, pending: 0 }, failingChecks: ['build'] });
+      await refreshWith(now);
+      expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'ci_failed', checks: ['build'] }, { kind: 'new_comments', count: 1 }]);
+      expect(mockGroveBench.notify).toHaveBeenCalledTimes(2);
+      expect(sessionStore.needsAttention[SID]).toBe(true);
+
+      setStatus('running');
+      await refreshWith(now);
+      expect(mockGroveBench.notify).toHaveBeenCalledTimes(2);
+    } finally {
+      sessionStore.clearDeferredResume(SID);
+    }
+  });
+
+  it('alerts an open thread whose agent could not start', async () => {
+    setStatus('error');
+    await refreshWith(pr({ commentSignature: ['c1'] }));
+    await refreshWith(pr({ commentSignature: ['c1', 'c2'] }));
+    expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'new_comments', count: 1 }]);
+    expect(mockGroveBench.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts no automatic turn, and no agent, in a thread not opened since the launch', async () => {
+    vi.useFakeTimers();
+    restored();
+    prStore.setAuto(SID, { fixCi: true, addressReviews: true });
+    try {
+      await refreshWith(pr());
+      await refreshWith(pr({ commentSignature: ['c1'], checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['build'] }));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(prStore.getAlerts(SID)).toMatchObject([{ kind: 'ci_failed' }, { kind: 'new_comments', count: 1 }]);
+      expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
+      expect(mockGroveBench.resumeSession).not.toHaveBeenCalled();
+      expect(mockGroveBench.wakeSession).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      prStore.clear(SID);
+      sessionStore.clearDeferredResume(SID);
+    }
+  });
+
+  it('says an edited comment is edited, not new', async () => {
+    setStatus('running');
+    const bodies = () => (mockGroveBench.notify.mock.calls as unknown as [{ body: string }][]).map(([req]) => req.body);
+    await refreshWith(pr({ commentSignature: ['c1#a', 'c2#a'] }));
+    await refreshWith(pr({ commentSignature: ['c1#b', 'c2#a'] }));
+    await refreshWith(pr({ commentSignature: ['c1#c', 'c2#b'] }));
+    await refreshWith(pr({ commentSignature: ['c1#d', 'c2#b', 'c3#a'] }));
+    await refreshWith(pr({ commentSignature: ['c1#d', 'c2#b', 'c3#a', 'c4#a', 'c5#a'] }));
+    expect(bodies()).toEqual([
+      '1 review comment on the PR was edited',
+      '2 review comments on the PR were edited',
+      '1 new review comment on the PR, and 1 edited',
+      '2 new review comments on the PR',
+    ]);
+  });
+
+  it('marks the open thread unread when one comes while you are in another app, and not otherwise', async () => {
+    setStatus('running');
+    sessionStore.activeSessionId = SID;
+    try {
+      await refreshWith(pr({ commentSignature: ['c1'] }));
+      await refreshWith(pr({ commentSignature: ['c1', 'c2'] }));
+      expect(sessionStore.needsAttention[SID]).toBeUndefined();
+      windowLeft();
+      await refreshWith(pr({ commentSignature: ['c1', 'c2', 'c3'] }));
+      expect(sessionStore.needsAttention[SID]).toBe(true);
+    } finally {
+      windowBack();
+      sessionStore.activeSessionId = null;
+      sessionStore.needsAttention = {};
+    }
   });
 
   it('alerts a sleeping session: it is still open and a message wakes it', async () => {
@@ -776,7 +864,52 @@ describe('global sweep', () => {
     expect(at.slice(0, 8)).toEqual([0, 60, 186, 432, 918, 1404, 1890, 1950]);
   });
 
-  it('skips sweeps while hidden and runs one immediately when shown again', async () => {
+  /** With desktop notifications of PRs on or off. */
+  async function withPrAlerts(on: boolean, run: () => Promise<void>) {
+    const before = settingsStore.current;
+    settingsStore.current = { ...before, notifyOnPrAlert: on, closeWindow: 'quit' };
+    try {
+      await run();
+    } finally {
+      settingsStore.current = before;
+    }
+  }
+
+  it('checks every 5 minutes while minimised, also the thread on screen, when PR notifications are on', () => withPrAlerts(true, async () => {
+    mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
+    prStore.setViewing(A);
+    await vi.advanceTimersByTimeAsync(0);
+    mockGroveBench.getPrs.mockClear();
+    hidden = true;
+    prStore.startGlobalPolling(() => [A, B]);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    for (const id of [A, B]) {
+      expect(fetchesOf(id)).toBeGreaterThanOrEqual(11);
+      expect(fetchesOf(id)).toBeLessThanOrEqual(13);
+    }
+  }));
+
+  it('notifies of a check that fails while the window is minimised', () => withPrAlerts(true, async () => {
+    mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
+    prStore.startGlobalPolling(() => [A]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    hidden = true;
+    mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9, checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['test'] })]);
+    await vi.advanceTimersByTimeAsync(7 * 60_000);
+    expect(mockGroveBench.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'pr_alert', sessionId: A, body: 'CI failing: test' }));
+  }));
+
+  it('checks only the threads with an automatic turn ticked while minimised with PR notifications off', () => withPrAlerts(false, async () => {
+    mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
+    prStore.setAuto(B, { fixCi: true });
+    hidden = true;
+    prStore.startGlobalPolling(() => [A, B]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchesOf(A)).toBe(0);
+    expect(fetchesOf(B)).toBe(1);
+  }));
+
+  it('skips sweeps while hidden with PR notifications off, and runs one immediately when shown again', () => withPrAlerts(false, async () => {
     mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
     prStore.startGlobalPolling(() => [A]);
 
@@ -789,7 +922,7 @@ describe('global sweep', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(mockGroveBench.getPrs).toHaveBeenCalledWith(A);
     expect(prStore.getPr(A)?.number).toBe(9);
-  });
+  }));
 
   it('keeps sweeping while the window is hidden in the tray', async () => {
     mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
@@ -1145,33 +1278,10 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     expect(turns()).toHaveLength(1);
   });
 
-  it('waits while the window is hidden, and sends on the first fetch once it shows', async () => {
+  it.each(['quit', 'tray'] as const)("doesn't wait while the window is hidden (close button: %s)", async (closeWindow) => {
     let hidden = false;
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
-    try {
-      prStore.setAuto(SID, { fixCi: true });
-      await refreshWith(running('sha-2'));
-      busy();
-      await refreshWith(failing('sha-2'));
-      free();
-      await refreshWith(failing('sha-2'));
-      hidden = true;
-      mockGroveBench.getPrs.mockClear();
-      await settle();
-      expect(mockGroveBench.getPrs).not.toHaveBeenCalled();
-
-      hidden = false;
-      await refreshWith(failing('sha-2')); // the sweep as the window shows
-      expect(turns()).toHaveLength(1);
-    } finally {
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
-    }
-  });
-
-  it("doesn't wait while the window is hidden in the tray", async () => {
-    let hidden = false;
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
-    settingsStore.current = { ...settingsStore.current, closeWindow: 'tray' };
+    settingsStore.current = { ...settingsStore.current, closeWindow };
     try {
       prStore.setAuto(SID, { fixCi: true });
       await refreshWith(running('sha-2'));

@@ -22,7 +22,11 @@
   import GitBranchIcon from '@lucide/svelte/icons/git-branch';
   import TerminalIcon from '@lucide/svelte/icons/terminal';
 
-  let { selection }: { selection: MonitorSelection | null } = $props();
+  let { selection, rows }: {
+    selection: MonitorSelection | null;
+    /** The threads as drawn, with the rows of what has finished. */
+    rows: readonly MonitorThread[];
+  } = $props();
 
   type Shown =
     | { kind: 'thread'; t: MonitorThread }
@@ -30,22 +34,33 @@
     | { kind: 'shell'; t: MonitorThread; sh: MonitorShell }
     | { kind: 'none' };
 
-  /** The selection in the latest snapshot; its thread when the subagent or
-   *  shell has finished since. */
-  let shown = $derived.by((): Shown => {
+  /** What was shown last, for a subagent or shell that has gone since. */
+  let last: Shown = { kind: 'none' };
+  /** The selection in the latest snapshot. A subagent or shell that has
+   *  finished stays as it was last seen, with nothing to stop: its thread in
+   *  its place would put the turn's Stop where its own was. */
+  let shown = $derived.by((): Shown => (last = find(last)));
+  function find(before: Shown): Shown {
     const sel = selection;
     const t = sel && monitor.threads.find((x) => x.id === sel.threadId);
     if (!sel || !t) return { kind: 'none' };
+    const drawn = rows.find((x) => x.id === t.id);
     if (sel.kind === 'subagent') {
-      const a = t.subagents.find((x) => x.toolUseId === sel.toolUseId);
-      return a ? { kind: 'subagent', t, a } : { kind: 'thread', t };
+      const is = (x: MonitorSubagent) => x.toolUseId === sel.toolUseId;
+      const a = t.subagents.find(is);
+      if (a) return { kind: 'subagent', t, a };
+      const was = drawn?.subagents.find(is) ?? (before.kind === 'subagent' && before.t.id === t.id && is(before.a) ? before.a : undefined);
+      return was ? { kind: 'subagent', t, a: { ...was, doing: { kind: 'idle' }, finishedAt: was.finishedAt ?? Date.now() } } : { kind: 'thread', t };
     }
     if (sel.kind === 'shell') {
-      const sh = t.shells.find((x) => x.taskId === sel.taskId);
-      return sh ? { kind: 'shell', t, sh } : { kind: 'thread', t };
+      const is = (x: MonitorShell) => x.taskId === sel.taskId;
+      const sh = t.shells.find(is);
+      if (sh) return { kind: 'shell', t, sh };
+      const was = drawn?.shells.find(is) ?? (before.kind === 'shell' && before.t.id === t.id && is(before.sh) ? before.sh : undefined);
+      return was ? { kind: 'shell', t, sh: { ...was, finishedAt: was.finishedAt ?? Date.now() } } : { kind: 'thread', t };
     }
     return { kind: 'thread', t };
-  });
+  }
 
   const HEADINGS: Record<Shown['kind'], string> = { thread: 'Thread', subagent: 'Subagent', shell: 'Background', none: 'Details' };
 </script>
@@ -120,7 +135,7 @@
     <div class="flex flex-wrap gap-2">
       <Button variant="subtle" size="xs" onclick={() => monitor.openThread(t.id)}><AppWindowIcon />Open thread</Button>
       {#if t.turnRunning}
-        <Button variant="outline-destructive" size="xs" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}Interrupt turn</Button>
+        <Button variant="outline-destructive" size="xs" data-monitor-stop="turn {t.id}" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}Interrupt turn</Button>
       {/if}
     </div>
     {@render errorNotice()}
@@ -142,7 +157,7 @@
             <li>
               <button class="flex w-full min-w-0 items-center gap-2 px-1.5 py-1 text-left hover:bg-accent" onclick={() => monitor.select({ kind: 'subagent', threadId: t.id, toolUseId: a.toolUseId })}>
                 <Pulse size="xs" />
-                <span class="shrink-0 text-purple-400">{a.type}</span>
+                <span class="max-w-1/2 shrink-0 truncate text-purple-400">{a.type}</span>
                 <span class="truncate text-muted-foreground">{a.description}</span>
                 <span class="ml-auto shrink-0 text-muted-foreground">&rsaquo;</span>
               </button>
@@ -195,24 +210,24 @@
              shown), so it has no thread of its own to open. -->
         <Button variant="subtle" size="xs" onclick={() => monitor.openThread(t.id)}><AppWindowIcon />Open thread</Button>
       {/if}
-      {#if a.taskId}
+      {#if a.taskId && !a.finishedAt}
         {@const taskId = a.taskId}
-        <Button variant="outline-destructive" size="xs" busy={a.stopping} class="aria-busy:cursor-wait" onclick={() => monitor.stopTask(t.id, taskId)}>{@render stopIcon()}{a.stopping ? 'Stopping…' : 'Stop subagent'}</Button>
-      {:else if t.turnRunning}
-        <Button variant="outline-destructive" size="xs" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}Interrupt turn</Button>
+        <Button variant="outline-destructive" size="xs" busy={a.stopping} class="aria-busy:cursor-wait" data-monitor-stop="task {taskId}" onclick={() => monitor.stopTask(t.id, taskId)}>{@render stopIcon()}{a.stopping ? 'Stopping…' : 'Stop subagent'}</Button>
+      {:else if t.turnRunning && !a.finishedAt}
+        <Button variant="outline-destructive" size="xs" data-monitor-stop="turn {t.id}" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}Interrupt turn</Button>
       {/if}
     </div>
-    {#if !a.background}
+    {#if !a.background && !a.finishedAt}
       <p class="text-caption text-muted-foreground">It stops only with the turn. Interrupting also ends any other subagent the turn waits on, but not background ones.</p>
     {/if}
     {@render errorNotice()}
 
-    {@render now(a.doing, 'Working')}
+    {@render now(a.doing, a.finishedAt ? 'Finished' : 'Working')}
 
     <div class="grid grid-cols-3 gap-2">
       {@render stat('Tool calls', String(a.toolUses))}
       {#if a.tokens}{@render stat('Tokens', formatTokens(a.tokens))}{/if}
-      {#if a.durationMs}{@render stat('Running for', formatAgentTime(a.durationMs))}{/if}
+      {#if a.durationMs}{@render stat(a.finishedAt ? 'Ran for' : 'Running for', formatAgentTime(a.durationMs))}{/if}
     </div>
 
     {#if a.prompt}
@@ -236,9 +251,11 @@
       {@render inThread(t)}
     </div>
 
-    <div class="flex gap-2">
-      <Button variant="outline-destructive" size="xs" busy={sh.stopping} class="aria-busy:cursor-wait" onclick={() => monitor.stopTask(t.id, sh.taskId)}>{@render stopIcon()}{sh.stopping ? 'Stopping…' : `Stop ${sh.kind}`}</Button>
-    </div>
+    {#if !sh.finishedAt}
+      <div class="flex gap-2">
+        <Button variant="outline-destructive" size="xs" busy={sh.stopping} class="aria-busy:cursor-wait" data-monitor-stop="task {sh.taskId}" onclick={() => monitor.stopTask(t.id, sh.taskId)}>{@render stopIcon()}{sh.stopping ? 'Stopping…' : `Stop ${sh.kind}`}</Button>
+      </div>
+    {/if}
     {@render errorNotice()}
 
     {#if sh.command}
@@ -249,7 +266,7 @@
     {/if}
 
     <p class="text-caption text-muted-foreground">
-      It keeps going after the turn ends, until it finishes, you stop it, or the thread's agent stops.
+      {#if sh.finishedAt}It has finished.{:else}It keeps going after the turn ends, until it finishes, you stop it, or the thread's agent stops.{/if}
     </p>
   {/if}
 </div>

@@ -3,9 +3,12 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
-vi.mock('dompurify', () => ({
-  default: { addHook: () => {}, sanitize: (html: string) => html },
-}));
+// The default export is a factory in this environment; build a real
+// sanitizer on jsdom's window rather than stubbing it out.
+vi.mock('dompurify', async () => {
+  const actual = await vi.importActual<{ default: (w: Window) => unknown }>('dompurify');
+  return { default: actual.default(window) };
+});
 
 import OutputPanel from './OutputPanel.svelte';
 import ThreadCommentsBar from './ThreadCommentsBar.svelte';

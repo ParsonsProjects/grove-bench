@@ -28,7 +28,10 @@ export function previewKeyAction(input: KeyInput): PreviewKeyAction | null {
   if (input.type !== 'keyDown') return null;
   const ctrl = input.control || input.meta;
   const { key, shift, alt } = input;
-  const lower = key.toLowerCase();
+  // A layout with no Latin letters (Russian, Greek) goes by where the key is.
+  // One that moves them (Dvorak, Turkish F) goes by the letter it types.
+  const place = /^[^\p{ASCII}\p{Script=Latin}]$/u.test(key) ? /^Key([A-Z])$/.exec(input.code ?? '')?.[1] : undefined;
+  const lower = (place ?? key).toLowerCase();
 
   if (key === 'F5') return { kind: 'page', command: ctrl || shift ? 'hardReload' : 'reload' };
   if (ctrl && !alt && lower === 'r') return { kind: 'page', command: shift ? 'hardReload' : 'reload' };
@@ -36,7 +39,7 @@ export function previewKeyAction(input: KeyInput): PreviewKeyAction | null {
   if (alt && !ctrl && key === 'ArrowLeft') return { kind: 'page', command: 'back' };
   if (alt && !ctrl && key === 'ArrowRight') return { kind: 'page', command: 'forward' };
   if ((ctrl && !alt && !shift && lower === 'l') || (alt && !ctrl && lower === 'd')) return { kind: 'focusAddress' };
-  if (ctrl && !alt && !shift && (lower === 'f' || (key > '\u007f' && input.code === 'KeyF'))) return { kind: 'find' };
+  if (ctrl && !alt && !shift && lower === 'f') return { kind: 'find' };
 
   if (isGroveWindowShortcut({ key, code: input.code, ctrl, shift, alt })) return { kind: 'grove' };
   return null;

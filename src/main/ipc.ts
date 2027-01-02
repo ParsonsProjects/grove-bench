@@ -2715,7 +2715,7 @@ export function registerHandlers() {
   ipcMain.handle(IPC.GIT_REBASE, async (_event, sessionId: string, onto: string) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
-    if (typeof onto !== 'string' || !onto.trim() || onto.startsWith('-')) return { success: false, error: 'Pick a branch to rebase onto.' };
+    if (typeof onto !== 'string' || !onto.trim() || onto.trim().startsWith('-')) return { success: false, error: 'Pick a branch to rebase onto.' };
     logger.info(`Rebasing session ${sessionId} (${worktree.branch}) onto ${onto}`);
     const branch = onto.trim();
     const { repoPath } = worktree;
@@ -3833,6 +3833,9 @@ export function registerHandlers() {
       throw e;
     });
     if (!stat) return null;
+    // A link in the project may lead out of it.
+    const real = await resolveWorktreeFile(worktree.path, resolved);
+    if (!real) throw new Error('Path traversal not allowed');
     if (stat.isDirectory()) {
       // Return a listing of the files under this directory
       const prefix = path.relative(worktree.path, resolved).replace(/\\/g, '/');
@@ -3840,7 +3843,7 @@ export function registerHandlers() {
         .filter(f => f.startsWith(prefix ? prefix + '/' : ''));
       return entries.join('\n');
     }
-    return readForMessage(resolved, stat.size);
+    return readForMessage(real, stat.size);
   });
 
   // ─── Auto-updater ───

@@ -9,6 +9,7 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
+  import { linkedStore } from '../stores/linked.svelte.js';
   import { threadWorking } from '../lib/thread-working.js';
   import { hasAgentReply } from '../lib/message-view.js';
   import { nextBranchStep, openNextStep } from '../lib/next-step.js';
@@ -26,16 +27,27 @@
       && !messageStore.needsInput(sessionId)
       && hasAgentReply(messageStore.getMessages(sessionId)),
   );
-  let files = $derived(gitStatusStore.getChanged(sessionId).length);
+  let ownFiles = $derived(gitStatusStore.getChanged(sessionId).length);
+  /** Those in linked projects too, as the header counts them. */
+  let files = $derived(ownFiles + linkedStore.uncommitted(sessionId));
   let looking = $derived(['changes', 'checkpoints'].includes(messageStore.getActiveTab(sessionId)));
   let next = $derived(nextBranchStep(sessionId));
+
+  /** Changes, on a project that has some: the one picked there, else the
+   *  thread's own, else the first linked one. */
+  function look() {
+    const changed = linkedStore.get(sessionId).filter((l) => l.uncommitted).map((l) => l.repoPath);
+    const picked = linkedStore.shown(sessionId);
+    if (picked === null ? ownFiles === 0 : !changed.includes(picked)) linkedStore.show(sessionId, ownFiles > 0 ? null : changed[0] ?? null);
+    openPanel(sessionId, 'changes');
+  }
 </script>
 
 {#if idle && ((files > 0 && !looking) || next)}
   <div class="flex flex-wrap items-center gap-2 px-4 pt-3 text-xs text-muted-foreground" data-testid="what-next">
     <span>What next?</span>
     {#if files > 0 && !looking}
-      <Button variant="subtle" size="xs" onclick={() => openPanel(sessionId, 'changes')}><FileDiffIcon />Look at {files} changed file{files === 1 ? '' : 's'}</Button>
+      <Button variant="subtle" size="xs" onclick={look}><FileDiffIcon />Look at {files} changed file{files === 1 ? '' : 's'}</Button>
     {/if}
     {#if next}
       {@const step = next}

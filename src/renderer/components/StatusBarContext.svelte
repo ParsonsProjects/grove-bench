@@ -112,11 +112,11 @@
     <!-- Legend -->
     <div class="flex gap-3 mb-3 text-muted-foreground">
       <span class="flex items-center gap-1">
-        <span class="w-2 h-2 inline-block {usedBarClass}"></span>
+        <span class="w-2 h-2 inline-block {usedBarClass}" data-block="full"></span>
         Used
       </span>
       <span class="flex items-center gap-1">
-        <span class="w-2 h-2 bg-muted inline-block"></span>
+        <span class="w-2 h-2 bg-muted inline-block" data-block="empty"></span>
         Free
       </span>
     </div>

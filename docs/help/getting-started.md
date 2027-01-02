@@ -1,6 +1,6 @@
 # Getting Started
 
-Grove Bench lets you run several AI coding threads with Claude Code at the same time, each with its own terminal. In a git project, each thread works in its own copy of the project (a git worktree), so their changes stay apart. A folder without git works too, but its threads edit the folder directly.
+Grove Bench lets you run several AI coding threads at the same time, with Claude Code or [another agent](#other-agents), each with its own terminal. In a git project, each thread works in its own copy of the project (a git worktree), so their changes stay apart. A folder without git works too, but its threads edit the folder directly.
 
 ## Quick Start
 
@@ -83,7 +83,7 @@ Once a thread is running, type your instructions in the **prompt editor** at the
 3. Make changes, run commands, and iterate
 4. Ask for permission before potentially destructive actions
 
-You can monitor progress in the **Thread** tab and review file changes in the **Changes** tab.
+You can follow its progress in the thread and review file changes in the **Changes** tab.
 
 ## Finishing a Thread
 

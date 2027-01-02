@@ -56,15 +56,27 @@
     </Badge>
   {:else if status?.state === 'downloaded'}
     {@const version = status.info.version}
-    <Button
-      variant="default"
-      size="2xs"
-      onclick={restart}
-      busy={restarting}
-      title="Version {version} is ready. Restart now to install it, or it installs when you next quit."
-    >
-      {restarting ? 'Restarting...' : 'Restart to update'}
-    </Button>
+    {#if status.cantInstall}
+      <Button
+        variant="outline-destructive"
+        size="2xs"
+        onclick={restart}
+        busy={restarting}
+        title="Version {version} is ready, but it can't be installed. {status.cantInstall}"
+      >
+        No room to update, retry
+      </Button>
+    {:else}
+      <Button
+        variant="default"
+        size="2xs"
+        onclick={restart}
+        busy={restarting}
+        title="Version {version} is ready. Restart now to install it, or it installs when you next quit."
+      >
+        {restarting ? 'Restarting...' : 'Restart to update'}
+      </Button>
+    {/if}
     <!-- Opens the release notes page. -->
     <Button
       variant="quiet"

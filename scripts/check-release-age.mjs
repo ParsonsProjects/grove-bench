@@ -10,6 +10,10 @@
  * Packages matching `min-release-age-exclude[]` in the same .npmrc are
  * skipped, as npm skips them.
  *
+ * Also fails on an added or changed entry whose age says nothing about what
+ * gets installed: one that isn't its own package's tarball on the registry,
+ * or whose checksum changed while its version didn't (unexpectedSources).
+ *
  * Usage: node scripts/check-release-age.mjs <base-ref> [lockfile...]
  * Lockfiles default to package-lock.json, landing/package-lock.json and
  * scripts/acp-spike/package-lock.json.
@@ -79,6 +83,34 @@ export function changedPackages(baseLock, headLock, registry = DEFAULT_REGISTRY)
     changed.set(`${name}@${entry.version}`, { name, version: entry.version });
   }
   return [...changed.values()];
+}
+
+/**
+ * Entries the head lockfile adds or changes that don't lead to the registry's
+ * tarball of their own package and version, or whose version stayed the same
+ * while the checksum changed. Their age can't be looked up, or would be that
+ * of something else. Returns { name, version, message }.
+ */
+export function unexpectedSources(baseLock, headLock, registry = DEFAULT_REGISTRY) {
+  const basePackages = baseLock?.packages ?? {};
+  const unexpected = [];
+  for (const [key, entry] of Object.entries(headLock.packages ?? {})) {
+    // Links lead to folders in the repo, and npm downloads nothing for a
+    // bundled dependency.
+    if (!key.includes('node_modules/') || entry.link || entry.inBundle) continue;
+    const base = basePackages[key];
+    const name = packageName(key, entry);
+    const sameVersion = base?.version === entry.version && packageName(key, base) === name;
+    if (sameVersion && base.resolved === entry.resolved && base.integrity === entry.integrity) continue;
+    const expected = `${registry}${name}/-/${name.split('/').pop()}-${entry.version}.tgz`;
+    let message;
+    if (!entry.resolved) message = 'the lockfile doesn\'t say where it comes from ("resolved" is missing)';
+    else if (entry.resolved !== expected) message = `it comes from ${entry.resolved}, not ${expected}`;
+    else if (sameVersion && base.integrity !== entry.integrity) message = 'its checksum ("integrity") changed, but its version didn\'t';
+    else continue;
+    unexpected.push({ name, version: entry.version, message });
+  }
+  return unexpected;
 }
 
 async function forEachLimited(items, limit, fn) {
@@ -195,7 +227,15 @@ async function main() {
 
     const baseText = gitShow(baseRef, path.relative(ROOT, lockPath).split(path.sep).join('/'));
     const headLock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-    const packages = changedPackages(baseText ? JSON.parse(baseText) : null, headLock, npmrc.registry);
+    const baseLock = baseText ? JSON.parse(baseText) : null;
+    for (const pkg of unexpectedSources(baseLock, headLock, npmrc.registry)) {
+      failed = true;
+      console.log(
+        `::error file=${lockfile}::${pkg.name}@${pkg.version}: ${pkg.message}. ` +
+        'Put the lockfile back to what main has and run npm install again.',
+      );
+    }
+    const packages = changedPackages(baseLock, headLock, npmrc.registry);
     const result = await checkAges(packages, { ...npmrc, now, fetchTime: registryTimes(npmrc.registry) });
 
     console.log(

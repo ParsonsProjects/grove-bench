@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { cleanup, render } from '@testing-library/svelte';
 import { commentSource, commentText } from './comment-text.js';
 import MarkdownBlock from '../components/MarkdownBlock.svelte';
@@ -147,5 +147,50 @@ describe('commentSource', () => {
     expect(commentSource(body('1', 'b'))).not.toBe(commentSource(body('1')));
     expect(commentSource('`<!-- 1 -->`')).not.toBe(commentSource('`<!-- 2 -->`'));
     expect(commentSource('**a**')).not.toBe(commentSource('*a*'));
+  });
+});
+
+describe('a comment that is slow or impossible to draw', () => {
+  // Far more than they take, for a busy machine.
+  const LIMIT_MS = 10_000;
+
+  it.each([
+    ['emphasis never closed', '*a_ '],
+    ['quotes in quotes', '> '],
+    ['tags in tags', '<b>'],
+    ['hidden notes', '<!-- -->a\n'],
+    ['names in code after a bracket', '``a``, ', '['],
+  ])('reads one of %s, as long as GitHub takes them', (_, piece, before = '') => {
+    const body = before + piece.repeat(65_536 / piece.length);
+    const from = performance.now();
+    expect(typeof commentText(body)).toBe('string');
+    commentSource(body);
+    expect(performance.now() - from).toBeLessThan(LIMIT_MS);
+  });
+
+  it.each([
+    ['', '<b title="0">'],
+    [' and closed only in a value', '<b title="0</b>">'],
+    [' and closed only in a cell', '<b title="0"><table><tr><td></b></td></tr></table>'],
+  ])('reads one of tags left open over many blocks%s as written', (_, tag) => {
+    const open = Array.from({ length: 200 }, (_, i) => tag.replace('0', String(i))).join('');
+    const body = `${open}\n${'<p>x</p>\n'.repeat(500)}`;
+    const from = performance.now();
+    expect(commentText(body)).toBe(body.trim());
+    expect(performance.now() - from).toBeLessThan(LIMIT_MS);
+  });
+
+  it('reads tags left open over a few blocks as the browser does', () => {
+    expect(commentText(`<b title="1"><i>${'<p>x</p>'.repeat(3)}`)).toBe('***x***\n***x***\n***x***');
+    expect(commentText('<b title="1 > 0">x</b> <p>y</p>'.repeat(400))).toMatch(/^\*\*x\*\*\ny\n/);
+  });
+
+  it('has its words as written, without what is hidden', () => {
+    const fails = vi.spyOn(DOMParser.prototype, 'parseFromString').mockImplementation(() => { throw new RangeError('too deep'); });
+    try {
+      expect(commentText('a **b**\u{E0041}\n')).toBe('a **b**');
+    } finally {
+      fails.mockRestore();
+    }
   });
 });

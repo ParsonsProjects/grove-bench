@@ -7,6 +7,7 @@ import { worktreeManager } from './worktree-manager.js';
 import { keepOnScreen, loadWindowState, trackWindowState } from './window-state.js';
 import { flushPendingSaves, loadTrayIntroduced, saveTrayIntroduced } from './app-state.js';
 import { closeToTray } from './close-to-tray.js';
+import { restoreAttentionBadge } from './attention-badge.js';
 import * as settings from './settings.js';
 import { catalogs } from './catalogs.js';
 import { logger } from './logger.js';
@@ -14,7 +15,8 @@ import { terminalManager } from './terminal.js';
 import { previewManager } from './preview.js';
 import { IPC, type CutOffReason } from '../shared/types.js';
 import { followDefaultAgent, initAdapters, refreshAgentModels } from './adapters/index.js';
-import { initAutoUpdater, reopenWithUpdate } from './auto-updater.js';
+import { initAutoUpdater, installOnQuit, reopenWithUpdate } from './auto-updater.js';
+import { tellUpdateUnderway, updateUnderway } from './update-note.js';
 import { installProcessErrorHandlers, reloadWhenPageCrashes, tellOfDamagedFiles } from './crash-handling.js';
 import { removeOldTempFiles, takeDamagedFiles } from './json-file.js';
 import { appMenuTemplate } from './app-menu.js';
@@ -58,6 +60,16 @@ if (!isFirstCopy) {
   logger.info(message);
   console.log(message);
   app.quit();
+}
+
+// The version an installer is putting in place right now. This copy then says
+// so and closes, before any thread comes back: the installer stops whatever
+// runs from the install folder. The lock is let go, as the installer may open
+// the new version at any moment.
+const updatingTo = isFirstCopy && app.isPackaged ? updateUnderway(app.getVersion()) : null;
+if (updatingTo) {
+  logger.info(`Version ${updatingTo} is being installed; closing until it is`);
+  app.releaseSingleInstanceLock();
 }
 
 // Set the App User Model ID so Windows can associate the pinned taskbar
@@ -154,13 +166,21 @@ function createWindow() {
     mainWindow?.webContents.send(IPC.WINDOW_FOCUS);
     recheckGhLogin();
   });
+  // What comes in the open thread from here on hasn't been seen. A window
+  // that closes loses the focus too, with its page gone or going.
+  mainWindow.on('blur', () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send(IPC.WINDOW_BLUR);
+  });
 
   initAutoUpdater(mainWindow, { shutdown: () => shutdown('update') });
 
   // Close to tray (close-to-tray.ts): hides the window instead of closing
   // it when the setting says so, or first offers that.
   mainWindow.on('close', (event) => closeToTray.onClose(event));
-  mainWindow.on('show', () => closeToTray.onShow());
+  mainWindow.on('show', () => {
+    closeToTray.onShow();
+    if (mainWindow) restoreAttentionBadge(mainWindow);
+  });
   // Windows is logging off or shutting down: it closes for real. Electron
   // emits no before-quit then ("will not be emitted if the app is closed due
   // to a shutdown/restart of the system or a user logout"), so what a quit
@@ -207,6 +227,10 @@ app.on('second-instance', () => {
 void app.whenReady().then(() => {
   // A second copy only hands over (above), and opens nothing.
   if (!isFirstCopy) return;
+  if (updatingTo) {
+    void tellUpdateUnderway(updatingTo).finally(() => app.exit(0));
+    return;
+  }
   // git and gh launch from here on in utility processes, so a slow launch
   // can't freeze the window (process-host.ts). First, before the window
   // starts asking for git status: what it asks for before the host is up
@@ -331,6 +355,7 @@ app.on('window-all-closed', () => {
 // still had the host; stopping it first means its exit isn't taken for a crash.
 app.on('will-quit', () => {
   stopProcessHost();
+  installOnQuit();
   if (openAgain && !reopenWithUpdate()) app.relaunch();
   // A stall seen at the last tick waits for the next one, which won't come.
   freezeLog.flush();

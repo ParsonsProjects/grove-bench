@@ -160,7 +160,7 @@
 </script>
 
 {#snippet note()}
-  {#if fresh}<Badge tone="warning" class="shrink-0" title="Since you last looked">{fresh.count} new</Badge>{/if}
+  {#if fresh}<Badge tone="warning" class="shrink-0" title="Since you last looked">{fresh.edited === fresh.count ? `${fresh.count} edited` : `${fresh.count - (fresh.edited ?? 0)} new`}</Badge>{/if}
 {/snippet}
 
 {#snippet card(thread: PrCommentThread)}
@@ -202,7 +202,7 @@
             </Button>
           {/if}
         </div>
-        <div class="min-w-0 break-words text-foreground {long && !unfolded[c.id] ? 'max-h-32 overflow-hidden [mask-image:linear-gradient(black_70%,transparent)]' : ''}">
+        <div class="min-w-0 break-words text-foreground {long && !unfolded[c.id] ? 'max-h-32 overflow-hidden [mask-image:linear-gradient(black_70%,transparent)] has-[[data-slot=confirm]]:max-h-none has-[[data-slot=confirm]]:overflow-visible has-[[data-slot=confirm]]:[mask-image:none]' : ''}">
           <MarkdownBlock content={c.body} media={false} />
         </div>
         {#if long}

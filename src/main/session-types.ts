@@ -4,7 +4,7 @@
  */
 import type { BrowserWindow } from 'electron';
 import type { TurnFiles } from './turn-files.js';
-import type { AgentEvent, AgentSystemInfo, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, ScheduledPrompt, SessionStatus, ThreadContextUsage, ToolCategory } from '../shared/types.js';
+import type { AgentEvent, AgentSystemInfo, CavemanMode, LinkedCheckout, LiveBackgroundTask, McpElicitationResponse, PermissionMode, ScheduledPrompt, SessionStatus, ThreadContextUsage, ToolCategory } from '../shared/types.js';
 import type { AdapterConfig, AgentAdapter, AgentQueryHandle, PermissionResponse, UserMessage } from './adapters/types.js';
 import type { Checkpoints } from './no-git-checkpoints.js';
 import type { SessionLimits } from './session-limits.js';
@@ -114,6 +114,15 @@ export interface ManagedSession {
   /** The user's own part of it (the thread's, or the setting's), kept so
    *  the prompt can be built again when the linked projects change. */
   userAppendPrompt: string | null;
+  /** It is the thread's own: a change in Settings leaves it. */
+  ownAppendPrompt: boolean;
+  /** The response style appendSystemPrompt asks for. */
+  cavemanMode: CavemanMode;
+  /** Nothing was sent since a /clear: the next message starts the conversation. */
+  justCleared?: boolean;
+  /** The last message that waits for an agent to go to, and whether it got
+   *  one: the next waits for it, so they keep their order. */
+  awaitingHandle?: Promise<boolean> | null;
   /** Which conventions (memory.conventionsDigest) appendSystemPrompt holds,
    *  and which the agent was last told in its conversation, which it follows
    *  over those: '' for none. Null: not read from the manifest yet. */

@@ -48,6 +48,37 @@ describe('WhatNext', () => {
     expect(shown()).toBeNull();
   });
 
+  describe('with linked projects', () => {
+    const status = (repoPath: string, uncommitted: number | null) => ({ repoPath, path: `/wt${repoPath}`, uncommitted }) as never;
+    const press = async (name: string) => {
+      render(WhatNext, { sessionId: ID });
+      await fireEvent.click(screen.getByRole('button', { name }));
+      expect(messageStore.getActiveTab(ID)).toBe('changes');
+      return linkedStore.shown(ID);
+    };
+    beforeEach(() => {
+      store.sessions = [{ ...store.sessions[0], linkedRepos: ['/api', '/web', '/docs'] }];
+      vi.spyOn(linkedStore, 'get').mockReturnValue([status('/api', null), status('/web', 3), status('/docs', 2)]);
+      linkedStore.show(ID, null);
+    });
+    afterEach(() => linkedStore.forget(ID));
+
+    it("counts their files not committed too, as the header does, and opens the thread's own first", async () => {
+      linkedStore.show(ID, '/api');
+      expect(await press('Look at 7 changed files')).toBeNull();
+    });
+
+    it('opens the first with changes when the thread has none of its own', async () => {
+      gitStatusStore.statusBySession = { [ID]: { entries: [], changed: [] } };
+      expect(await press('Look at 5 changed files')).toBe('/web');
+    });
+
+    it('stays on the project picked while that has changes', async () => {
+      linkedStore.show(ID, '/docs');
+      expect(await press('Look at 7 changed files')).toBe('/docs');
+    });
+  });
+
   it('is there only once the agent has finished, and not while it waits on you', () => {
     messageStore.setIsRunning(ID, true);
     render(WhatNext, { sessionId: ID });

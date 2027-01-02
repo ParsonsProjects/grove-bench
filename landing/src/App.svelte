@@ -14,6 +14,6 @@
   });
 </script>
 
-<Trail />
+<Trail onanalytics={() => showConsentBanner = true} />
 
 <ConsentBanner visible={showConsentBanner} ondismiss={() => showConsentBanner = false} />

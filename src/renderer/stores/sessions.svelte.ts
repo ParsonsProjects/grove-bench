@@ -61,6 +61,8 @@ class SessionStore {
   /** The threads opened this run, for Alt+Left and Alt+Right. */
   private readonly history = new ThreadHistory();
   error = $state<string | null>(null);
+  /** Goes up with each error, so the same one again is told from the last. */
+  errorCount = $state(0);
   creating = $state(false);
   prerequisites = $state<PrerequisiteStatus | null>(null);
 
@@ -451,6 +453,7 @@ class SessionStore {
 
   setError(msg: string | null) {
     this.error = msg;
+    this.errorCount++;
   }
 
   clearError() {

@@ -124,6 +124,21 @@ describe('CloseToTray', () => {
     expect(Notification).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps hold of that notice once Windows closes it by itself, and lets go as it is clicked', () => {
+    const { ctt, win, close } = setUp({ action: 'tray' });
+    close();
+    const notice = vi.mocked(Notification).mock.instances[0] as unknown as { on: ReturnType<typeof vi.fn> };
+    const emit = (event: string) => {
+      for (const [name, handler] of notice.on.mock.calls as [string, () => void][]) if (name === event) handler();
+    };
+    const held = () => (ctt as unknown as { notice: unknown }).notice;
+    emit('close');
+    expect(held()).toBe(notice);
+    emit('click');
+    expect(held()).toBeNull();
+    expect(win.show).toHaveBeenCalled();
+  });
+
   it('opens the menu with current counts, and quits from it', () => {
     const { ctt, s } = setUp({ action: 'tray', working: 1 });
     ctt.noteAttention(2);

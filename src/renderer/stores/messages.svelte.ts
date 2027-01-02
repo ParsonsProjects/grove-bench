@@ -405,6 +405,8 @@ const ANSWERED = new Set<AgentEvent['type']>([
  *  after a Stop, it waits its turn as the others do. */
 interface Reading {
   then?: 'send' | 'steer';
+  /** The files that couldn't be read. */
+  unread: Set<string>;
   done: Promise<void>;
 }
 
@@ -786,6 +788,18 @@ class MessageStore {
    *  agent at work. App reads it once main says the agent has gone. */
   private endedAtWork: Record<string, boolean> = {};
 
+  /** Threads whose last turn finished by itself, until it has been said
+   *  (sayFinished) or the thread works, stops or fails. */
+  private finishedTurns = $state<Record<string, boolean>>({});
+
+  /** Of those, the ones whose agent is about to go on by itself: a background
+   *  agent ended, which it reports on in a turn of its own, or that turn has
+   *  begun and it hasn't said anything yet. */
+  private goesOn = $state<Record<string, boolean>>({});
+  private goesOnTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** How long that is waited for, as main does (reportWaitMs). */
+  goesOnMs = 30_000;
+
   /** The reply that shows in part, as something else came while it streamed
    *  or its turn ended: its messages and their text (see showReply). `index`:
    *  main kept it in the history, there. */
@@ -1118,9 +1132,41 @@ class MessageStore {
     // starts: a prompt, or the agent on its own (a background task ended).
     if (value) {
       delete this.endedAtWork[sessionId];
+      delete this.finishedTurns[sessionId];
+      this.expectNoMore(sessionId);
       this.turnsStarted.set(sessionId, this.turnCount(sessionId) + 1);
       this.clearPromptSuggestion(sessionId);
     }
+  }
+
+  /** Whether the thread's turn finished and nothing queued is about to go
+   *  after it: one waiting for the user (paused, or open in the box) isn't. */
+  finishedTurn(sessionId: string): boolean {
+    if (!this.finishedTurns[sessionId] || this.goesOn[sessionId]) return false;
+    const next = this.getQueue(sessionId)[0];
+    return !next || this.isQueuePaused(sessionId) || this.queuedEditBySession[sessionId]?.id === next.id;
+  }
+
+  /** The agent is about to go on after a turn that finished: that isn't said
+   *  until it has, or doesn't after all. */
+  private expectMore(sessionId: string) {
+    if (this._replayBuffer !== null || !this.finishedTurns[sessionId]) return;
+    this.goesOn[sessionId] = true;
+    clearTimeout(this.goesOnTimers.get(sessionId));
+    this.goesOnTimers.set(sessionId, setTimeout(() => this.expectNoMore(sessionId), this.goesOnMs));
+  }
+
+  private expectNoMore(sessionId: string) {
+    clearTimeout(this.goesOnTimers.get(sessionId));
+    this.goesOnTimers.delete(sessionId);
+    delete this.goesOn[sessionId];
+  }
+
+  /** Say on the desktop that it finished (App, once nothing follows). */
+  sayFinished(sessionId: string) {
+    if (!this.finishedTurns[sessionId]) return;
+    delete this.finishedTurns[sessionId];
+    notifyOs('turn_complete', sessionId, 'Agent finished a turn');
   }
 
   /** Turns started and Stops the user asked for, per session. Read, not
@@ -1706,9 +1752,11 @@ class MessageStore {
     const refs = Array.isArray(item.refs) ? item.refs.filter((r) => typeof r === 'string') : [];
     // Steers go in the order they were written.
     const before = then === 'steer' ? this.reading.get(queue[this.steersAhead(sessionId) - 1]?.id)?.done : undefined;
+    const unread = new Set<string>();
     const reading: Reading = {
       then,
-      done: Promise.all([buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref)).catch(() => []), before])
+      unread,
+      done: Promise.all([buildRefTags(refs, (ref) => window.groveBench.readFile(sessionId, ref), (ref) => unread.add(ref)).catch(() => []), before])
         .then(([tags]) => this.refsRead(sessionId, id, reading, tags)),
     };
     this.reading.set(id, reading);
@@ -1730,6 +1778,10 @@ class MessageStore {
     if (undo) this.queueUndoBySession = { ...this.queueUndoBySession, [sessionId]: { ...undo, queue: undo.queue.map(read) } };
     // Removed, or its thread is gone.
     if (!this.getQueue(sessionId).some((m) => m.id === id)) return;
+    if (reading.unread.size > 0) {
+      const one = reading.unread.size === 1;
+      unsentStore.say(sessionId, `Couldn't read ${[...reading.unread].join(', ')}. The agent gets ${one ? 'its name' : 'their names'}, but not what is in ${one ? 'it' : 'them'}.`, true, true);
+    }
     this.setQueue(sessionId, this.getQueue(sessionId).map(read));
     if (reading.then === 'steer' && this.getIsRunning(sessionId)) this.steerQueued(sessionId, id);
     else if (reading.then === 'send') this.sendQueuedNow(sessionId, id);
@@ -3032,6 +3084,8 @@ class MessageStore {
           ? [...existing, ...buffer]
           : buffer;
       }
+      const at = this.activityBySession[sessionId]?.toolUseId;
+      if (at && this.findToolCall(sessionId, at)?.pending === false) this.leaveCall(sessionId, at);
     }
   }
 
@@ -3054,6 +3108,8 @@ class MessageStore {
     this.flushStreamingText(sessionId);
     this.streamingThinking[sessionId] = '';
     this.setIsRunning(sessionId, false);
+    delete this.finishedTurns[sessionId];
+    this.expectNoMore(sessionId);
     delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
     delete this.unanswered[sessionId];
@@ -3745,6 +3801,7 @@ class MessageStore {
     if (!this.awaitingResponse[sessionId]) {
       this.setIsRunning(sessionId, false);
     }
+    this.expectMore(sessionId);
     // The next turn begins once the stop is done (onModeSync), so the stopped
     // one can't report any more.
     if (!this.stoppingSession[sessionId]) delete this.stoppedTurns[sessionId];
@@ -3915,10 +3972,32 @@ class MessageStore {
     if (!matchedCall) this.noteOrphan(sessionId, event);
     // It runs no more, so nothing is left to count.
     this.stopCountingTool(sessionId, event.toolUseId);
+    // Once, at the end of a replay (replayEvents): each time looks through the turn.
+    if (this._replayBuffer === null) this.leaveCall(sessionId, event.toolUseId);
     // Refresh git status after file-modifying tool calls
     if (this.sideEffects && matchedCall && changesFiles(toolViewOf(matchedCall), matchedCall.toolCategory)) {
       gitStatusStore.filesChanged(sessionId);
     }
+  }
+
+  /** A call the thread was shown to be at has finished: it is at another of
+   *  this turn's still running, the first one, as calls that wait for each
+   *  other run in order. With none left it is working, until the agent says
+   *  on what. */
+  private leaveCall(sessionId: string, toolUseId: string) {
+    const activity = this.activityBySession[sessionId];
+    if (activity?.activity !== 'tool_starting' || activity.toolUseId !== toolUseId) return;
+    const msgs = this.getMessagesForMutation(sessionId);
+    let next: ChatToolCallMessage | undefined;
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.kind === 'result') break;
+      // One that waits for your answer isn't running: only when no other is.
+      if (m.kind === 'tool_call' && m.pending && !m.parentToolUseId && (!m.awaitingPermission || !next || next.awaitingPermission)) next = m;
+    }
+    this.activityBySession[sessionId] = next
+      ? { activity: 'tool_starting', toolName: next.toolName, toolSummary: toolCallSummary(next), toolUseId: next.toolUseId }
+      : { activity: 'idle' };
   }
 
   private onPermissionRequest(sessionId: string, event: Extract<AgentEvent, { type: 'permission_request' }>) {
@@ -4131,8 +4210,8 @@ class MessageStore {
   private onResult(sessionId: string, event: Extract<AgentEvent, { type: 'result' }>) {
     // The turn before's (a stopped one's, say), with the next message already
     // on its way: that one's turn is only starting.
+    const stopped = this.stoppedTurns[sessionId];
     if (this._replayBuffer === null) {
-      const stopped = this.stoppedTurns[sessionId];
       delete this.stoppedTurns[sessionId];
       if (stopped && this.awaitingResponse[sessionId]) return;
     }
@@ -4142,19 +4221,26 @@ class MessageStore {
     // Desktop notification anchored to the SDK's authoritative end-of-turn
     // event (live only) — a crashed or stopped session never produces one, so
     // it can't claim a turn "finished" that actually died. Main gates on
-    // window focus and settings.
-    if (this._replayBuffer === null) {
+    // window focus and settings. One that finished is said once the agent has
+    // nothing left to do (sayFinished).
+    if (this._replayBuffer === null && event.isError) {
       notifyOs(
         'turn_complete',
         sessionId,
-        event.isError ? 'Agent turn ended with an error' : 'Agent finished a turn',
+        'Agent turn ended with an error',
         // The error read out says more, unless the agent went on after it.
-        { said: event.isError && errorJustSaid(sessionId) && this.getMessages(sessionId).at(-1)?.kind === 'error' },
+        { said: errorJustSaid(sessionId) && this.getMessages(sessionId).at(-1)?.kind === 'error' },
       );
     }
 
     this.flushStreamingText(sessionId);
     this.setIsRunning(sessionId, false);
+    if (this._replayBuffer === null) {
+      // One that was stopped ends without an error too, and didn't finish.
+      if (event.isError || stopped || this.stoppingSession[sessionId]) delete this.finishedTurns[sessionId];
+      else this.finishedTurns[sessionId] = true;
+      this.expectNoMore(sessionId);
+    }
     delete this.endedAtWork[sessionId];
     // The agent may start the next turn itself, about something else.
     if (this._replayBuffer === null) delete this.workingOnBySession[sessionId];
@@ -4289,6 +4375,7 @@ class MessageStore {
       : { label: event.taskStatus === 'completed' ? 'completed' : event.taskStatus === 'failed' ? 'failed' : 'stopped', text: event.summary };
     // Its tool call's line says how one the turn waited on went.
     if (this.foregroundTasks[sessionId]?.delete(event.taskId) || foreground) return;
+    this.expectMore(sessionId);
     const call = event.toolUseId ? this.findToolCall(sessionId, event.toolUseId) : undefined;
     const name = text || (call && toolViewOf(call).summary);
     this.pushMessage(sessionId, {
@@ -4817,6 +4904,7 @@ class MessageStore {
 
     // Delete every per-session entry. Reassign each $state record so Svelte
     // reliably drops derived subscriptions referencing this session.
+    clearTimeout(this.goesOnTimers.get(sessionId));
     for (const record of this.perSessionRecords()) delete record[sessionId];
     for (const map of this.perSessionMaps()) map.delete(sessionId);
     unsentStore.forget(sessionId);
@@ -4853,12 +4941,12 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.foregroundTasks, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.foregroundTasks, this.shownReply, this.endedAtWork, this.finishedTurns, this.goesOn, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
   private perSessionMaps(): Map<string, unknown>[] {
-    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.steersInFlight, this.rewinding, this.contextChanges];
+    return [this.sourceIndexBySession, this.orphanReplayEvents, this.olderLoads, this.streamBuf, this.turnsStarted, this.userStops, this.queueUndoTimers, this.queueUndoAdded, this.goesOnTimers, this.steersInFlight, this.rewinding, this.contextChanges];
   }
 
   /** Live events that arrived while a pane was loading the history page,

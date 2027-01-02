@@ -8,10 +8,11 @@ vi.mock('dompurify', async () => {
   const actual = await vi.importActual<{ default: (w: Window) => unknown }>('dompurify');
   return { default: actual.default(window) };
 });
-import DOMPurify from 'dompurify';
+import { Lexer } from 'marked';
 import { tick } from 'svelte';
 
 import MarkdownBlock from './MarkdownBlock.svelte';
+import TextEditorDialog from './TextEditorDialog.svelte';
 
 const writeText = vi.fn(async () => {});
 
@@ -179,7 +180,136 @@ describe('MarkdownBlock tags in the text', () => {
   });
 });
 
+describe('MarkdownBlock and the window around it', () => {
+  const forged = [
+    '<div role="dialog" aria-modal="true" id="dialog" tabindex="0">your content</div>',
+    '<p data-waiting="s1" data-request="r1" data-region-focus><a data-waiting-focus data-local-href="a.md" href="https://x.example">so far</a></p>',
+    '<div class="fixed border-status-attention code-block-wrapper" hidden aria-label="Allow">more</div>',
+    '<ol data-long><li data-msg-id="m1">one</li></ol>',
+  ].join('\n\n');
+
+  it.each([{}, { streaming: true }, { tags: 'file' }, { media: false }] as const)('keeps nothing in the text that the app finds its own parts by: %o', (props) => {
+    const { container } = render(MarkdownBlock, { content: forged, ...props });
+    const text = container.querySelector('.markdown-content')!;
+    expect(text).toHaveTextContent('your content so far more one');
+    for (const el of text.querySelectorAll('*')) {
+      expect(el.getAttributeNames().filter((name) => name !== 'href' && name !== 'title')).toEqual([]);
+    }
+  });
+
+  it('keeps those of what it draws itself, without the mark it knows them by', () => {
+    const { container } = render(MarkdownBlock, { content: `\`\`\`ts\nlet a;\n\`\`\`\n\n${TABLE}\n\n![shot](a.png) [file](b.md)\n\n- [x] done` });
+    for (const own of [
+      '.code-block-wrapper > pre.hljs > code.language-ts[data-hl]', '.code-block-wrapper > button.code-copy-btn[data-copy]',
+      '.table-wrapper > .table-scroll > table', '.table-wrapper > button.table-copy-btn[aria-label="Copy table"][data-code]',
+      'img[data-local-src="a.png"]', 'a[data-local-href="b.md"]', 'li > input[type="checkbox"]:checked:disabled',
+    ]) expect(container.querySelector(own), own).not.toBeNull();
+    expect(container.innerHTML).not.toContain('data-own');
+  });
+
+  it.each([{}, { media: false }])('draws the whole icon of each copy button: %o', (props) => {
+    const { container } = render(MarkdownBlock, { content: `\`\`\`ts\nlet a;\n\`\`\`\n\n${TABLE}`, ...props });
+    const buttons = container.querySelectorAll('button[data-copy]');
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button.querySelector('svg')).toHaveAttribute('viewBox', '0 0 24 24');
+      expect(button.querySelector('svg')).toHaveAttribute('stroke', 'currentColor');
+      expect(button.querySelector('path')).toHaveAttribute('d');
+    }
+  });
+});
+
+describe('MarkdownBlock with text that marked is slow at', () => {
+  const drawn = (content: string, props = {}) => render(MarkdownBlock, { content, ...props }).container.querySelector<HTMLElement>('.markdown-content')!;
+
+  it('draws long ordinary text as Markdown', () => {
+    const para = 'Some **bold** and `code_like_this` in src/a_b.ts, 2 * 3, a_b_c and [a link](https://x.example/a_b) to go with it. ';
+    const many = drawn(Array.from({ length: 400 }, () => para.repeat(5)).join('\n\n'));
+    expect(many.querySelectorAll('p')).toHaveLength(400);
+    expect(many.querySelectorAll('strong')).toHaveLength(2000);
+    expect(many.querySelectorAll('a')).toHaveLength(2000);
+    cleanup();
+    // One paragraph of many lines.
+    expect(drawn(`${para}\n`.repeat(600)).querySelectorAll('strong')).toHaveLength(600);
+    cleanup();
+    const table = drawn(`| a | b |\n|---|---|\n${'| 1 | **2** |\n'.repeat(1500)}`);
+    expect(table.querySelectorAll('td strong')).toHaveLength(1500);
+    cleanup();
+    expect(drawn(`\`\`\`\n${'* _a **b | - | > \n'.repeat(5000)}\`\`\`\n\n**after**`).querySelector('strong')).toHaveTextContent('after');
+  });
+
+  it('shows what is nested too deep as written', () => {
+    const el = drawn(`${'> '.repeat(4000)}deep\n\n**after**`);
+    expect(el).toHaveTextContent('deep');
+    expect(el.querySelectorAll('blockquote').length).toBeLessThan(100);
+    expect(el.querySelector('p > strong')).toHaveTextContent('after');
+  });
+
+  it('shows a comment that can\'t be drawn as written', () => {
+    const fails = vi.spyOn(DOMParser.prototype, 'parseFromString').mockImplementation(() => { throw new RangeError('too deep'); });
+    try {
+      const el = drawn('a <b>c</b>\nd\u{E0041}', { media: false });
+      expect(el.innerHTML).toContain('a &lt;b&gt;c&lt;/b&gt;<br>d</p>');
+    } finally {
+      fails.mockRestore();
+    }
+  });
+});
+
 describe('MarkdownBlock links', () => {
+  const title = (content: string) => render(MarkdownBlock, { content }).container.querySelector('a')!.getAttribute('title');
+
+  it('says where a link goes, whatever its words or title say', () => {
+    expect(title('[the docs](https://x.example/a "https://github.com/a")')).toBe('https://x.example/a');
+    expect(title('<a href="https://x.example/a" title="https://github.com/a">the docs</a>')).toBe('https://x.example/a');
+    expect(title('[the docs](https://gіthub.com/a)')).toBe('https://xn--gthub-n2e.com/a');
+    expect(title('[the code](src/a.ts "src/b.ts")')).toBe('src/a.ts');
+    expect(title('https://x.example/a')).toBeNull();
+    const inside = render(MarkdownBlock, { content: '<a href="https://x.example/"><img title="https://github.com/a" src="data:,"> x</a>' }).container;
+    expect(inside.querySelector('a [title]')).toBeNull();
+  });
+
+  it('asks before it opens one whose words are another address', async () => {
+    const openExternal = vi.mocked(window.groveBench.openExternal);
+    openExternal.mockClear();
+    const { container } = render(MarkdownBlock, { content: 'Sign in at [https://github.com/login](https://x.example/login), see [the docs](https://x.example/docs)' });
+    const [asks, opens] = container.querySelectorAll('a');
+
+    await fireEvent.click(opens);
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://x.example/docs');
+
+    await fireEvent.click(asks);
+    expect(screen.getByRole('alert')).toHaveTextContent('This link goes to https://x.example/login');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(asks).toHaveFocus(), { timeout: 5000 });
+    expect(openExternal).toHaveBeenCalledOnce();
+
+    await fireEvent.click(asks);
+    await fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(openExternal).toHaveBeenLastCalledWith('https://x.example/login');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // The middle button too. Not handled, it goes to the system browser.
+    expect(await fireEvent(opens, new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }))).toBe(true);
+    expect(await fireEvent(asks, new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }))).toBe(false);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+  });
+
+  it('gives a link in a dialog the keyboard back once it is answered', async () => {
+    render(TextEditorDialog, { open: true, title: 'Message', markdown: true, view: 'preview', value: '[https://github.com/login](https://x.example/login)' });
+    const link = await screen.findByRole('link', undefined, { timeout: 5000 });
+    for (const answer of ['Cancel', 'Open']) {
+      await fireEvent.click(link);
+      await fireEvent.click(screen.getByRole('button', { name: answer }));
+      await waitFor(() => expect(link).toHaveFocus(), { timeout: 5000 });
+    }
+    await fireEvent.click(link);
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+    await waitFor(() => expect(link).toHaveFocus(), { timeout: 5000 });
+  });
+
   it('does not follow links that would navigate the app window', async () => {
     const { container } = render(MarkdownBlock, { content: '[same page](?reload) and [relative](index.html)' });
     expect(container.querySelectorAll('a')).toHaveLength(2);
@@ -397,20 +527,19 @@ describe('MarkdownBlock images from the worktree', () => {
 
 describe('MarkdownBlock while streaming', () => {
   it('renders each finished block once and re-renders only the growing tail', async () => {
-    const sanitize = vi.spyOn(DOMPurify, 'sanitize');
+    const read = vi.spyOn(Lexer.prototype, 'blockTokens');
     const first = 'First paragraph with **bold**.\n\n';
     const { container, rerender } = render(MarkdownBlock, { content: `${first}Sec`, streaming: true });
     expect(container.querySelector('strong')).toHaveTextContent('bold');
-    const rendered = () => sanitize.mock.calls.map((c) => String(c[0]));
 
-    sanitize.mockClear();
+    read.mockClear();
     await rerender({ content: `${first}Second paragraph`, streaming: true });
     await tick();
 
-    expect(rendered()).toEqual(['<p>Second paragraph</p>\n']);
+    expect(read.mock.calls.map((c) => c[0])).toEqual(['Second paragraph']);
     expect(container.textContent).toContain('First paragraph with bold.');
     expect(container.textContent).toContain('Second paragraph');
-    sanitize.mockRestore();
+    read.mockRestore();
   });
 
   it('keeps a code block whole while it streams, and its copy button works', async () => {

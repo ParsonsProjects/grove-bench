@@ -4,7 +4,10 @@ name: Dependency age
 # version published less than min-release-age days ago (set in the .npmrc next
 # to the lockfile). npm applies that setting only when it picks a version, and
 # `npm ci` installs whatever the lockfile pins, so this checks lockfile changes
-# however they were made. Separate from CI because CI skips landing/ changes.
+# however they were made. An added or changed entry that isn't its own
+# package's tarball on the npm registry fails too, as does a checksum that
+# changed while the version didn't. Separate from CI because CI skips landing/
+# changes.
 
 on:
   pull_request:

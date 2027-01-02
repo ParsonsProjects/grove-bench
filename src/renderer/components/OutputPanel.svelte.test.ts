@@ -3,12 +3,12 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
-// MarkdownBlock (pulled in transitively) calls DOMPurify.addHook at module load.
-// DOMPurify's default export resolves to a factory in this test environment, so
-// stub it — these tests render no markdown (empty message list).
-vi.mock('dompurify', () => ({
-  default: { addHook: () => {}, sanitize: (html: string) => html },
-}));
+// The default export is a factory in this environment; build a real
+// sanitizer on jsdom's window rather than stubbing it out.
+vi.mock('dompurify', async () => {
+  const actual = await vi.importActual<{ default: (w: Window) => unknown }>('dompurify');
+  return { default: actual.default(window) };
+});
 
 // Counted, to see an edit's diff isn't worked out again; otherwise the real one.
 vi.mock('diff', async (importOriginal) => {
@@ -720,6 +720,27 @@ describe('OutputPanel — live reply', () => {
     await tick();
 
     expect(container.querySelector('.markdown-content strong')).toHaveTextContent('reply');
+  });
+
+  it('goes on asking about a link once the reply is done, with the keyboard where it was', async () => {
+    const text = 'Sign in at [https://github.com/login](https://x.example/login)';
+    store.activeSessionId = SID;
+    messageStore.streamingText = { [SID]: text };
+    render(OutputPanel, { sessionId: SID });
+    await fireEvent.click(screen.getByRole('link'));
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    expect(cancel).toHaveFocus();
+
+    messageStore.ingestEvent(SID, { type: 'assistant_text', text, uuid: 'done' } as never);
+    messageStore.streamingText = {};
+    await tick();
+    expect(screen.getByRole('alert')).toHaveTextContent('This link goes to https://x.example/login');
+    expect(cancel).toHaveFocus();
+
+    await fireEvent.keyDown(cancel, { key: 'Escape' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    // The same link, as the finished reply has it.
+    await vi.waitFor(() => expect(screen.getByRole('link')).toHaveFocus(), { timeout: 5000 });
   });
 });
 

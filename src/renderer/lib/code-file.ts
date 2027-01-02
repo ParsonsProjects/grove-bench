@@ -4,14 +4,9 @@
  * coloured in one pass, as a code block in a reply is, then cut into lines,
  * so a comment or string that runs over several lines keeps its colour.
  */
-import DOMPurify from 'dompurify';
-import hljs from './hljs.js';
+import { colourCode, escapeHtml } from './colour-code.js';
 import { languageForPath } from './diff-highlight.js';
 import type { LineRange } from './worktree-files.js';
-
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
 
 /** Highlighted HTML cut at each newline. A span still open at the end of a
  *  line is closed there and opened again on the next, so every line is
@@ -48,7 +43,7 @@ export function codeFileLines(text: string, filePath: string): string[] {
   if (lang) {
     try {
       // Sanitized whole, then cut: cutting only copies tags already in it.
-      lines = splitHighlightedLines(DOMPurify.sanitize(hljs.highlight(normalized, { language: lang }).value));
+      lines = splitHighlightedLines(colourCode(normalized, lang));
     } catch { /* plain, below */ }
   }
   lines ??= normalized.split('\n').map(escapeHtml);

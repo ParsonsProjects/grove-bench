@@ -19,6 +19,8 @@ export interface BackgroundTask {
   totalTokens: number;
   toolUses: number;
   durationMs: number;
+  /** When its progress last said so: it says nothing during a long tool call. */
+  reportedAt?: number;
 }
 
 /** Auto-remove delay for finished tasks (ms). */
@@ -354,6 +356,7 @@ class BackgroundTaskStore {
       totalTokens: event.totalTokens,
       toolUses: event.toolUses,
       durationMs: event.durationMs,
+      reportedAt: Date.now(),
     };
     this.tasksBySession[sessionId] = { ...tasks };
   }

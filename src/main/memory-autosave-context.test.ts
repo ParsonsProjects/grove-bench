@@ -35,6 +35,9 @@ import {
   EXTRACTION_FULL_BYTES,
 } from './memory-autosave.js';
 
+// Real files, a hundred in one test: slow on Windows CI.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 let tmpDir: string;
 let REPO: string;
 

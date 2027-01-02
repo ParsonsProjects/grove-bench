@@ -3,12 +3,13 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import SettingsPanel from './SettingsPanel.svelte';
+import { typedInSettings } from '../lib/unsaved-key.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import { mcpConfigStore } from '../stores/mcpConfig.svelte.js';
 import { pluginStore } from '../stores/plugins.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
-import { SETTINGS_INDEX, SETTINGS_SECTIONS } from '$lib/settings-search.js';
+import { searchSettings, SETTINGS_INDEX, SETTINGS_SECTIONS } from '$lib/settings-search.js';
 import type { AgentSummary, ControlDescriptor, GroveBenchSettings } from '../../shared/types.js';
 
 const claude: AgentSummary = { id: 'claude-code', displayName: 'Claude Agent', capabilities: {}, isDefault: true };
@@ -423,6 +424,7 @@ describe('SettingsPanel permission rules', () => {
     const allow = () => screen.getByRole('textbox', { name: 'Tool allow rules' });
     await fireEvent.input(allow(), { target: { value: 'shell' } });
     await fireEvent.focusOut(allow(), { relatedTarget: null });
+    expect(typedInSettings()).toBe(true);
     expect(screen.getByRole('status')).toHaveTextContent('Not added yet.');
     await openSection('General');
     await openSection('Permissions');
@@ -602,32 +604,88 @@ describe('SettingsPanel sections and search', () => {
     expect(screen.queryByRole('button', { name: /Show thinking summaries/ })).not.toBeInTheDocument();
   });
 
-  it('has a row for every searchable setting', async () => {
-    agentsStore.list = [
-      { ...claude, capabilities: { thinkingSummaries: true, mcpConfig: true, plugins: true, accounts: true } },
-      { id: 'opencode', displayName: 'OpenCode', capabilities: {}, stage: 'alpha' },
-      // A second agent offered for new threads, so there is a default to pick.
-      { id: 'gemini', displayName: 'Gemini CLI', capabilities: {} },
-    ];
-    store.repos = ['C:/dev/grove-bench'];
-    store.prerequisites = {
-      git: { available: true },
-      agents: { 'claude-code': { available: true, apiKey: { label: 'API key', helpUrl: 'https://example.com', saved: false, canStore: true } } },
-    };
-    try {
+  describe('with every setting shown', () => {
+    beforeEach(() => {
+      agentsStore.list = [
+        { ...claude, capabilities: { thinkingSummaries: true, mcpConfig: true, plugins: true, accounts: true } },
+        { id: 'opencode', displayName: 'OpenCode', capabilities: {}, stage: 'alpha' },
+        // A second agent offered for new threads, so there is a default to pick.
+        { id: 'gemini', displayName: 'Gemini CLI', capabilities: {} },
+      ];
+      store.repos = ['C:/dev/grove-bench'];
+      store.prerequisites = {
+        git: { available: true },
+        agents: { 'claude-code': { available: true, apiKey: { label: 'API key', helpUrl: 'https://example.com', saved: false, canStore: true } } },
+      };
+      mockGroveBench.getSettings.mockResolvedValue({
+        ...settings(), plainModel: { provider: 'custom', baseUrl: 'http://localhost:8080/v1', model: '', jobs: [] },
+      });
+    });
+    afterEach(() => {
+      store.repos = [];
+      store.prerequisites = null;
+    });
+
+    /** Each section's panel, once every searchable setting in it has a row. */
+    async function eachSection(check: (panel: Element) => void) {
       await renderPanel();
       for (const section of SETTINGS_SECTIONS) {
         await openSection(section.label);
         // By value: Plugins has its own tabs inside.
         const panel = document.querySelector(`[data-tabs-content][data-value="${section.id}"]`)!;
         for (const entry of SETTINGS_INDEX.filter((e) => e.section === section.id)) {
-          await waitFor(() => expect(panel.querySelector(`[data-setting="${entry.id}"]`), entry.id).not.toBeNull());
+          await waitFor(() => expect(panel.querySelector(`[data-setting="${entry.id}"]`), entry.id).not.toBeNull(), { timeout: 5000 });
         }
+        check(panel);
       }
-    } finally {
-      store.repos = [];
-      store.prerequisites = null;
     }
+
+    it('has a row for every searchable setting', async () => {
+      await eachSection(() => {});
+    });
+
+    it('finds every row by the label it shows', async () => {
+      const all = SETTINGS_SECTIONS.map((s) => s.id);
+      const indexed = (row: Element | null | undefined) => SETTINGS_INDEX.some((e) => e.id === row?.getAttribute('data-setting'));
+      const missed: string[] = [];
+      let labels = 0;
+      await eachSection((panel) => {
+        for (const row of panel.querySelectorAll('[data-setting]')) {
+          // A row in a group that is found as one (an agent's defaults) is found by that.
+          const found = indexed(row) ? row : row.parentElement?.closest('[data-setting]');
+          // Its own label (SettingRow, CheckboxSetting), not one of a control in it.
+          const label = row.querySelector(':scope > label, :scope > div.justify-between > label')?.textContent?.trim();
+          if (!indexed(found)) {
+            missed.push(`${row.getAttribute('data-setting')} (not in SETTINGS_INDEX)`);
+          } else if (label) {
+            labels++;
+            if (!searchSettings(label, all).some((e) => e.id === found!.getAttribute('data-setting'))) missed.push(`${label} (${row.getAttribute('data-setting')})`);
+          }
+        }
+      });
+      expect(missed).toEqual([]);
+      expect(labels).toBeGreaterThan(50);
+    });
+  });
+
+  it('offers the Model API\'s own settings only once they show', async () => {
+    const offered = async (plainModel: GroveBenchSettings['plainModel'], query: string, name: RegExp) => {
+      mockGroveBench.getSettings.mockResolvedValue({ ...settings(), plainModel });
+      settingsStore.loaded = false;
+      await renderPanel();
+      await fireEvent.input(screen.getByRole('searchbox', { name: 'Search settings' }), { target: { value: query } });
+      const there = screen.queryByRole('button', { name }) !== null;
+      cleanup();
+      return there;
+    };
+    const off = { provider: '', baseUrl: '', model: '', jobs: [] } as const;
+    const api = (plainModel: Partial<GroveBenchSettings['plainModel']>) => ({ ...off, jobs: [], ...plainModel });
+    expect(await offered(api({}), 'address', /Model API address/)).toBe(false);
+    expect(await offered(api({ provider: 'custom' }), 'address', /Model API address/)).toBe(true);
+    expect(await offered(api({ provider: 'custom' }), 'model api', /Model API model/)).toBe(false);
+    expect(await offered(api({ provider: 'openai' }), 'model api', /Model API model/)).toBe(true);
+    expect(await offered(api({ provider: 'openai' }), 'api key', /Model API key/)).toBe(true);
+    expect(await offered(api({ provider: 'ollama' }), 'api key', /Model API key/)).toBe(false);
   });
 });
 
@@ -818,6 +876,14 @@ describe('SettingsPanel other agents (ACP)', () => {
     await waitFor(() => expect(lastSaved().acpAgents).toEqual([
       { id: 'muse-code', name: 'Muse Code', command: 'C:\\muse.exe', args: ['acp'], env: { MUSE_EXPERIMENTAL_ACP: 'enc:on' } },
     ]));
+  });
+
+  it.each(['Agent name', 'Variable name', 'Variable value'])('counts one not added yet as typed: %s', async (field) => {
+    await openForm();
+    for (const name of ['Agent name', 'Agent command', 'Agent arguments']) await type(name, '');
+    expect(typedInSettings()).toBe(false);
+    await type(field, 'Kiro');
+    expect(typedInSettings()).toBe(true);
   });
 
   it('refuses a name another agent has', async () => {
@@ -1212,6 +1278,13 @@ describe('SettingsPanel thinking summaries', () => {
 
 describe('SettingsPanel system prompt', () => {
   const PROMPT = '## Style\n\n- Use **British** spelling';
+
+  it('says which threads get a change to it, and to the response style', async () => {
+    await openAgentSection();
+    for (const id of ['system-prompt', 'response-style']) {
+      expect(document.querySelector(`[data-setting="${id}"]`)).toHaveTextContent(/new threads\. An open thread gets a change from its next \/clear\./);
+    }
+  });
 
   it('shows its Markdown rendered in Preview, and the text again in Write', async () => {
     mockGroveBench.getSettings.mockResolvedValue({ ...settings(), defaultSystemPromptAppend: PROMPT });

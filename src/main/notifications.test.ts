@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Notification, type BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { GroveBenchSettings, OsNotificationRequest } from '../shared/types.js';
-import { kindEnabled, shouldAnnounce, shouldNotify, showOsNotification, showTestNotification } from './notifications.js';
+import { isKept, kindEnabled, MAX_KEPT, shouldAnnounce, shouldNotify, showOsNotification, showTestNotification } from './notifications.js';
 
 const mockNotification = vi.mocked(Notification);
 
@@ -110,13 +110,50 @@ describe('showOsNotification()', () => {
     expect(win.flashFrame).not.toHaveBeenCalled();
   });
 
-  it('registers release handlers so the instance stays referenced until dismissed', () => {
-    const win = makeWin();
+  type Instance = { on: ReturnType<typeof vi.fn> };
+  const emit = (instance: Instance, event: string, details: unknown = {}) => {
+    for (const [name, handler] of instance.on.mock.calls as [string, (d: unknown) => void][]) if (name === event) handler(details);
+  };
+  /** Show one, and give back what was made. */
+  const showOne = (req = REQ) => {
+    showOsNotification(makeWin(), req, makeSettings());
+    return mockNotification.mock.instances.at(-1) as unknown as Instance & Notification;
+  };
+
+  it('keeps one Windows closed by itself, as a click in the notification centre still has to find it', () => {
+    const shown = showOne();
+    emit(shown, 'close', { reason: 'timedOut' });
+    expect(isKept(shown)).toBe(true);
+  });
+
+  it('lets go of one that was clicked or failed', () => {
+    const clicked = showOne();
+    emit(clicked, 'click');
+    expect(isKept(clicked)).toBe(false);
+    const failed = showOne();
+    emit(failed, 'failed');
+    expect(isKept(failed)).toBe(false);
+  });
+
+  it('keeps the newest only, so the ones never clicked do not pile up', () => {
+    const first = showOne();
+    for (let i = 0; i < MAX_KEPT - 1; i++) showOne();
+    expect(isKept(first)).toBe(true);
+    const last = showOne();
+    expect(isKept(first)).toBe(false);
+    expect(isKept(last)).toBe(true);
+  });
+
+  it('names the thread before the window comes back, so the one left open is not taken for the one looked at', () => {
+    const order: string[] = [];
+    const win = makeWin({
+      show: vi.fn(() => order.push('show')),
+      focus: vi.fn(() => order.push('focus')),
+      webContents: { send: vi.fn((channel: string) => order.push(channel)) },
+    });
     showOsNotification(win, REQ, makeSettings());
-    const instance = mockNotification.mock.instances[0] as unknown as { on: ReturnType<typeof vi.fn> };
-    const events = instance.on.mock.calls.map((c: unknown[]) => c[0]);
-    expect(events).toContain('close');
-    expect(events).toContain('failed');
+    emit(mockNotification.mock.instances.at(-1) as unknown as Instance, 'click');
+    expect(order).toEqual([IPC.NOTIFY_FOCUS_SESSION, 'show', 'focus']);
   });
 
   it('click restores + focuses the window and tells the renderer which session', () => {

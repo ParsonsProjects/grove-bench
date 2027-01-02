@@ -9,6 +9,7 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { collectTailLines, formatTerminalContext, DEFAULT_TAIL_LINES } from '$lib/terminal-context.js';
   import { openLink } from '$lib/preview-links.js';
+  import { linkQuestion, webAddress } from '$lib/link-address.js';
   import { terminalColors, prefersLight, onColorSchemeChange } from '$lib/terminal-theme.js';
   import { FONTS } from '../../shared/brand.js';
   import { TERMINAL_SHELL_LABELS } from '../../shared/types.js';
@@ -73,10 +74,8 @@
   let askedLink = $state.raw<{ url: string; ctrlKey: boolean; metaKey: boolean } | null>(null);
 
   function askLink(event: MouseEvent, uri: string) {
-    const url = URL.parse(uri);
-    if (url?.protocol !== 'http:' && url?.protocol !== 'https:') return;
-    // href: lookalike letters in a host name show as xn--.
-    askedLink = { url: url.href, ctrlKey: event.ctrlKey, metaKey: event.metaKey };
+    const url = webAddress(uri);
+    if (url) askedLink = { url, ctrlKey: event.ctrlKey, metaKey: event.metaKey };
   }
 
   function answerLink(open: boolean) {
@@ -292,7 +291,7 @@
   {#if askedLink}
     <Confirm
       class="max-h-1/2 shrink-0 overflow-y-auto border-b border-border px-3 py-2 wrap-anywhere"
-      message={`This link goes to ${askedLink.url}`}
+      message={linkQuestion(askedLink.url)}
       confirm="Open"
       variant="subtle-primary"
       onkeydown={(e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); answerLink(false); } }}

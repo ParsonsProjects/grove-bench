@@ -1,6 +1,7 @@
-import { Marked } from 'marked';
-import DOMPurify from 'dompurify';
+import { Marked, type Token, type Tokens } from 'marked';
 import hljs from './hljs.js';
+import { lexBounded, markdownLimits, refuseDepths } from '../../shared/markdown-limits.js';
+import { markOwn, OWN_MARK, sanitizeRendered } from './own-html.js';
 import { fenceFor } from '../../shared/code-fence.js';
 import { withoutHidden } from '../../shared/drawn-text.js';
 
@@ -11,7 +12,7 @@ import { withoutHidden } from '../../shared/drawn-text.js';
  */
 
 /** Nothing here loads by itself or holds text that isn't drawn. Classes are
- *  only the renderer's own (below), and there is no colour, size or `hidden`:
+ *  only the renderers' own (lib/own-html), and there is no colour, size or `hidden`:
  *  what a comment says can't be hidden by how it looks. */
 const SHOWN_ONLY = {
   FORBID_TAGS: [
@@ -21,26 +22,11 @@ const SHOWN_ONLY = {
   ],
   ALLOWED_ATTR: ['href', 'class', 'title', 'start', 'colspan', 'rowspan', 'align', 'open'],
 };
-/** Those MarkdownBlock's renderers write. */
-const OWN_CLASS = /^(?:code-block-wrapper|hljs|table-wrapper|table-scroll|(?:code|table)-copy-btn|language-\S+)$/;
-
-/** Made on first use, apart from the app's own, whose hooks it would share. */
-let purifier: typeof DOMPurify | undefined;
-
-function shownOnly(): typeof DOMPurify {
-  if (!purifier) {
-    purifier = DOMPurify(window);
-    purifier.addHook('uponSanitizeAttribute', (el, attr) => {
-      if (attr.attrName !== 'class') return;
-      if (!OWN_CLASS.test(attr.attrValue) || (attr.attrValue.endsWith('-copy-btn') && el.tagName !== 'BUTTON')) attr.keepAttr = false;
-    });
-  }
-  return purifier;
-}
 
 /** The HTML without its comments, and with what isn't text in words: a picture or video becomes a
  *  link, so reading a comment loads nothing, and a task its `[x]` or `[ ]`. */
 function inWords(html: string): string {
+  refuseDepths(html);
   // In a document of its own, where nothing loads or runs.
   const { body } = new DOMParser().parseFromString(html, 'text/html');
   // The purifier would, but with one it drops all of a paragraph that has a `<` as text.
@@ -56,7 +42,10 @@ function inWords(html: string): string {
     const link = document.createElement('a');
     link.textContent = name;
     link.setAttribute('href', local ? '#' : src);
-    if (local) link.setAttribute('data-local-href', local);
+    if (local) {
+      link.setAttribute('data-local-href', local);
+      markOwn(link);
+    }
     el.replaceWith(link);
   }
   for (const box of body.querySelectorAll('input[type="checkbox"]')) box.replaceWith(box.hasAttribute('checked') ? '[x]' : '[ ]');
@@ -68,10 +57,22 @@ function inWords(html: string): string {
  *  notes bots hide in HTML comments go here, as HTML: in code they are text,
  *  as GitHub shows them. */
 export function sanitizeComment(html: string): string {
-  return shownOnly().sanitize(inWords(html), SHOWN_ONLY);
+  return sanitizeRendered(inWords(html), SHOWN_ONLY);
 }
 
 const markdown = new Marked({ gfm: true, breaks: true });
+markdown.use({
+  renderer: {
+    // As marked writes it, with its language marked as said by the fence.
+    code({ text, lang }) {
+      const named = /^\S+/.exec(lang ?? '')?.[0];
+      const code = document.createElement('code');
+      code.textContent = text;
+      if (named) code.className = `language-${named}`;
+      return `<pre>${code.outerHTML.replace('<code', `<code ${OWN_MARK}`)}</pre>`;
+    },
+  },
+}, markdownLimits());
 
 /** Written round an element's words, so what they mean isn't lost. */
 const MARKS: Record<string, string> = { STRONG: '**', B: '**', EM: '*', I: '*', DEL: '~~', S: '~~' };
@@ -81,6 +82,9 @@ const isElement = (node: Node): node is Element => node.nodeType === Node.ELEMEN
 /** Every line after `first` in, for what is under a list's mark. */
 const under = (first: string, text: string) => first + text.replace(/\n(?=.)/g, `\n${' '.repeat(first.length)}`);
 const oneLine = (text: string) => text.replace(/\s*\n\s*/g, ' ');
+
+/** What is a block, or has one in it, in the comment being read. */
+let blocksIn = new Set<Element>();
 
 /** The words of what is in an element, each block on lines of its own. */
 function wordsIn(parent: Node): string {
@@ -92,7 +96,7 @@ function wordsIn(parent: Node): string {
     line = '';
   };
   for (const node of parent.childNodes) {
-    if (isElement(node) && (node.matches(BLOCKS) || node.querySelector(BLOCKS))) {
+    if (isElement(node) && blocksIn.has(node)) {
       endLine();
       const words = blockWords(node);
       if (words) blocks.push(words);
@@ -166,24 +170,46 @@ function marked(el: Element, words: string): string {
 /** The words a comment shows, as Markdown, from what the PR tab draws of it.
  *  '' when it shows nothing. */
 export function commentText(body: string): string {
-  const shown = document.createElement('template');
-  shown.innerHTML = sanitizeComment(markdown.parse(body) as string);
-  return wordsIn(shown.content);
+  try {
+    const shown = document.createElement('template');
+    shown.innerHTML = sanitizeComment(markdown.parse(body) as string);
+    blocksIn = new Set();
+    for (const block of shown.content.querySelectorAll(BLOCKS)) {
+      for (let el: Element | null = block; el && !blocksIn.has(el); el = el.parentElement) blocksIn.add(el);
+    }
+    return wordsIn(shown.content);
+  } catch {
+    // The PR tab shows such a one as written too (MarkdownBlock).
+    return withoutHidden(body).trim();
+  }
+}
+
+/** Each token in `tokens`, with those in it after it. */
+function* allTokens(tokens: readonly Token[]): Generator<Token> {
+  for (const token of tokens) {
+    yield token;
+    if (token.type === 'list') yield* allTokens((token as Tokens.List).items);
+    else if (token.type === 'table') for (const cell of [...(token as Tokens.Table).header, ...(token as Tokens.Table).rows.flat()]) yield* allTokens(cell.tokens);
+    else if ('tokens' in token && token.tokens) yield* allTokens(token.tokens);
+  }
 }
 
 /** A comment's source without the notes hidden in it, to tell whether what it
  *  says was edited, however it is drawn. */
 export function commentSource(body: string): string {
-  let source = body.replace(/\r\n?/g, '\n');
+  const source = body.replace(/\r\n?/g, '\n');
+  let kept = '';
   // Past what was read, so a note isn't taken out of code that has the same.
   let at = 0;
-  void markdown.walkTokens(markdown.lexer(source), (token) => {
-    if (token.type === 'list' || token.type === 'table' || ('tokens' in token && token.tokens)) return;
-    const start = source.indexOf(token.raw, at);
-    if (start < 0) return;
-    const kept = token.type === 'html' ? token.raw.replace(/<!--[\s\S]*?(?:-->|$)/g, '') : token.raw;
-    source = source.slice(0, start) + kept + source.slice(start + token.raw.length);
-    at = start + kept.length;
-  });
-  return source.trim();
+  try {
+    for (const token of allTokens(lexBounded(source, markdown.defaults))) {
+      if (token.type === 'list' || token.type === 'table' || ('tokens' in token && token.tokens)) continue;
+      const start = source.indexOf(token.raw, at);
+      if (start < 0) continue;
+      const end = start + token.raw.length;
+      kept += source.slice(at, start) + (token.type === 'html' ? token.raw.replace(/<!--[\s\S]*?(?:-->|$)/g, '') : token.raw);
+      at = end;
+    }
+  } catch { /* As it is, from there. */ }
+  return (kept + source.slice(at)).trim();
 }

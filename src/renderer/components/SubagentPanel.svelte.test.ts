@@ -3,11 +3,12 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, waitFor } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
-// MarkdownBlock calls DOMPurify.addHook at module load, and DOMPurify's
-// default export resolves to a factory in this environment.
-vi.mock('dompurify', () => ({
-  default: { addHook: () => {}, sanitize: (html: string) => html },
-}));
+// The default export is a factory in this environment; build a real
+// sanitizer on jsdom's window rather than stubbing it out.
+vi.mock('dompurify', async () => {
+  const actual = await vi.importActual<{ default: (w: Window) => unknown }>('dompurify');
+  return { default: actual.default(window) };
+});
 
 import OutputPanel from './OutputPanel.svelte';
 import SubagentPanel from './SubagentPanel.svelte';

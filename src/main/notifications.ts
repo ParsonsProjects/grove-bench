@@ -3,9 +3,26 @@ import { IPC } from '../shared/types.js';
 import type { GroveBenchSettings, OsNotificationRequest, TestNotificationResult } from '../shared/types.js';
 import { logger } from './logger.js';
 
-/** References to notifications that may still be on screen — see the GC note
- *  in showOsNotification. */
+/** References to notifications that may still be clicked, oldest first — see
+ *  the GC note in showOsNotification. */
 const liveNotifications = new Set<Notification>();
+
+/** How many of them are kept: Windows says nothing when one is cleared from
+ *  its notification centre, so they would pile up. */
+export const MAX_KEPT = 50;
+
+function keep(notification: Notification): void {
+  liveNotifications.add(notification);
+  for (const oldest of liveNotifications) {
+    if (liveNotifications.size <= MAX_KEPT) break;
+    liveNotifications.delete(oldest);
+  }
+}
+
+/** Whether a click on it would still be heard (tests). */
+export function isKept(notification: Notification): boolean {
+  return liveNotifications.has(notification);
+}
 
 /** Which settings flag gates each notification kind. */
 export function kindEnabled(settings: GroveBenchSettings, kind: OsNotificationRequest['kind']): boolean {
@@ -52,20 +69,22 @@ export function showOsNotification(
 
   try {
     const notification = new Notification({ title: req.title, body: req.body });
-    // Keep a reference until the toast is dismissed — an unreferenced
-    // Notification can be garbage-collected while still visible, which
-    // silently drops its click handler.
-    liveNotifications.add(notification);
+    // Keep a reference — an unreferenced Notification can be
+    // garbage-collected while it can still be clicked, which silently drops
+    // its click handler. Also once it closes: Windows says so when its time on
+    // screen is up, and it then waits in the notification centre.
+    keep(notification);
     const release = () => liveNotifications.delete(notification);
     notification.on('click', () => {
       release();
       if (win.isDestroyed()) return;
+      // Before the window has the focus: the thread left open would be taken
+      // for the one you came back to, and lose its unread mark.
+      if (req.sessionId) win.webContents.send(IPC.NOTIFY_FOCUS_SESSION, req.sessionId);
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
-      if (req.sessionId) win.webContents.send(IPC.NOTIFY_FOCUS_SESSION, req.sessionId);
     });
-    notification.on('close', release);
     notification.on('failed', release);
     notification.show();
   } catch (e) {

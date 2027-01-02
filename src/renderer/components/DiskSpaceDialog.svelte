@@ -24,9 +24,18 @@
   const measuring = $derived(diskSpaceStore.measured < threads.length);
   const running = $derived(diskSpaceStore.freeing.size > 0);
   const bytesOf = (m: Measured) => (m && m !== 'unread' ? m.bytes : -1);
+  let order: string[] = [];
+  /** Where a thread was last drawn; a new one goes last. */
+  const placeOf = (s: SessionEntry) => { const at = order.indexOf(s.id); return at < 0 ? order.length : at; };
   /** Largest first, once all are measured: rows that move while they are
-   *  read are hard to tick. */
-  const rows = $derived(measuring || running ? threads : [...threads].sort((a, b) => bytesOf(diskSpaceStore.usage[b.id]) - bytesOf(diskSpaceStore.usage[a.id])));
+   *  read are hard to tick. While some are deleted they stay as they were. */
+  const rows = $derived.by(() => {
+    const sorted = running && order.length > 0 ? [...threads].sort((a, b) => placeOf(a) - placeOf(b))
+      : measuring ? threads
+        : [...threads].sort((a, b) => bytesOf(diskSpaceStore.usage[b.id]) - bytesOf(diskSpaceStore.usage[a.id]));
+    order = sorted.map((s) => s.id);
+    return sorted;
+  });
 
   const canPick = (s: SessionEntry) => !diskSpaceStore.openIn(s) && canFree(diskSpaceStore.usage[s.id]) > 0;
   const pickable = $derived(threads.filter(canPick));

@@ -2,7 +2,7 @@
   import Sprite from '../Sprite.svelte';
 
   /**
-   * One block of the Thread tab: your message, the agent's text, a tool call,
+   * One block of the thread: your message, the agent's text, a tool call,
    * a shell command, a permission prompt (with its character) or a status line.
    *
    * @type {{ it: any, seed?: string, onanswer?: (choice: 'allow' | 'all' | 'deny') => void }}

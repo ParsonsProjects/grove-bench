@@ -193,6 +193,24 @@ describe('a message that names a file', () => {
     }
   });
 
+  it.each([
+    ['sent', false, false],
+    ['queued', true, false],
+    ['steered', true, true],
+  ])('says so when one that is %s names a file that can\'t be read, each time', async (_, running, alt) => {
+    sessionStore.activeSessionId = SID;
+    onTestFinished(() => { sessionStore.activeSessionId = null; });
+    messageStore.setIsRunning(SID, running);
+    for (let time = 1; time <= 2; time++) {
+      mockGroveBench.readFile.mockRejectedValueOnce(new Error('Path traversal not allowed'));
+      render(PromptEditor, { sessionId: SID });
+      await enter('see @src/app.ts and @README.md ', alt);
+      expect(await screen.findByText("Couldn't read src/app.ts. The agent gets its name, but not what is in it.", undefined, { timeout: 5000 })).toBeInTheDocument();
+      cleanup();
+      messageStore.setIsRunning(SID, running);
+    }
+  });
+
   const CODE = '<file path="src/app.ts" length="8">\nthe code\n</file>\n\n';
   const queued = () => messageStore.getQueue(SID).map((m) => m.outgoing);
   /** Type a message and send, queue or (`alt`) steer it. */

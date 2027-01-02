@@ -577,6 +577,20 @@
     outline: 1px solid CanvasText;
   }
 
+  /* A meter's blocks (PixelMeter.svelte): filled as far as it goes, then only
+     their edge. In the theme's own colour, as a tone can be faint on it: the
+     number beside the meter says how full it is. */
+  [data-block] {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+    box-shadow: none;
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  [data-block="empty"] {
+    background-color: Canvas;
+  }
+
   /* Lines between groups, which are a background 1px high. */
   .h-px.bg-border {
     background-color: CanvasText;

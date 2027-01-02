@@ -63,6 +63,8 @@ src/
     real-folders.ts    # Where a project folder that may be a link really is, so skills, settings and copied files are never written outside the project
     skill-check.ts     # Whether a new thread would have the skill it is to run, on the base branch or in the project folder
     settings.ts        # User settings
+    update-note.ts     # Says an update is being installed when the app is opened meanwhile, and closes it before threads reopen
+    update-space.ts    # Whether the drives have room for a downloaded update: one that runs out part way leaves no app
     prerequisites.ts   # Git/Claude detection & version checks
     catalogs.ts        # ACP Registry and models.dev, fetched daily (install commands, model sizes)
     windows-path.ts    # Folders added to PATH since the app started, so an agent just installed is found on Re-check
@@ -114,6 +116,7 @@ src/
     project-settings.ts # One project's own settings over the ones for all: base branch, naming rule, permission mode, files to copy
     grove-prompts.ts   # Which messages Grove wrote (its buttons, skill runs), so skill suggestions leave them out
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
+    markdown-limits.ts # Limits on the work marked and the browser do for a text, for drawing and the thread export
     plain-model.ts     # The model API's providers, jobs and address rules, for main and Settings
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)
     cut-off.ts         # Turns cut off when Grove Bench stopped: finding them in a history, the Continue prompt, the notice's words

@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { marked } from 'marked';
 import { topics } from './index.js';
+import { headingSlugs, readPageLink, withPageLinks } from './links.js';
 
 describe('help topics', () => {
   it('exports a non-empty array of topics', () => {
@@ -63,5 +65,34 @@ describe('help topics', () => {
 
   it('first topic is getting-started', () => {
     expect(topics[0].id).toBe('getting-started');
+  });
+});
+
+describe('links in the help pages', () => {
+  const drawn = (markdown: string) => new DOMParser().parseFromString(marked.parse(markdown, { async: false }), 'text/html').body;
+  const slugsOf = (id: string) => {
+    const page = drawn(topics.find((t) => t.id === id)!.content);
+    return headingSlugs([...page.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((h) => h.textContent ?? ''));
+  };
+
+  it.each(topics.map((t) => t.id))('each one in %s leads to a page and a heading there', (id) => {
+    const links = [...drawn(withPageLinks(topics.find((t) => t.id === id)!.content)).querySelectorAll('a')].map((a) => a.getAttribute('href')!);
+    const dead = links.filter((href) => {
+      if (/^https?:\/\//.test(href)) return false;
+      if (!href.startsWith('#')) return true;
+      const { page = id, heading } = readPageLink(href);
+      return !topics.some((t) => t.id === page) || (heading !== '' && !slugsOf(page).includes(heading));
+    });
+    expect(dead).toEqual([]);
+  });
+
+  it('names headings as GitHub does', () => {
+    expect(headingSlugs(['The Queue', 'Steering (alpha, Claude only)', 'Field notes & diagnostics', "What's `new_in` 2.0?", 'The Queue', 'The queue-1', 'the queue', 'Größe']))
+      .toEqual(['the-queue', 'steering-alpha-claude-only', 'field-notes--diagnostics', 'whats-new_in-20', 'the-queue-1', 'the-queue-1-1', 'the-queue-2', 'größe']);
+  });
+
+  it('leaves links that are not to a page as they are', () => {
+    expect(withPageLinks('[a](settings.md#model-api) [b](memory.md) [c](#x) [d](other.md) [e](https://x.example/settings.md)'))
+      .toBe('[a](#settings/model-api) [b](#memory/) [c](#x) [d](other.md) [e](https://x.example/settings.md)');
   });
 });

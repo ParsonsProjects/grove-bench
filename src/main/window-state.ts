@@ -73,29 +73,10 @@ export function trackWindowState(win: BrowserWindow): void {
     // saved before stands.
     if (win.isDestroyed() || win.isMinimized()) return;
 
-    const state: WindowState = {
-      isMaximized: win.isMaximized(),
-    } as WindowState;
-
-    if (!win.isMaximized()) {
-      const bounds = win.getBounds();
-      state.x = bounds.x;
-      state.y = bounds.y;
-      state.width = bounds.width;
-      state.height = bounds.height;
-    } else {
-      // Keep previous non-maximized dimensions
-      try {
-        const prev = JSON.parse(fs.readFileSync(getStatePath(), 'utf-8')) as Partial<WindowState>;
-        state.x = prev.x;
-        state.y = prev.y;
-        state.width = prev.width || DEFAULT_STATE.width;
-        state.height = prev.height || DEFAULT_STATE.height;
-      } catch {
-        state.width = DEFAULT_STATE.width;
-        state.height = DEFAULT_STATE.height;
-      }
-    }
+    // Maximised or full screen, it is saved with the size and place it goes
+    // back to, on the display it is on now.
+    const { x, y, width, height } = win.getNormalBounds();
+    const state: WindowState = { x, y, width, height, isMaximized: win.isMaximized() };
 
     try {
       fs.writeFileSync(getStatePath(), JSON.stringify(state));

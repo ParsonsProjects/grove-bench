@@ -2,12 +2,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, cleanup, fireEvent } from '@testing-library/svelte';
 
+import { windowBack, windowLeft } from './lib/looking-at.js';
 import { flushSync } from 'svelte';
 
 import App from './App.svelte';
 import { announcer } from './stores/announcer.svelte.js';
 import { store } from './stores/sessions.svelte.js';
 import { messageStore } from './stores/messages.svelte.js';
+import { helpStore } from './stores/help.svelte.js';
 import { settingsStore } from './stores/settings.svelte.js';
 import { agentsStore } from './stores/agents.svelte.js';
 import { draftStore } from './stores/draft.svelte.js';
@@ -591,6 +593,31 @@ describe('App shortcuts', () => {
     }
   });
 
+  it('acts once when a shortcut is held down', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    render(App);
+    const held = async (key: string, shiftKey = false) => {
+      for (const repeat of [false, true, true, true]) {
+        // Still taken, so nothing else acts on it.
+        expect(await fireEvent.keyDown(window, { key, ctrlKey: true, shiftKey, repeat })).toBe(false);
+      }
+    };
+    try {
+      await held('k');
+      expect(commandPaletteStore.open).toBe(true);
+      commandPaletteStore.open = false;
+      await held('r');
+      expect(store.finderOpen).toBe(true);
+      store.finderOpen = false;
+      await held('A', true);
+      expect(agentMonitorStore.open).toBe(true);
+    } finally {
+      commandPaletteStore.open = false;
+      store.finderOpen = false;
+      agentMonitorStore.open = false;
+    }
+  });
+
   it('docks Bookmarks beside the landing when no thread is open, and Ctrl+B closes it again', async () => {
     mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
     render(App);
@@ -769,6 +796,41 @@ describe('App unread flag', () => {
     vi.advanceTimersByTime(TURN_SETTLE_MS);
 
     expect(store.needsAttention.w).toBe(true);
+  });
+
+  it('marks the open thread unread when its turn finishes while you are in another app, until you are back', async () => {
+    let left = () => {};
+    let back = () => {};
+    mockGroveBench.onWindowBlur.mockImplementation(((callback: () => void) => { left = callback; return () => {}; }) as never);
+    mockGroveBench.onWindowFocus.mockImplementation(((callback: () => void) => {
+      const before = back;
+      back = () => { before(); callback(); };
+      return () => {};
+    }) as never);
+    try {
+      await renderWithWorkingConversation();
+      store.activeSessionId = 'w';
+      flushSync();
+      const turn = () => {
+        messageStore.setIsRunning('w', true);
+        flushSync();
+        messageStore.setIsRunning('w', false);
+        flushSync();
+        vi.advanceTimersByTime(TURN_SETTLE_MS);
+      };
+      turn();
+      expect(store.needsAttention.w).toBeUndefined();
+
+      left();
+      turn();
+      expect(store.needsAttention.w).toBe(true);
+      back();
+      expect(store.needsAttention.w).toBeUndefined();
+    } finally {
+      back();
+      mockGroveBench.onWindowBlur.mockReset().mockReturnValue(() => {});
+      mockGroveBench.onWindowFocus.mockReset().mockReturnValue(() => {});
+    }
   });
 
   it("has main name a linked project's branch after a turn, also once the thread's own has its name", async () => {
@@ -1014,6 +1076,25 @@ describe('App auto-resume', () => {
     expect(mockGroveBench.resumeSession.mock.calls.map((call: unknown[]) => call[0])).toEqual(['older']);
   });
 
+  it('Ctrl+Shift+T reopens one thread, however long it is held', async () => {
+    await openStoppedConversation();
+    store.sessions = [...store.sessions, { id: 'first', branch: 'b', repoPath: '/repo', status: 'stopped' }, { id: 'last', branch: 'c', repoPath: '/repo', status: 'stopped' }] as any;
+    store.pushRecentlyClosed('first');
+    store.pushRecentlyClosed('last');
+    mockGroveBench.resumeSession.mockClear();
+
+    for (const repeat of [false, true, true]) {
+      await fireEvent.keyDown(window, { key: 'T', ctrlKey: true, shiftKey: true, repeat });
+      flushSync();
+    }
+    expect(mockGroveBench.resumeSession.mock.calls.map((call: unknown[]) => call[0])).toEqual(['last']);
+
+    // Let go and pressed again, it goes on to the one before.
+    await fireEvent.keyDown(window, { key: 'T', ctrlKey: true, shiftKey: true });
+    flushSync();
+    expect(mockGroveBench.resumeSession.mock.calls.map((call: unknown[]) => call[0])).toEqual(['last', 'first']);
+  });
+
   it('does not resume again in a loop when the resumed agent stops before connecting', async () => {
     const onStatus = await openStoppedConversation();
 
@@ -1163,6 +1244,21 @@ describe('App: an agent that ends by itself', () => {
     expect(mockGroveBench.resumeSession).toHaveBeenCalledTimes(1);
   });
 
+  it('marks the open thread unread too, when its agent goes while you are in another app', async () => {
+    const onStatus = await renderThreads(['open']);
+    store.activeSessionId = 'open';
+    flushSync();
+    windowLeft();
+    try {
+      die(onStatus, 'open');
+      expect(store.needsAttention).toEqual({ open: true });
+    } finally {
+      windowBack();
+    }
+    expect(store.needsAttention).toEqual({});
+    await noticesSent();
+  });
+
   it('keeps an idle thread open without a word', async () => {
     const onStatus = await renderThreads(['idle'], true);
 
@@ -1183,6 +1279,122 @@ describe('App: an agent that ends by itself', () => {
 
     expect(store.sessions.every((s) => store.isUnread(s))).toBe(true);
     expect(mockGroveBench.notify.mock.calls).toEqual([[expect.objectContaining({ sessionId: 'x', body: 'The agent stopped before it finished, and so did 2 other threads' })]]);
+  });
+
+  describe('a turn that finishes', () => {
+    const end = (id: string, isError = false) => {
+      messageStore.ingestEvent(id, { type: 'result', subtype: 'success', isError });
+      flushSync();
+    };
+    const settled = () => new Promise((r) => setTimeout(r, TURN_SETTLE_MS + 100));
+    const said = () => (mockGroveBench.notify.mock.calls as unknown as [{ body: string }][]).map(([req]) => req.body);
+
+    it('is said once the queued messages are done too', async () => {
+      await renderThreads(['queue']);
+      for (const text of ['Two', 'Three']) messageStore.submitMessage('queue', { displayText: text, outgoing: text });
+      end('queue');
+      await settled();
+      end('queue');
+      await settled();
+      expect(said()).toEqual([]);
+      end('queue');
+      await settled();
+      expect(said()).toEqual(['Agent finished a turn']);
+    });
+
+    const agentStarts = (id: string) => messageStore.ingestEvent(id, { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+    const agentEnds = (id: string) => {
+      messageStore.ingestEvent(id, { type: 'task_notification', taskId: 'a1', taskStatus: 'completed', summary: 'Done', outputFile: '' });
+      flushSync();
+    };
+    /** The agent begins a turn, and hasn't said anything in it yet. */
+    const turnOpens = (id: string) => {
+      messageStore.ingestEvent(id, { type: 'system_init', sessionId: id, model: 'opus', tools: [] });
+      flushSync();
+    };
+
+    it('is said once the agent has reported on those it left in the background, however slowly it starts', async () => {
+      await renderThreads(['bg']);
+      agentStarts('bg');
+      end('bg');
+      await settled();
+      agentEnds('bg');
+      await settled();
+      turnOpens('bg');
+      await settled();
+      expect(said()).toEqual([]);
+      messageStore.ingestEvent('bg', { type: 'partial_text', text: 'They found it' });
+      flushSync();
+      end('bg');
+      await settled();
+      expect(said()).toEqual(['Agent finished a turn']);
+    });
+
+    it('is said after a while when the agent has nothing to report on them', async () => {
+      const { goesOnMs } = messageStore;
+      messageStore.goesOnMs = 300;
+      try {
+        await renderThreads(['quiet']);
+        agentStarts('quiet');
+        end('quiet');
+        agentEnds('quiet');
+        await vi.waitFor(() => expect(said()).toEqual(['Agent finished a turn']), { timeout: 5000 });
+      } finally {
+        messageStore.goesOnMs = goesOnMs;
+      }
+    });
+
+    it('waits for a turn the agent begins right after another', async () => {
+      await renderThreads(['next']);
+      end('next');
+      turnOpens('next');
+      await settled();
+      expect(said()).toEqual([]);
+      end('next');
+      await settled();
+      expect(said()).toEqual(['Agent finished a turn']);
+    });
+
+    it('is said with a queue that waits for you: paused, or its next message open in the box', async () => {
+      await renderThreads(['paused', 'editing']);
+      for (const id of ['paused', 'editing']) messageStore.submitMessage(id, { displayText: 'Two', outgoing: 'Two' });
+      messageStore.pauseQueue('paused');
+      messageStore.editQueuedMessage('editing', messageStore.getQueue('editing')[0].id);
+      end('paused');
+      end('editing');
+      await settled();
+      expect(said()).toEqual(['Agent finished a turn', 'Agent finished a turn']);
+    });
+
+    it('is said at once when it failed, and only then', async () => {
+      await renderThreads(['fail']);
+      messageStore.submitMessage('fail', { displayText: 'Two', outgoing: 'Two' });
+      end('fail', true);
+      expect(said()).toEqual(['Agent turn ended with an error']);
+      await settled();
+      expect(said()).toHaveLength(1);
+    });
+
+    it('is not said as well when the agent goes, or is stopped, right after it', async () => {
+      const onStatus = await renderThreads(['gone', 'stopped']);
+      messageStore.ingestEvent('gone', { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+      end('gone');
+      die(onStatus, 'gone');
+      end('stopped');
+      messageStore.markSessionStopped('stopped', { byUser: true });
+      flushSync();
+      await settled();
+      expect(said()).toEqual(['The agent stopped before it finished']);
+    });
+
+    it('is not said of a turn that was stopped, whose result comes after the stop', async () => {
+      await renderThreads(['by-hand', 'at-limit']);
+      messageStore.markSessionStopped('by-hand', { byUser: true, keepBackground: true });
+      messageStore.markSessionStopped('at-limit', { byUser: false });
+      for (const id of ['by-hand', 'at-limit']) end(id);
+      await settled();
+      expect(said()).toEqual([]);
+    });
   });
 
   it('leaves a thread the user closed closed', async () => {
@@ -1274,6 +1486,71 @@ describe('App: back in the window', () => {
     } finally {
       refresh.mockRestore();
     }
+  });
+});
+
+describe('App: a notification that is clicked', () => {
+  async function renderWith(ids: string[]): Promise<(id: string) => void> {
+    render(App);
+    await screen.findByText('Add a project to get started.', {}, { timeout: 5000 });
+    const calls = (mockGroveBench as unknown as { onFocusSession: ReturnType<typeof vi.fn> }).onFocusSession.mock.calls;
+    store.sessions = ids.map((id) => ({ id, branch: id, repoPath: '/repo', status: 'running' })) as never;
+    flushSync();
+    return calls.at(-1)![0] as (id: string) => void;
+  }
+  const extra: HTMLElement[] = [];
+  const add = (html: string) => {
+    const el = document.createElement('div');
+    el.innerHTML = html;
+    document.body.append(el);
+    extra.push(el);
+    return el;
+  };
+
+  afterEach(() => {
+    for (const el of extra.splice(0)) el.remove();
+    settingsStore.unsavedKeys.clear();
+    settingsStore.panelOpen = false;
+    helpStore.close();
+  });
+
+  it('closes Settings and Help over its thread', async () => {
+    const click = await renderWith(['asked']);
+    settingsStore.panelOpen = true;
+    helpStore.show();
+    click('asked');
+    expect(store.activeSessionId).toBe('asked');
+    expect(settingsStore.panelOpen).toBe(false);
+    expect(helpStore.open).toBe(false);
+  });
+
+  it('leaves Settings open with something typed that closing would drop', async () => {
+    const click = await renderWith(['asked']);
+    const keeps = () => {
+      settingsStore.panelOpen = true;
+      click('asked');
+      return settingsStore.panelOpen;
+    };
+    settingsStore.unsavedKeys.set('k', { name: 'the key', lost: false });
+    expect(keeps()).toBe(true);
+    settingsStore.unsavedKeys.clear();
+
+    const field = add('<input data-own-button>').querySelector('input')!;
+    expect(keeps()).toBe(false);
+    field.value = 'npm *';
+    expect(keeps()).toBe(true);
+    field.value = '';
+
+    // A dialog over it, with a form of its own.
+    add('<div aria-modal="true"></div><div aria-modal="true"></div>');
+    expect(keeps()).toBe(true);
+  });
+
+  it('leaves both open for a thread that is gone', async () => {
+    const click = await renderWith(['asked']);
+    settingsStore.panelOpen = true;
+    click('deleted');
+    expect(settingsStore.panelOpen).toBe(true);
   });
 });
 

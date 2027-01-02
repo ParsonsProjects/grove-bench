@@ -146,6 +146,7 @@
     <Input
       id="{uid}-input"
       type="text"
+      data-own-button
       bind:value
       bind:ref={input}
       {placeholder}

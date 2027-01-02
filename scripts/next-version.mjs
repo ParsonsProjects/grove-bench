@@ -6,6 +6,8 @@
  * released one: CI writes the picked version into package.json before it
  * builds the installer, so a release needs no version bump commit.
  */
+import { isDeepStrictEqual } from 'node:util';
+import { appPackages, changedEntries, isTooling } from './dependabot-auto-merge.mjs';
 import { SEMVER } from './release-type.mjs';
 
 const NUMERIC = /^\d+$/;
@@ -13,13 +15,15 @@ const NUMERIC = /^\d+$/;
 // A version `npm version` writes back as given: no leading zeros and no build
 // metadata (it turns 1.0.0-alpha.01 into 1.0.0-alpha.1, and drops +build.1).
 // Anything else would tag the release with one version and build the
-// installer as another.
+// installer as another. A pre-release is an alpha or a beta: electron-updater
+// offers any other (-rc.1) only to installs of the same kind, and never offers
+// those a full version (GitHubProvider.getLatestVersion).
 const IDENTIFIER = '(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)';
-const RELEASABLE = new RegExp(`^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-${IDENTIFIER}(?:\\.${IDENTIFIER})*)?$`);
+const RELEASABLE = new RegExp(`^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-(?:alpha|beta)(?:\\.${IDENTIFIER})*)?$`);
 
 function checkReleasable(version, what) {
   if (!RELEASABLE.test(version)) {
-    throw new Error(`${what} "${version}" is not a valid version to release. Use 1.2.3 or 1.2.3-alpha.4, with no leading zeros or build metadata.`);
+    throw new Error(`${what} "${version}" is not a valid version to release. Use 1.2.3, 1.2.3-alpha.4 or 1.2.3-beta.5, with no leading zeros or build metadata.`);
   }
 }
 
@@ -79,6 +83,24 @@ export function incrementPrerelease(version) {
   return `${core.join('.')}-${next.join('.')}`;
 }
 
+/** package.json without its version, and without test, lint and type tooling. */
+function shippedFields({ version: _version, ...pkg }) {
+  const shipped = (group) => Object.fromEntries(Object.entries(group ?? {}).filter(([name]) => !isTooling(name)));
+  return { ...pkg, dependencies: shipped(pkg.dependencies), devDependencies: shipped(pkg.devDependencies) };
+}
+
+/**
+ * Whether anything that ships changed between two versions of package.json
+ * and its lockfile, each as `{ pkg, lock }`. Tooling (TOOLING in
+ * dependabot-auto-merge.mjs) and what only it uses don't count: its updates
+ * merge by themselves, and would give everyone an update with nothing in it.
+ */
+export function shippedPackagesChanged(base, head) {
+  if (!isDeepStrictEqual(shippedFields(base.pkg), shippedFields(head.pkg))) return true;
+  const used = new Set([...appPackages(base.lock), ...appPackages(head.lock)]);
+  return changedEntries(base.lock, head.lock).some((key) => used.has(key));
+}
+
 /**
  * Picks the version to release, or why there is none:
  *
@@ -111,5 +133,7 @@ export function nextVersion({ base, last, changed, bumpOnly = false, override })
   if (parse(last).pre.length === 0) {
     return { skip: `The last release, ${last}, is a full version. Bump package.json to release the next one.` };
   }
-  return { version: incrementPrerelease(last) };
+  const version = incrementPrerelease(last);
+  checkReleasable(version, 'The version after the last release,');
+  return { version };
 }

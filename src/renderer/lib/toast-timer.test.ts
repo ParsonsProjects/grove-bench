@@ -57,6 +57,31 @@ describe('toastTimer', () => {
     expect(dismiss).toHaveBeenCalledOnce();
   });
 
+  it('waits while the window is minimised or in the tray, then starts again in full', () => {
+    let hidden = true;
+    const spy = vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+    const change = (to: boolean) => {
+      hidden = to;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    try {
+      attach();
+      vi.advanceTimersByTime(5000);
+      expect(dismiss).not.toHaveBeenCalled();
+      change(false);
+      vi.advanceTimersByTime(900);
+      change(true);
+      vi.advanceTimersByTime(5000);
+      change(false);
+      vi.advanceTimersByTime(999);
+      expect(dismiss).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(dismiss).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('stays until answered without a time', () => {
     attach(null);
     vi.advanceTimersByTime(100_000);
