@@ -315,6 +315,62 @@ describe('Uncommitted', () => {
   });
 });
 
+describe('reverting', () => {
+  /** Revert a row as it was shown in `entries`. */
+  const revert = (entries: GitStatusResult['entries'], file: string, staged = false) => {
+    const rows = entries.filter((e) => e.filePath === file && (staged || !e.staged));
+    return invoke(IPC.FILE_REVERT, file, staged, undefined, false, rows.map((e) => e.contentHash)) as Promise<void>;
+  };
+  const read = (file: string) => fs.readFileSync(path.join(repo, file), 'utf8');
+
+  it('goes ahead on what was shown', async () => {
+    write('both.txt', 'staged\n');
+    run('add', '.');
+    write('both.txt', 'edited\n');
+    write('new.txt', 'new\n');
+    await revert((await status()).entries, 'both.txt');
+    expect(read('both.txt')).toBe('staged\n');
+    write('both.txt', 'edited\n');
+    await revert((await status()).entries, 'both.txt', true);
+    expect(read('both.txt')).toBe('both\n');
+    await revert((await status()).entries, 'new.txt');
+    expect((await status()).entries).toEqual([]);
+  });
+
+  it('keeps what was written since', async () => {
+    write('both.txt', 'staged\n');
+    run('add', '.');
+    write('base.txt', 'edited\n');
+    write('new.txt', 'new\n');
+    const { entries } = await status();
+    for (const file of ['both.txt', 'base.txt', 'new.txt']) write(file, 'more work\n');
+    for (const [file, staged] of [['both.txt', true], ['base.txt', false], ['new.txt', false]] as const) {
+      await expect(revert(entries, file, staged)).rejects.toThrow(`${file} has changed since the list was read. Check it and try again.`);
+      expect(read(file)).toBe('more work\n');
+    }
+    expect(run('show', ':both.txt')).toBe('staged');
+  });
+
+  it('does not put back another staged version than the one there was', async () => {
+    write('both.txt', 'staged\n');
+    run('add', '.');
+    write('both.txt', 'edited\n');
+    const { entries } = await status();
+    run('reset', '-q');
+    await expect(revert(entries, 'both.txt')).rejects.toThrow('has changed since');
+    expect(read('both.txt')).toBe('edited\n');
+  });
+
+  it('knows a file by its size and time where there were too many to read', async () => {
+    write('both.txt', 'edited\n');
+    const { entries } = await status();
+    const { size, mtimeMs } = fs.lstatSync(path.join(repo, 'both.txt'));
+    const shown = entries.map((e) => ({ ...e, contentHash: `${e.contentHash!.split('-')[0]}-${size}-${mtimeMs}` }));
+    await revert(shown, 'both.txt');
+    expect(read('both.txt')).toBe('both\n');
+  });
+});
+
 describe('the files changed on the branch', () => {
   it('counts each file once, and says which tab lists it', async () => {
     commit({ 'done.ts': 'done\n', 'edited.ts': 'one\n', 'old-name.ts': lines(20), 'dropped.ts': 'x\n' });

@@ -419,6 +419,20 @@ describe('ChangesReviewPanel — revert warnings', () => {
     expect(await view.findByText(/its unstaged edits too/)).toBeInTheDocument();
   });
 
+  it('says an unstaged revert of a partly staged file goes back to what is staged', async () => {
+    const view = await openRevertFor([entry('src/a.ts', { staged: false }), entry('src/a.ts', { staged: true })]);
+    const dialog = within(await view.findByRole('dialog'));
+    expect(dialog.getByText(/will be reset/)).toHaveTextContent('src/a.ts will be reset to its staged version, discarding the unstaged edits shown here.');
+  });
+
+  it('passes what was shown when it was asked, so what was written since is kept', async () => {
+    const rows = (file: string) => [entry('src/a.ts', { staged: true, contentHash: 'h-i' }), entry('src/a.ts', { staged: false, contentHash: `i-${file}` }), entry('src/b.ts', { contentHash: 'other' })];
+    const view = await openRevertFor(rows('f'));
+    gitStatusStore.statusBySession = { [SID]: { entries: rows('later') } };
+    await fireEvent.click(within(await view.findByRole('dialog')).getByRole('button', { name: 'Revert' }));
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/a.ts', true, undefined, false, ['h-i', 'i-f']);
+  });
+
   // 'copied': one like another file, with status.renames=copies.
   it.each(['added', 'copied'] as const)('says reverting a file added with git add -N deletes it, shown as %s', async (status) => {
     const view = await openRevertFor([entry('src/new.ts', { staged: false, status })]);
@@ -426,7 +440,7 @@ describe('ChangesReviewPanel — revert warnings', () => {
     expect(dialog.getByText('Discard file?')).toBeInTheDocument();
     expect(dialog.getByText(/was added with/)).toHaveTextContent('src/new.ts was added with git add -N, so git has none of its content, and reverting it deletes it from disk. This cannot be undone.');
     await fireEvent.click(dialog.getByRole('button', { name: 'Discard' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', false, undefined, false);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', false, undefined, false, [undefined]);
   });
 
   it('says reverting a staged copy deletes it', async () => {
@@ -441,7 +455,7 @@ describe('ChangesReviewPanel — revert warnings', () => {
     const dialog = within(await view.findByRole('dialog'));
     expect(dialog.getByText(/was renamed from/)).toHaveTextContent('src/new.ts was renamed from src/old.ts. Reverting puts src/old.ts back as last committed and deletes src/new.ts, with the changes shown here. This cannot be undone.');
     await fireEvent.click(dialog.getByRole('button', { name: 'Revert' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', true, 'src/old.ts', false);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', true, 'src/old.ts', false, [undefined]);
   });
 
   it('shows why a revert failed, next to its button', async () => {
@@ -454,13 +468,13 @@ describe('ChangesReviewPanel — revert warnings', () => {
   it('says a deleted file was shown as deleted, so one written again since is kept', async () => {
     const view = await openRevertFor([entry('src/gone.ts', { staged: false, status: 'deleted' })]);
     await fireEvent.click(within(await view.findByRole('dialog')).getByRole('button', { name: 'Revert' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/gone.ts', false, undefined, true);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/gone.ts', false, undefined, true, [undefined]);
   });
 
   it("leaves a copy's source alone", async () => {
     const view = await openRevertFor([entry('src/copy.ts', { staged: true, status: 'copied', origPath: 'src/orig.ts' })]);
     await fireEvent.click(within(await view.findByRole('dialog')).getByRole('button', { name: 'Discard' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/copy.ts', true, undefined, false);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/copy.ts', true, undefined, false, [undefined]);
   });
 
   it('says reverting a staged new file deletes it', async () => {

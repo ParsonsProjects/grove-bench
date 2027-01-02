@@ -322,8 +322,8 @@ const api: GroveBenchAPI = {
     ipcRenderer.invoke(IPC.FILE_OPEN_IN_EDITOR, sessionId, filePath, line, opts),
 
   // File revert & diff (for changes review)
-  revertFile: (sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean) =>
-    ipcRenderer.invoke(IPC.FILE_REVERT, sessionId, filePath, staged, renamedFrom, shownDeleted),
+  revertFile: (sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean, shown?: (string | undefined)[]) =>
+    ipcRenderer.invoke(IPC.FILE_REVERT, sessionId, filePath, staged, renamedFrom, shownDeleted, shown),
   getFileDiff: (sessionId: string, filePath: string, staged?: boolean, opts?: import('../shared/types.js').FileDiffOptions) =>
     ipcRenderer.invoke(IPC.FILE_DIFF, sessionId, filePath, staged, opts),
   getFileLines: (sessionId: string, filePath: string, staged?: boolean, opts?: { base?: string; linkedRepo?: string }) =>

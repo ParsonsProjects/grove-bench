@@ -847,13 +847,13 @@ export async function listProjectFiles(cwd: string): Promise<string[]> {
 
 /** A relative path as git writes it: on Windows, path.relative gives
  *  backslashes. */
-const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\', '/') : relPath);
+export const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\', '/') : relPath);
 
 /** A path for a pathspec, read as it is: `[id].tsx` or `*.ts` names that
  *  one file, never others it would match as a pattern. */
 export const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
 
-const changedSinceListed = (relPath: string) => `${relPath} has changed since the list was read. Check it and try again.`;
+export const changedSinceListed = (relPath: string) => `${relPath} has changed since the list was read. Check it and try again.`;
 
 /** The same for a folder, which may come with a slash at its end. */
 const plainPath = (relPath: string) => gitPath(relPath).replace(/\/+$/, '');

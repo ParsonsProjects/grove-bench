@@ -396,11 +396,11 @@ class GitStatusStore {
   /** Revert a file via git checkout, or undo a rename (`renamedFrom`, its old
    *  path). `shownDeleted`: its row said deleted, so main refuses if it no
    *  longer is. */
-  async revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void> {
+  async revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean, shown?: (string | undefined)[]): Promise<void> {
     // Refreshed even when it fails: a rename may be half undone, or the
     // file may have changed under the list.
     try {
-      await window.groveBench.revertFile(sessionId, filePath, staged, renamedFrom, shownDeleted);
+      await window.groveBench.revertFile(sessionId, filePath, staged, renamedFrom, shownDeleted, shown);
     } finally {
       this.refreshAfterAction(sessionId);
     }

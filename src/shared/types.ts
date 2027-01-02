@@ -2601,8 +2601,9 @@ export interface GroveBenchAPI {
 
   // File revert (for changes review). `renamedFrom`: a rename's old path,
   // which comes back (not a copy's: its source was never removed).
-  // `shownDeleted`: the list showed the file as deleted.
-  revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void>;
+  // `shownDeleted`: the list showed the file as deleted. `shown`: the content
+  // hash of each row it takes changes from, which must still be the same.
+  revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean, shown?: (string | undefined)[]): Promise<void>;
   getFileDiff(sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult>;
   getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'commit' | 'linkedRepo'>): Promise<FileLinesResult>;
   stageFile(sessionId: string, filePath: string): Promise<void>;

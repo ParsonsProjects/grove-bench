@@ -378,25 +378,33 @@
 
   // ── Revert / discard (destructive, confirmed first) ──
   let confirmEntry = $state<GitStatusEntry | null>(null);
+  /** What reverting it would throw away as it was when asked, by content
+   *  hash: a staged row takes the file's unstaged edits too. */
+  let confirmShown: (string | undefined)[] = [];
   let revertingFiles = $state<Set<string>>(new Set());
   /** Why the last revert failed, by the entry's key: git refuses, or main
    *  does (a rename or a deleted file whose path is taken, or a file that
    *  changed since). */
   let revertError = $state<{ key: string; message: string } | null>(null);
 
+  function askRevert(entry: GitStatusEntry) {
+    confirmShown = (entries ?? []).filter((e) => e.filePath === entry.filePath && (entry.staged || !e.staged)).map((e) => e.contentHash);
+    confirmEntry = entry;
+  }
+
   function confirmRevert() {
     const entry = confirmEntry;
     confirmEntry = null;
-    if (entry) void revertFile(entry);
+    if (entry) void revertFile(entry, confirmShown);
   }
 
-  async function revertFile(entry: GitStatusEntry) {
+  async function revertFile(entry: GitStatusEntry, shown: (string | undefined)[]) {
     const key = `${entry.filePath}:${entry.staged}`;
     revertingFiles = new Set([...revertingFiles, key]);
     revertError = null;
     try {
       // A rename's old path comes back; a copy's source was never removed.
-      await gitStatusStore.revertFile(sessionId, entry.filePath, entry.staged, entry.status === 'renamed' ? entry.origPath : undefined, entry.status === 'deleted');
+      await gitStatusStore.revertFile(sessionId, entry.filePath, entry.staged, entry.status === 'renamed' ? entry.origPath : undefined, entry.status === 'deleted', shown);
     } catch (e) {
       revertError = { key, message: stripIpcErrorPrefix(e instanceof Error ? e.message : String(e)) };
     } finally {
@@ -577,7 +585,7 @@
     <Button
       size="xs"
       variant="outline-destructive"
-      onclick={() => confirmEntry = entry}
+      onclick={() => askRevert(entry)}
       busy={reverting}
       title={isUntracked ? 'Delete this untracked file' : 'Revert this file to its state before changes'}
     >
@@ -615,6 +623,7 @@
         {@const isNewStaged = confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
         {@const isIntentToAdd = !confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
         {@const alsoUnstaged = confirmEntry.staged && !!entries?.some((e) => !e.staged && e.filePath === entryPath)}
+        {@const alsoStaged = !confirmEntry.staged && !!entries?.some((e) => e.staged && e.filePath === entryPath)}
         <Dialog.Header>
           <Dialog.Title>{isUntracked || isNewStaged || isIntentToAdd ? 'Discard file?' : 'Revert file?'}</Dialog.Title>
           <Dialog.Description>
@@ -628,6 +637,8 @@
               {@render pathName(confirmEntry.filePath)} was added with <span class="font-mono text-xs">git add -N</span>, so git has none of its content, and reverting it deletes it from disk. This cannot be undone.
             {:else if alsoUnstaged}
               {@render pathName(confirmEntry.filePath)} will be reset to its last committed state. That discards the staged changes shown here and its unstaged edits too.
+            {:else if alsoStaged}
+              {@render pathName(confirmEntry.filePath)} will be reset to its staged version, discarding the unstaged edits shown here.
             {:else}
               {@render pathName(confirmEntry.filePath)} will be reset to its last committed state, discarding the changes shown here.
             {/if}

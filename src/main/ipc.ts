@@ -31,7 +31,7 @@ import { adapterRegistry, registerClaudeAccount } from './adapters/index.js';
 import { claudeAccounts, isClaudeAccountId, newClaudeAccount } from './adapters/claude-accounts.js';
 import type { AgentAdapter } from './adapters/types.js';
 import { agentForProject, namedBackgroundModel, recordedAgent } from './background-tasks.js';
-import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, knownDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, isPushRefused, fetchAfterStop, remoteTrackingRef, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, isRepoGone, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
+import { branchExistsAnywhere, worktreeBranches, listBranches, getDefaultBranch, knownDefaultBranch, git, fileDiff, isTracked, patchResult, patchOverLimit, isPushRefused, fetchAfterStop, remoteTrackingRef, MAX_TEXT_FILE_BYTES, resolveMergeBase, blobLines, hashWorkingFiles, listProjectFiles, revertFile, gitOperation, continueGitOperation, abortGitOperation, synthesizeUntrackedDiff, gitPath, changedSinceListed, detectBinaryDiff, imageExtFor, looksBinary, textLines, stageFile, unstageFile, readStaged, commit, push, syncStatus, branchCommits, commitsSince, looseCommits, isRepoGone, MissingBaseError, logCommits, rebaseOnto, cherryPick, squashSince, currentBranch, recentCheckouts, getGitIdentity, gitVersion, DRAWN_DIFF, literal, imageAt, imageDiff, fileDiffBetween, COMMIT_ID, isRefArg } from './git.js';
 import { inspectProjectFolder, projectKind } from './project-path.js';
 import { bringOver, leftBehind } from './moved-project.js';
 import { projectPickerStart } from './folder-picker.js';
@@ -292,7 +292,7 @@ const MAX_HASHED_FILES = 2000;
  *  for a staged row, the index and the working file for any other. A deleted
  *  file gets a fixed marker. `staged` is readStaged's, `sinceHead`
  *  attachNumstat's. Best-effort. */
-async function attachContentHashes(cwd: string, entries: GitStatusEntry[], staged: string, sinceHead: string, timeout?: number): Promise<void> {
+async function attachContentHashes(cwd: string, entries: GitStatusEntry[], staged: string, sinceHead: string, timeout?: number, maxHashed = MAX_HASHED_FILES): Promise<void> {
   try {
     const index = new Map(parseRawRecords(staged).map(r => [r.filePath, r]));
     const head = new Map(parseRawRecords(sinceHead).map(r => [r.filePath, r]));
@@ -306,7 +306,7 @@ async function attachContentHashes(cwd: string, entries: GitStatusEntry[], stage
       if (!stat) working.set(file, 'deleted');
       else if (!stat.isDirectory()) working.set(file, `${stat.size}-${stat.mtimeMs}`);
     }));
-    if (files.length <= MAX_HASHED_FILES) {
+    if (files.length <= maxHashed) {
       for (const [file, hash] of await hashWorkingFiles(cwd, files, { timeout })) working.set(file, hash);
     }
 
@@ -326,6 +326,25 @@ async function attachContentHashes(cwd: string, entries: GitStatusEntry[], stage
       entry.contentHash = before && inFolder ? `${before}-${inFolder}` : inFolder;
     }
   } catch { /* hashes are best-effort */ }
+}
+
+/** Throw when a file's rows are no longer as they were `shown`, by their
+ *  content hashes: reverting then would throw away work nobody saw, such as
+ *  what the agent wrote meanwhile. Without a hash for each there's nothing to
+ *  compare. A staged row takes the file's unstaged edits with it, so those
+ *  count too. */
+async function refuseIfChanged(cwd: string, relPath: string, staged: boolean, shown: unknown): Promise<void> {
+  if (!Array.isArray(shown) || !shown.every(hash => typeof hash === 'string')) return;
+  const { entries } = parseGitStatusPorcelain(await statusGit(cwd));
+  const rows = entries.filter(e => e.filePath === gitPath(relPath) && (staged || !e.staged));
+  const sinceHead = await attachNumstat(cwd, entries);
+  const inIndex = await readStaged(cwd);
+  // The list may have had too many files to hash.
+  for (const maxHashed of [MAX_HASHED_FILES, 0]) {
+    await attachContentHashes(cwd, rows, inIndex, sinceHead, undefined, maxHashed);
+    if (rows.length === shown.length && rows.every((e, i) => e.contentHash === shown[i])) return;
+  }
+  throw new Error(changedSinceListed(relPath));
 }
 
 /** Every file changed on the branch once, from what Committed and Uncommitted
@@ -2252,11 +2271,12 @@ export function registerHandlers() {
     return link ? { path: link.path, repoPath: link.repoPath } : undefined;
   }
 
-  ipcMain.handle(IPC.FILE_REVERT, async (_event, sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean) => {
+  ipcMain.handle(IPC.FILE_REVERT, async (_event, sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean, shown?: unknown) => {
     const worktree = worktreeManager.getWorktree(sessionId);
     if (!worktree) throw new Error(`Worktree not found for session ${sessionId}`);
     const { relPath } = sanitizeWorktreeRelPath(worktree.path, filePath);
     const oldPath = typeof renamedFrom === 'string' && renamedFrom ? sanitizeWorktreeRelPath(worktree.path, renamedFrom).relPath : undefined;
+    await refuseIfChanged(worktree.path, relPath, staged === true, shown);
     await revertFile(worktree.path, relPath, staged === true, oldPath, shownDeleted === true);
   });
 
