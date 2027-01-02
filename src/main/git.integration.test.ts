@@ -633,6 +633,54 @@ describe('a repository inside the project that git tracks nothing of', () => {
   });
 });
 
+describe('a submodule', () => {
+  const inSub = (...args: string[]) => execFileSync('git', args, { cwd: path.join(repo, 'lib'), encoding: 'utf8' }).trim();
+  let source: string;
+  beforeEach(() => {
+    source = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-sub-'));
+    run('clone', '-q', '.', source);
+    run('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'lib');
+    run('commit', '-qm', 'lib');
+  });
+  afterEach(() => {
+    fs.rmSync(source, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  });
+
+  it('is staged once it is at another commit, and says why not while only files in it changed', async () => {
+    fs.writeFileSync(path.join(repo, 'lib', 'base.txt'), 'edited\n');
+    await expect(stageFile(repo, 'lib')).rejects.toThrow('lib is a submodule, and only files in it changed');
+    expect(run('diff', '--cached', '--name-only')).toBe('');
+
+    inSub('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'edit');
+    await stageFile(repo, 'lib');
+    expect(run('status', '--porcelain')).toBe('M  lib');
+    expect(run('rev-parse', ':lib')).toBe(inSub('rev-parse', 'HEAD'));
+  });
+
+  it('is not reverted, and says so, whatever changed', async () => {
+    fs.writeFileSync(path.join(repo, 'lib', 'base.txt'), 'edited\n');
+    await expect(revertFile(repo, 'lib', false)).rejects.toThrow('lib is a submodule');
+
+    inSub('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'edit');
+    const at = inSub('rev-parse', 'HEAD');
+    await expect(revertFile(repo, 'lib', false)).rejects.toThrow('lib is a submodule');
+    await stageFile(repo, 'lib');
+    await expect(revertFile(repo, 'lib', true)).rejects.toThrow('lib is a submodule');
+
+    expect(inSub('rev-parse', 'HEAD')).toBe(at);
+    expect(run('rev-parse', ':lib')).toBe(at);
+  });
+
+  it('that someone staged from a clone can be unstaged, not reverted', async () => {
+    run('clone', '-q', '.', 'vendor');
+    run('add', 'vendor');
+    await expect(revertFile(repo, 'vendor', true)).rejects.toThrow('vendor is a submodule');
+    await unstageFile(repo, 'vendor');
+    expect(run('status', '--porcelain')).toBe('?? vendor/');
+    expect(fs.existsSync(path.join(repo, 'vendor', '.git'))).toBe(true);
+  });
+});
+
 describe('unstaging a rename', () => {
   const lines = (from: number) => Array.from({ length: 30 }, (_, i) => `line ${from + i}\n`).join('');
   const status = () => execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' }).split('\n').filter(Boolean);

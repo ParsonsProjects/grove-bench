@@ -131,6 +131,8 @@ Reverting a renamed file undoes the rename: the old name comes back and the new 
 
 A file with a merge conflict has no **Revert**: resolve the conflict, or abort what stopped on it (see below).
 
+A submodule isn't reverted either: undo its changes in its own folder. Files changed in it can't be staged here until they're committed there.
+
 ## Resolving conflicts
 
 When the agent (or you, in the terminal) merges, rebases or cherry-picks and git stops on a conflict, the files it couldn't merge are listed under **Conflicts**, in **Uncommitted**. The diff header says how each one conflicts, in git's words (for example **Conflict: both modified**, or **deleted by them**). The diff shows the file as it is now against the commit checked out (HEAD), so the conflict markers git wrote into it (`<<<<<<<`, `=======` and `>>>>>>>`) show as added lines, in amber. Next to each marker, the diff names the side it starts or ends in plain words, since git's own can mislead: in a rebase git calls the branch you're rebasing onto **HEAD**, so that side reads **main, the branch you're rebasing onto**, and the other **your commit**. In a merge they read **feat, yours** and **coming in**.

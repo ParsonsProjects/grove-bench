@@ -924,7 +924,13 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
   if (renamedNow !== (renamedFrom && gitPath(renamedFrom)) || (shownDeleted && code !== 'D')) {
     throw new Error(changedSinceListed(relPath));
   }
-  if (code !== 'D' && await isFolder(cwd, relPath)) await refuseOwnRepository(cwd, relPath);
+  if (code !== 'D' && await isFolder(cwd, relPath)) {
+    await refuseOwnRepository(cwd, relPath);
+    // Git would say it's done and change nothing, or fail on one just added.
+    if (await stagedMode(cwd, relPath) === SUBMODULE_MODE) {
+      throw new Error(`${plainPath(relPath)} is a submodule, a git repository of its own, so Revert leaves it alone. ${staged ? 'Unstage it instead, or undo' : 'Undo'} its changes in its own folder.`);
+    }
+  }
   if (renamedNow) {
     const taken = await inTheWay(cwd, renamedNow);
     if (taken) {
@@ -965,7 +971,12 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
 export async function stageFile(cwd: string, relPath: string): Promise<void> {
   if (await isFolder(cwd, relPath)) {
     await refuseOwnRepository(cwd, relPath);
-    if (!(await stagedMode(cwd, relPath))) throw new Error(changedSinceListed(relPath));
+    const mode = await stagedMode(cwd, relPath);
+    if (!mode) throw new Error(changedSinceListed(relPath));
+    // Git stages the commit it is at, so nothing when that is the same.
+    if (mode === SUBMODULE_MODE && (await gitExit(['diff', '--quiet', '--ignore-submodules=dirty', '--', literal(relPath)], cwd)).exitCode === 0) {
+      throw new Error(`${plainPath(relPath)} is a submodule, and only files in it changed. Commit them in its own folder first, then stage it here.`);
+    }
   }
   // Staging a file in conflict is how git marks it resolved.
   if (await hasLeftoverConflictMarkers(cwd, relPath)) {
