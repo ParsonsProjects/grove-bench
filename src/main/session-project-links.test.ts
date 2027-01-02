@@ -140,6 +140,13 @@ describe('project_link', () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  it("names one that shares its folder's name with another project by its parent folder too", async () => {
+    session.repoPath = path.join(path.resolve('/mine'), 'api');
+    expect(await new SessionProjectLinks([]).link(host, api)).toContain('now also works in code/api.');
+    expect(asked[0].toolInput).toEqual({ project: 'code/api', path: api });
+    expect(JSON.stringify(asked[0].toolView)).toContain('change files in code/api, another of your projects');
+  });
+
   it('saves a no, which holds without the history', async () => {
     ask.mockResolvedValue(said(LEAVE_IT));
     const save = vi.fn();

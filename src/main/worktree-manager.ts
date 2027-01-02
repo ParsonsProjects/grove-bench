@@ -20,6 +20,8 @@ import { DEFAULT_COPY_PATTERNS, matchCopyFiles, MAX_COPIED_FILES } from './copy-
 import { leadsOutOf } from './real-folders.js';
 import { isPathInside } from './agent-utils.js';
 import { worktreeFolderError } from '../shared/worktree-folder.js';
+import { projectName } from '../shared/project-name.js';
+import { threadProjects } from './linked-projects.js';
 import { tempBranchName } from '../shared/temp-branch.js';
 
 const CONFIG_FILE = 'config.json';
@@ -140,7 +142,7 @@ interface ManifestEntry {
    *  a /clear. */
   refusedProjects?: string[];
   /** What is being set up now: the thread's own worktree as '', other
-   *  projects by name. Still there when the thread is next opened: a crash
+   *  projects by folder (by name before). Still there when the thread is next opened: a crash
    *  cut it off. */
   settingUp?: string[];
   /** One-line goal pinned at the top of the Thread tab (see session-goal). */
@@ -2004,7 +2006,7 @@ export class WorktreeManager {
       if (link.branch !== oldName && link.branch !== tempBranchName(id)) continue;
       // Gone, with its worktree: there is nothing to rename.
       if (!(await localBranchExists(link.repoPath, link.branch))) continue;
-      const project = path.basename(link.repoPath);
+      const project = projectName(link.repoPath, threadProjects(info));
       if (await branchExists(link.repoPath, newName)) throw new Error(`Branch "${newName}" already exists in ${project}`);
       if (await branchHasRemote(link.repoPath, link.branch)) {
         throw new Error(`Branch "${link.branch}" has been pushed to a remote in ${project} and cannot be renamed`);
@@ -2021,7 +2023,7 @@ export class WorktreeManager {
       // renames the one the worktree has checked out too, and works when
       // the worktree's folder is gone.
       for (const link of links) {
-        project = path.basename(link.repoPath);
+        project = projectName(link.repoPath, threadProjects(info));
         await gitRenameBranch(link.repoPath, link.branch, newName);
         renamed.push(link);
       }

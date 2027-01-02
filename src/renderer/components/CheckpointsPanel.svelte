@@ -147,7 +147,7 @@
     if (!confirming || confirming.uuid !== selectedUuid || !selectedCheckpoint) return null;
     const at = `#${selectedCheckpoint.turn}`;
     const thread = 'This turn and later ones leave the thread, and the checkpoints after it are deleted.';
-    const linked = (sessionStore.sessions.find((s) => s.id === sessionId)?.linkedRepos ?? []).map((r) => sessionStore.repoDisplayName(r));
+    const linked = (sessionStore.sessions.find((s) => s.id === sessionId)?.linkedRepos ?? []).map((r) => sessionStore.nameInThread(sessionId, r));
     const shared = (linked.length > 0 ? ` ${linkedStay(linked)}` : '') + (others.length > 0 ? ` ${othersGoToo(others)}` : '');
     const afresh = canRewindThread(sessionId) ? '' : ` ${startsAfresh(agentName)}`;
     switch (confirming.mode) {

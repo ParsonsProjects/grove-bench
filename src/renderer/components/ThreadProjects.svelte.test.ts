@@ -5,6 +5,7 @@ import { tick } from 'svelte';
 
 import PrButton from './PrButton.svelte';
 import PrPanel from './PrPanel.svelte';
+import ProjectSwitch from './ProjectSwitch.svelte';
 import ThreadProjects from './ThreadProjects.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
@@ -138,6 +139,17 @@ describe('The projects in a thread', () => {
     render(ThreadProjects, { sessionId: SID });
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.getByText('app')).toBeInTheDocument();
+  });
+
+  it('tells two projects whose folders have the same name apart, in the list and the switch of the other tabs', async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status({ repoPath: '/play/app' })]);
+    store.sessions = [{ ...store.sessions[0], linkedRepos: ['/play/app'] }];
+    await openProjects();
+    expect(screen.getByTestId('thread-project-button').textContent).toMatch(/code\/app\s*\+\s*play\/app/);
+    expect(row('play/app')).toBeInTheDocument();
+    cleanup();
+    render(ProjectSwitch, { sessionId: SID, testid: 'switch' });
+    expect(screen.getByTestId('switch')).toHaveTextContent(/Project\s*code\/app\s*play\/app/);
   });
 
   it('counts the projects after the first linked one, and says why none can be added', async () => {

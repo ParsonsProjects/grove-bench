@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AgentEvent, LinkedCheckout } from '../shared/types.js';
 import { drawnLine } from '../shared/drawn-text.js';
+import { projectName } from '../shared/project-name.js';
 import { errorMessage } from '../shared/error-message.js';
 import type { PermissionRequest, PermissionResponse } from './adapters/types.js';
 import { isPathInside } from './agent-utils.js';
@@ -66,6 +67,8 @@ export interface ProjectLinksHost {
 interface Asker {
   /** One of the user's projects in Grove. */
   added: boolean;
+  /** The project's, told apart from the others the user has. */
+  name: string;
   /** Shown to the user under the question. */
   why: string | null;
   toolUseId: string;
@@ -90,8 +93,8 @@ function keptOut(history: readonly AgentEvent[]): string[] {
   return out;
 }
 
-function question(repoPath: string, branch: string, { added, why, toolUseId }: Asker): PermissionRequest {
-  const name = drawnLine(path.basename(repoPath));
+function question(repoPath: string, branch: string, { added, name: named, why, toolUseId }: Asker): PermissionRequest {
+  const name = drawnLine(named);
   return {
     requestId: '',
     toolName: QUESTION,
@@ -141,23 +144,24 @@ export class SessionProjectLinks {
 
   /** project_link (ProjectOperations.link). */
   async link(host: ProjectLinksHost, project: string, reason?: string, signal?: AbortSignal): Promise<string> {
-    const { repoPath, added } = await this.named(host, project);
+    const { repoPath, added, name } = await this.named(host, project);
     const had = this.linkOf(host, repoPath);
     const said = reason ? drawnLine(reason).slice(0, REASON_MAX) : '';
     const outcome = had ? { link: had } : await this.settle(host, repoPath, {
       added,
+      name,
       why: said ? `Its reason: ${said}` : null,
       toolUseId: `link-project-${crypto.randomUUID()}`,
       tellsAgent: true,
       signal,
     });
     if ('refusal' in outcome) throw new Error(outcome.refusal);
-    return `This thread ${had ? 'already' : 'now also'} works in ${path.basename(repoPath)}. ${describe(outcome)}`;
+    return `This thread ${had ? 'already' : 'now also'} works in ${name}. ${describe(outcome, name)}`;
   }
 
   /** The project an agent named: one of the user's by its name, or any git
    *  repository by its path. */
-  private async named(host: ProjectLinksHost, project: string): Promise<{ repoPath: string; added: boolean }> {
+  private async named(host: ProjectLinksHost, project: string): Promise<{ repoPath: string; added: boolean; name: string }> {
     const { session } = host;
     const projects = await host.projects();
     const at = project.trim();
@@ -166,7 +170,7 @@ export class SessionProjectLinks {
     if (!path.isAbsolute(at)) {
       try {
         const repoPath = resolveProject(at, others);
-        return { repoPath, added: projects.includes(repoPath) };
+        return { repoPath, added: projects.includes(repoPath), name: projectName(repoPath, [session.repoPath, ...others]) };
       } catch (e) {
         throw new Error(`${errorMessage(e)} For a git repository that isn't one of them, give its full path.`, { cause: e });
       }
@@ -178,11 +182,11 @@ export class SessionProjectLinks {
     if (!this.linkOf(host, repoPath) && !(await host.hasCommits(repoPath))) {
       throw new Error(`${path.basename(repoPath)} has no commits yet, so it can't have a worktree. Work in its own folder.`);
     }
-    return { repoPath, added: projects.includes(repoPath) };
+    return { repoPath, added: projects.includes(repoPath), name: projectName(repoPath, [session.repoPath, ...others]) };
   }
 
   /** An edit about to run (AdapterConfig.beforeProjectEdit). */
-  async beforeEdit(host: ProjectLinksHost, files: readonly string[], asker: Omit<Asker, 'why' | 'added'>): Promise<string | null> {
+  async beforeEdit(host: ProjectLinksHost, files: readonly string[], asker: Omit<Asker, 'why' | 'added' | 'name'>): Promise<string | null> {
     const { session } = host;
     const own = [session.worktreePath, ...session.linked.map((l) => l.path), ...host.workingDirectories()];
     const outside = files.filter((file) => !own.some((dir) => isPathInside(dir, file)));
@@ -203,15 +207,16 @@ export class SessionProjectLinks {
       const added = projects.includes(repoPath) || !!had;
       if (await host.leaveAlone(found, added)) continue;
       const rel = path.relative(folder, file);
+      const name = projectName(repoPath, known);
       // It works there already, through a worktree: not in the project's own
       // folder (tool-policy.ts), nor in another checkout the user has of it.
-      if (had) return `This edit did not run: this thread works in ${path.basename(repoPath)} through its own worktree, so make the edit there instead, at ${path.join(had.path, rel)}.`;
+      if (had) return `This edit did not run: this thread works in ${name} through its own worktree, so make the edit there instead, at ${path.join(had.path, rel)}.`;
       // Nor one without a commit, such as a project the agent is starting:
       // it can have no worktree.
       if (!(await host.hasCommits(repoPath))) continue;
-      const outcome = await this.settle(host, repoPath, { ...asker, added, why: `It is about to edit ${drawnLine(rel)} there.` });
+      const outcome = await this.settle(host, repoPath, { ...asker, added, name, why: `It is about to edit ${drawnLine(rel)} there.` });
       if ('refusal' in outcome) return outcome.refusal;
-      return `This edit did not run: ${path.basename(repoPath)}'s own folder isn't yours to edit. This thread now also works in ${path.basename(repoPath)}, so make the edit in its worktree instead, at ${path.join(outcome.link.path, rel)}. ${describe(outcome)}`;
+      return `This edit did not run: ${name}'s own folder isn't yours to edit. This thread now also works in ${name}, so make the edit in its worktree instead, at ${path.join(outcome.link.path, rel)}. ${describe(outcome, name)}`;
     }
     return null;
   }
@@ -224,7 +229,7 @@ export class SessionProjectLinks {
    *  with the link made on a yes. Calls that come meanwhile share it. */
   private async settle(host: ProjectLinksHost, repoPath: string, asker: Asker): Promise<Outcome> {
     const key = folderKey(repoPath);
-    const name = path.basename(repoPath);
+    const { name } = asker;
     if (this.refused.has(key) && !host.beingAdded(repoPath)) return { refusal: keptOutMessage(name) };
     const { turn } = host.session.limits;
     if (turn && this.unanswered.get(key) === turn) {
@@ -256,7 +261,7 @@ export class SessionProjectLinks {
 
   private async askAndLink(host: ProjectLinksHost, repoPath: string, asker: Asker, signal: AbortSignal, told: () => boolean): Promise<Outcome> {
     const key = folderKey(repoPath);
-    const name = path.basename(repoPath);
+    const { name } = asker;
     if (!this.agreed.has(key) && !host.beingAdded(repoPath)) {
       const { turn } = host.session.limits;
       const response = await host.ask(question(repoPath, host.session.branch, asker), signal);
@@ -289,11 +294,11 @@ const keptOutMessage = (name: string) =>
 
 /** Where the agent works in a project it was just given. CLAUDE.md is named
  *  for every agent: none loads one from a folder it gets part way. */
-function describe({ link, warning }: { link: LinkedCheckout; warning?: string }): string {
-  const [note] = linkedProjectNotes([link], false);
+function describe({ link, warning }: { link: LinkedCheckout; warning?: string }, name: string): string {
+  const [note] = linkedProjectNotes([link], false, []);
   return [
     `Its worktree for this thread is at ${link.path}, on the branch ${link.branch}.`,
-    ...linkedWorktreeRules(note),
+    ...linkedWorktreeRules({ ...note, name }),
     ...(warning ? [`Setting it up didn't all work: ${warning}`] : []),
   ].join('\n');
 }

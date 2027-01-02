@@ -1034,8 +1034,8 @@ describe('SESSION_CREATE', () => {
     expect(told).toEqual([id, expect.stringMatching(/^Note from Grove Bench: .*left a program running.*b's setup command failed with exit code 2/s)]);
     expect(m.sessionManager.tellWithFirstMessage.mock.invocationCallOrder[0]).toBeLessThan(m.sessionManager.createSession.mock.invocationCallOrder[0]);
     // Noted from the moment there is a worktree until the end, for a crash.
-    expect(m.worktreeManager.create).toHaveBeenCalledWith(expect.objectContaining({ settingUp: ['', 'b'] }));
-    expect(m.worktreeManager.saveSettingUp.mock.calls).toEqual([[id, ['', 'b'], false]]);
+    expect(m.worktreeManager.create).toHaveBeenCalledWith(expect.objectContaining({ settingUp: ['', '/b'] }));
+    expect(m.worktreeManager.saveSettingUp.mock.calls).toEqual([[id, ['', '/b'], false]]);
   });
 
   it('tells the agent how a long failure begins and ends, not all of it', async () => {
@@ -1691,7 +1691,7 @@ describe('BRANCH_AUTO_NAME', () => {
     it("takes the thread's new one, and gives linked projects its name", async () => {
       const live = liveOnPlaceholder('a0000201');
       m.worktreeManager.syncBranch.mockResolvedValueOnce({ branch: 'fix-login', sessionIds: ['a0000201'] });
-      m.worktreeManager.getWorktree.mockReturnValue({ linked: [link(live.branch)] });
+      m.worktreeManager.getWorktree.mockReturnValue({ repoPath: '/repo', linked: [link(live.branch)] });
       m.worktreeManager.nameLinks.mockResolvedValue([]);
       expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000201')).toBe('fix-login');
       expect(m.sessionManager.setBranch).toHaveBeenCalledWith('a0000201', 'fix-login');
@@ -1703,7 +1703,7 @@ describe('BRANCH_AUTO_NAME', () => {
       const emit = vi.fn();
       const live = { ...liveOnPlaceholder('a0000202'), branch: 'fix-login', emit };
       m.sessionManager.getSession.mockReturnValue(live);
-      m.worktreeManager.getWorktree.mockReturnValue({ linked: [link('grove/a0000202')] });
+      m.worktreeManager.getWorktree.mockReturnValue({ repoPath: '/repo', linked: [link('grove/a0000202')] });
       m.worktreeManager.nameLinks.mockResolvedValue([link('grove/a0000202')]);
       m.sessionManager.isWorking.mockReturnValueOnce(true);
       expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000202')).toBeNull();
@@ -1717,7 +1717,7 @@ describe('BRANCH_AUTO_NAME', () => {
       const emit = vi.fn();
       const live = Object.assign(liveOnPlaceholder('a0000203'), { emit });
       m.sessionManager.getSession.mockReturnValue(live);
-      m.worktreeManager.getWorktree.mockReturnValue({ linked: [link('better'), { ...link('feat/dark-mode'), repoPath: '/c' }] });
+      m.worktreeManager.getWorktree.mockReturnValue({ repoPath: '/repo', linked: [link('better'), { ...link('feat/dark-mode'), repoPath: '/c' }] });
       vi.mocked(generateBranchName).mockResolvedValue('feat/dark-mode');
       expect(await invoke(IPC.BRANCH_AUTO_NAME, 'a0000203')).toBe('feat/dark-mode');
       expect(said(emit)).toEqual(["This thread's branch is now feat/dark-mode. b stays on better, as its branch was changed there."]);

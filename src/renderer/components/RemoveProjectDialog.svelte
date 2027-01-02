@@ -34,7 +34,7 @@
   let removing = $state(false);
   let error = $state('');
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
-  let name = $derived(store.repoDisplayName(s.repoPath));
+  let name = $derived(store.nameInThread(sessionId, s.repoPath));
 
   onMount(() => {
     const { repoPath } = status;

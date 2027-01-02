@@ -1897,7 +1897,7 @@
     <!-- Shells and monitors its agent left running: their words, worked out once for the badge and the tooltip. -->
     {@const shells = describeShells(backgroundShells(session))}
     {@const changedCount = isStopped || !opts.changes ? 0 : gitStatusStore.getStatus(session.id).uncommitted ?? 0}
-    {@const linkedNames = (session.linkedRepos ?? []).map((r) => store.repoDisplayName(r)).join(', ')}
+    {@const linkedNames = (session.linkedRepos ?? []).map((r) => store.nameInThread(session.id, r)).join(', ')}
     {@const label = opts.label ?? sessionRowLabel(session)}
     {@const snoozedUntil = snoozeStore.until(session.id)}
     {@const group = opts.group ? groupStore.groupOf(session.id) : null}
@@ -2913,7 +2913,7 @@
             </p>
           {/if}
           {#each destroyLinked as link (link.repoPath)}
-            {@const name = store.repoDisplayName(link.repoPath)}
+            {@const name = store.nameInThread(confirmDestroyId ?? '', link.repoPath)}
             {#if link.missing}
               <p class="text-xs text-muted-foreground mt-2" data-testid="destroy-linked-gone">
                 Its worktree of {name} was deleted already, so there are no files to lose there.{#if deleteBranchOnDestroy}{' '}The branch there only goes if it's merged.{/if}

@@ -16,6 +16,7 @@
   import { prStore } from '../stores/pr.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { keepFocus } from '../lib/return-focus.js';
+  import { threadOf } from '../../shared/checkout-id.js';
   import { errorMessage } from '../../shared/error-message.js';
   import { MAX_DESCRIPTION, repoNameFor, repoNameProblem, type PublishChoices } from '../../shared/publish.js';
 
@@ -32,7 +33,7 @@
   );
 
   // svelte-ignore state_referenced_locally
-  const project = store.repoDisplayName(prStore.repoOf(id));
+  const project = store.nameInThread(threadOf(id), prStore.repoOf(id));
 
   let choices = $state<PublishChoices | null>(null);
   /** Why there is nothing to choose from: gh isn't signed in, no commits. */

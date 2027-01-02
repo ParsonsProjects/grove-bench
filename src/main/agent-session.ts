@@ -31,6 +31,7 @@ import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-acco
 import { removedAgentMessage } from './adapters/acp/agent-ids.js';
 import { goneAgentName } from '../shared/acp-agents.js';
 import type { AdapterConfig, AgentAdapter, AgentQueryHandle, LinkedFolder, MemoryOperations, ProjectRuns, UserMessage } from './adapters/types.js';
+import { projectName } from '../shared/project-name.js';
 import { savedPermissionMode } from '../shared/project-settings.js';
 import { oneLine } from '../shared/plain-text.js';
 import { checkProjectSettings, forgetProjectAnswers, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
@@ -69,7 +70,7 @@ import {
   readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode, restoredPermissionMode,
   initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote, setupNote,
 } from './session-config.js';
-import { agentFolders, linkedProjectNotes } from './linked-projects.js';
+import { agentFolders, linkedProjectNotes, threadProjects } from './linked-projects.js';
 import { gitRepoOf, hasCommits, inOtherCheckout, inTempFolder } from './git-repo-of.js';
 import { closeLinking, folderKey, isLinking, linkProject, linksUnderway, otherGitProjects, stopAllLinking, stopLinking, type MadeLink } from './link-project.js';
 import { SessionProjectLinks, type ProjectLinksHost } from './session-project-links.js';
@@ -265,7 +266,7 @@ const NO_SYSTEM_INFO: AgentSystemInfo = { tools: [], agents: [], skills: [], sla
 
 /** The thread's linked worktrees, by project name. */
 function linkedFolders(session: ManagedSession): LinkedFolder[] {
-  return session.linked.map((l) => ({ path: l.path, name: path.basename(l.repoPath) }));
+  return session.linked.map((l) => ({ path: l.path, name: projectName(l.repoPath, threadProjects(session)) }));
 }
 
 /** The user's other projects the thread's prompt lists: those it doesn't
@@ -276,12 +277,17 @@ function unlinkedProjects(others: readonly string[] | null, linked: readonly Lin
   return others.filter((repo) => !has.has(folderKey(repo)));
 }
 
+/** Whether `what` of the manifest's settingUp is the project at `repoPath`.
+ *  Ones noted before were by name. */
+const isSetUpOf = (what: string, repoPath: string): boolean =>
+  (path.isAbsolute(what) ? folderKey(what) === folderKey(repoPath) : what === path.basename(repoPath));
+
 /** What an agent is given of the folders outside the thread's own. */
 function folderConfig(session: ManagedSession): Pick<AdapterConfig, 'additionalDirectories' | 'linkedWorktrees' | 'folderNames' | 'protectedEditRoots'> {
   return {
     ...agentFolders(session.worktreePath, settings.getSettings().workingDirectories, session.linked),
     linkedWorktrees: session.linked.map((l) => l.path),
-    folderNames: Object.fromEntries(session.linked.map((l) => [path.resolve(l.path), path.basename(l.repoPath)])),
+    folderNames: Object.fromEntries(session.linked.map((l) => [path.resolve(l.path), projectName(l.repoPath, threadProjects(session))])),
   };
 }
 
@@ -683,11 +689,11 @@ class AgentSessionManager {
     });
     // Setup nothing finished: Grove Bench crashed or was killed during it. Not
     // that of a project still being added, as when only the agent died.
-    const beingAdded = new Set(linksUnderway().filter((l) => l.threadId === id).map((l) => l.project));
+    const beingAdded = linksUnderway().filter((l) => l.threadId === id).map((l) => l.project);
     const cutOffSetup = opts.adoptSetupEvents ? [] : (await worktreeManager.getSettingUp(id).catch((e: unknown) => {
       logger.warn(`Couldn't read whether ${id} was set up:`, e);
       return [];
-    })).filter((name) => !beingAdded.has(name));
+    })).filter((what) => !beingAdded.some((repo) => isSetUpOf(what, repo)));
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
       threadId: id,
@@ -695,7 +701,7 @@ class AgentSessionManager {
       repoPath,
       userAppend: userAppendPrompt,
       cavemanMode: appSettings.cavemanMode,
-      linked: linkedProjectNotes(opts.linked ?? [], adapter.capabilities.additionalDirectoryInstructions === true),
+      linked: linkedProjectNotes(opts.linked ?? [], adapter.capabilities.additionalDirectoryInstructions === true, threadProjects(opts)),
       otherProjects: unlinkedProjects(otherProjects, opts.linked ?? []),
     });
     const effectiveAppendPrompt = joinAppendedPrompt(appendParts);
@@ -807,8 +813,11 @@ class AgentSessionManager {
       emit({ type: 'process_exit' });
     }
     if (cutOffSetup.length > 0) {
-      const has = new Set(session.linked.map((l) => path.basename(l.repoPath)));
-      const messages = cutOffSetup.includes('') ? [setupCutOff(cutOffSetup.filter((name) => name && !has.has(name)))] : cutOffSetup.map(linkCutOff);
+      const among = [...threadProjects(session), ...cutOffSetup.filter(Boolean)];
+      const named = (what: string) => projectName(what, among);
+      const messages = cutOffSetup.includes('')
+        ? [setupCutOff(cutOffSetup.filter((what) => what && !session.linked.some((l) => isSetUpOf(what, l.repoPath))).map(named))]
+        : cutOffSetup.map((what) => linkCutOff(named(what)));
       for (const message of messages) emit({ type: 'status', level: 'warning', message });
       session.linkNote = `${session.linkNote ?? ''}${setupNote(messages)}`;
       this.keepLinkNote(session);
@@ -3057,7 +3066,7 @@ class AgentSessionManager {
       link: (repoPath, told) => whileWaiting(session.limits, (async () => {
         const thread = await worktreeManager.getWorktreeOrManifest(session.id);
         if (!thread || session.destroying) throw new Error('The thread was closed.');
-        const name = path.basename(repoPath);
+        const name = projectName(repoPath, threadProjects(session));
         say({ type: 'status', message: `Making a worktree of ${name}…` });
         try {
           const made = await linkProject(thread, repoPath, { anyRepo: true });
@@ -3080,7 +3089,7 @@ class AgentSessionManager {
   private async takeLink(session: ManagedSession, handle: AgentQueryHandle, { link, links, warning }: MadeLink, told: boolean): Promise<void> {
     const running = session.queryHandle === handle && !this.stoppedRuns.has(handle) && !session.destroying;
     // One taken as it runs doesn't have the project's CLAUDE.md loaded.
-    const [note] = linkedProjectNotes([link], !running && session.adapter.capabilities.additionalDirectoryInstructions === true);
+    const [note] = linkedProjectNotes([link], !running && session.adapter.capabilities.additionalDirectoryInstructions === true, threadProjects({ repoPath: session.repoPath, linked: links }));
     // The agent died, and the thread was opened again with another.
     if (session.destroying && (this.sessions.has(session.id) || this.hasPendingSetup(session.id))) {
       await this.setLinked(session.id, links, linkChangeNote({ linked: note, warning }));
@@ -3170,7 +3179,7 @@ class AgentSessionManager {
    *  held the projects it was given as it ran: the next message has them. */
   private sayTakenLinks(session: ManagedSession): void {
     const taken = session.linked.filter((l) => session.takenLinks.has(folderKey(l.repoPath)));
-    for (const linked of linkedProjectNotes(taken, false)) {
+    for (const linked of linkedProjectNotes(taken, false, threadProjects(session))) {
       const note = linkChangeNote({ linked });
       if (!session.linkNote?.includes(note)) session.linkNote = `${note}${session.linkNote ?? ''}`;
     }
@@ -3268,7 +3277,7 @@ class AgentSessionManager {
       repoPath: session.repoPath,
       userAppend: session.userAppendPrompt,
       cavemanMode: settings.getSettings().cavemanMode,
-      linked: linkedProjectNotes(session.linked, session.adapter.capabilities.additionalDirectoryInstructions === true),
+      linked: linkedProjectNotes(session.linked, session.adapter.capabilities.additionalDirectoryInstructions === true, threadProjects(session)),
       otherProjects: unlinkedProjects(session.otherProjects, session.linked),
     });
     session.appendSystemPrompt = joinAppendedPrompt(parts);
@@ -3600,7 +3609,7 @@ class AgentSessionManager {
     const links = restarting ? undefined : closeLinking(id);
     if (!cutOff && !restarting) {
       for (const { threadId, project } of linksUnderway()) {
-        if (threadId === id) session.emit?.({ type: 'status', level: 'warning', message: `This thread was closed while ${project} was being added to it, so that was cut short and its worktree may lack copied files, submodules, dependencies or its setup command's work.` });
+        if (threadId === id) session.emit?.({ type: 'status', level: 'warning', message: `This thread was closed while ${projectName(project, threadProjects(session))} was being added to it, so that was cut short and its worktree may lack copied files, submodules, dependencies or its setup command's work.` });
       }
     }
 
@@ -3814,9 +3823,10 @@ class AgentSessionManager {
       // Projects being added to open threads: said in those before they
       // close, as nothing picks the setup up again.
       for (const { threadId, project } of linksUnderway()) {
-        this.sessions.get(threadId)?.emit?.({
+        const session = this.sessions.get(threadId);
+        session?.emit?.({
           type: 'status', level: 'warning',
-          message: linkCutOff(project),
+          message: linkCutOff(projectName(project, threadProjects(session))),
         });
       }
       const links = stopAllLinking().then((cut) => this.tellOfCutLinks(cut));
@@ -3847,7 +3857,8 @@ class AgentSessionManager {
     for (const { threadId, link } of cut) {
       // As it closes, a thread can still write over what its agent is to be told.
       await this.closing.get(threadId);
-      const [linked] = linkedProjectNotes([link], false);
+      const thread = await worktreeManager.getWorktreeOrManifest(threadId);
+      const [linked] = linkedProjectNotes([link], false, thread ? threadProjects(thread) : []);
       await this.tellWithFirstMessage(threadId, linkChangeNote({ linked, warning: linkCutOff(linked.name) }));
     }
   }

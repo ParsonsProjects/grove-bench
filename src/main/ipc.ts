@@ -7,7 +7,7 @@ import { parseCheckoutId, threadOf } from '../shared/checkout-id.js';
 import type { BranchSwitchResult, ClaudeAccountPreview, ClaudeAccountSetting, BranchSyncResult, ConversationGoal, CreateSessionOpts, EventHistoryPage, ThreadUsage, OpenPrSummary, PrDetails, PrReference, ThreadReference, ReviewRequest, PrerequisiteStatus, PermissionDecision, PluginPlace, RegistryAgentSummary, SessionInfo, SkillDefinition, SkillReach, WorktreeInfo, LinkedCheckout, PrActionResult, PrMergeRequest, PrUpdateResult } from '../shared/types.js';
 import { errorMessage } from '../shared/error-message.js';
 import { NOT_ON_GITHUB } from '../shared/github-links.js';
-import { linkedProjectNotes } from './linked-projects.js';
+import { linkedProjectNotes, threadProjects } from './linked-projects.js';
 import { leftRunningNote, runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
 import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
 import { linkChangeNote, setupNote } from './session-config.js';
@@ -97,6 +97,7 @@ import * as fs from 'node:fs/promises';
 import { pathExists } from './fs-utils.js';
 import { within } from './within.js';
 import { samePath } from '../shared/project-path.js';
+import { projectName } from '../shared/project-name.js';
 import { isPathInside } from './agent-utils.js';
 import { isMarkdownFile } from '../shared/attachments.js';
 import * as path from 'node:path';
@@ -702,7 +703,8 @@ export function registerHandlers() {
     };
     const warnings: string[] = [];
     /** What a crash would cut off, for the thread to say when it's opened. */
-    const toSetUp = ['', ...links.map((l) => path.basename(l.repoPath))];
+    const toSetUp = ['', ...links.map((l) => l.repoPath)];
+    const among = [opts.repoPath, ...links.map((l) => l.repoPath)];
     const setupPromise = (async () => {
       try {
         emitPrelaunch({ type: 'status', message: 'Creating worktree…' });
@@ -814,7 +816,7 @@ export function registerHandlers() {
         // fails is said and left out: the thread still starts.
         for (const plan of links) {
           signal.throwIfAborted();
-          const project = path.basename(plan.repoPath);
+          const project = projectName(plan.repoPath, among);
           emitPrelaunch({ type: 'status', message: `Making a worktree of ${project}…` });
           try {
             const { hookError, notice, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
@@ -869,7 +871,7 @@ export function registerHandlers() {
         if (signal.reason === SETUP_QUIT) {
           perfSteps.fail(id, 'quit');
           logger.info(`Session setup stopped for ${id}: Grove Bench is closing`);
-          await sessionManager.noteSetupCutOff(id, [...unlinked].map((p) => path.basename(p)));
+          await sessionManager.noteSetupCutOff(id, [...unlinked].map((p) => projectName(p, among)));
           return;
         }
         if (signal.aborted) {
@@ -1061,13 +1063,13 @@ export function registerHandlers() {
     const id = sessionId as string;
     const { link, links, warning } = await linkProject(worktree, repoPath as string);
     const adapter = sessionManager.getSessionAdapter(id);
-    const [note] = linkedProjectNotes([link], adapter?.capabilities.additionalDirectoryInstructions === true);
+    const [note] = linkedProjectNotes([link], adapter?.capabilities.additionalDirectoryInstructions === true, threadProjects({ repoPath: worktree.repoPath, linked: links }));
     await sessionManager.setLinked(id, links, linkChangeNote({ linked: note, warning }));
     return { link, ...(warning ? { warning } : {}) };
   });
 
   ipcMain.handle(IPC.SESSION_UNLINK_PROJECT, async (_event, sessionId: unknown, repoPath: unknown, deleteBranch: unknown) => {
-    await linkableThread(sessionId, repoPath, 'Remove');
+    const among = threadProjects(await linkableThread(sessionId, repoPath, 'Remove'));
     const id = sessionId as string;
     await endPushes((p) => threadOf(p) === id && samePath(parseCheckoutId(p).linkedRepo ?? '', repoPath as string));
     // With the agent stopped, so nothing it runs holds files there.
@@ -1076,7 +1078,7 @@ export function registerHandlers() {
       logger.info(`Unlinked ${unlinked.repoPath} from thread ${id}`);
       return {
         linked: worktreeManager.getWorktree(id)?.linked ?? [],
-        note: linkChangeNote({ unlinked: { name: path.basename(unlinked.repoPath), path: unlinked.path } }),
+        note: linkChangeNote({ unlinked: { name: projectName(unlinked.repoPath, among), path: unlinked.path } }),
       };
     });
   });
@@ -1407,7 +1409,8 @@ export function registerHandlers() {
     const left = await worktreeManager.nameLinks(id);
     if (left.length === 0 || toldOfPlaceholder.has(id)) return;
     toldOfPlaceholder.add(id);
-    live.emit?.({ type: 'status', message: `${left.map((l) => path.basename(l.repoPath)).join(' and ')} couldn't take this thread's branch name, ${live.branch}, so ${left.length > 1 ? 'they stay' : 'it stays'} on ${tempBranchName(id)}. The name is taken there, or the branch was pushed already.` });
+    const among = threadProjects(worktreeManager.getWorktree(id) ?? live);
+    live.emit?.({ type: 'status', message: `${left.map((l) => projectName(l.repoPath, among)).join(' and ')} couldn't take this thread's branch name, ${live.branch}, so ${left.length > 1 ? 'they stay' : 'it stays'} on ${tempBranchName(id)}. The name is taken there, or the branch was pushed already.` });
   }
 
   ipcMain.handle(IPC.BRANCH_AUTO_NAME, async (_event, sessionId: string): Promise<string | null> => {
@@ -1469,9 +1472,11 @@ export function registerHandlers() {
       const newName = await renaming.finally(() => autoRenames.delete(renaming));
       sessionManager.setBranch(sessionId, newName);
       logger.info(`Named branch for ${sessionId}: ${newName}`);
-      const own = (worktreeManager.getWorktree(sessionId)?.linked ?? []).filter((l) => l.branch !== newName);
-      if (own.length > 0) {
-        live.emit?.({ type: 'status', message: `This thread's branch is now ${newName}. ${own.map((l) => `${path.basename(l.repoPath)} stays on ${l.branch}, as its branch was changed there.`).join(' ')}` });
+      const thread = worktreeManager.getWorktree(sessionId);
+      const own = (thread?.linked ?? []).filter((l) => l.branch !== newName);
+      if (thread && own.length > 0) {
+        const among = threadProjects(thread);
+        live.emit?.({ type: 'status', message: `This thread's branch is now ${newName}. ${own.map((l) => `${projectName(l.repoPath, among)} stays on ${l.branch}, as its branch was changed there.`).join(' ')}` });
       }
       return newName;
     } catch (e) {
@@ -2409,7 +2414,8 @@ export function registerHandlers() {
     const op = await gitOperation(checkout.path);
     // Changes can only finish or abort the thread's own.
     if (op && parseCheckoutId(id).linkedRepo !== null) {
-      const name = path.basename(checkout.repoPath);
+      const thread = worktreeManager.getWorktree(threadOf(id));
+      const name = projectName(checkout.repoPath, thread ? threadProjects(thread) : []);
       throw new Error(`A ${op.kind} is in progress in ${name}, so nothing was pushed. Ask the agent to finish or abort it, or do that in a terminal in the thread's worktree of ${name}: ${checkout.path}`);
     }
     throw new Error(op

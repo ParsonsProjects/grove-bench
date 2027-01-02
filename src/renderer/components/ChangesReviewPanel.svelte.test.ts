@@ -175,7 +175,7 @@ describe('ChangesReviewPanel — live diff while the agent is running', () => {
 });
 
 import { fireEvent } from '@testing-library/svelte';
-import { reviewStore } from '../stores/review.svelte.js';
+import { linkedReviewKey, reviewStore } from '../stores/review.svelte.js';
 import { panelStore } from '../stores/panels.svelte.js';
 import { forgetAllTyped } from '../lib/typed-text.js';
 
@@ -1765,6 +1765,23 @@ describe('ChangesReviewPanel with linked projects', () => {
     // Back to the thread's own project.
     await fireEvent.click(within(switcher).getByText('app'));
     await waitFor(() => expect(view.container.querySelector('[data-file-key="src/own.ts:false"]')).not.toBeNull());
+  });
+
+  it("says whose files a comment there is on by the project's folder, and keeps it shown when one of the same name is added", async () => {
+    mockGroveBench.getGitStatus.mockImplementation(async () => ({ entries: [entry('src/a.ts')], baseRef: 'main', committed: 0, uncommitted: 1 }));
+    mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'text', patch: patch('linked line') });
+    reviewStore.addComment(linkedReviewKey(SID, LINKED), { filePath: 'src/a.ts', side: 'new', startLine: 1, endLine: 1, snippet: 'new', body: 'Rename this', staged: false,
+      context: "in billing (the project at /code/billing), in this thread's worktree of it, uncommitted" });
+    const view = render(ChangesReviewPanel, { sessionId: SID });
+    await fireEvent.click(within(await view.findByTestId('changes-project-switch')).getByText('billing'));
+    await view.findByText('Rename this', {}, { timeout: 5000 });
+
+    store.setLinkedRepos(SID, [LINKED, '/play/billing']);
+    await fireEvent.click(await view.findByText('code/billing'));
+    expect(view.getByText('Rename this')).toBeInTheDocument();
+    reviewStore.clear(linkedReviewKey(SID, LINKED));
+    gitStatusStore.clear(SID);
+    linkedStore.forget(SID);
   });
 
   it("compares against the linked branch's PR base once its status is read", async () => {

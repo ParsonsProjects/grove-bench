@@ -105,6 +105,14 @@ describe('DraftWhere', () => {
     expect(line).toHaveTextContent('Also works in none');
   });
 
+  it('tells projects whose folders have the same name apart', async () => {
+    store.repos = ['/repo/one', '/work/api', '/play/api'];
+    render(DraftWhere);
+    await fireEvent.click(screen.getByTitle(/Where this thread runs/));
+    await fireEvent.click(within(screen.getByTestId('draft-linked')).getAllByRole('button')[0]);
+    expect(screen.getAllByRole('checkbox').map((o) => o.textContent?.trim())).toEqual(['work/api', 'play/api']);
+  });
+
   it('keeps the keyboard on the Project line once one is picked', async () => {
     render(DraftWhere);
     await fireEvent.click(screen.getByTitle(/Where this thread runs/));

@@ -92,7 +92,7 @@ describe('linkProject', () => {
     const { warning } = await linkProject(open(), api);
     expect(setup).toHaveBeenCalledWith('make', api, expect.any(AbortSignal), expect.any(AbortSignal));
     // Noted while it lasts, so a crash meanwhile can be said.
-    expect(manager.saveSettingUp.mock.calls.slice(-2)).toEqual([['t', ['api'], true], ['t', ['api'], false]]);
+    expect(manager.saveSettingUp.mock.calls.slice(-2)).toEqual([['t', [api], true], ['t', [api], false]]);
     expect(manager.saveSettingUp.mock.invocationCallOrder.at(-2)).toBeLessThan(install.mock.invocationCallOrder.at(-1)!);
     expect(warning).toMatch(/npm install failed in api.*no network\n\napi's setup command failed with exit code 2\.$/s);
   });
@@ -141,7 +141,7 @@ describe('linkProject', () => {
     }));
     const made = expect(linkProject(open(), api)).rejects.toThrow('Grove Bench closed');
     await vi.waitFor(() => expect(setup).toHaveBeenCalled());
-    expect(linksUnderway()).toEqual([{ threadId: 't', project: 'api' }]);
+    expect(linksUnderway()).toEqual([{ threadId: 't', project: api }]);
     // What its worktree lacks is for the thread's next agent to hear.
     expect(await stopAllLinking()).toEqual([{ threadId: 't', link: expect.objectContaining({ repoPath: api }) }]);
     expect(ended).toBe(true);

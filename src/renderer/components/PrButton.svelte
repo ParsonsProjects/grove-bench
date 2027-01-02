@@ -68,10 +68,10 @@
   let track = $derived(ship.track);
   /** The linked projects' branches, for what is left to do in them. The
    *  Branch tab's mark (WorkspacePane) counts them too. */
-  let linked = $derived(checkouts.slice(1).map((id) => ({ name: store.repoDisplayName(prStore.repoOf(id)), ship: prStore.branchShip(id) })));
+  let linked = $derived(checkouts.slice(1).map((id) => ({ name: store.nameInThread(sessionId, prStore.repoOf(id)), ship: prStore.branchShip(id) })));
   let toDo = $derived(track.actionable || linked.some((l) => l.ship.track.actionable));
   let alert = $derived(ship.alert || linked.some((l) => l.ship.alert));
-  let repoName = $derived(session?.repoPath ? store.repoDisplayName(session.repoPath) : '');
+  let repoName = $derived(session?.repoPath ? store.nameInThread(sessionId, session.repoPath) : '');
   /** The icon is shape and colour only: the tooltip says it in words. */
   let title = $derived.by(() => {
     if (session?.noGit) return 'Branch (Alt+6)';

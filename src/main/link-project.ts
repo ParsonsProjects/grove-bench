@@ -9,11 +9,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { commandFor } from '../shared/shell-command.js';
 import { errorMessage } from '../shared/error-message.js';
+import { projectName } from '../shared/project-name.js';
 import { projectSettings } from '../shared/project-settings.js';
 import type { LinkedCheckout, WorktreeInfo } from '../shared/types.js';
 import { listProjects } from './app-state.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
 import { getDefaultBranch, worktreeBranches } from './git.js';
+import { threadProjects } from './linked-projects.js';
 import { logger } from './logger.js';
 import { checkLinkedBranch, findBranch } from './new-branch.js';
 import { projectKind } from './project-path.js';
@@ -90,11 +92,10 @@ export async function planLinks(repoPath: string, linkedRepos: unknown, branch: 
     repos.push(linkRepo);
   }
   // At once, as each can wait on its origin.
-  return Promise.all(repos.map((repo) => planLink(repo, branch)));
+  return Promise.all(repos.map((repo) => planLink(repo, branch, projectName(repo, [repoPath, ...repos]))));
 }
 
-async function planLink(linkRepo: string, branch: string): Promise<LinkPlan> {
-  const name = path.basename(linkRepo);
+async function planLink(linkRepo: string, branch: string, name: string): Promise<LinkPlan> {
   const kind = await projectKind(linkRepo);
   if (kind === 'missing') throw new Error(`The project folder ${linkRepo} wasn't found.`);
   if (kind === 'folder') throw new Error(`${name} isn't a git repository, so this thread can't work in it through a worktree.`);
@@ -164,6 +165,7 @@ export interface MadeLink {
 }
 
 interface Making {
+  /** The project's folder. */
   project: string;
   made: Promise<MadeLink>;
   stop: AbortController;
@@ -194,7 +196,7 @@ export function linkProject(thread: WorktreeInfo, repoPath: string, opts?: { any
     links.delete(key);
     if (links.size === 0) making.delete(thread.id);
   });
-  const entry: Making = { project: path.basename(repoPath), made, stop, close };
+  const entry: Making = { project: repoPath, made, stop, close };
   links.set(key, entry);
   making.set(thread.id, links);
   return made;
@@ -219,7 +221,7 @@ export async function closeLinking(threadId: string): Promise<void> {
   await Promise.allSettled(links.map(({ made }) => made));
 }
 
-/** The links being made in every thread. */
+/** The links being made in every thread, each with its project's folder. */
 export const linksUnderway = (): { threadId: string; project: string }[] =>
   [...making].flatMap(([threadId, links]) => [...links.values()].map(({ project }) => ({ threadId, project })));
 
@@ -264,9 +266,9 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
     }
   }
   onLink(link);
-  const project = path.basename(link.repoPath);
+  const project = projectName(link.repoPath, threadProjects(thread));
   let warning: string;
-  await saveSettingUp(thread.id, project, true);
+  await saveSettingUp(thread.id, link.repoPath, true);
   try {
     warning = [
       planned,
@@ -276,7 +278,7 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
       ...await setUpLink(link, project, signal, closed),
     ].filter(Boolean).join('\n\n');
   } finally {
-    await saveSettingUp(thread.id, project, false);
+    await saveSettingUp(thread.id, link.repoPath, false);
   }
   signal.throwIfAborted();
   logger.info(`Linked ${link.repoPath} to thread ${thread.id} at ${link.path}`);

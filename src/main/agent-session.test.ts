@@ -1995,6 +1995,20 @@ describe('AgentSessionManager: a project change the agent has not heard of yet',
   });
 });
 
+describe('AgentSessionManager: two projects whose folders have the same name', () => {
+  it('tells them apart to the agent, and when a crash cut the setup of one off', async () => {
+    const [work, play] = [path.resolve('/work/api'), path.resolve('/play/api')];
+    vi.mocked(worktreeManager.getSettingUp).mockResolvedValueOnce(['', work, play]);
+    const linked = [{ repoPath: work, path: path.resolve('/wt/w1'), branch: 'feat' }];
+    await sessionManager.createSession({ id: 'test-same-name', branch: 'feat', cwd: '/wt/a1', repoPath: path.resolve('/mine/api'), linked, window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession('test-same-name')?.queryHandle).toBeTruthy());
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).toContain(`- work/api: ${linked[0].path} (the project's own folder, ${work},`);
+    expect(mockAdapter.lastConfig!.folderNames).toEqual({ [linked[0].path]: 'work/api' });
+    expect(JSON.stringify(sessionManager.getEventHistory('test-same-name'))).toContain("It doesn't work in play/api yet");
+    await sessionManager.destroySession('test-same-name');
+  });
+});
+
 describe('AgentSessionManager: a quit while a project is added', () => {
   const web = { repoPath: path.resolve('/code/web'), path: path.resolve('/wt/web1'), branch: 'feat' };
   afterEach(() => {

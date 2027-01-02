@@ -27,7 +27,7 @@
   import { prerequisitesStore } from '../stores/prerequisites.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { gitRequestStore } from '../stores/gitRequests.svelte.js';
-  import { parseCheckoutId } from '../../shared/checkout-id.js';
+  import { parseCheckoutId, threadOf } from '../../shared/checkout-id.js';
   import { NOT_ON_GITHUB } from '../../shared/github-links.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -376,7 +376,7 @@
       {/if}
     </div>
     {#if linked?.missing}
-      <p class="text-status-attention">This thread's worktree of {store.repoDisplayName(linked.repoPath)} is gone. The next start-up tidy drops it.</p>
+      <p class="text-status-attention">This thread's worktree of {store.nameInThread(threadOf(id), linked.repoPath)} is gone. The next start-up tidy drops it.</p>
     {/if}
     {#if operation}
       <!-- Noticed here from any tab, finished or aborted in the Changes
