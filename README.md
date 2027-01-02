@@ -5,12 +5,12 @@
   </picture>
 </h1>
 
-Multi-agent git worktree orchestrator for [Claude Code](https://docs.anthropic.com/en/docs/claude-code). A Windows-native Electron desktop app that manages concurrent AI coding threads, each in an isolated git worktree with a dedicated PTY terminal.
+Multi-agent git worktree orchestrator for [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and other coding agents. A Windows-native Electron desktop app that manages concurrent AI coding threads, each in an isolated git worktree with a dedicated PTY terminal.
 
 ## Features
 
-- **Concurrent threads** — Run multiple Claude Code instances in parallel, one per thread
-- **Isolated worktrees** — In a git project, every thread gets its own worktree so agents never conflict. A folder without git works too, with threads editing it in place
+- **Concurrent threads** — Run several agents in parallel, one per thread: Claude Code, Gemini CLI, GitHub Copilot CLI, and OpenCode, Kiro CLI and Antigravity CLI in alpha
+- **Isolated worktrees** — In a git project, a thread gets its own worktree by default, so agents don't edit each other's files. One set to work in the **Project folder** edits it in place. In a folder without git, every thread edits it in place
 - **Integrated terminal** — Built-in xterm.js terminals with full PTY support
 - **Thread management** — Start, monitor, and stop threads across projects from a single UI
 - **Project memory** — Persistent notes per project, shared across threads
@@ -22,16 +22,20 @@ Electron · Svelte 5 · Tailwind CSS v4 · TypeScript · node-pty · xterm.js
 
 ## Installing
 
-Download `Grove-Bench-Setup-<version>.exe` from [Releases](https://github.com/ParsonsProjects/grove-bench/releases). The installer is not code signed yet, so Windows SmartScreen shows "Windows protected your PC" on first run: choose **More info**, then **Run anyway**. After that, the app checks for new releases and offers the update in the title bar. Some antivirus tools, AVG among them, may also flag a new unsigned release.
+Needs Windows 10 or later, 64-bit (x64).
+
+Download `Grove-Bench-Setup-<version>.exe` from [Releases](https://github.com/ParsonsProjects/grove-bench/releases). The installer is not code signed yet, so Windows SmartScreen shows "Windows protected your PC" on first run: choose **More info**, then **Run anyway**. After that, a new version downloads in the background and installs the next time you quit, or straight away with **Restart to update** in the title bar. To be asked first, turn off **Download updates automatically** in Settings. Some antivirus tools, AVG among them, may also flag a new unsigned release.
 
 ## Using Grove Bench
 
-You need either a Claude plan (Pro, Max, Team or Enterprise) with [Claude Code](https://code.claude.com/docs/en/setup) installed and signed in, or an Anthropic API key. Git 2.23 or later is recommended: older versions can't rewind the agent's edits, and without git the agent edits your project folder in place.
+You need an agent. For Claude, that's a Claude plan (Pro, Max, Team or Enterprise) with [Claude Code](https://code.claude.com/docs/en/setup) installed and signed in, or an Anthropic API key. Gemini CLI and GitHub Copilot CLI are programs you install and sign in to yourself ([how](docs/help/getting-started.md#other-agents)), and so are the alpha ones, which you turn on in Settings first. What an agent reads goes to its provider. If you set up a [model API](docs/help/settings.md#model-api) for small jobs, what they need goes to that provider.
+
+Git 2.23 or later is recommended: older versions can't rewind the agent's edits, and without git the agent edits your project folder in place.
 
 1. **Add a project**: a folder on your computer, ideally a git repository. A folder without git is added as it is.
 2. **Start a thread**: tell the agent what to work on. By default it works on a new branch in its own copy of the project (a git worktree), so your checkout is left alone.
-3. **Approve its actions**: in the default **Ask** mode the agent checks with you before each edit or command.
-4. **Finish**: review the work in the **Changes** tab, commit it, then open a pull request (**Create PR**) or merge the branch yourself.
+3. **Approve its actions**: in the default **Ask** mode the agent checks with you before each edit, and each command that isn't read-only. With other agents, this holds only for what they [ask about first](docs/help/settings.md#other-agents-acp).
+4. **Finish**: review the work in the **Changes** tab, commit it, then open a pull request (**Create PR with agent** in the **Branch** tab) or merge the branch yourself.
 
 The in-app help (the **?** in the title bar) covers each step in detail.
 
