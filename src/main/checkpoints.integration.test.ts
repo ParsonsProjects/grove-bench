@@ -402,6 +402,23 @@ describe('checkpoints with real git', () => {
     expect(read('.env.local')).toBe('SECRET=1\n');
   });
 
+  it('leaves a file alone that was ignored at the checkpoint and committed since', async () => {
+    write('.gitignore', '*.log\n.env\n');
+    run(['commit', '-qam', 'ignore .env'], wt);
+    write('.env', 'SECRET=1\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('.gitignore', '*.log\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'config in git'], wt);
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('.gitignore')).toBe('*.log\n.env\n');
+    expect(read('.env')).toBe('SECRET=1\n');
+    await mgr.restoreKept('s1', wt, copy);
+    expect(run(['status', '--porcelain'], wt)).toBe('');
+  });
+
   // The checkpoint has the file, so the rewind writes over it.
   it('keeps the newer content of a file ignored since the checkpoint', async () => {
     write('.env', 'OLD\n');

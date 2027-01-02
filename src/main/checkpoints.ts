@@ -168,11 +168,12 @@ function addedFiles(cwd: string, from: string, to: string): Promise<string[]> {
   return gitPaths(['diff-tree', '-r', '-z', '--no-renames', '--name-only', '--diff-filter=A', '--relative', from, to], cwd);
 }
 
-/** Those of `files` that git ignores (untracked ones only). */
-async function ignoredFiles(cwd: string, files: string[]): Promise<string[]> {
+/** Those of `files` that git ignores: untracked ones only, or with
+ *  `tracked`, those the rules name whether git tracks them or not. */
+async function ignoredFiles(cwd: string, files: string[], { tracked = false } = {}): Promise<string[]> {
   if (files.length === 0) return [];
   try {
-    return (await git(['check-ignore', '-z', '--stdin'], cwd, { input: files.map((rel) => `${rel}\0`).join('') })).split('\0').filter(Boolean);
+    return (await git(['check-ignore', ...(tracked ? ['--no-index'] : []), '-z', '--stdin'], cwd, { input: files.map((rel) => `${rel}\0`).join('') })).split('\0').filter(Boolean);
   } catch (err) {
     // 1: none of them.
     if ((err as { exitCode?: number } | null)?.exitCode === 1) return [];
@@ -654,7 +655,8 @@ export class CheckpointManager {
    *  Only files the copy has are removed. `git clean` would go by the
    *  .gitignore just restored, and delete files that only a newer one
    *  ignores, which the copy leaves out. Files the restored one ignores stay
-   *  too, or bringing the files back would delete those same files.
+   *  too, committed since or not: they may have been there at the checkpoint,
+   *  which leaves them out.
    *
    *  Files marked skip-worktree stay as they are too: their local edits are
    *  in no copy. */
@@ -677,7 +679,7 @@ export class CheckpointManager {
       await writeFiles(cwd, oid, plan.write.filter(isRules));
       await deleteFiles(cwd, inCwd(plan.remove.filter(isRules)));
       const others = inCwd(plan.remove.filter((file) => !isRules(file)));
-      const ignored = new Set(await ignoredFiles(cwd, others));
+      const ignored = new Set(await ignoredFiles(cwd, others, { tracked: true }));
       // Before the rest is written: on Windows, a file renamed only in letter
       // case is the same file under both names.
       await deleteFiles(cwd, others.filter((rel) => !ignored.has(rel)));
