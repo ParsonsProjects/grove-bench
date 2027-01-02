@@ -1733,7 +1733,7 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
 
 /** A server as it is set up, for a list whose check ran out of time. */
 function uncheckedServer(name: string, config: Record<string, unknown>): McpConfiguredServer {
-  const words = typeof config.url === 'string' ? [config.url] : [config.command, ...(Array.isArray(config.args) ? config.args : [])];
+  const words = typeof config.url === 'string' ? [config.url] : [config.command, ...(Array.isArray(config.args) ? config.args as unknown[] : [])];
   const transport = typeof config.url === 'string' && typeof config.type === 'string' ? config.type.toUpperCase() : undefined;
   return {
     name,
