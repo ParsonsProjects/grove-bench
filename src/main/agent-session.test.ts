@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { getCavemanPrompt } from './caveman.js';
 import { perfSteps } from './perf-steps.js';
 import { worktreeManager } from './worktree-manager.js';
 import { openCutOff } from '../shared/cut-off.js';
@@ -1792,6 +1793,119 @@ describe('AgentSessionManager: conventions changed while a thread is open', () =
       expect(worktreeManager.saveToldConventions).toHaveBeenLastCalledWith(session.id, 'v1');
       await sessionManager.destroySession(session.id);
     });
+  });
+});
+
+describe('AgentSessionManager: the system prompt append and response style changed while a thread is open', () => {
+  let now: { defaultSystemPromptAppend: string | null; cavemanMode: string };
+  const usual = settingsMock.getSettings.getMockImplementation()!;
+
+  beforeEach(() => {
+    now = { defaultSystemPromptAppend: 'Be kind.', cavemanMode: 'off' };
+    settingsMock.getSettings.mockImplementation(() => ({ toolAllowRules: [], toolDenyRules: [], workingDirectories: [], ...now }));
+  });
+  afterEach(() => { settingsMock.getSettings.mockImplementation(usual); });
+
+  async function open(id: string, opts: { appendSystemPrompt?: string } = {}) {
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', ...opts });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy(), { timeout: 5000 });
+    const session = sessionManager.getSession(id)!;
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 'mock-session-id', model: 'mock-model', tools: [] });
+    await vi.waitFor(() => expect(session.providerSessionId).toBe('mock-session-id'), { timeout: 5000 });
+    return session;
+  }
+  /** The agent did a /clear, and names what it goes on in. */
+  async function clear(session: ManagedSession) {
+    mockAdapter.lastHandle!.getSessionId = () => 'after-clear';
+    mockAdapter.control!.emitEvent({ type: 'conversation_cleared' });
+    await vi.waitFor(() => expect(session.providerSessionId).toBe('after-clear'), { timeout: 5000 });
+  }
+
+  it('gives an open thread the new ones from its next /clear', async () => {
+    const session = await open('test-append-clear');
+    now = { defaultSystemPromptAppend: 'Be brief.', cavemanMode: 'full' };
+    await clear(session);
+    await sessionManager.sendMessage(session.id, 'hi');
+
+    expect(mockAdapter.startCallCount).toBe(2);
+    expect(mockAdapter.lastConfig!.resumeSessionId).toBeNull();
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).toContain('Be brief.');
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).not.toContain('Be kind.');
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).toContain(getCavemanPrompt('full'));
+    expect(vi.mocked(mockAdapter.lastHandle!.sendMessage).mock.lastCall![0].text).toBe('hi');
+
+    await sessionManager.sendMessage(session.id, 'and');
+    expect(mockAdapter.startCallCount).toBe(2);
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('keeps the old ones while the conversation goes on, asleep or linked to another project in between', async () => {
+    const session = await open('test-append-kept');
+    const prompt = mockAdapter.lastConfig!.appendSystemPrompt;
+    now = { defaultSystemPromptAppend: 'Be brief.', cavemanMode: 'full' };
+    await sessionManager.sendMessage(session.id, 'hi');
+    expect(mockAdapter.startCallCount).toBe(1);
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(session.eventHistory.some((e) => e.type === 'result')).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await sessionManager.sleepSession(session.id)).toBe(true), { timeout: 5000 });
+    await sessionManager.setLinked(session.id, [], '');
+    await sessionManager.sendMessage(session.id, 'again');
+    expect(mockAdapter.startCallCount).toBe(2);
+    expect(mockAdapter.lastConfig).toMatchObject({ resumeSessionId: 'mock-session-id', appendSystemPrompt: prompt });
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('leaves the agent running after a /clear when they are the same', async () => {
+    const session = await open('test-append-same');
+    await clear(session);
+    await sessionManager.sendMessage(session.id, 'hi');
+    expect(mockAdapter.startCallCount).toBe(1);
+    await sessionManager.destroySession(session.id);
+  });
+
+  it("doesn't end background work, or a conversation the agent began itself, for them", async () => {
+    const session = await open('test-append-busy');
+    now.defaultSystemPromptAppend = 'Be brief.';
+    await clear(session);
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [{ taskId: 't', taskType: 'local_bash', description: 'npm run dev' }] });
+    await vi.waitFor(() => expect(session.backgroundTasks?.size).toBe(1), { timeout: 5000 });
+    await sessionManager.sendMessage(session.id, 'hi');
+    expect(mockAdapter.startCallCount).toBe(1);
+    await sessionManager.destroySession(session.id);
+
+    now.defaultSystemPromptAppend = 'Be kind.';
+    const other = await open('test-append-begun');
+    now.defaultSystemPromptAppend = 'Be brief.';
+    await clear(other);
+    mockAdapter.control!.emitEvent({ type: 'assistant_text', text: 'The build is done.', uuid: 'a1' });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(other.eventHistory.some((e) => e.type === 'result')).toBe(true), { timeout: 5000 });
+    await sessionManager.sendMessage(other.id, 'hi');
+    expect(mockAdapter.startCallCount).toBe(2);
+    expect(other.providerSessionId).toBe('after-clear');
+    await sessionManager.destroySession(other.id);
+  });
+
+  it("leaves a thread's own addition as it is", async () => {
+    const session = await open('test-append-own', { appendSystemPrompt: 'Only for this one.' });
+    now.defaultSystemPromptAppend = 'Be brief.';
+    await clear(session);
+    await sessionManager.sendMessage(session.id, 'hi');
+    expect(mockAdapter.startCallCount).toBe(1);
+    expect(mockAdapter.lastConfig!.freshInstructions!()).toContain('Only for this one.');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('has the new ones ready for an agent that gets them with a message, without starting it again', async () => {
+    Object.assign(mockAdapter.capabilities, { instructionsByMessage: true });
+    const session = await open('test-append-acp');
+    now = { defaultSystemPromptAppend: 'Be brief.', cavemanMode: 'full' };
+    await clear(session);
+    expect(mockAdapter.lastConfig!.freshInstructions!()).toContain('Be brief.');
+    expect(mockAdapter.lastConfig!.freshInstructions!()).toContain(getCavemanPrompt('full'));
+    await sessionManager.sendMessage(session.id, 'hi');
+    expect(mockAdapter.startCallCount).toBe(1);
+    await sessionManager.destroySession(session.id);
   });
 });
 

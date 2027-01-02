@@ -778,6 +778,8 @@ class AgentSessionManager {
       runConventions: promptConventions,
       toldConventions: opts.resumeSessionId ? null : '',
       userAppendPrompt,
+      ownAppendPrompt: opts.appendSystemPrompt != null,
+      cavemanMode: appSettings.cavemanMode,
       customSystemPrompt: opts.customSystemPrompt ?? null,
       allowedTools: opts.allowedTools ? new Set(opts.allowedTools) : null,
       outputFormat: opts.outputFormat ?? null,
@@ -1898,6 +1900,20 @@ class AgentSessionManager {
     // the old one: this message goes with the one saved now.
     if (session.keyVersion !== undefined && session.keyVersion !== apiKeyVersion(session.adapter.id) && !sleepRefusal(session)) {
       logger.info(`[sendMessage] session=${id} starts its agent again with the changed API key`);
+      await this.sleepSession(id);
+    }
+    // The first message since a /clear starts a conversation, which gets the
+    // instructions set in Settings now. An agent with them in its system
+    // prompt has to start again for that: not while that would end other work.
+    const cleared = session.justCleared;
+    session.justCleared = false;
+    if (cleared && !session.adapter.capabilities.instructionsByMessage && this.promptSettingsChanged(session)
+      && !session.eventHistory.some((e) => e.type === 'assistant_text' || e.type === 'assistant_tool_use' || e.type === 'thinking')
+      && (session.status === 'sleeping' || !sleepRefusal(session))) {
+      logger.info(`[sendMessage] session=${id} starts its agent again with the changed instructions`);
+      // There is nothing in it to go on with, and its prompt is the old one.
+      session.providerSessionId = null;
+      worktreeManager.saveProviderSessionId(id, '').catch(() => { /* non-fatal */ });
       await this.sleepSession(id);
     }
     // A message for a sleeping conversation wakes it; the send then waits for
@@ -3220,15 +3236,31 @@ class AgentSessionManager {
 
   /**
    * Instructions for a conversation that starts afresh, with the project's
-   * conventions as they are now. Built again only when those changed: the
-   * same text keeps the provider's prompt cache.
+   * conventions, and the system prompt append and response style in Settings,
+   * as they are now. Built again only when those changed: the same text keeps
+   * the provider's prompt cache.
    */
   private freshInstructions(session: ManagedSession): string | null {
     const now = memory.conventionsDigest(session.repoPath);
-    if (now !== null && now !== session.promptConventions) this.rebuildAppendPrompt(session);
+    const changed = this.promptSettingsChanged(session);
+    if (changed) Object.assign(session, this.promptSettings(session));
+    if (changed || (now !== null && now !== session.promptConventions)) this.rebuildAppendPrompt(session);
     session.conventionsNote = null;
     this.toldConventions(session, session.adapter.capabilities.instructionsByMessage ? session.promptConventions : '');
     return session.appendSystemPrompt;
+  }
+
+  /** What Settings adds to the system prompt now, but for a thread with an
+   *  addition of its own. */
+  private promptSettings(session: ManagedSession): Pick<ManagedSession, 'userAppendPrompt' | 'cavemanMode'> {
+    const { defaultSystemPromptAppend, cavemanMode } = settings.getSettings();
+    return { userAppendPrompt: session.ownAppendPrompt ? session.userAppendPrompt : defaultSystemPromptAppend || null, cavemanMode };
+  }
+
+  /** Whether that isn't what the thread's prompt was built with. */
+  private promptSettingsChanged(session: ManagedSession): boolean {
+    const now = this.promptSettings(session);
+    return now.userAppendPrompt !== session.userAppendPrompt || now.cavemanMode !== session.cavemanMode;
   }
 
   /**
@@ -3291,14 +3323,15 @@ class AgentSessionManager {
 
   /** Grove's part of the system prompt, built again from what it is made of
    *  now: the thread's linked projects (as its agent is told about them),
-   *  memory, follow-ups, caveman mode and the user's own addition. */
+   *  memory and follow-ups. The response style and the user's own addition
+   *  stay those of the conversation (freshInstructions takes new ones). */
   private rebuildAppendPrompt(session: ManagedSession): void {
     const parts = appendedSystemPromptParts({
       threadId: session.id,
       cwd: session.worktreePath,
       repoPath: session.repoPath,
       userAppend: session.userAppendPrompt,
-      cavemanMode: settings.getSettings().cavemanMode,
+      cavemanMode: session.cavemanMode,
       linked: linkedProjectNotes(session.linked, session.adapter.capabilities.additionalDirectoryInstructions === true, threadProjects(session)),
       otherProjects: unlinkedProjects(session.otherProjects, session.linked),
     });
@@ -4173,6 +4206,7 @@ class AgentSessionManager {
       // What its own conversation said of the conventions isn't known now.
       this.toldConventions(session, back ? UNSURE_CONVENTIONS : '');
       session.pendingResumeAt = null;
+      session.justCleared = false;
       session.handoffSent = undefined;
       // So do its commands, which say what a message to it is (isSlashCommand).
       this.setSystemInfo(session, NO_SYSTEM_INFO);
@@ -4555,6 +4589,7 @@ class AgentSessionManager {
     const now = handle.getSessionId();
     session.providerSessionId = now && now !== session.providerSessionId ? now : null;
     session.pendingResumeAt = null;
+    session.justCleared = true;
     session.memorySeen.clear();
     this.conventionsForgotten(session, 'all');
     worktreeManager.saveProviderSessionId(session.id, session.providerSessionId ?? '').catch((e) => {

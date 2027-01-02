@@ -1269,6 +1269,13 @@ describe('SettingsPanel thinking summaries', () => {
 describe('SettingsPanel system prompt', () => {
   const PROMPT = '## Style\n\n- Use **British** spelling';
 
+  it('says which threads get a change to it, and to the response style', async () => {
+    await openAgentSection();
+    for (const id of ['system-prompt', 'response-style']) {
+      expect(document.querySelector(`[data-setting="${id}"]`)).toHaveTextContent(/new threads\. An open thread gets a change from its next \/clear\./);
+    }
+  });
+
   it('shows its Markdown rendered in Preview, and the text again in Write', async () => {
     mockGroveBench.getSettings.mockResolvedValue({ ...settings(), defaultSystemPromptAppend: PROMPT });
     await openAgentSection();
