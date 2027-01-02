@@ -880,6 +880,9 @@ async function refuseOwnRepository(cwd: string, relPath: string): Promise<void> 
  *  where the file was or the other way round: this is the file alone. */
 const justThis = (relPath: string) => [literal(relPath), `:(exclude,glob)${gitPath(relPath).replace(/[[*?]/g, '[$&]')}/**`];
 
+/** The folders a path is in, outermost first. */
+const foldersOf = (relPath: string) => gitPath(relPath).split('/').slice(0, -1).map((_, i, names) => names.slice(0, i + 1).join('/'));
+
 const isInside = (relPath: string, folder: string) => gitPath(relPath).startsWith(`${gitPath(folder)}/`);
 
 /** Throw when files in a folder where `relPath` was are staged. Git can't have
@@ -888,6 +891,15 @@ const isInside = (relPath: string, folder: string) => gitPath(relPath).startsWit
 function refuseOverStaged(records: PorcelainRecord[], relPath: string, but?: string): void {
   const inside = records.find((r) => !' ?D'.includes(r.xy[0]) && isInside(r.path, relPath) && r.path !== (but && gitPath(but)));
   if (inside) throw new Error(`Git can't have both ${relPath} and ${inside.path} staged. Unstage ${inside.path} first, then try again.`);
+}
+
+/** The same for staging `relPath`, with a file staged where one of its folders
+ *  goes as well. */
+async function refuseToDropStaged(cwd: string, relPath: string): Promise<void> {
+  const near = [...foldersOf(relPath), relPath].map(literal);
+  const staged = (await git(['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=du', '-z', '--', ...near], cwd)).split('\0');
+  const other = staged.find((file) => file && (isInside(file, relPath) || isInside(relPath, file)));
+  if (other) throw new Error(`Git can't have both ${relPath} and ${other} staged. Unstage ${other} first, then try again.`);
 }
 
 /** Waits between tries at the index while another git has it locked. */
@@ -1042,7 +1054,9 @@ export async function stageFile(cwd: string, relPath: string): Promise<void> {
     }
   }
   // Staging a file in conflict is how git marks it resolved.
-  if (await hasLeftoverConflictMarkers(cwd, relPath)) {
+  // Checked at the same time: with many files to stage, each git counts.
+  const [marked] = await Promise.all([hasLeftoverConflictMarkers(cwd, relPath), refuseToDropStaged(cwd, relPath)]);
+  if (marked) {
     throw new Error(`${relPath} still has conflict markers. Edit them out, then mark it resolved.`);
   }
   await gitWrite(['add', '--', literal(relPath)], cwd);

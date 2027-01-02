@@ -955,6 +955,25 @@ describe('a folder where a file was, and the other way round', () => {
     expect(run('diff', '--cached', '--name-status', '--no-renames').split('\n')).toEqual(['D\tconfig', 'A\tsettings']);
     expect(fs.readFileSync(at('settings/a.ts'), 'utf8')).toBe('new\n');
   });
+
+  it('keep what is staged of the one when the other is staged', async () => {
+    fs.writeFileSync(at('config'), 'only staged\n');
+    run('add', 'config');
+    fs.rmSync(at('config'));
+    fs.mkdirSync(at('config'));
+    fs.writeFileSync(at('config/a.ts'), 'a\n');
+    await expect(stageFile(repo, 'config/a.ts')).rejects.toThrow("Git can't have both config/a.ts and config staged. Unstage config first, then try again.");
+    expect(run('show', ':config')).toBe('only staged');
+
+    await unstageFile(repo, 'config');
+    await stageFile(repo, 'config/a.ts');
+    expect(status()).toEqual(['D  config', 'A  config/a.ts']);
+
+    fs.rmSync(at('config'), { recursive: true });
+    fs.writeFileSync(at('config'), 'a file again\n');
+    await expect(stageFile(repo, 'config')).rejects.toThrow('Unstage config/a.ts first');
+    expect(run('show', ':config/a.ts')).toBe('a');
+  });
 });
 
 describe('a file taken out of git but kept', () => {
