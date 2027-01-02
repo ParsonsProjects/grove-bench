@@ -1706,24 +1706,49 @@ export function quoteArg(arg: string, what = 'An argument'): string {
 }
 
 /** Words that end the name of something secret: `--api-key`, `GITHUB_TOKEN`. */
-const SECRET_NAME = String.raw`[\w.-]*(?:key|token|secret|pass(?:word|wd)?|auth|credentials?)`;
+const SECRET_NAME = String.raw`(?:[\w.-]*(?:key|token|secret|pass(?:word|wd|phrase)?|pwd|auth|authorization|cookie|credential|conn(?:ection)?[-_]?str(?:ing)?)s?|(?:[\w.-]*[-_.])?pat)`;
+/** What a field of a JSON config holds: a string, a whole list or object (to
+ *  the end, as it can hold any), or a word. Its quotes may be escaped. */
+const JSON_VALUE = String.raw`(?:\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|[[{].*|[^\s,}\]]+)`;
+
+const SECRETS = {
+  header: /((?:^|\s)(?:--headers?|-H)[\s=]+[^\s:]+:\s*)\S.*?(?=\s--?[A-Za-z]|$)/g,
+  json: new RegExp(String.raw`([{,]\s*\\?["']?${SECRET_NAME}\\?["']?\s*:\s*)${JSON_VALUE}`, 'gi'),
+  option: new RegExp(String.raw`(\s--?${SECRET_NAME}\s+)(?!-)\S+`, 'gi'),
+  optionJoined: new RegExp(String.raw`(\s(?:--?|/)${SECRET_NAME}[:=])\S+`, 'gi'),
+  // Spaces too, in a connection string that starts with it.
+  variable: new RegExp(String.raw`((?:^|\s)${SECRET_NAME}=)(?:[^\s;=]*(?: [^\s;=-][^\s;=]*){1,5}(?=;)|\S+)`, 'gi'),
+  query: new RegExp(String.raw`([?&](?:${SECRET_NAME}|code|sig|signature)=)[^\s&#]+`, 'gi'),
+};
+const ENDS_SECRET = new RegExp(String.raw`(?:^|[\s"'])${SECRET_NAME}\s*$`, 'i');
 
 /**
  * A server's command line or address as settings can show it: the values of
  * headers, and of arguments that are keys or are named like one, hidden. The
  * CLI gives it without quotes, so a header's value runs to the next option.
+ * Where it can't tell, it hides.
  */
 function withoutKeys(target: string): string {
   return target
-    .replace(/((?:^|\s)(?:--headers?|-H)[\s=]+[^\s:]+:\s*)\S.*?(?=\s--?[A-Za-z]|$)/g, '$1***')
-    .replace(new RegExp(String.raw`(\s--?${SECRET_NAME}\s+)(?!-)\S+`, 'gi'), '$1***')
-    .replace(new RegExp(String.raw`((?:^|\s)${SECRET_NAME}=)\S+`, 'gi'), '$1***')
-    .replace(new RegExp(String.raw`([?&]${SECRET_NAME}=)[^\s&#]+`, 'gi'), '$1***')
+    .replace(SECRETS.header, '$1***')
+    .replace(SECRETS.json, '$1***')
+    // Connection strings: `Server=x;Password=y`.
+    .replace(/;([^;=]*)=([^;]*)/g, (part, name: string) => (ENDS_SECRET.test(name) ? `;${name}=***` : part))
+    .replace(SECRETS.option, '$1***')
+    .replace(SECRETS.optionJoined, '$1***')
+    .replace(SECRETS.variable, '$1***')
+    .replace(SECRETS.query, '$1***')
     .replace(/(:\/\/)[^\s/?#]*@/g, '$1***@')
-    .replace(/\b(Bearer\s+)\S+/gi, '$1***')
+    // A password with a slash in it, which a port and an @ in the path aren't.
+    .replace(/(:\/\/)[^\s/?#:@]{0,200}:(?!\d{1,5}[/?#])\S{0,500}@/g, '$1***@')
+    // Addresses that are a key themselves: whoever has one can post to it.
+    .replace(/(:\/\/(?:hooks?\.[\w.-]{1,200}|[\w.-]{0,200}\.webhook\.[\w.-]{1,200}|[^\s/]{1,200}\/(?:[^\s/]{1,200}\/){0,8}(?:web)?hooks?)\/)\S+/gi, '$1***')
+    .replace(/\b((?:Bearer|Basic)\s+)\S+/gi, '$1***')
     // Keys by themselves: the best known prefixes, long random words and ids.
-    .replace(/(?<![\w-])(?:sk[-_]|gh[opsu]_|github_pat_|glpat-|xox[a-z]-|AKIA|AIza)(?=[\w-]*\d)[\w-]+/g, '***')
-    .replace(/(?<![\w-])(?:(?=\w*\d)(?=\w*[a-z])\w{32,}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})(?![\w-])/gi, '***');
+    .replace(/(?<![\w-])(?:sk[-_]|gh[oprsu]_|github_pat_|glpat-|xox[a-z]-|AKIA|ASIA|AIza)(?=[\w-]*\d)[\w-]+/g, '***')
+    .replace(/(?<![\w-])(?:pplx-|hf_|gsk_|xai-|tvly-|npm_|lin_api_|ntn_|secret_|figd_|shp[a-z]{2}_|[rp]k_(?:live|test)_|whsec_|sbp_|dop_v1_|BSA|eyJ|ya29\.|SG\.)(?=[\w.-]*\d)[\w.-]{16,}/g, '***')
+    .replace(/(?<![\w-])(?:(?=\w*\d)(?=\w*[a-z])\w{32,}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})(?![\w-])/gi, '***')
+    .replace(/(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z])[\w-]{24,}/g, '***');
 }
 
 /**

@@ -374,8 +374,45 @@ describe('parseMcpListOutput()', () => {
     expect(shown('https://me:pw@a.example/mcp?apiKey=k1&team=blue (HTTP)')).toEqual([['srv', 'https://***@a.example/mcp?apiKey=***&team=blue']]);
   });
 
+  it('hides keys however a server is given them, and leaves what it runs to read', () => {
+    const shown = (command: string) => parseMcpListOutput(`srv: ${command} - ✔ Connected`)[0].target;
+    const run = 'npx -y @smithery/cli run brave --config';
+    expect(shown(`${run} {"braveApiKey":"BSAabc 1\\"23","limit":5,"auth": null}`)).toBe(`${run} {"braveApiKey":***,"limit":5,"auth": ***}`);
+    expect(shown(`${run} {\\"apiToken\\":\\"k1\\",\\"team\\":\\"blue\\"}`)).toBe(`${run} {\\"apiToken\\":***,\\"team\\":\\"blue\\"}`);
+    // cmd.exe can take the quotes off.
+    expect(shown(`${run} {braveApiKey:k1,team:blue}`)).toBe(`${run} {braveApiKey:***,team:blue}`);
+    expect(shown(`${run} {"credentials":{"user":"me","pw":"k1"}}`)).toBe(`${run} {"credentials":***`);
+    expect(shown('mssql.exe Server=tcp:x,1433;User ID=sa;Password=p 1;AccountKey=k2==;Encrypt=true')).toBe('mssql.exe Server=tcp:x,1433;User ID=sa;Password=***;AccountKey=***;Encrypt=true');
+    expect(shown('mssql.exe Password=p 1;Server=x')).toBe('mssql.exe Password=***;Server=x');
+    expect(shown(`${run} {"headers":{"Authorization":"Bearer k1"},"limit":5}`)).toBe(`${run} {"headers":{"Authorization":***},"limit":5}`);
+    expect(shown('npx pg postgresql://u:p/s?s#1@db.example/app')).toBe('npx pg postgresql://***@db.example/app');
+    expect(shown('npx pg https://u:p/ss@a.example/mcp')).toBe('npx pg https://***@a.example/mcp');
+    expect(shown('npx a --pat k1 --apikey:k2 /token:k3 --pwd=k4 --connection-string k5 --port 80')).toBe('npx a --pat *** --apikey:*** /token:*** --pwd=*** --connection-string *** --port 80');
+    expect(shown('https://a.example/mcp?code=k1&sig=k2&team=blue')).toBe('https://a.example/mcp?code=***&sig=***&team=blue');
+    for (const [hook, kept] of [
+      ['https://hooks.slack.com/services/T0/B0/abc', 'https://hooks.slack.com/***'],
+      ['https://discord.com/api/webhooks/123/abc', 'https://discord.com/api/webhooks/***'],
+      ['https://work.webhook.office.com/webhookb2/abc', 'https://work.webhook.office.com/***'],
+    ]) expect(shown(`npx notify ${hook} --debug`)).toBe(`npx notify ${kept} --debug`);
+    const long = 'a1B2c3D4e5F6a7B8c9D0e1F2';
+    for (const key of ['pplx-', 'hf_', 'gsk_', 'xai-', 'tvly-', 'npm_', 'lin_api_', 'ntn_', 'figd_', 'shpat_', 'rk_live_', 'BSA', 'eyJ', 'ya29.', 'SG.'].map((prefix) => prefix + long)) {
+      expect(shown(`npx a ${key} --debug`), key).toBe('npx a *** --debug');
+    }
+    expect(shown(`https://a.example/s/${long}-${long}/mcp`)).toBe('https://a.example/s/***/mcp');
+  });
+
+  it('hides keys in a very long command in no time', () => {
+    const start = performance.now();
+    for (const part of ['{"', ';', ';a=', ' --token', 'token', '://a:', '/hook/', 'https://a/', '[', 'a-', '"key":"', '\\"']) {
+      parseMcpListOutput(`srv: npx ${part.repeat(Math.ceil(32_000 / part.length))} - ✔ Connected`);
+    }
+    expect(performance.now() - start).toBeLessThan(5_000);
+  });
+
   it('leaves a command with no key in it as it is', () => {
-    for (const command of ['npx -y @acme/auth-server --no-auth --port 80', 'C:\\Tools\\key server.exe --root C:\\work', 'https://a.example/mcp?team=blue', 'uvx token-counter --verbose']) {
+    for (const command of ['npx -y @acme/auth-server --no-auth --port 80', 'C:\\Tools\\key server.exe --root C:\\work', 'https://a.example/mcp?team=blue', 'uvx token-counter --verbose',
+      'npx -y @modelcontextprotocol/server-sequential-thinking@2025.11.25', 'node C:/work/hooks/server.js --compat on', 'npx mcp-remote http://localhost:8080/@acme/x', 'docker run redis-auth:latest',
+      'npx a --config {"team":"blue","limit":5}', 'npx https://git.example/acme/tools@v2']) {
       expect(parseMcpListOutput(`srv: ${command} - ✔ Connected`)).toEqual([{ name: 'srv', target: command, status: 'connected' }]);
     }
   });
