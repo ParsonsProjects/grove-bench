@@ -188,6 +188,12 @@ async function assumedUnchanged(cwd: string, env: Record<string, string> = {}): 
   return (await gitEnv(['ls-files', '-v', '-z'], cwd, env)).split('\0').filter((line) => /^[a-z] /.test(line)).map((line) => line.slice(2));
 }
 
+/** The files marked skip-worktree, from the top of the worktree: `git add`
+ *  passes over them, so snapshots never have their local edits. */
+async function skipWorktree(cwd: string): Promise<string[]> {
+  return (await git(['ls-files', '-v', '-z', '--full-name'], cwd)).split('\0').filter((line) => /^s /i.test(line)).map((line) => line.slice(2));
+}
+
 /** Stage what `source` has from `cwd` down, and nothing else. */
 async function stageFrom(cwd: string, source: string): Promise<void> {
   // Git refuses `.` when it matches nothing: a project with no files yet at
@@ -648,7 +654,10 @@ export class CheckpointManager {
    *  Only files the copy has are removed. `git clean` would go by the
    *  .gitignore just restored, and delete files that only a newer one
    *  ignores, which the copy leaves out. Files the restored one ignores stay
-   *  too, or bringing the files back would delete those same files. */
+   *  too, or bringing the files back would delete those same files.
+   *
+   *  Files marked skip-worktree stay as they are too: their local edits are
+   *  in no copy. */
   private async keepThenRestore(sessionId: string, cwd: string, oid: string): Promise<string> {
     await this.refuseOverOperation(cwd, oid);
     let copy: string;
@@ -684,15 +693,16 @@ export class CheckpointManager {
     return copy;
   }
 
-  /** What takes the files from `tree`, as they are now, to `oid`. Throws when
-   *  that would delete a repository in the worktree, which `tree` has only
-   *  the commit of. */
-  private async planRestore(cwd: string, tree: string, oid: string): Promise<RestorePlan> {
+  /** What takes the files from `tree`, as they are now, to `oid`, but for
+   *  those in `leave`. Throws when that would delete a repository in the
+   *  worktree, which `tree` has only the commit of. */
+  private async planRestore(cwd: string, tree: string, oid: string, leave: ReadonlySet<string>): Promise<RestorePlan> {
     const differs = [...await changed(cwd, tree, oid, ['--', '.'])];
     const nested = new Set(differs.filter(([, { from, to }]) => isNestedRepo(from) && !isNestedRepo(to)).map(([file]) => file));
     const plan: RestorePlan = { write: [], remove: [] };
     const writes = new Set<string>();
     for (const [file, { to }] of differs) {
+      if (leave.has(file)) continue;
       // Files of what is a repository of its own by now.
       if (foldersOf(file).some((dir) => nested.has(dir))) continue;
       if (!to.startsWith('000000 ')) writes.add(file);
@@ -784,7 +794,7 @@ export class CheckpointManager {
    *  returns what restoring `oid` is to do. */
   private async keepFiles(sessionId: string, cwd: string, oid: string): Promise<{ copy: string; plan: RestorePlan }> {
     const treeOid = await this.withOverwritten(sessionId, cwd, await this.snapshotTree(sessionId, cwd), oid);
-    const plan = await this.planRestore(cwd, treeOid, oid);
+    const plan = await this.planRestore(cwd, treeOid, oid, new Set(await skipWorktree(cwd)));
     const staged = await this.keepStaged(cwd);
     const before = (await git(['for-each-ref', '--format=%(objectname)', keptRef(sessionId)], cwd)).trim();
     // No uuid= in the message: the checkpoint list, history and resume

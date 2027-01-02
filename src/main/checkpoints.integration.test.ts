@@ -751,6 +751,32 @@ describe('checkpoints with real git', () => {
     expect(read('config.json')).toBe('my own settings, changed since\n');
   });
 
+  // Snapshots never have its local edits, so a rewind would lose them for good.
+  it('keeps local edits to a file marked skip-worktree, and the mark, when its committed version changed', async () => {
+    write('config.json', 'default\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'config'], wt);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('config.json', 'new default\n');
+    write('later.json', 'default\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'config changed'], wt);
+    run(['update-index', '--skip-worktree', 'config.json', 'later.json'], wt);
+    write('config.json', 'my own settings\n');
+    write('later.json', 'my own settings\n');
+    write('a.ts', 'agent\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('a.ts')).toBe('one\n');
+    const mine = () => [read('config.json'), read('later.json'), run(['ls-files', '-v', 'config.json', 'later.json'], wt)];
+    expect(mine()).toEqual(['my own settings\n', 'my own settings\n', 'S config.json\nS later.json']);
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('a.ts')).toBe('agent\n');
+    expect(mine()).toEqual(['my own settings\n', 'my own settings\n', 'S config.json\nS later.json']);
+  });
+
   it('leaves uncommitted edits in a submodule alone, with submodule.recurse on', async () => {
     const sub = path.join(tmp, 'sub');
     fs.mkdirSync(sub);
