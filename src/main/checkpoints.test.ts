@@ -442,7 +442,7 @@ describe('CheckpointManager', () => {
         order.push(args[0]);
         return { exitCode: 0, stderr: '' };
       });
-      vi.mocked(inTheWay).mockImplementation(async (_cwd, rel) => ({ path: rel, folder: false }));
+      vi.mocked(inTheWay).mockImplementation(async (_cwd, rel) => ({ path: rel, folder: rel === 'src' }));
       vi.mocked(fs.promises.rm).mockClear();
 
       await mgr.restore('sess1', '/repo', 'uuid-1');

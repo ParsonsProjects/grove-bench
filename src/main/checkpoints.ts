@@ -136,16 +136,33 @@ function unreadableFiles(stderr: string): string[] {
  *  project's .git as long as the thread. */
 const MAX_UNTRACKED_BYTES = 100 * 1024 * 1024;
 
-/** Those of `files` that `is` holds for, asked 50 at a time: thousands at
+/** What `ask` gives for each of `files`, asked 50 at a time: thousands at
  *  once would hold up everything else that reads files. */
+async function mapFiles<T>(files: readonly string[], ask: (file: string) => Promise<T>): Promise<T[]> {
+  const answers: T[] = [];
+  for (let i = 0; i < files.length; i += 50) answers.push(...await Promise.all(files.slice(i, i + 50).map(ask)));
+  return answers;
+}
+
+/** Those of `files` that `is` holds for. */
 async function filterFiles(files: readonly string[], is: (file: string) => Promise<boolean>): Promise<string[]> {
-  const found: string[] = [];
-  for (let i = 0; i < files.length; i += 50) {
-    const some = files.slice(i, i + 50);
-    const answers = await Promise.all(some.map(is));
-    found.push(...some.filter((_, j) => answers[j]));
-  }
-  return found;
+  const answers = await mapFiles(files, is);
+  return files.filter((_, i) => answers[i]);
+}
+
+/** inTheWay for many files, looking at each folder only once. */
+function inTheWayOf(cwd: string): (rel: string) => ReturnType<typeof inTheWay> {
+  const folders = new Map<string, ReturnType<typeof inTheWay>>();
+  return async (rel) => {
+    const dir = path.posix.dirname(rel);
+    if (dir === '.') return inTheWay(cwd, rel);
+    const looked = folders.get(dir) ?? inTheWay(cwd, dir);
+    folders.set(dir, looked);
+    const over = await looked;
+    if (!over?.folder) return over;
+    const found = await inTheWay(path.join(cwd, dir), path.posix.basename(rel));
+    return found && { path: rel, folder: found.folder };
+  };
 }
 
 /** The untracked files over MAX_UNTRACKED_BYTES that `git add` would take
@@ -382,18 +399,19 @@ async function writeFiles(cwd: string, source: string, files: readonly string[])
 async function deleteFiles(cwd: string, files: readonly string[]): Promise<Unrestored> {
   const failed: Unrestored = new Map();
   const folders = new Set<string>();
-  for (const rel of files) {
+  const look = inTheWayOf(cwd);
+  await mapFiles(files, async (rel) => {
     try {
       // Not through a link that is there by now, nor a folder.
-      const found = await inTheWay(cwd, rel);
-      if (found?.path !== rel || found.folder) continue;
+      const found = await look(rel);
+      if (found?.path !== rel || found.folder) return;
       await fs.promises.rm(path.join(cwd, rel), { force: true });
     } catch (err) {
       failed.set(rel, whyFailed(err));
-      continue;
+      return;
     }
     for (const dir of foldersOf(rel)) folders.add(dir);
-  }
+  });
   // The longest path first, so a folder goes before the one it is in. One
   // that still holds something can't be removed, and stays.
   for (const dir of [...folders].sort((a, b) => b.length - a.length)) {
@@ -1102,11 +1120,12 @@ export class CheckpointManager {
   private async withOverwritten(sessionId: string, cwd: string, tree: string, oid: string, leave: ReadonlySet<string>): Promise<string> {
     const there = new Set<string>();
     const prefix = leave.size > 0 ? await prefixOf(cwd) : '';
-    const added = await addedFiles(cwd, tree, oid);
-    const repositories = await repositoriesOver(cwd, added);
-    for (const rel of added) {
-      if (isIn(prefix + rel, leave) || isIn(rel, repositories)) continue;
-      const found = await inTheWay(cwd, rel);
+    const all = await addedFiles(cwd, tree, oid);
+    const repositories = await repositoriesOver(cwd, all);
+    const added = all.filter((rel) => !isIn(prefix + rel, leave) && !isIn(rel, repositories));
+    const inWay = await mapFiles(added, inTheWayOf(cwd));
+    for (const [i, rel] of added.entries()) {
+      const found = inWay[i];
       if (!found) continue;
       if (!found.folder) {
         there.add(found.path);
