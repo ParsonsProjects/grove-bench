@@ -12,6 +12,7 @@ const { updater, settings } = vi.hoisted(() => {
       autoDownload: false,
       autoInstallOnAppQuit: false,
       logger: null,
+      requestHeaders: null as Record<string, string> | null,
       handlers,
       on(event: string, fn: Handler) {
         handlers.set(event, [...(handlers.get(event) ?? []), fn]);
@@ -110,6 +111,12 @@ describe('auto-updater', () => {
     expect(updater.quitAndInstall).not.toHaveBeenCalled();
     expect(updater.downloadUpdate).toHaveBeenCalledOnce();
     expect(mod.getUpdateState().status).toMatchObject({ state: 'downloading', manual: true });
+  });
+
+  it('sends GitHub the same id from every PC', async () => {
+    await init();
+    // The name electron-updater sends its own random id under.
+    expect(updater.requestHeaders).toEqual({ 'x-user-staging-id': '00000000-0000-0000-0000-000000000000' });
   });
 
   it('follows the automatic download setting', async () => {

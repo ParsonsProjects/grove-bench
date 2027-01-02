@@ -10,6 +10,11 @@ import { logger } from './logger.js';
 const FIRST_CHECK_DELAY_MS = 60_000;
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
+/** Sent in place of the random id electron-updater makes and keeps for each
+ *  PC, which would let GitHub tell one install from another. It is only for
+ *  releases to a share of the PCs, which Grove Bench doesn't do. */
+const SAME_ID_FOR_ALL = { 'x-user-staging-id': '00000000-0000-0000-0000-000000000000' };
+
 let mainWindow: BrowserWindow | null = null;
 /** Stops every agent and shell, as quitting does. Set by initAutoUpdater. */
 let shutdown: () => Promise<void> = async () => {};
@@ -121,6 +126,7 @@ export function initAutoUpdater(win: BrowserWindow, options: { shutdown: () => P
   autoUpdater.autoDownload = getSettings().autoDownloadUpdates;
   // An update that's downloaded but not installed goes in when the app quits.
   autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.requestHeaders = SAME_ID_FOR_ALL;
   listen();
 
   stopSchedule();
