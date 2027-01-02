@@ -88,7 +88,7 @@ These work while you are in the panel, outside its text boxes.
 | `V` | Switch between unified and side by side |
 | `X` | Mark the file viewed, and go to the next one |
 
-`Ctrl+Enter` in the commit message box commits. In the **Review changes** dialog's text box it submits the review, which posts it to GitHub.
+`Ctrl+Enter` in the commit message box commits. In the text box of the dialog that **Review changes…** opens, it submits the review, which posts it to GitHub.
 
 ## Agent Controls
 
