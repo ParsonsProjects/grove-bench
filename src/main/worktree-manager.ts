@@ -2194,7 +2194,11 @@ export class WorktreeManager {
     // From origin's of the same name: it was there already.
     if (!first || Number(first[1]) < Math.floor(info.createdAt / 1000) || first[2].endsWith(`/${info.branch}`)) return false;
     const here = await git(['reflog', 'show', '--date=unix', '--format=%gd%x09%gs', 'HEAD'], info.path).catch(() => '');
-    return here.split(/\r?\n/).some((line) => line.includes(`@{${first[1]}}\tcheckout: moving from `));
+    // The clock can tick over between the two.
+    return here.split(/\r?\n/).some((line) => {
+      const moved = /@\{(\d+)\}\tcheckout: moving from /.exec(line);
+      return moved !== null && Math.abs(Number(moved[1]) - Number(first[1])) <= 2;
+    });
   }
 
   /** Ids of every conversation on `id`'s checkout: itself, direct

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
 import * as processHost from './process-host.js';
-import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, isTracked, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push, readStaged, commit as commitStaged, hashWorkingFiles, syncStatus, isPushRefused, fetchAfterStop } from './git.js';
+import { resolveMergeBase, squashSince, rebaseOnto, cherryPick, branchCommits, looseCommits, MissingBaseError, excludeFromGit, fileDiff, fileDiffArgs, gitPatch, isTracked, blobLines, mergeNoCommit, revertFile, stageFile, unstageFile, MAX_TEXT_FILE_BYTES, gitOperation, continueGitOperation, abortGitOperation, currentBranch, listBranches, logCommits, push, readStaged, commit as commitStaged, hashWorkingFiles, syncStatus, isPushRefused, fetchAfterStop, mendRename } from './git.js';
 import { parseGitStatusPorcelain, parseNumstat } from './git-status-parser.js';
 
 // The real one, unless a test makes a file one that can't be deleted.
@@ -63,6 +63,26 @@ function staleLocalBase() {
   commit('m2.txt', 'mine 2');
   return originMain;
 }
+
+describe('mendRename', () => {
+  it("puts the worktree on the new name when the branch can't have its old one back", async () => {
+    const wt = path.join(repo, 'wt');
+    run('worktree', 'add', '-q', '-b', 'temp', wt);
+    const head = path.join(run('-C', wt, 'rev-parse', '--absolute-git-dir'), 'HEAD.lock');
+    fs.writeFileSync(head, '');
+    expect(() => execFileSync('git', ['branch', '-m', 'temp', 'fix-login'], { cwd: repo, stdio: 'pipe' })).toThrow();
+    fs.rmSync(head);
+    expect(run('for-each-ref', '--format=%(refname:short)')).toBe('fix-login\nmain');
+    const ref = path.join(repo, '.git', 'refs', 'heads', 'temp.lock');
+    fs.writeFileSync(ref, '');
+
+    expect(await mendRename({ path: wt, repoPath: repo }, 'temp', 'fix-login')).toBe('fix-login');
+
+    expect(run('-C', wt, 'branch', '--show-current')).toBe('fix-login');
+    expect(run('-C', wt, 'log', '--format=%s')).toBe('base');
+    expect(run('-C', wt, 'status', '--porcelain')).toBe('');
+  });
+});
 
 describe('fileDiffArgs', () => {
   const changed = async (...args: Parameters<typeof fileDiffArgs>) =>
