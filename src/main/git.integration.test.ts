@@ -957,6 +957,16 @@ describe('a folder where a file was, and the other way round', () => {
   });
 });
 
+describe('a file taken out of git but kept', () => {
+  it('is discarded from disk alone, and stays taken out', async () => {
+    commit('.env', 'secret');
+    run('rm', '-q', '--cached', '.env');
+    await revertFile(repo, '.env', false);
+    expect(fs.existsSync(path.join(repo, '.env'))).toBe(false);
+    expect(run('status', '--porcelain')).toBe('D  .env');
+  });
+});
+
 describe('a file diff', () => {
   it("keeps the last line's carriage return", async () => {
     fs.writeFileSync(path.join(repo, 'crlf.txt'), 'one\r\n');

@@ -959,7 +959,9 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
   // And every untracked file, as the list shows them: git's default gives a
   // new folder as one entry, its files unnamed.
   const records = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd));
-  const record = records.find((r) => r.path === gitPath(relPath));
+  const own = records.filter((r) => r.path === gitPath(relPath));
+  // One taken out of git but kept has two: staged as deleted, and new.
+  const record = (!staged && own.find((r) => r.xy === '??')) || own[0];
   if (record && isConflictCode(record.xy)) {
     // Neither side is safe: checkout refuses an unmerged path, and rm would
     // delete a file both branches added, HEAD's copy included.
