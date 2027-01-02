@@ -838,7 +838,52 @@ describe('global sweep', () => {
     expect(at.slice(0, 8)).toEqual([0, 60, 186, 432, 918, 1404, 1890, 1950]);
   });
 
-  it('skips sweeps while hidden and runs one immediately when shown again', async () => {
+  /** With desktop notifications of PRs on or off. */
+  async function withPrAlerts(on: boolean, run: () => Promise<void>) {
+    const before = settingsStore.current;
+    settingsStore.current = { ...before, notifyOnPrAlert: on, closeWindow: 'quit' };
+    try {
+      await run();
+    } finally {
+      settingsStore.current = before;
+    }
+  }
+
+  it('checks every 5 minutes while minimised, also the thread on screen, when PR notifications are on', () => withPrAlerts(true, async () => {
+    mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
+    prStore.setViewing(A);
+    await vi.advanceTimersByTimeAsync(0);
+    mockGroveBench.getPrs.mockClear();
+    hidden = true;
+    prStore.startGlobalPolling(() => [A, B]);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    for (const id of [A, B]) {
+      expect(fetchesOf(id)).toBeGreaterThanOrEqual(11);
+      expect(fetchesOf(id)).toBeLessThanOrEqual(13);
+    }
+  }));
+
+  it('notifies of a check that fails while the window is minimised', () => withPrAlerts(true, async () => {
+    mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
+    prStore.startGlobalPolling(() => [A]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    hidden = true;
+    mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9, checks: { total: 1, passed: 0, failed: 1, pending: 0 }, failingChecks: ['test'] })]);
+    await vi.advanceTimersByTimeAsync(7 * 60_000);
+    expect(mockGroveBench.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'pr_alert', sessionId: A, body: 'CI failing: test' }));
+  }));
+
+  it('checks only the threads with an automatic turn ticked while minimised with PR notifications off', () => withPrAlerts(false, async () => {
+    mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
+    prStore.setAuto(B, { fixCi: true });
+    hidden = true;
+    prStore.startGlobalPolling(() => [A, B]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchesOf(A)).toBe(0);
+    expect(fetchesOf(B)).toBe(1);
+  }));
+
+  it('skips sweeps while hidden with PR notifications off, and runs one immediately when shown again', () => withPrAlerts(false, async () => {
     mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
     prStore.startGlobalPolling(() => [A]);
 
@@ -851,7 +896,7 @@ describe('global sweep', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(mockGroveBench.getPrs).toHaveBeenCalledWith(A);
     expect(prStore.getPr(A)?.number).toBe(9);
-  });
+  }));
 
   it('keeps sweeping while the window is hidden in the tray', async () => {
     mockGroveBench.getPrs.mockResolvedValue([pr({ number: 9 })]);
@@ -1207,33 +1252,10 @@ describe('auto turns: checks already failing, and a thread that was busy', () =>
     expect(turns()).toHaveLength(1);
   });
 
-  it('waits while the window is hidden, and sends on the first fetch once it shows', async () => {
+  it.each(['quit', 'tray'] as const)("doesn't wait while the window is hidden (close button: %s)", async (closeWindow) => {
     let hidden = false;
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
-    try {
-      prStore.setAuto(SID, { fixCi: true });
-      await refreshWith(running('sha-2'));
-      busy();
-      await refreshWith(failing('sha-2'));
-      free();
-      await refreshWith(failing('sha-2'));
-      hidden = true;
-      mockGroveBench.getPrs.mockClear();
-      await settle();
-      expect(mockGroveBench.getPrs).not.toHaveBeenCalled();
-
-      hidden = false;
-      await refreshWith(failing('sha-2')); // the sweep as the window shows
-      expect(turns()).toHaveLength(1);
-    } finally {
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
-    }
-  });
-
-  it("doesn't wait while the window is hidden in the tray", async () => {
-    let hidden = false;
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
-    settingsStore.current = { ...settingsStore.current, closeWindow: 'tray' };
+    settingsStore.current = { ...settingsStore.current, closeWindow };
     try {
       prStore.setAuto(SID, { fixCi: true });
       await refreshWith(running('sha-2'));

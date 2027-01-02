@@ -272,10 +272,10 @@ export interface BranchShip {
  *  PR is watched — alerts, auto-fix, and the agent actions target it. The
  *  primary is the first entry of the (main-sorted) list: open before
  *  merged/closed, newest first — unless the user picks another one. */
-/** Whether PR checks wait: the window is hidden, so a minimised app does no
- *  gh calls and comes back to a fresh sweep. Not when the user keeps Grove
- *  Bench running in the tray (close-to-tray.ts): there it stays hidden for
- *  hours, and PR alerts and auto turns have to go on. */
+/** Whether the window is minimised, where what is only shown waits for it to
+ *  come back. Not when the user keeps Grove Bench running in the tray
+ *  (close-to-tray.ts): there it stays hidden for hours, and PR alerts and
+ *  auto turns go on as ever. */
 export function checksPaused(): boolean {
   return typeof document !== 'undefined' && document.hidden && settingsStore.current.closeWindow !== 'tray';
 }
@@ -835,6 +835,16 @@ class PrStore {
     }
   }
 
+  /** Whether a checkout's refresh is due. Minimised, nothing is looked at: it
+   *  is checked every IDLE_POLL_MS for a desktop notification or an automatic
+   *  turn, and not at all when neither can come of it. */
+  private isDue(id: string, now: number): boolean {
+    const idleDue = now - (this.lastFetch.get(id) ?? 0) >= IDLE_POLL_MS;
+    if (!checksPaused()) return idleDue || this.pollsEverySweep(id, now);
+    const auto = this.getAuto(id);
+    return idleDue && (settingsStore.current.notifyOnPrAlert || auto.fixCi || auto.addressReviews);
+  }
+
   /** Refreshed on every sweep: the conversation on screen, one viewed
    *  recently, or one with PR automation on (it acts on CI and reviews as
    *  they land). The rest wait for IDLE_POLL_MS between refreshes. */
@@ -853,10 +863,9 @@ class PrStore {
   /** Poll every open session (focused or not; idle ones less often, see
    *  pollsEverySweep) — started once from App.
    *  Self-scheduling so a slow sweep never overlaps the next one, and spaced
-   *  out while refreshes are slow (SLOW_REFRESH_MS). Sweeps are
-   *  skipped while the window is hidden, unless it's in the tray
-   *  (checksPaused), and one runs as soon as it is shown again, so a
-   *  minimised app doesn't come back to minute-old checks. */
+   *  out while refreshes are slow (SLOW_REFRESH_MS). A minimised window
+   *  checks less, or not at all (isDue), and a sweep runs as soon as it is
+   *  shown again, so it doesn't come back to minutes-old checks. */
   startGlobalPolling(getSessionIds: () => string[]): void {
     if (this.getPolledSessionIds) return;
     this.getPolledSessionIds = getSessionIds;
@@ -911,21 +920,18 @@ class PrStore {
     this.sweeping = true;
     try {
       // Each refresh is a `gh` network call plus two git processes per
-      // session; skip the sweep entirely while the window is hidden
-      // (checksPaused).
-      if (!checksPaused()) {
-        let refreshed = false;
-        let slow = false;
-        for (const id of this.getPolledSessionIds().flatMap((threadId) => this.checkouts(threadId))) {
-          const now = Date.now();
-          if (!this.pollsEverySweep(id, now) && now - (this.lastFetch.get(id) ?? 0) < IDLE_POLL_MS) continue;
-          await withTimeout(this.refresh(id, true), SWEEP_REFRESH_TIMEOUT_MS);
-          refreshed = true;
-          if (Date.now() - now >= SLOW_REFRESH_MS) slow = true;
-        }
-        // A sweep with nothing due says nothing about how busy the PC is.
-        if (refreshed) this.pollMs = slow ? Math.min(this.pollMs * 2, MAX_POLL_MS) : POLL_MS;
+      // session: only those due.
+      let refreshed = false;
+      let slow = false;
+      for (const id of this.getPolledSessionIds().flatMap((threadId) => this.checkouts(threadId))) {
+        const now = Date.now();
+        if (!this.isDue(id, now)) continue;
+        await withTimeout(this.refresh(id, true), SWEEP_REFRESH_TIMEOUT_MS);
+        refreshed = true;
+        if (Date.now() - now >= SLOW_REFRESH_MS) slow = true;
       }
+      // A sweep with nothing due says nothing about how busy the PC is.
+      if (refreshed) this.pollMs = slow ? Math.min(this.pollMs * 2, MAX_POLL_MS) : POLL_MS;
     } catch (e) {
       console.error('PR status sweep failed:', e);
     } finally {
@@ -1855,9 +1861,8 @@ class PrStore {
   }
 
   /** AUTO_SETTLE_MS from now, mark the queued turn settled if no turn
-   *  started meanwhile, then fetch: that fetch's detection sends it. While
-   *  the window is hidden the sweep pauses, so this does too, and the sweep
-   *  as the window shows again sends it (checksPaused: not in the tray). */
+   *  started meanwhile, then fetch: that fetch's detection sends it, with the
+   *  window hidden too. */
   private settleThenRefresh(sessionId: string): void {
     if (this.settleTimers.has(sessionId)) return;
     this.settleTimers.set(sessionId, setTimeout(() => {
@@ -1865,7 +1870,6 @@ class PrStore {
       const free = this.pendingAuto.get(sessionId)?.free;
       if (!free) return;
       if (free.turn === messageStore.turnCount(threadOf(sessionId))) free.settled = true;
-      if (checksPaused()) return;
       void this.refresh(sessionId, true);
     }, AUTO_SETTLE_MS));
   }
