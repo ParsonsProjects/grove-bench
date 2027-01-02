@@ -6948,6 +6948,44 @@ describe('AgentSessionManager.steerMessage()', () => {
     await sessionManager.destroySession('test-steer-read');
   });
 
+  it('says in the thread what went with the agent when a Stop has to end it for an unread steer', async () => {
+    const id = 'test-steer-stop-ends';
+    steerOn();
+    await running(id);
+    await sessionManager.sendMessage(id, 'go');
+    const warnings = () => sessionManager.getEventHistory(id).flatMap((e) => (e.type === 'status' && e.level === 'warning' ? [e.message] : []));
+    const stop = async () => {
+      const starts = mockAdapter.startCallCount;
+      expect(sessionManager.steerMessage(id, 'also this', crypto.randomUUID())).toBe('steered');
+      await sessionManager.interruptQuery(id);
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+    };
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [
+      { taskId: 'a1', taskType: 'local_agent', description: 'Check the\nlight theme' },
+      { taskId: 'b1', taskType: 'local_bash', description: 'npm run dev' },
+      { taskId: 'm1', taskType: 'local_bash', shellKind: 'monitor', description: 'Watch CI' },
+      { taskId: 'o1', taskType: 'local_bash', description: 'observer watch', observerOwned: true },
+    ] });
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [
+      { id: 'wakeup', dueAt: Date.now() + 600_000, untilExit: true },
+      // Comes back with the conversation.
+      { id: 'cron', recurring: true },
+    ] });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)!.scheduledPrompts).toHaveLength(2));
+
+    await stop();
+    expect(warnings()).toEqual([
+      'To stop the turn, Mock Agent had to be restarted. That also ended what it had in the background: subagent "Check the light theme", shell "npm run dev", monitor "Watch CI", 1 prompt it had scheduled.',
+    ]);
+
+    // Nothing to tell when nothing else went.
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    await sessionManager.sendMessage(id, 'again');
+    await stop();
+    expect(warnings()).toHaveLength(1);
+    await sessionManager.destroySession(id);
+  });
+
   it('gives a dropped steer back to the window, unread', async () => {
     steerOn();
     const win = await running('test-steer-dropped');

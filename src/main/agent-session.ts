@@ -32,6 +32,7 @@ import { removedAgentMessage } from './adapters/acp/agent-ids.js';
 import { goneAgentName } from '../shared/acp-agents.js';
 import type { AdapterConfig, AgentAdapter, AgentQueryHandle, LinkedFolder, MemoryOperations, ProjectRuns, UserMessage } from './adapters/types.js';
 import { savedPermissionMode } from '../shared/project-settings.js';
+import { oneLine } from '../shared/plain-text.js';
 import { checkProjectSettings, forgetProjectAnswers, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
 import { PromptUnsentError, ResumeNotFoundError } from './adapters/types.js';
@@ -162,6 +163,20 @@ function setBackgroundTasks(session: ManagedSession, tasks: LiveBackgroundTask[]
   session.backgroundTasks = new Map(tasks.map((t) => [t.taskId, t.taskType]));
   session.liveBackgroundTasks = tasks;
   backgroundAgents(session.limits, runningAgents(session).length > 0);
+}
+
+/** What `session`'s agent has in the background, each in a few words, and by
+ *  task id where it is a task: what goes when its process is ended. Not the
+ *  prompts it gets back with the conversation (resumedPrompts). */
+function inBackground(session: ManagedSession): { taskId?: string; what: string }[] {
+  if (!session.queryHandle || session.agentEnded) return [];
+  const kinds: Record<string, string> = { local_agent: 'subagent', local_workflow: 'workflow', remote_agent: 'remote agent', local_bash: 'shell', monitor_mcp: 'monitor', monitor_ws: 'monitor' };
+  const tasks = (session.liveBackgroundTasks ?? []).filter((t) => !t.observerOwned).map((t) => {
+    const kind = t.shellKind === 'monitor' ? 'monitor' : kinds[t.taskType ?? ''] ?? 'task';
+    return { taskId: t.taskId, what: t.description ? `${kind} "${oneLine(t.description, 80)}"` : kind };
+  });
+  const prompts = (session.scheduledPrompts ?? []).filter((p) => p.untilExit && hasPendingPrompt([p])).length;
+  return prompts > 0 ? [...tasks, { what: `${prompts} ${prompts > 1 ? 'prompts' : 'prompt'} it had scheduled` }] : tasks;
 }
 
 /** The offers to bring files back (Bring them back) among `events`: what a
@@ -2834,18 +2849,27 @@ class AgentSessionManager {
 
     const handle = session.queryHandle;
 
+    // Some stops end the agent's process, and its background work with it.
+    const background = inBackground(session);
+    const asked = session.eventHistory.length;
+    const stopByEnding = (stopOpts?: { killTree?: boolean }) => this.stopQuery(id, async () => {
+      await this.endStoppedTurn(session);
+      // Switching agents tells of them itself.
+      if (!opts.keepUnsent) this.sayEnded(session, background, asked);
+    }, stopOpts);
+
     // No live handle (still starting up, already torn down) or an adapter that
     // doesn't support in-place interrupt → fall back to the teardown+respawn
     // path, which already handles the startup race via restartRequested.
     if (!handle || typeof handle.interrupt !== 'function') {
       this.returnUnreadSteers(session, true);
-      return this.stopQuery(id, () => this.endStoppedTurn(session));
+      return stopByEnding();
     }
 
     // An unread steer is in Claude Code's own queue, and a plain interrupt
     // leaves queued messages to run as the next turn (the SDK's interrupt
-    // receipt lists them as still_queued). The SDK offers no way to cancel
-    // one, so Stop ends the agent process instead; the steer goes back to
+    // receipt lists them as still_queued). The CLI can cancel them with it
+    // (cancel_queued), but the SDK has no documented way to ask, so Stop ends the agent process instead; the steer goes back to
     // the paused queue in the window. A prompt that went out behind a turn
     // (one Claude had just started itself, say) waits there too.
     const promptQueued = session.adapter.capabilities.steering && session.promptBehindTurn === handle;
@@ -2853,7 +2877,7 @@ class AgentSessionManager {
       logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers?.size ?? 0} unread steer(s)${promptQueued ? ' and a prompt behind the turn' : ''}: stopping the process instead`);
       this.returnUnreadSteers(session, true);
       if (promptQueued) this.returnLinkNote(session);
-      return this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
+      return stopByEnding({ killTree: true });
     }
 
     const emit = session.emit ?? this.createEmitter(session);
@@ -2897,7 +2921,7 @@ class AgentSessionManager {
         return;
       }
       // It may still be working on the turn, so its process tree goes first.
-      const stopped = this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
+      const stopped = stopByEnding({ killTree: true });
       settle();
       return await stopped;
     } finally {
@@ -2926,6 +2950,21 @@ class AgentSessionManager {
     // stopQuery) — this also clears the renderer's stoppingSession guard so
     // permission requests from the continuing query aren't suppressed.
     emit({ type: 'mode_sync', mode: session.permissionMode, source: 'session' });
+  }
+
+  /** Say in the thread what a Stop that ended the agent took with it, of what
+   *  ran in the `background` then. Not what ended, and said so, since the
+   *  history was `asked` long. */
+  private sayEnded(session: ManagedSession, background: { taskId?: string; what: string }[], asked: number): void {
+    const ended = new Set(session.eventHistory.slice(asked).map((e) => (e.type === 'task_notification' ? e.taskId : null)));
+    const lost = background.flatMap((b) => (b.taskId && ended.has(b.taskId) ? [] : [b.what]));
+    if (lost.length === 0) return;
+    const named = lost.length > 8 ? [...lost.slice(0, 7), `${lost.length - 7} more`] : lost;
+    session.emit?.({
+      type: 'status',
+      level: 'warning',
+      message: `To stop the turn, ${session.adapter.displayName} had to be restarted. That also ended what it had in the background: ${named.join(', ')}.`,
+    });
   }
 
   /** The user stopped a turn by ending its agent, which reports no result for

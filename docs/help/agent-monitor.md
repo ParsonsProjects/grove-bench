@@ -33,7 +33,7 @@ The monitor updates every second while it is open.
 
 The **■** at the end of a row stops it:
 
-- **A thread:** interrupts its turn, as the composer's Stop button does. The agent stays up for your next message. Background subagents, shells and monitors keep running. What a background subagent asked you stays open.
+- **A thread:** interrupts its turn, as the composer's Stop button does. The agent stays up for your next message. Background subagents, shells and monitors keep running. What a background subagent asked you stays open. If the agent hadn't read a message you steered it with, it has to restart to stop, and they end too: the thread then lists them.
 - **A background subagent, shell or monitor:** stops just that one.
 - **A subagent the turn is waiting on:** can't be stopped on its own, so its **■** is greyed out. Interrupt the turn to stop it.
 
