@@ -510,6 +510,12 @@ describe('App shortcuts', () => {
     expect(settingsStore.panelOpen).toBe(true);
     await fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     expect(settingsStore.panelOpen).toBe(false);
+
+    // A Russian layout types another letter on that key.
+    await fireEvent.keyDown(window, { key: 'б', code: 'Comma', ctrlKey: true });
+    expect(settingsStore.panelOpen).toBe(true);
+    await fireEvent.keyDown(window, { key: 'б', code: 'Comma', ctrlKey: true });
+    expect(settingsStore.panelOpen).toBe(false);
   });
 
   it('starts a new thread with Ctrl+N in the project picked in the tiles, else the open thread\'s', async () => {

@@ -492,7 +492,7 @@
     if (matchesKey(e, 'r')) press(() => { store.finderOpen = !store.finderOpen; }, store.finderOpen);
     else if (matchesKey(e, 'k')) press(() => { commandPaletteStore.open = !commandPaletteStore.open; }, commandPaletteStore.open);
     else if (matchesKey(e, 'b')) press(() => bookmarkStore.toggleDrawer());
-    else if (e.key === ',') press(() => { settingsStore.panelOpen = !settingsStore.panelOpen; }, settingsStore.panelOpen);
+    else if (matchesKey(e, ',')) press(() => { settingsStore.panelOpen = !settingsStore.panelOpen; }, settingsStore.panelOpen);
     else if (matchesKey(e, 'g')) press(() => goHome());
     // In the project picked in the tiles, else the open thread's, as New does.
     else if (matchesKey(e, 'n')) press(() => draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? ''));

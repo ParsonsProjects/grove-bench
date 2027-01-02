@@ -40,12 +40,14 @@ export const GROVE_WINDOW_SHORTCUTS: readonly ShortcutKey[] = [
 /** `ctrl` covers Cmd too. `code` is the key's place, for the layouts that type
  *  something else there, as matchesKey, parseTabShortcut and
  *  parseThreadShortcut (renderer/lib/keyboard-shortcuts.ts) read them:
- *  letters on one with no Latin ones (Russian, Greek), and digits on AZERTY. */
+ *  letters and the comma on one with no Latin ones (Russian, Greek), and
+ *  digits on AZERTY. */
 export function isGroveWindowShortcut(input: { key: string; code?: string; ctrl: boolean; shift: boolean; alt: boolean }): boolean {
   // Alt and digits on the number pad type a character by its code.
   if (input.code?.startsWith('Numpad')) return false;
   const key = input.key.toLowerCase();
-  const letter = key.length === 1 && key > '\u007f' ? /^Key([A-Z])$/.exec(input.code ?? '')?.[1].toLowerCase() : undefined;
+  const place = key.length === 1 && key > '\u007f' ? input.code : undefined;
+  const letter = place === 'Comma' ? ',' : /^Key([A-Z])$/.exec(place ?? '')?.[1].toLowerCase();
   const digit = /^Digit(\d)$/.exec(input.code ?? '')?.[1];
   return GROVE_WINDOW_SHORTCUTS.some((s) =>
     (s.key === key || s.key === letter || s.key === digit)
