@@ -1655,12 +1655,34 @@ export function quoteArg(arg: string, what = 'An argument'): string {
   return /^[A-Za-z0-9._/:@=+,-]+$/.test(arg) ? arg : `"${arg.replace(/\\+$/, '$&$&')}"`;
 }
 
+/** Words that end the name of something secret: `--api-key`, `GITHUB_TOKEN`. */
+const SECRET_NAME = String.raw`[\w.-]*(?:key|token|secret|pass(?:word|wd)?|auth|credentials?)`;
+
+/**
+ * A server's command line or address as settings can show it: the values of
+ * headers, and of arguments that are keys or are named like one, hidden. The
+ * CLI gives it without quotes, so a header's value runs to the next option.
+ */
+function withoutKeys(target: string): string {
+  return target
+    .replace(/((?:^|\s)(?:--headers?|-H)[\s=]+[^\s:]+:\s*)\S.*?(?=\s--?[A-Za-z]|$)/g, '$1***')
+    .replace(new RegExp(String.raw`(\s--?${SECRET_NAME}\s+)(?!-)\S+`, 'gi'), '$1***')
+    .replace(new RegExp(String.raw`((?:^|\s)${SECRET_NAME}=)\S+`, 'gi'), '$1***')
+    .replace(new RegExp(String.raw`([?&]${SECRET_NAME}=)[^\s&#]+`, 'gi'), '$1***')
+    .replace(/(:\/\/)[^\s/?#]*@/g, '$1***@')
+    .replace(/\b(Bearer\s+)\S+/gi, '$1***')
+    // Keys by themselves: the best known prefixes, long random words and ids.
+    .replace(/(?<![\w-])(?:sk[-_]|gh[opsu]_|github_pat_|glpat-|xox[a-z]-|AKIA|AIza)(?=[\w-]*\d)[\w-]+/g, '***')
+    .replace(/(?<![\w-])(?:(?=\w*\d)(?=\w*[a-z])\w{32,}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})(?![\w-])/gi, '***');
+}
+
 /**
  * Parse `claude mcp list` output. Lines look like:
  *   `name: https://example.com/mcp (HTTP) - ✔ Connected`
  *   `my-server: npx my-mcp-server - ! Needs authentication`
- * Names may themselves contain `: ` (e.g. `plugin:figma:figma`), so the
- * name/target boundary is the LAST `: ` on the left of the status separator.
+ * Names may hold a colon (e.g. `plugin:figma:figma`) but not one before a
+ * space, while a header in the command does (`Authorization: Bearer ...`), so
+ * the name ends at the first `: `.
  */
 export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
   const servers: McpConfiguredServer[] = [];
@@ -1674,7 +1696,7 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
     const left = line.slice(0, statusSep);
     const statusText = line.slice(statusSep + 3).toLowerCase();
 
-    const nameSep = left.lastIndexOf(': ');
+    const nameSep = left.indexOf(': ');
     if (nameSep < 0) continue;
     const name = left.slice(0, nameSep);
     let target = left.slice(nameSep + 2);
@@ -1701,7 +1723,7 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
         : 'failed';
 
     const managedBy = mcpServerManager(name);
-    servers.push({ name, target, ...(transport ? { transport } : {}), status, ...(managedBy ? { managedBy } : {}) });
+    servers.push({ name, target: withoutKeys(target), ...(transport ? { transport } : {}), status, ...(managedBy ? { managedBy } : {}) });
   }
   return servers;
 }

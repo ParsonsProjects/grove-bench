@@ -355,6 +355,21 @@ describe('parseMcpListOutput()', () => {
     ]);
   });
 
+  it("keeps a header in the command out of the server's name, and keys out of its command line", () => {
+    const shown = (command: string) => parseMcpListOutput(`srv: ${command} - ✔ Connected`).map((s) => [s.name, s.target]);
+    expect(shown('node x.mjs --header Authorization: Bearer tok123')).toEqual([['srv', 'node x.mjs --header Authorization: ***']]);
+    expect(shown('npx mcp-remote https://a.example/mcp --header X-Team: blue -H X-Api-Key:k1 --debug')).toEqual([['srv', 'npx mcp-remote https://a.example/mcp --header X-Team: *** -H X-Api-Key:*** --debug']]);
+    expect(shown('npx a --api-key k1 --token=k2 API_TOKEN=k3 --port 80')).toEqual([['srv', 'npx a --api-key *** --token=*** API_TOKEN=*** --port 80']]);
+    expect(shown('npx a ghp_abc123 sk-ant-abc123 me/server-tools')).toEqual([['srv', 'npx a *** *** me/server-tools']]);
+    expect(shown('https://me:pw@a.example/mcp?apiKey=k1&team=blue (HTTP)')).toEqual([['srv', 'https://***@a.example/mcp?apiKey=***&team=blue']]);
+  });
+
+  it('leaves a command with no key in it as it is', () => {
+    for (const command of ['npx -y @acme/auth-server --no-auth --port 80', 'C:\\Tools\\key server.exe --root C:\\work', 'https://a.example/mcp?team=blue', 'uvx token-counter --verbose']) {
+      expect(parseMcpListOutput(`srv: ${command} - ✔ Connected`)).toEqual([{ name: 'srv', target: command, status: 'connected' }]);
+    }
+  });
+
   it('skips banner and blank lines', () => {
     expect(parseMcpListOutput('Checking MCP server health…\n\n')).toEqual([]);
   });
