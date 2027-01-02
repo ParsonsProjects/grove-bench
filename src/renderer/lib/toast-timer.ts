@@ -9,7 +9,8 @@ import { focusLost, returnFocus } from './return-focus.js';
  *
  * The time stands still while the pointer or the keyboard is on the toast,
  * and starts again in full once both have left: F6 to it and its buttons
- * wait for you. A press on one of its buttons ends the toast, so the keyboard
+ * wait for you. So does it while the window is minimised or in the tray, where
+ * nobody can read it. A press on one of its buttons ends the toast, so the keyboard
  * goes back to where it came from first; what the button opens (Settings, a
  * thread) can then take it, and give it back there when it closes.
  *
@@ -28,7 +29,7 @@ export function toastTimer(ms: number | null, dismiss: () => void): Attachment<H
 
     function run() {
       clearTimeout(timer);
-      if (ms !== null && !hovered && !focused) timer = setTimeout(dismiss, ms);
+      if (ms !== null && !hovered && !focused && !document.hidden) timer = setTimeout(dismiss, ms);
     }
 
     const enter = () => { hovered = true; run(); };
@@ -62,6 +63,7 @@ export function toastTimer(ms: number | null, dismiss: () => void): Attachment<H
     el.addEventListener('focusin', focusIn);
     el.addEventListener('focusout', focusOut);
     el.addEventListener('click', click, true);
+    document.addEventListener('visibilitychange', run);
     run();
 
     return () => {
@@ -71,6 +73,7 @@ export function toastTimer(ms: number | null, dismiss: () => void): Attachment<H
       el.removeEventListener('focusin', focusIn);
       el.removeEventListener('focusout', focusOut);
       el.removeEventListener('click', click, true);
+      document.removeEventListener('visibilitychange', run);
       // It went some other way with the keyboard in it (its thread was opened).
       if (focused) void tick().then(() => { if (focusLost() && !modalOpen()) returnFocus(from); });
     };
