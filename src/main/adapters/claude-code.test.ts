@@ -355,6 +355,16 @@ describe('parseMcpListOutput()', () => {
     ]);
   });
 
+  it("reads the status from its label, not from the server's error after it", () => {
+    const out = [
+      'a: http://127.0.0.1:1/a (HTTP) - ✘ Failed to connect — HTTP 500: Error POSTing to endpoint: database disconnected',
+      'b: auth0-mcp-server run - ✘ Failed to connect — ENOENT: Executable not found in $PATH: "auth0-mcp-server"',
+      'c: http://127.0.0.1:1/c (HTTP) - ! Needs authentication — not connected',
+      'd: node x - ✔ Connected — 2 tools disabled',
+    ].join('\n');
+    expect(parseMcpListOutput(out).map((s) => s.status)).toEqual(['failed', 'failed', 'needs-auth', 'connected']);
+  });
+
   it("keeps a header in the command out of the server's name, and keys out of its command line", () => {
     const shown = (command: string) => parseMcpListOutput(`srv: ${command} - ✔ Connected`).map((s) => [s.name, s.target]);
     expect(shown('node x.mjs --header Authorization: Bearer tok123')).toEqual([['srv', 'node x.mjs --header Authorization: ***']]);

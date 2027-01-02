@@ -1694,7 +1694,9 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
     const statusSep = mark >= 0 ? mark : line.lastIndexOf(' - ');
     if (statusSep < 0) continue; // banner/blank lines
     const left = line.slice(0, statusSep);
-    const statusText = line.slice(statusSep + 3).toLowerCase();
+    // The label only: what follows its dash is the server's own error, which
+    // can say anything ("database disconnected").
+    const statusText = line.slice(statusSep + 3).split(' — ', 1)[0].toLowerCase();
 
     const nameSep = left.indexOf(': ');
     if (nameSep < 0) continue;
