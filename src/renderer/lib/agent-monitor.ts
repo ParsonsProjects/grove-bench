@@ -18,6 +18,7 @@ import { AGENT_TASK_TYPES, type LiveBackgroundTask } from '../../shared/types.js
 import { toolViewOf } from '../../shared/tool-view.js';
 import type { AgentSpriteState } from './agent-sprite.js';
 import { agentCallInput, isAgentCall } from './message-view.js';
+import { sessionSubtitle } from './session-subtitle.js';
 import { triageForSprite } from './session-triage.js';
 import { toolCallSummary, toolLabel } from './tool-names.js';
 
@@ -168,11 +169,20 @@ function ranFor(task: BackgroundTask | undefined): { durationMs?: number } {
   return { durationMs: task.durationMs + (task.reportedAt ? Math.max(0, Date.now() - task.reportedAt) : 0) };
 }
 
+/** What a subagent's call waits for your answer on, in the thread's words. */
+function askOf(call: ChatToolCallMessage): string {
+  const ask = call.toolCategory === 'question'
+    ? { pendingTool: 'question' }
+    : { pendingTool: call.toolName, pendingToolView: call.toolView, pendingAsk: toolCallSummary(call) };
+  return sessionSubtitle({ isRunning: true, activity: { activity: 'idle' }, lastText: null, firstPrompt: null, ...ask })?.text ?? 'Waiting for you';
+}
+
 function subagentOf(src: MonitorSource, calls: readonly ChatToolCallMessage[], call: ChatToolCallMessage): MonitorSubagent | null {
   const task = src.tasks.find((t) => t.toolUseId === call.toolUseId);
   const taskRunning = task?.status === 'running';
   if (!call.pending && !taskRunning) return null;
   const own = calls.filter((c) => c.parentToolUseId === call.toolUseId);
+  const asks = own.find((c) => c.pending && c.awaitingPermission);
   const current = own.findLast((c) => c.pending);
   const seconds = current ? src.toolSeconds(current.toolUseId) : 0;
   const { agentType, prompt } = agentCallInput(call);
@@ -186,7 +196,7 @@ function subagentOf(src: MonitorSource, calls: readonly ChatToolCallMessage[], c
     background,
     ...(background && task ? { taskId: task.taskId } : {}),
     stopping: !!task?.stopping,
-    doing: current
+    doing: asks ? { kind: 'waiting', text: askOf(asks) } : current
       ? { kind: 'tool', name: toolLabel(current.toolName), summary: toolCallSummary(current), ...(seconds ? { seconds } : {}) }
       : { kind: 'working' },
     recent: recentCalls(own, call.toolUseId),

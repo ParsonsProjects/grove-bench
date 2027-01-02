@@ -103,6 +103,20 @@ describe('monitorThread: subagents', () => {
     expect(monitorThread(src).subagents.map((a) => a.durationMs)).toEqual([620_000, 620_000]);
   });
 
+  it('says what a subagent waits for you on, whatever else it runs', () => {
+    const asks = (extra: Partial<ChatToolCallMessage>) => monitorThread(source({
+      waiting: 'Wants to run a command: npm run e2e',
+      messages: [
+        agentCall('agent-1', true), agentCall('agent-2', true),
+        call('Bash', { command: 'npm run e2e' }, { parentToolUseId: 'agent-1', pending: true, awaitingPermission: true, ...extra }),
+        call('Grep', { pattern: 'x' }, { parentToolUseId: 'agent-1', pending: true }),
+        call('Read', { file_path: '/repo/a.ts' }, { parentToolUseId: 'agent-2', pending: true }),
+      ],
+    })).subagents.map((a) => a.doing);
+    expect(asks({})).toEqual([{ kind: 'waiting', text: 'Wants to run a command: npm run e2e' }, expect.objectContaining({ kind: 'tool', name: 'Read' })]);
+    expect(asks({ toolCategory: 'question', toolName: 'AskUserQuestion', toolInput: { questions: [] } })[0]).toEqual({ kind: 'waiting', text: 'Waiting for your answer' });
+  });
+
   it('leaves out finished subagents', () => {
     const agent = agentCall('agent-4', false);
     const t = monitorThread(source({ messages: [agent], tasks: [task({ toolUseId: 'agent-4', status: 'completed' })] }));
