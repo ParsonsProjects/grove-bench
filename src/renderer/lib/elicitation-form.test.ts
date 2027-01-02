@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { elicitationFields, elicitationContent, initialElicitationValues } from './elicitation-form.js';
 
 const schema = {
@@ -67,5 +68,55 @@ describe('elicitationContent()', () => {
   it('rejects non-integers for integer fields', () => {
     const values = { ...initialElicitationValues(fields), name: 'Ada', color: 'r', count: '1.5' };
     expect(elicitationContent(fields, values)).toEqual({ errors: { count: 'Enter a whole number' } });
+  });
+});
+
+describe('fields with a format', () => {
+  const formats = {
+    type: 'object' as const,
+    properties: {
+      at: { type: 'string', format: 'date-time' },
+      day: { type: 'string', format: 'date' },
+      email: { type: 'string', format: 'email' },
+      link: { type: 'string', format: 'uri' },
+    },
+  };
+  const { fields } = elicitationFields(formats);
+  // As an MCP server checks an answer.
+  const accepts = new AjvJsonSchemaValidator().getValidator(formats);
+
+  it('sends answers a server accepts, a date and time with its time zone', () => {
+    const result = elicitationContent(fields, { at: '2026-01-02T10:00', day: '2026-01-02', email: 'me@work.example', link: 'https://work.example/a?b=c' });
+    if (!('content' in result)) throw new Error('refused');
+    expect(result.content).toMatchObject({ day: '2026-01-02', email: 'me@work.example', link: 'https://work.example/a?b=c' });
+    expect(new Date(result.content.at as string)).toEqual(new Date(2026, 0, 2, 10, 0));
+    expect(accepts(result.content).valid).toBe(true);
+  });
+
+  it('says which answers a server would turn down', () => {
+    for (const link of ['work.example', 'https://work.example/a b', 'https://']) {
+      expect(elicitationContent(fields, { link })).toEqual({ errors: { link: 'Enter a full address, such as https://example.com' } });
+    }
+    for (const email of ['nope', 'me@', 'me @work.example']) {
+      expect(elicitationContent(fields, { email })).toEqual({ errors: { email: 'Enter an email address' } });
+    }
+    expect(elicitationContent(fields, { at: 'soon' })).toEqual({ errors: { at: 'Enter a date and time' } });
+  });
+
+  it('shows a default date and time as the time here, and sends the same moment back', () => {
+    for (const given of ['2026-01-02T10:00:00Z', '2026-07-02T10:00:05+02:00']) {
+      const field = elicitationFields({ properties: { at: { type: 'string', format: 'date-time', default: given } } }).fields;
+      const values = initialElicitationValues(field);
+      // The only shape the date and time box shows.
+      expect(values.at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?$/);
+      expect(new Date(values.at as string)).toEqual(new Date(given));
+      const result = elicitationContent(field, values);
+      expect('content' in result && new Date(result.content.at as string)).toEqual(new Date(given));
+    }
+  });
+
+  it("starts empty from a default its box can't show, which would be sent unseen", () => {
+    const field = elicitationFields({ properties: { at: { type: 'string', format: 'date-time', default: 'soon' }, day: { type: 'string', format: 'date', default: 'today' } } }).fields;
+    expect(initialElicitationValues(field)).toEqual({ at: '', day: '' });
   });
 });

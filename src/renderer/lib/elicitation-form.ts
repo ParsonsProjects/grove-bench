@@ -20,8 +20,10 @@ interface FieldBase {
   required: boolean;
 }
 
+type TextInputType = 'text' | 'email' | 'url' | 'date' | 'datetime-local';
+
 export type ElicitationField =
-  | FieldBase & { kind: 'text'; inputType: 'text' | 'email' | 'url' | 'date' | 'datetime-local'; minLength?: number; maxLength?: number; default?: string }
+  | FieldBase & { kind: 'text'; inputType: TextInputType; minLength?: number; maxLength?: number; default?: string }
   | FieldBase & { kind: 'number'; integer: boolean; minimum?: number; maximum?: number; default?: number }
   | FieldBase & { kind: 'boolean'; default?: boolean }
   | FieldBase & { kind: 'select'; options: ElicitationOption[]; default?: string }
@@ -119,9 +121,34 @@ export function initialElicitationValues(fields: ElicitationField[]): Elicitatio
     if (f.kind === 'boolean') values[f.key] = f.default ?? false;
     else if (f.kind === 'multiselect') values[f.key] = f.default ?? [];
     else if (f.kind === 'number') values[f.key] = f.default !== undefined ? String(f.default) : '';
-    else values[f.key] = f.default ?? '';
+    else values[f.key] = f.kind === 'text' ? shownDefault(f.inputType, f.default ?? '') : f.default ?? '';
   }
   return values;
+}
+
+/** A default as its box can show it: one it can't would look empty and be
+ *  sent all the same. */
+function shownDefault(inputType: TextInputType, text: string): string {
+  if (inputType === 'date') return /^\d{4}-\d\d-\d\d$/.test(text) ? text : '';
+  if (inputType !== 'datetime-local') return text;
+  const at = new Date(text);
+  if (Number.isNaN(at.getTime())) return '';
+  // The time here, which is what the user reads and types.
+  const two = (n: number) => String(n).padStart(2, '0');
+  const seconds = at.getSeconds() ? `:${two(at.getSeconds())}` : '';
+  return `${String(at.getFullYear()).padStart(4, '0')}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}${seconds}`;
+}
+
+/** A typed answer in the format the server asked for, which it checks. */
+function formatted(inputType: TextInputType, text: string): { text: string } | { error: string } {
+  if (inputType === 'email' && !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(text)) return { error: 'Enter an email address' };
+  if (inputType === 'url' && (/\s/.test(text) || !URL.canParse(text))) return { error: 'Enter a full address, such as https://example.com' };
+  if (inputType === 'datetime-local') {
+    // The box gives the time here without a time zone, which the format needs.
+    const at = new Date(text);
+    return Number.isNaN(at.getTime()) ? { error: 'Enter a date and time' } : { text: at.toISOString() };
+  }
+  return { text };
 }
 
 /** Validate the form and build the response content. Empty optional fields
@@ -162,9 +189,11 @@ export function elicitationContent(fields: ElicitationField[], values: Elicitati
       else content[f.key] = text;
       continue;
     }
-    if (f.minLength !== undefined && text.length < f.minLength) errors[f.key] = `At least ${f.minLength} characters`;
+    const answer = formatted(f.inputType, text);
+    if ('error' in answer) errors[f.key] = answer.error;
+    else if (f.minLength !== undefined && text.length < f.minLength) errors[f.key] = `At least ${f.minLength} characters`;
     else if (f.maxLength !== undefined && text.length > f.maxLength) errors[f.key] = `At most ${f.maxLength} characters`;
-    else content[f.key] = text;
+    else content[f.key] = answer.text;
   }
   return Object.keys(errors).length > 0 ? { errors } : { content };
 }
