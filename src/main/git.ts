@@ -1059,7 +1059,21 @@ export async function stageFile(cwd: string, relPath: string): Promise<void> {
   if (marked) {
     throw new Error(`${relPath} still has conflict markers. Edit them out, then mark it resolved.`);
   }
+  if (await isBehindLink(cwd, relPath)) {
+    await gitWrite(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
+    return;
+  }
   await gitWrite(['add', '--', literal(relPath)], cwd);
+}
+
+/** Whether a link, or a file, is where one of a deleted file's folders was.
+ *  `git add` refuses a path past a link, even to stage that it's gone. Git is
+ *  asked whether it is: it can read a Windows junction as a folder, with the
+ *  file still there. */
+async function isBehindLink(cwd: string, relPath: string): Promise<boolean> {
+  const taken = await inTheWay(cwd, gitPath(relPath));
+  if (!taken || taken.path === gitPath(relPath)) return false;
+  return (await git(['diff', '--name-only', '--diff-filter=D', '-z', '--', ...justThis(relPath)], cwd)) !== '';
 }
 
 /** Whether a file in conflict still has the markers git wrote into it.

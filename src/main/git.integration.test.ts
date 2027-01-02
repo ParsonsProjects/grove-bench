@@ -974,6 +974,33 @@ describe('a folder where a file was, and the other way round', () => {
     await expect(stageFile(repo, 'config')).rejects.toThrow('Unstage config/a.ts first');
     expect(run('show', ':config/a.ts')).toBe('a');
   });
+
+  // 'junction' is for Windows, where it needs no rights. Elsewhere it's a link.
+  it('are each staged alone: a folder became a link', async () => {
+    fs.mkdirSync(at('skills/a'), { recursive: true });
+    commit('skills/a/SKILL.md', 'a');
+    fs.rmSync(at('skills/a'), { recursive: true });
+    fs.mkdirSync(at('shared'));
+    fs.symlinkSync(at('shared'), at('skills/a'), 'junction');
+    expect(status()).toContain(' D skills/a/SKILL.md');
+
+    await stageFile(repo, 'skills/a/SKILL.md');
+    expect(run('diff', '--cached', '--name-status')).toBe('D\tskills/a/SKILL.md');
+  });
+
+  it("are each staged alone: a folder became a link to one that has the file", async ({ skip }) => {
+    fs.mkdirSync(at('skills/a'), { recursive: true });
+    commit('skills/a/SKILL.md', 'a');
+    fs.renameSync(at('skills/a'), at('shared'));
+    try {
+      fs.symlinkSync(at('shared'), at('skills/a'), 'dir');
+    } catch {
+      skip('no right to make links here');
+    }
+    await stageFile(repo, 'skills/a/SKILL.md');
+    expect(run('diff', '--cached', '--name-status')).toBe('D\tskills/a/SKILL.md');
+    expect(fs.existsSync(at('shared/SKILL.md'))).toBe(true);
+  });
 });
 
 describe('a file taken out of git but kept', () => {
