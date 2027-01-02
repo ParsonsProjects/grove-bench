@@ -1020,22 +1020,27 @@ export class CheckpointManager {
       const inCwd = (files: string[]) => files.map((file) => file.slice(prefix.length));
       const isRules = (file: string) => RULES_FILE.test(file);
       const write = inCwd(plan.write);
-      // One that can't be is tried again with the rest.
-      await writeFiles(cwd, oid, write.filter(isRules));
+      // One that can't be is tried once more with the rest.
+      const unruled = await tryTwice(write.filter(isRules), (some) => writeFiles(cwd, oid, some));
       const remove = (files: readonly string[]) => tryTwice(files, (some) => deleteFiles(cwd, some));
       const undeleted = await remove(inCwd(plan.remove.filter(isRules)));
       const others = inCwd(plan.remove.filter((file) => !isRules(file)));
       const ignored = new Set(await ignoredFiles(cwd, others, { tracked: true }));
       // Before the rest is written: on Windows, a file renamed only in letter
       // case is the same file under both names.
-      for (const [rel, why] of await remove(others.filter((rel) => !ignored.has(rel)))) undeleted.set(rel, why);
+      const goes = others.filter((rel) => !ignored.has(rel));
+      // Without the checkpoint's .gitignore, files it ignores (a .env) would
+      // look like ones added since.
+      const unknown = [...unruled].find(([rel]) => rel.endsWith('.gitignore'));
+      const kept = unknown ? new Map(goes.map((rel) => [rel, unknown[1]])) : await remove(goes);
+      for (const [rel, why] of kept) undeleted.set(rel, why);
       // A file still there, where one to write has a folder or the other way
       // round, stays, and so does what is beside it.
       const holding = new Set([...undeleted.keys()].flatMap(foldersOf));
       const blocked = new Set(write.filter((rel) => holding.has(rel) || foldersOf(rel).some((dir) => undeleted.has(dir))));
       const unwritten = await tryTwice(write.filter((rel) => !blocked.has(rel)), (some) => writeFiles(cwd, oid, some));
       const [inUse = ''] = undeleted.values();
-      failed = new Map([...undeleted, ...unwritten, ...[...blocked].map((rel): [string, string] => [rel, inUse])]);
+      failed = new Map([...[...unruled].filter(([rel]) => unwritten.has(rel)), ...undeleted, ...unwritten, ...[...blocked].map((rel): [string, string] => [rel, inUse])]);
       await this.stageAgain(cwd, oid);
       await this.assumeUnchanged(cwd, assumed);
     } catch (err) {

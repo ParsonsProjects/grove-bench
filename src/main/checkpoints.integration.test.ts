@@ -1138,6 +1138,25 @@ describe('checkpoints with real git', () => {
       expect([read('a.ts'), read('new.ts'), read('c.ts/held.db')]).toEqual(['after\n', 'new\n', 'in use\n']);
     });
 
+    it("deletes nothing when it is the .gitignore, which says what to keep", async () => {
+      const mgr = new CheckpointManager();
+      write('.gitignore', '.env\n');
+      write('.env', 'KEY=1\n');
+      write('a.ts', 'before\n');
+      await mgr.capture('s1', wt, 'u1');
+      write('.gitignore', '');
+      write('a.ts', 'after\n');
+      write('new.ts', 'new\n');
+      const blob = run(['rev-parse', 'refs/grove/checkpoints/s1/turn/1:.gitignore'], wt);
+      const object = path.join(tmp, 'repo', '.git', 'objects', blob.slice(0, 2), blob.slice(2));
+      fs.chmodSync(object, 0o666);
+      fs.rmSync(object);
+
+      const err = await mgr.restore('s1', wt, 'u1').then(() => null, (e: unknown) => e as Error);
+      expect(err?.message).toMatch(/^Couldn't restore \.gitignore, /);
+      expect([read('.env'), read('new.ts'), read('a.ts')]).toEqual(['KEY=1\n', 'new\n', 'before\n']);
+    });
+
     it('is named without the command git was given', async () => {
       const mgr = new CheckpointManager();
       for (const file of files) write(file, `${file} before\n`);
