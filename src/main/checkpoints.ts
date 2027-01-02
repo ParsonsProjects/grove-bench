@@ -2,7 +2,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, fileDiffArgs, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit, imageAt, imageDiff } from './git.js';
-import { filesBrought, headMoves, withBrought, type BroughtIn, type HeadMove } from './brought-in.js';
+import { changed, filesBrought, headMoves, withBrought, type BroughtIn, type HeadMove } from './brought-in.js';
 import { copyIndex } from './index-copy.js';
 import { parseDiffRaw, parseNumstat as parseNumstatRows } from './git-status-parser.js';
 import { logger } from './logger.js';
@@ -188,21 +188,41 @@ async function assumedUnchanged(cwd: string, env: Record<string, string> = {}): 
   return (await gitEnv(['ls-files', '-v', '-z'], cwd, env)).split('\0').filter((line) => /^[a-z] /.test(line)).map((line) => line.slice(2));
 }
 
-/** Set `where` (--worktree, --staged) to `source` from `cwd` down, removing
- *  what it doesn't have. Files inside submodules are left as they are, even
- *  with `submodule.recurse` on: a checkpoint has only a submodule's commit,
- *  so its uncommitted edits would be lost for good. */
-async function restoreFrom(cwd: string, source: string, where: string[]): Promise<void> {
+/** Stage what `source` has from `cwd` down, and nothing else. */
+async function stageFrom(cwd: string, source: string): Promise<void> {
   // Git refuses `.` when it matches nothing: a project with no files yet at
   // the checkpoint, and none in the index now.
   if (!(await git(['ls-tree', '--name-only', source], cwd)) && !(await git(['ls-files', '-z', '--', '.'], cwd))) return;
-  await git(['restore', '--no-recurse-submodules', '--source', source, ...where, '--', '.'], cwd);
+  await git(['restore', '--source', source, '--staged', '--', '.'], cwd);
+}
+
+/** Most characters of paths for one git command: Windows allows a command
+ *  line of 32,767. */
+const MAX_PATHS_CHARS = 20_000;
+
+/** Write `files` (from the top of the worktree) as `source` has them. Files
+ *  inside submodules are left as they are, even with `submodule.recurse` on:
+ *  a checkpoint has only a submodule's commit, so its uncommitted edits would
+ *  be lost for good. */
+async function writeFiles(cwd: string, source: string, files: readonly string[]): Promise<void> {
+  for (let i = 0; i < files.length;) {
+    const paths: string[] = [];
+    for (let chars = 0; i < files.length && (paths.length === 0 || chars + files[i].length < MAX_PATHS_CHARS); i++) {
+      const spec = `:(top,literal)${files[i]}`;
+      paths.push(spec);
+      chars += spec.length + 3;
+    }
+    await git(['restore', '--no-recurse-submodules', '--source', source, '--worktree', '--', ...paths], cwd);
+  }
 }
 
 /** Delete `files` (relative to `cwd`), and the folders that leaves empty. */
 async function deleteFiles(cwd: string, files: string[]): Promise<void> {
   const folders = new Set<string>();
   for (const rel of files) {
+    // Not through a link that is there by now, nor a folder.
+    const found = await inTheWay(cwd, rel);
+    if (found?.path !== rel || found.folder) continue;
     await fs.promises.rm(path.join(cwd, rel), { force: true });
     for (let dir = path.posix.dirname(rel); dir !== '.'; dir = path.posix.dirname(dir)) folders.add(dir);
   }
@@ -211,6 +231,26 @@ async function deleteFiles(cwd: string, files: string[]): Promise<void> {
   for (const dir of [...folders].sort((a, b) => b.length - a.length)) {
     await fs.promises.rmdir(path.join(cwd, dir)).catch(() => {});
   }
+}
+
+/** The files that say how git treats others: which it ignores, and how it
+ *  writes them. */
+const RULES_FILE = /(^|\/)\.git(ignore|attributes)$/;
+
+/** A repository in the worktree, or a submodule, as git lists it. */
+const isNestedRepo = (modeAndBlob: string) => modeAndBlob.startsWith('160000 ');
+
+/** The folders `file` is in, the nearest first. */
+function foldersOf(file: string): string[] {
+  const dirs: string[] = [];
+  for (let dir = path.posix.dirname(file); dir !== '.'; dir = path.posix.dirname(dir)) dirs.push(dir);
+  return dirs;
+}
+
+/** What a restore does, in paths from the top of the worktree. */
+interface RestorePlan {
+  write: string[];
+  remove: string[];
 }
 
 interface CheckpointRef {
@@ -601,6 +641,10 @@ export class CheckpointManager {
    *  `oid`, a kept copy, was made. Returns the copy; a restore that fails
    *  partway throws with it (`copy`) as the way back.
    *
+   *  Only files that differ are written. Git would write each one it has no
+   *  record of as staged, changed or not: with other line endings where
+   *  core.autocrlf says so, and failing on one another program holds open.
+   *
    *  Only files the copy has are removed. `git clean` would go by the
    *  .gitignore just restored, and delete files that only a newer one
    *  ignores, which the copy leaves out. Files the restored one ignores stay
@@ -608,18 +652,27 @@ export class CheckpointManager {
   private async keepThenRestore(sessionId: string, cwd: string, oid: string): Promise<string> {
     await this.refuseOverOperation(cwd, oid);
     let copy: string;
+    let plan: RestorePlan;
     try {
-      copy = await this.keepFiles(sessionId, cwd, oid);
+      ({ copy, plan } = await this.keepFiles(sessionId, cwd, oid));
     } catch (err) {
       throw new Error(`Couldn't keep a copy of the files as they are, so none were restored: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
     }
     try {
       const assumed = await assumedUnchanged(cwd);
-      await restoreFrom(cwd, oid, ['--worktree', '--staged']);
-      const untracked = new Set(await gitPaths(['ls-files', '-z', '--others', '--exclude-standard', '--', '.'], cwd));
-      await deleteFiles(cwd, (await addedFiles(cwd, oid, copy)).filter((rel) => untracked.has(rel)));
-      await this.writeMissing(cwd);
+      // First, so nothing has changed yet if another git has the index locked.
       await git(['reset', '--quiet', '--', '.'], cwd);
+      const prefix = (await git(['rev-parse', '--show-prefix'], cwd)).trim();
+      const inCwd = (files: string[]) => files.map((file) => file.slice(prefix.length));
+      const isRules = (file: string) => RULES_FILE.test(file);
+      await writeFiles(cwd, oid, plan.write.filter(isRules));
+      await deleteFiles(cwd, inCwd(plan.remove.filter(isRules)));
+      const others = inCwd(plan.remove.filter((file) => !isRules(file)));
+      const ignored = new Set(await ignoredFiles(cwd, others));
+      // Before the rest is written: on Windows, a file renamed only in letter
+      // case is the same file under both names.
+      await deleteFiles(cwd, others.filter((rel) => !ignored.has(rel)));
+      await writeFiles(cwd, oid, plan.write);
       await this.stageAgain(cwd, oid);
       await this.assumeUnchanged(cwd, assumed);
     } catch (err) {
@@ -631,12 +684,26 @@ export class CheckpointManager {
     return copy;
   }
 
-  /** Write the restored files that aren't on disk. Where letter case doesn't
-   *  tell files apart (Windows), restore writes a file under its old name and
-   *  then removes the new one, which is that same file. */
-  private async writeMissing(cwd: string): Promise<void> {
-    const missing = await git(['ls-files', '-z', '--deleted'], cwd);
-    if (missing) await git(['checkout-index', '-f', '-z', '--stdin'], cwd, { input: missing });
+  /** What takes the files from `tree`, as they are now, to `oid`. Throws when
+   *  that would delete a repository in the worktree, which `tree` has only
+   *  the commit of. */
+  private async planRestore(cwd: string, tree: string, oid: string): Promise<RestorePlan> {
+    const differs = [...await changed(cwd, tree, oid, ['--', '.'])];
+    const nested = new Set(differs.filter(([, { from, to }]) => isNestedRepo(from) && !isNestedRepo(to)).map(([file]) => file));
+    const plan: RestorePlan = { write: [], remove: [] };
+    const writes = new Set<string>();
+    for (const [file, { to }] of differs) {
+      // Files of what is a repository of its own by now.
+      if (foldersOf(file).some((dir) => nested.has(dir))) continue;
+      if (!to.startsWith('000000 ')) writes.add(file);
+      else if (!nested.has(file)) plan.remove.push(file);
+    }
+    for (const file of nested) {
+      const taken = [file, ...foldersOf(file)].find((dir) => writes.has(dir));
+      if (taken) throw new Error(`${file} is now a git repository of its own, which restoring ${taken} would delete. Move it, then try again.`);
+    }
+    plan.write = [...writes];
+    return plan;
   }
 
   /** Mark `files` assume-unchanged again, those still tracked: a restore
@@ -669,7 +736,7 @@ export class CheckpointManager {
     const staged = /^grove kept files staged=([0-9a-f]{40,64})$/.exec(await subject(oid))?.[1];
     if (!staged) return;
     if (await subject(staged) !== `grove staged files head=${await this.headOf(cwd)}`) return;
-    await restoreFrom(cwd, staged, ['--staged']);
+    await stageFrom(cwd, staged);
   }
 
   /** HEAD's commit; '' on a branch with no commits yet. */
@@ -713,9 +780,11 @@ export class CheckpointManager {
   /** Write the working tree, with the ignored files that restoring `oid`
    *  would write over, as a commit at keptRef and return it. Its parents
    *  are the copy before, so every copy stays reachable, and can be brought
-   *  back, for as long as the thread has its refs, and what is staged. */
-  private async keepFiles(sessionId: string, cwd: string, oid: string): Promise<string> {
+   *  back, for as long as the thread has its refs, and what is staged. Also
+   *  returns what restoring `oid` is to do. */
+  private async keepFiles(sessionId: string, cwd: string, oid: string): Promise<{ copy: string; plan: RestorePlan }> {
     const treeOid = await this.withOverwritten(sessionId, cwd, await this.snapshotTree(sessionId, cwd), oid);
+    const plan = await this.planRestore(cwd, treeOid, oid);
     const staged = await this.keepStaged(cwd);
     const before = (await git(['for-each-ref', '--format=%(objectname)', keptRef(sessionId)], cwd)).trim();
     // No uuid= in the message: the checkpoint list, history and resume
@@ -724,7 +793,7 @@ export class CheckpointManager {
       ['commit-tree', treeOid, ...(before ? ['-p', before] : []), ...(staged ? ['-p', staged] : []), '-m', keptMessage(staged)], cwd, CHECKPOINT_IDENTITY_ENV,
     )).trim();
     await git(['update-ref', '--stdin'], cwd, { input: [keptRef(sessionId), restoringRef(sessionId)].map((ref) => `update ${ref} ${commitOid}\n`).join('') });
-    return commitOid;
+    return { copy: commitOid, plan };
   }
 
   /**

@@ -27,13 +27,18 @@ vi.mock('node:fs', () => ({
   },
 }));
 
-import { git, gitEnv, gitPatch, dotGitDir } from './git.js';
+import { git, gitEnv, gitPatch, dotGitDir, inTheWay } from './git.js';
 import { CheckpointManager } from './checkpoints.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const mockGit = vi.mocked(git);
 const mockGitEnv = vi.mocked(gitEnv);
+
+/** What diff-tree --raw gives for these paths, each one changed (M) or only
+ *  in the tree it compares from (D). */
+const rawDiff = (changes: Record<string, 'M' | 'D'>) => Object.entries(changes)
+  .map(([file, status]) => `:100644 ${status === 'D' ? '000000' : '100644'} ${'a'.repeat(40)} ${(status === 'D' ? '0' : 'b').repeat(40)} ${status}\0${file}\0`).join('');
 
 /** The message the last commit-tree was given on its standard input. */
 function lastCommitMsg(): string {
@@ -361,7 +366,7 @@ describe('CheckpointManager', () => {
   });
 
   describe('restore()', () => {
-    it('restores, deletes the new files the copy has, then unstages', async () => {
+    it('unstages, deletes the new files the copy has, then writes those that differ', async () => {
       // Set up a captured checkpoint first
       mockGitEnv.mockResolvedValue('');
       mockGit.mockResolvedValue('oid');
@@ -371,31 +376,31 @@ describe('CheckpointManager', () => {
       mockGit.mockReset();
       const order: string[] = [];
       mockGit.mockImplementation(async (args: string[]) => {
-        order.push(args.includes('--others') ? 'ls-files --others' : args[0]);
+        order.push(args[0]);
+        if (args.includes('--show-prefix')) return '';
         if (args[0] === 'rev-parse') return 'abc123';
-        // Untracked once restored: one made since, and one that was ignored
-        // when the copy was made, so the copy doesn't have it.
-        if (args[0] === 'ls-files') return args.includes('--others') ? 'src/new.ts\0.env.local\0' : '';
-        if (args[0] === 'ls-tree') return 'src\n';
-        if (args[0] === 'diff-tree') return args.at(-1) === 'kept1' ? 'src/new.ts\0' : '';
+        if (args.includes('--raw')) return rawDiff({ 'src/a.ts': 'M', 'src/new.ts': 'D', '.env.local': 'D' });
+        if (args[0] === 'check-ignore') return '.env.local\0';
         return '';
       });
       mockGitEnv.mockImplementation(async (args: string[]) => (args[0] === 'commit-tree' ? 'kept1\n' : 'tree'));
+      vi.mocked(inTheWay).mockImplementation(async (_cwd, rel) => ({ path: rel, folder: false }));
       vi.mocked(fs.promises.rm).mockClear();
 
       await mgr.restore('sess1', '/repo', 'uuid-1');
+      vi.mocked(inTheWay).mockImplementation(async () => null);
 
       expect(mockGit).toHaveBeenCalledWith(
         ['rev-parse', expect.stringContaining('refs/grove/checkpoints/sess1/')], '/repo'
       );
       expect(mockGit).toHaveBeenCalledWith(
-        ['restore', '--no-recurse-submodules', '--source', 'abc123', '--worktree', '--staged', '--', '.'], '/repo'
+        ['restore', '--no-recurse-submodules', '--source', 'abc123', '--worktree', '--', ':(top,literal)src/a.ts'], '/repo'
       );
       expect(mockGit).toHaveBeenCalledWith(
         ['reset', '--quiet', '--', '.'], '/repo'
       );
-      expect(order.indexOf('restore')).toBeLessThan(order.indexOf('ls-files --others'));
-      expect(order.indexOf('ls-files --others')).toBeLessThan(order.indexOf('reset'));
+      expect(order.indexOf('reset')).toBeLessThan(order.indexOf('check-ignore'));
+      expect(order.indexOf('check-ignore')).toBeLessThan(order.indexOf('restore'));
       const deleted = vi.mocked(fs.promises.rm).mock.calls.map(([file]) => file);
       expect(deleted).toContain(path.join('/repo', 'src/new.ts'));
       expect(deleted).not.toContain(path.join('/repo', '.env.local'));
@@ -436,10 +441,11 @@ describe('CheckpointManager', () => {
       await mgr.capture('sess1', '/repo', 'uuid-1');
       mockGit.mockReset();
       mockGit.mockImplementation(async (args: string[]) => {
-        if (args[0] === 'ls-files') return args.includes('--others') ? 'locked.ts\0' : '';
-        if (args[0] === 'diff-tree') return args.at(-1) === 'kept1' ? 'locked.ts\0' : '';
+        if (args.includes('--raw')) return rawDiff({ 'locked.ts': 'D' });
+        if (['ls-files', 'diff-tree', 'check-ignore'].includes(args[0]) || args.includes('--show-prefix')) return '';
         return args[0] === 'for-each-ref' ? '' : 'abc123';
       });
+      vi.mocked(inTheWay).mockImplementation(async (_cwd, rel) => ({ path: rel, folder: false }));
       vi.mocked(fs.promises.rm).mockImplementation(async (file) => {
         if (String(file).endsWith('locked.ts')) throw new Error('EBUSY: resource busy or locked');
       });
@@ -447,6 +453,7 @@ describe('CheckpointManager', () => {
 
       const err = await mgr.restore('sess1', '/repo', 'uuid-1').catch((e: unknown) => e);
       vi.mocked(fs.promises.rm).mockImplementation(async () => {});
+      vi.mocked(inTheWay).mockImplementation(async () => null);
       expect(err).toMatchObject({ copy: 'kept1' });
       expect((err as Error).message).toBe("Couldn't finish restoring the files, so some may have changed: EBUSY: resource busy or locked");
     });
@@ -458,24 +465,24 @@ describe('CheckpointManager', () => {
       const mgr = new CheckpointManager();
       await mgr.capture('sess1', '/repo', 'uuid-1');
       mockGit.mockReset();
-      let finishList!: () => void;
+      let finishReset!: () => void;
       const order: string[] = [];
       mockGit.mockImplementation(async (args: string[]) => {
         order.push(args[0] === 'update-ref' ? `update-ref ${args[1]}` : args[0]);
-        if (args.includes('--others')) await new Promise<void>((r) => { finishList = r; });
+        if (args[0] === 'reset') await new Promise<void>((r) => { finishReset = r; });
         return ['for-each-ref', 'diff-tree', 'ls-files'].includes(args[0]) ? '' : 'abc123';
       });
 
       const restoring = mgr.restore('sess1', '/repo', 'uuid-1');
-      await vi.waitFor(() => expect(finishList).toBeDefined());
+      await vi.waitFor(() => expect(finishReset).toBeDefined());
       const capturing = mgr.capture('sess1', '/repo', 'uuid-2');
       await new Promise((r) => setTimeout(r, 20));
       expect(order.some((c) => c.includes('/turn/2'))).toBe(false);
 
-      finishList();
+      finishReset();
       await restoring;
       await capturing;
-      expect(order.indexOf('reset')).toBeLessThan(order.findIndex((c) => c.includes('/turn/2')));
+      expect(order.some((c) => c.includes('/turn/2'))).toBe(true);
     });
 
     // Each copy's parent is the one before, so none becomes unreachable.

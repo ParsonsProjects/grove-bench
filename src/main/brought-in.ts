@@ -79,7 +79,7 @@ export function stepsOf(moves: readonly HeadMove[]): Step[] {
 type Sides = { from: string; to: string };
 
 /** What differs between two commits or trees, by path from the top. */
-async function changed(cwd: string, from: string, to: string, within: string[] = []): Promise<Map<string, Sides>> {
+export async function changed(cwd: string, from: string, to: string, within: string[] = []): Promise<Map<string, Sides>> {
   const raw = await git(['diff-tree', '-r', '-z', '--raw', '--no-renames', '--no-abbrev', from, to, ...within], cwd);
   return new Map(parseRawRecords(raw).map((r) => [r.filePath, { from: r.from, to: r.to }]));
 }

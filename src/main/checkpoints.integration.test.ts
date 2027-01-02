@@ -674,6 +674,59 @@ describe('checkpoints with real git', () => {
     expect(run(['status', '--porcelain'], wt)).toBe('');
   });
 
+  // Git would write every file it doesn't know as it is at the checkpoint,
+  // with its own line endings, and stop at one that another program holds open.
+  it('leaves files alone that are as they were at the checkpoint', async () => {
+    run(['config', 'core.autocrlf', 'true'], wt);
+    write('a.ts', 'edited before\n');
+    write('notes.md', 'mine\n');
+    write('b.ts', 'before\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    const earlier = new Date(Date.now() - 60_000);
+    for (const rel of ['a.ts', 'notes.md']) fs.utimesSync(path.join(wt, rel), earlier, earlier);
+    const times = () => ['a.ts', 'notes.md'].map((rel) => fs.statSync(path.join(wt, rel)).mtimeMs);
+    const before = times();
+    write('b.ts', 'after\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('b.ts')).toBe('before\r\n');
+    expect(read('a.ts')).toBe('edited before\n');
+    expect(read('notes.md')).toBe('mine\n');
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('b.ts')).toBe('after\r\n');
+    expect(times()).toEqual(before);
+  });
+
+  it('restores more files than fit in one git command', async () => {
+    const files = Array.from({ length: 300 }, (_, i) => `${'long name '.repeat(8)}[${i}].txt`);
+    for (const file of files) write(file, 'before\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    for (const file of files) write(file, 'after\n');
+
+    await mgr.restore('s1', wt, 'u1');
+    expect(files.filter((file) => read(file) !== 'before\n')).toEqual([]);
+  });
+
+  // The copy has only the repository's commit, so nothing else has its edits.
+  it('restores nothing when a repository is where the checkpoint has a file', async () => {
+    write('lib', 'a file\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.rmSync(path.join(wt, 'lib'));
+    write('lib/x.ts', 'x\n');
+    initRepo(path.join(wt, 'lib'));
+    run(['add', '.'], path.join(wt, 'lib'));
+    run(['commit', '-qm', 'x'], path.join(wt, 'lib'));
+    write('lib/x.ts', 'not committed anywhere\n');
+    write('a.ts', 'two\n');
+
+    await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow(/none were restored: lib is now a git repository of its own/);
+    expect(read('lib/x.ts')).toBe('not committed anywhere\n');
+    expect(read('a.ts')).toBe('two\n');
+  });
+
   it('keeps local edits to a file marked assume-unchanged, and the mark', async () => {
     write('config.json', 'default\n');
     write('left.json', 'default\n');
