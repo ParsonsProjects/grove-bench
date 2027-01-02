@@ -4,6 +4,7 @@ import { render, cleanup, waitFor, fireEvent } from '@testing-library/svelte';
 
 import { mockGroveBench } from '../__mocks__/setup.js';
 import CheckpointsPanel from './CheckpointsPanel.svelte';
+import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { checkpointStore } from '../stores/checkpoints.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
@@ -406,6 +407,24 @@ describe('CheckpointsPanel rewinds', () => {
     await fireEvent.click(await findByRole('button', { name: 'Restore files' }));
     expect(getByRole('alert')).toHaveTextContent(stay);
     store.sessions = [];
+  });
+
+  it('says a rewind stops the background agents, and waits for them to restore files alone', async () => {
+    store.sessions = [{ id: SID, branch: 'b', repoPath: '/repo', status: 'running' }];
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+    try {
+      const { getByRole, findByRole } = await pick('Initial change');
+      for (const name of ['Rewind all', 'Thread only']) {
+        await fireEvent.click(getByRole('button', { name }));
+        expect(getByRole('alert')).toHaveTextContent("This thread's background agents are still working, and the rewind stops them.");
+        await fireEvent.click(getByRole('button', { name: 'Cancel' }));
+      }
+      checkpointStore.checkpointsBySession = { [SID]: [{ uuid: 'u1', turn: 1, ref: 'r1', text: 'Initial change', inThread: false }] };
+      expect(await findByRole('button', { name: 'Restore files' })).toBeDisabled();
+    } finally {
+      backgroundTaskStore.destroy(SID);
+      store.sessions = [];
+    }
   });
 
   // Main restores only the files of these (rewindFiles), so the tab offers

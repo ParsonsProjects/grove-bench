@@ -7,8 +7,9 @@
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { canRewindThread } from '../lib/agent-commands.js';
-  import { FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
+  import { AGENTS_STOP, FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
   import { otherThreadsHere } from '../lib/folder-sharers.js';
+  import { agentsInBackground } from '../lib/thread-working.js';
   import ReopenFollowUps from './ReopenFollowUps.svelte';
   import { endedSince, reopenFollowUps } from '../lib/rewind-follow-ups.js';
   import { errorMessage } from '../../shared/error-message.js';
@@ -154,6 +155,11 @@
         {#if others.length > 0 && !noGit && !conversationOnly}
           <span class="text-foreground text-xs block mt-1" data-testid="rewind-others">
             {othersGoToo(others)}
+          </span>
+        {/if}
+        {#if agentsInBackground(sessionId)}
+          <span class="text-foreground text-xs block mt-1" data-testid="rewind-stops-agents">
+            {AGENTS_STOP}
           </span>
         {/if}
         {#if !canForget}

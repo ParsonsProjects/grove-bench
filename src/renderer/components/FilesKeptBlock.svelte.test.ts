@@ -5,6 +5,8 @@ import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/sv
 import { mockGroveBench } from '../__mocks__/setup.js';
 import FilesKeptBlock from './FilesKeptBlock.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
+import { store } from '../stores/sessions.svelte.js';
+import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { formatSentTime } from '../lib/message-dates.js';
 
 const SID = 'kept-session';
@@ -18,6 +20,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   messageStore.setIsRunning(SID, false);
+  store.sessions = [];
+  backgroundTaskStore.destroy(SID);
 });
 
 describe('FilesKeptBlock', () => {
@@ -51,6 +55,15 @@ describe('FilesKeptBlock', () => {
     const button = screen.getByRole('button', { name: 'Bring them back' });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute('title', 'Waits for the agent to finish its turn');
+  });
+
+  it('waits while a background agent is working', () => {
+    store.sessions = [{ id: SID, branch: 'main', repoPath: '/repo', status: 'running', displayName: 'Mine' }];
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+    render(FilesKeptBlock, { sessionId: SID, reason: 'rewind', copy: 'c1' });
+    const button = screen.getByRole('button', { name: 'Bring them back' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', "Waits for the thread's background agents to finish");
   });
 
   it("says why, without Electron's wrapper, when they can't come back", async () => {

@@ -12,7 +12,8 @@
   import PanelToggle from './PanelToggle.svelte';
   import type { DiffStats, FileDiffResult, GitStatusEntry, LeftOutPath, RewindOptions } from '../../shared/types.js';
   import { canRewindThread } from '../lib/agent-commands.js';
-  import { FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
+  import { AGENTS_FIRST, AGENTS_STOP, FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
+  import { agentsInBackground } from '../lib/thread-working.js';
   import { otherThreadsHere } from '../lib/folder-sharers.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { Badge } from '$lib/components/ui/badge/index.js';
@@ -142,6 +143,7 @@
    *  earlier rewind): main restores only its files (rewindFiles). */
   let selectedFilesOnly = $derived(!!selectedCheckpoint?.beforeClear || selectedCheckpoint?.inThread === false);
   let agentName = $derived(agentsStore.get(sessionStore.sessions.find((s) => s.id === sessionId)?.agentType)?.displayName ?? 'The agent');
+  let agentsRunning = $derived(agentsInBackground(sessionId));
   /** The question for the pending rewind, while its checkpoint is still the
    *  one selected and listed: what it discards (files back to before the
    *  turn, as the checkpoint is taken before its prompt) and its button. */
@@ -151,14 +153,15 @@
     const thread = 'This turn and later ones leave the thread, and the checkpoints after it are deleted.';
     const linked = (sessionStore.sessions.find((s) => s.id === sessionId)?.linkedRepos ?? []).map((r) => sessionStore.nameInThread(sessionId, r));
     const shared = (linked.length > 0 ? ` ${linkedStay(linked)}` : '') + (others.length > 0 ? ` ${othersGoToo(others)}` : '');
+    const stops = agentsRunning ? ` ${AGENTS_STOP}` : '';
     const afresh = canRewindThread(sessionId) ? '' : ` ${startsAfresh(agentName)}`;
     switch (confirming.mode) {
       case 'files':
         return { message: `Restore files to ${at}? They go back to before this turn: ${FILES_REPLACED}.${shared}`, confirm: 'Restore' };
       case 'conversation':
-        return { message: `Rewind the thread to ${at}? ${thread} Files stay as they are.${afresh}`, confirm: 'Rewind thread' };
+        return { message: `Rewind the thread to ${at}? ${thread} Files stay as they are.${stops}${afresh}`, confirm: 'Rewind thread' };
       case 'all':
-        return { message: `Rewind to ${at}? Files go back to before this turn: ${FILES_REPLACED}.${shared} ${thread}${afresh}`, confirm: 'Rewind' };
+        return { message: `Rewind to ${at}? Files go back to before this turn: ${FILES_REPLACED}.${shared} ${thread}${stops}${afresh}`, confirm: 'Rewind' };
     }
   });
   /** Follow-ups whose work goes when the files go back. */
@@ -167,7 +170,7 @@
   /** Why the pending question can't show what it would change in the files,
    *  or null. Until it can, they aren't put back: they'd go unseen. */
   let filesUnread = $derived(confirming && confirming.mode !== 'conversation' ? files?.error ?? files?.scopeError ?? null : null);
-  let cantConfirm = $derived(!!confirming && confirming.mode !== 'conversation' && (files === null || filesUnread !== null));
+  let cantConfirm = $derived(!!confirming && confirming.mode !== 'conversation' && (files === null || filesUnread !== null || (confirming.mode === 'files' && agentsRunning)));
 
   /** By turn is on screen. */
   let active = $derived(sessionStore.activeSessionId === sessionId && messageStore.getActiveTab(sessionId) === 'checkpoints');
@@ -445,7 +448,8 @@
                   variant="outline-destructive"
                   onclick={() => ask('files')}
                   busy={rewinding}
-                  title="Restore files to this checkpoint. Its message has left the thread, so the thread is left as is. Asks first."
+                  disabled={agentsRunning}
+                  title={agentsRunning ? AGENTS_FIRST : 'Restore files to this checkpoint. Its message has left the thread, so the thread is left as is. Asks first.'}
                 >
                   {rewinding ? 'Restoring...' : 'Restore files'}
                 </Button>

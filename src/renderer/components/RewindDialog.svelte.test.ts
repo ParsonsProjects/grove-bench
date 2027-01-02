@@ -6,6 +6,7 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 import RewindDialog from './RewindDialog.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
+import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { followUpsStore } from '../stores/followUps.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import type { GroveBenchAPI } from '../../shared/types.js';
@@ -63,6 +64,20 @@ describe('RewindDialog', () => {
     await fireEvent.click(screen.getByLabelText(/Thread only/));
     expect(screen.queryByTestId('rewind-others')).toBeNull();
     mockGroveBench.getCheckoutSharers.mockImplementation((id: string) => Promise.resolve([id]));
+  });
+
+  it('says it stops the background agents, if any are working', async () => {
+    store.sessions = [{ id: SID, branch: 'main', repoPath: '/repo', status: 'running', displayName: 'Mine' }];
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+    await screen.findByText('first prompt');
+    expect(screen.queryByTestId('rewind-stops-agents')).toBeNull();
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+    try {
+      expect(await screen.findByTestId('rewind-stops-agents')).toHaveTextContent('the rewind stops them');
+    } finally {
+      backgroundTaskStore.destroy(SID);
+    }
   });
 
   it('keeps the preview of the message picked last when an earlier one arrives after it', async () => {

@@ -152,6 +152,13 @@ function runningAgents(session: ManagedSession): string[] {
   return [...session.backgroundTasks ?? []].filter(([, type]) => !!type && AGENT_TASK_TYPES.has(type)).map(([id]) => id);
 }
 
+/** Throw while `session`'s background agents run: they would keep editing
+ *  files that are being put back, and what they do isn't undone with them. */
+function refuseWhileAgentsRun(session: ManagedSession): void {
+  if (runningAgents(session).length === 0) return;
+  throw new Error("This thread's background agents are still working. Wait for them to finish or stop them, then try again.");
+}
+
 /** Whether `session` is working: in a turn, or with a background agent still
  *  running after one. Stopping its agent, or changing its files or branch,
  *  would cut that work off. The renderer's is threadWorking. */
@@ -4239,16 +4246,19 @@ class AgentSessionManager {
     const session = this.sessions.get(id);
     if (!session) throw new Error(`Thread ${id} not found`);
 
-    // A running turn would keep editing files while, and after, they are
-    // restored. Stop it first; the query itself is restarted at the end.
-    if (this.isMidTurn(id)) await this.interruptQuery(id);
-
     // A checkpoint whose message is no longer in the conversation (rewound
     // away earlier, or from before a /clear) can only have its files restored.
     // Without this guard the fork point below would come back null and the
     // "rewind" would silently start a brand-new conversation.
     const inConversation = messageInThread(session, userMessageId);
-    if (options?.filesOnly || !inConversation) {
+    const filesOnly = !!options?.filesOnly || !inConversation;
+    if (filesOnly && !options?.conversationOnly) refuseWhileAgentsRun(session);
+
+    // A running turn would keep editing files while, and after, they are
+    // restored. Stop it first; the query itself is restarted at the end.
+    if (this.isMidTurn(id)) await this.interruptQuery(id);
+
+    if (filesOnly) {
       if (options?.conversationOnly) {
         throw new Error('That message is no longer part of the thread, so there is nothing to rewind. Its files can still be restored.');
       }
@@ -4256,6 +4266,16 @@ class AgentSessionManager {
       session.emit?.({ type: 'rewind', toMessageId: userMessageId, filesOnly: true });
       this.offerCopy(session, 'rewind', copy);
       return;
+    }
+
+    // Its background agents would too, and an interrupt leaves them running.
+    // Their process goes with them, as it does at the end, so that none of
+    // their commands is still writing.
+    if (runningAgents(session).length > 0) {
+      await this.stopQuery(id, undefined, { killTree: true });
+      // The cut below may take out what showed them, and the restart then
+      // doesn't tell the window they are gone.
+      session.emit?.({ type: 'background_tasks_changed', tasks: [], restarted: true });
     }
 
     const copy = options?.conversationOnly
@@ -4371,6 +4391,7 @@ class AgentSessionManager {
   async bringBackFiles(id: string, copy: string): Promise<void> {
     const session = this.sessions.get(id);
     if (!session) throw new Error(`Thread ${id} not found`);
+    refuseWhileAgentsRun(session);
     // A running turn would keep editing the files. An agent only starting
     // (after a rewind) edits nothing, so it isn't stopped and started again.
     if (turnInFlight(session)) await this.interruptQuery(id);

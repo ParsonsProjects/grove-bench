@@ -18,6 +18,12 @@ export function linkedStay(names: readonly string[]): string {
   return `Only this project's files go back. Changes in ${names.join(', ')} stay as they are.`;
 }
 
+/** The thread's background agents end with a rewind of the thread. */
+export const AGENTS_STOP = "This thread's background agents are still working, and the rewind stops them.";
+
+/** Why files alone can't be put back while they work. */
+export const AGENTS_FIRST = "Waits for the thread's background agents to finish";
+
 /** An agent that can't fork its conversation at a point starts over. */
 export function startsAfresh(agentName: string): string {
   return `${agentName} can't forget part of a thread, so it starts afresh from there: it won't remember the earlier turns either.`;

@@ -7398,6 +7398,48 @@ describe('AgentSessionManager.rewindFiles()', () => {
     await sessionManager.destroySession('test-rewind-midturn');
   });
 
+  /** A thread between turns, with a subagent still at work. */
+  async function withBackgroundAgent(id: string) {
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    await sessionManager.sendMessage(id, 'Explore');
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [{ taskId: 'a1', taskType: 'local_agent', description: 'Explore' }] });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn(id)).toBe(false));
+    const { uuid } = session.eventHistory.find((e) => e.type === 'user_message') as { uuid: string };
+    return { session, uuid, handle: session.queryHandle! };
+  }
+
+  it('puts no files back on their own while a background agent of the thread works', async () => {
+    const { session, uuid, handle } = await withBackgroundAgent('test-rewind-agents');
+    const why = /background agents are still working/;
+    await expect(sessionManager.rewindFiles('test-rewind-agents', uuid, { filesOnly: true })).rejects.toThrow(why);
+    await expect(sessionManager.rewindFiles('test-rewind-agents', 'long-gone')).rejects.toThrow(why);
+    await expect(sessionManager.bringBackFiles('test-rewind-agents', 'kept-copy')).rejects.toThrow(why);
+    expect(session.checkpoints.restore).not.toHaveBeenCalled();
+    expect(session.checkpoints.restoreKept).not.toHaveBeenCalled();
+    expect(session.queryHandle).toBe(handle);
+
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [] });
+    await vi.waitFor(() => expect(sessionManager.isWorking('test-rewind-agents')).toBe(false));
+    await sessionManager.bringBackFiles('test-rewind-agents', 'kept-copy');
+    expect(session.checkpoints.restoreKept).toHaveBeenCalled();
+    await sessionManager.destroySession('test-rewind-agents');
+  });
+
+  it('ends the background agents before a rewind restores files, and says they are gone', async () => {
+    const { session, uuid, handle } = await withBackgroundAgent('test-rewind-ends-agents');
+    const close = vi.spyOn(handle, 'close');
+    await sessionManager.rewindFiles('test-rewind-ends-agents', uuid);
+    expect(close.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(session.checkpoints.restore).mock.invocationCallOrder[0]);
+    const sent = vi.mocked(session.window.webContents.send).mock.calls.map((c) => c[1] as unknown);
+    expect(sent).toContainEqual({ type: 'background_tasks_changed', tasks: [], restarted: true });
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+    expect(session.queryHandle).not.toBe(handle);
+    await sessionManager.destroySession('test-rewind-ends-agents');
+  });
+
   it('leaves an idle agent alone when restoring files only', async () => {
     await sessionManager.createSession({
       id: 'test-rewind-idle', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
