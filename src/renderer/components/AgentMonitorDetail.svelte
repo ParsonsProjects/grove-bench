@@ -120,7 +120,7 @@
     <div class="flex flex-wrap gap-2">
       <Button variant="subtle" size="xs" onclick={() => monitor.openThread(t.id)}><AppWindowIcon />Open thread</Button>
       {#if t.turnRunning}
-        <Button variant="outline-destructive" size="xs" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}Interrupt turn</Button>
+        <Button variant="outline-destructive" size="xs" data-monitor-stop="turn {t.id}" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}Interrupt turn</Button>
       {/if}
     </div>
     {@render errorNotice()}
@@ -197,9 +197,9 @@
       {/if}
       {#if a.taskId}
         {@const taskId = a.taskId}
-        <Button variant="outline-destructive" size="xs" busy={a.stopping} class="aria-busy:cursor-wait" onclick={() => monitor.stopTask(t.id, taskId)}>{@render stopIcon()}{a.stopping ? 'Stopping…' : 'Stop subagent'}</Button>
+        <Button variant="outline-destructive" size="xs" busy={a.stopping} class="aria-busy:cursor-wait" data-monitor-stop="task {taskId}" onclick={() => monitor.stopTask(t.id, taskId)}>{@render stopIcon()}{a.stopping ? 'Stopping…' : 'Stop subagent'}</Button>
       {:else if t.turnRunning}
-        <Button variant="outline-destructive" size="xs" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}Interrupt turn</Button>
+        <Button variant="outline-destructive" size="xs" data-monitor-stop="turn {t.id}" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}Interrupt turn</Button>
       {/if}
     </div>
     {#if !a.background}
@@ -237,7 +237,7 @@
     </div>
 
     <div class="flex gap-2">
-      <Button variant="outline-destructive" size="xs" busy={sh.stopping} class="aria-busy:cursor-wait" onclick={() => monitor.stopTask(t.id, sh.taskId)}>{@render stopIcon()}{sh.stopping ? 'Stopping…' : `Stop ${sh.kind}`}</Button>
+      <Button variant="outline-destructive" size="xs" busy={sh.stopping} class="aria-busy:cursor-wait" data-monitor-stop="task {sh.taskId}" onclick={() => monitor.stopTask(t.id, sh.taskId)}>{@render stopIcon()}{sh.stopping ? 'Stopping…' : `Stop ${sh.kind}`}</Button>
     </div>
     {@render errorNotice()}
 

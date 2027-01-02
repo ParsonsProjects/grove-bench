@@ -11,7 +11,7 @@
    */
   import { untrack } from 'svelte';
   import { agentMonitorStore as monitor, MONITOR_REFRESH_MS, type MonitorSelection } from '../stores/agentMonitor.svelte.js';
-  import { isActive, searchText, type MonitorThread } from '../lib/agent-monitor.js';
+  import { isActive, keepFinished, searchText, type MonitorThread } from '../lib/agent-monitor.js';
   import { AGENT_SPRITES } from '../lib/agent-sprite.js';
   import { triageForSprite } from '../lib/session-triage.js';
   import { moveFocus } from '../lib/return-focus.js';
@@ -36,7 +36,12 @@
   // every thread's state, which this effect mustn't rerun on.
   $effect(() => {
     if (!monitor.open) return;
-    untrack(() => monitor.refresh());
+    untrack(() => {
+      monitor.refresh();
+      // The side pane is on the first row from the start, and stays on it: its
+      // buttons never become another thread's unless you pick one.
+      if (!monitor.selection && rows[0]) monitor.selection = { kind: 'thread', threadId: rows[0].id };
+    });
     const timer = setInterval(() => monitor.refresh(), MONITOR_REFRESH_MS);
     return () => clearInterval(timer);
   });
@@ -46,10 +51,23 @@
 
   let q = $derived(monitor.query.trim().toLowerCase());
   let shown = $derived(monitor.threads.filter((t) => (monitor.show === 'all' || isActive(t)) && (!q || searchText(t).includes(q))));
+  let listEl = $state<HTMLDivElement | null>(null);
+  let pointerInList = false;
+  let drawn: { filter: string; rows: MonitorThread[] } = { filter: '', rows: [] };
+  /** `shown`, with what has finished while the pointer or the keyboard is in
+   *  the list. Not what a new filter leaves out. Looked at again with each
+   *  refresh, so that is when they go. */
+  let rows = $derived.by(() => {
+    const filter = `${monitor.show} ${q}`;
+    const inList = pointerInList || !!listEl?.contains(document.activeElement);
+    const before = inList && drawn.filter === filter ? drawn.rows : [];
+    drawn = { filter, rows: keepFinished(before, shown, monitor.threads, Date.now()) };
+    return drawn.rows;
+  });
   /** Grouped by project, in the order the threads come. */
   let projects = $derived.by(() => {
     const byRepo = new Map<string, MonitorThread[]>();
-    for (const t of shown) byRepo.set(t.repoPath, [...(byRepo.get(t.repoPath) ?? []), t]);
+    for (const t of rows) byRepo.set(t.repoPath, [...(byRepo.get(t.repoPath) ?? []), t]);
     return [...byRepo.values()];
   });
 
@@ -60,19 +78,46 @@
   let subagents = $derived(monitor.threads.reduce((n, t) => n + t.subagents.length, 0));
   let shells = $derived(monitor.threads.reduce((n, t) => n + t.shells.length, 0));
 
-  /** What the side pane shows: the selection, else the first row. */
-  let selection = $derived.by((): MonitorSelection | null => {
-    const sel = monitor.selection;
-    if (sel && monitor.threads.some((t) => t.id === sel.threadId)) return sel;
-    return shown[0] ? { kind: 'thread', threadId: shown[0].id } : null;
-  });
+  /** What the side pane shows. */
+  let selection = $derived(monitor.selection);
 
-  function isSelected(s: MonitorSelection): boolean {
-    const cur = selection;
-    if (!cur || cur.kind !== s.kind || cur.threadId !== s.threadId) return false;
-    if (cur.kind === 'subagent' && s.kind === 'subagent') return cur.toolUseId === s.toolUseId;
-    if (cur.kind === 'shell' && s.kind === 'shell') return cur.taskId === s.taskId;
-    return true;
+  const rowKey = (s: MonitorSelection): string =>
+    `${s.kind} ${s.threadId} ${s.kind === 'subagent' ? s.toolUseId : s.kind === 'shell' ? s.taskId : ''}`;
+  let selectedKey = $derived(selection && rowKey(selection));
+  const isSelected = (s: MonitorSelection): boolean => rowKey(s) === selectedKey;
+
+  // Rows still come and go, and the side pane's buttons with them, so a redraw
+  // can put another Stop under a pointer that lies still. It works once the
+  // pointer has moved and there was time to see it.
+  const TIME_TO_SEE_MS = 600;
+  let pointer: { x: number; y: number } | null = null;
+  let slid: { at: number; moved: boolean } | null = null;
+  let stopBefore: string | undefined;
+  const stopUnderPointer = () => (pointer ? document.elementFromPoint?.(pointer.x, pointer.y)?.closest<HTMLElement>('[data-monitor-stop]')?.dataset.monitorStop : undefined);
+  $effect.pre(() => {
+    void [projects, selection, monitor.error];
+    stopBefore = stopUnderPointer();
+  });
+  $effect(() => {
+    void [projects, selection, monitor.error];
+    const now = stopUnderPointer();
+    if (now && now !== stopBefore) slid = { at: Date.now(), moved: false };
+  });
+  function onPointerMove(e: PointerEvent) {
+    // The browser sends one after a redraw too, from where the pointer was.
+    if (pointer && slid && (pointer.x !== e.clientX || pointer.y !== e.clientY)) slid.moved = true;
+    pointer = { x: e.clientX, y: e.clientY };
+  }
+  function onPointerLeave() {
+    pointer = null;
+    slid = null;
+  }
+  /** No detail: pressed with the keyboard, which stays on its own button. */
+  function guardStop(e: MouseEvent) {
+    if (!slid || e.detail === 0 || !(e.target instanceof Element) || !e.target.closest('[data-monitor-stop]')) return;
+    if (slid.moved && Date.now() - slid.at >= TIME_TO_SEE_MS) return;
+    e.preventDefault();
+    e.stopPropagation();
   }
 
   // Stopping something takes its button, and often its row, away. The dialog's
@@ -98,6 +143,7 @@
     );
   });
 
+  const FINISHED_MARK = { tone: 'muted', motion: 'none' } as const;
   const rowMark = (sel: MonitorSelection) => (isSelected(sel) ? 'selected' : '');
   const rowClass = (sel: MonitorSelection) => `relative h-7 px-3 ${isSelected(sel) ? 'bg-accent' : 'hover:bg-accent/50'}`;
 
@@ -116,6 +162,22 @@
 <!-- A row is one button to select it, under the cells; its Stop sits above. -->
 {#snippet selectButton(sel: MonitorSelection, label: string)}
   <button class="absolute inset-0 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring" aria-label="Show {label}" aria-current={isSelected(sel) ? 'true' : undefined} data-monitor-show onclick={() => monitor.select(sel)}></button>
+{/snippet}
+
+<!-- Once what it stops has finished it can't be pressed, but stays, and so
+     does a keyboard on it. -->
+{#snippet stopButton(key: string, finished: boolean, stopping: boolean, title: string, label: string, stop: () => void)}
+  <Button
+    variant="quiet-destructive"
+    size="icon-2xs"
+    busy={stopping && !finished}
+    class="aria-busy:cursor-wait {finished ? 'cursor-not-allowed hover:bg-transparent hover:text-muted-foreground' : ''}"
+    title={finished ? 'It has finished' : stopping ? 'Stopping…' : title}
+    aria-label={label}
+    {...finished ? { 'aria-disabled': true } : {}}
+    data-monitor-stop={key}
+    onclick={finished ? undefined : stop}
+  >{@render stopIcon()}</Button>
 {/snippet}
 
 <Dialog.Root bind:open={monitor.open}>
@@ -151,8 +213,14 @@
     <!-- In a small window the details go under the list: beside them, what each
          is doing would have no width. -->
     <div class="@container flex min-h-0 flex-1">
-    <div bind:this={bodyEl} class="flex min-h-0 min-w-0 flex-1 flex-col @[44rem]:flex-row">
-      <div class="min-h-0 min-w-0 flex-1 overflow-y-auto">
+    <div bind:this={bodyEl} class="flex min-h-0 min-w-0 flex-1 flex-col @[44rem]:flex-row" role="presentation" onpointerover={onPointerMove} onpointermove={onPointerMove} onpointerleave={onPointerLeave} onclickcapture={guardStop}>
+      <div
+        bind:this={listEl}
+        class="min-h-0 min-w-0 flex-1 overflow-y-auto"
+        role="presentation"
+        onpointerenter={() => (pointerInList = true)}
+        onpointerleave={() => (pointerInList = false)}
+      >
         <div class="{COLS} sticky top-0 z-20 h-6 border-b border-border bg-background px-3 text-micro tracking-wide text-muted-foreground uppercase" aria-hidden="true">
           <span>Thread</span><span>Doing now</span><span></span>
         </div>
@@ -180,8 +248,8 @@
                   </span>
                   <span class="pointer-events-none min-w-0"><AgentMonitorDoing doing={t.doing} idle={AGENT_SPRITES[t.state].label} /></span>
                   <span class="relative z-10 flex justify-end">
-                    {#if t.turnRunning}
-                      <Button variant="quiet-destructive" size="icon-2xs" title="Interrupt the turn" aria-label="Interrupt the turn in {t.title}" onclick={() => monitor.interrupt(t.id)}>{@render stopIcon()}</Button>
+                    {#if t.turnRunning || t.finishedAt}
+                      {@render stopButton(`turn ${t.id}`, !!t.finishedAt, false, 'Interrupt the turn', `Interrupt the turn in ${t.title}`, () => monitor.interrupt(t.id))}
                     {/if}
                   </span>
                 </li>
@@ -191,19 +259,19 @@
                   <li class="{COLS} {rowClass(subSel)}" data-testid="monitor-subagent" data-monitor-row={rowMark(subSel)}>
                     {@render selectButton(subSel, a.description)}
                     <span class="pointer-events-none flex min-w-0 items-center gap-2 pl-4">
-                      <Pulse size="xs" />
+                      <Pulse size="xs" {...a.finishedAt ? FINISHED_MARK : a.doing.kind === 'waiting' ? { tone: 'attention' } : {}} />
                       <BotIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                       <!-- A plugin's subagent can have a long name: it leaves half for what it was asked. -->
                       <span class="max-w-1/2 shrink-0 truncate text-purple-400">{a.type}</span>
                       <span class="truncate text-muted-foreground">{a.description}</span>
                     </span>
-                    <span class="pointer-events-none min-w-0"><AgentMonitorDoing doing={a.doing} /></span>
+                    <span class="pointer-events-none min-w-0"><AgentMonitorDoing doing={a.doing} idle="Finished" /></span>
                     <span class="relative z-10 flex justify-end">
                       {#if a.taskId}
                         {@const taskId = a.taskId}
-                        <Button variant="quiet-destructive" size="icon-2xs" busy={a.stopping} class="aria-busy:cursor-wait" title={a.stopping ? 'Stopping…' : 'Stop this subagent'} aria-label="Stop {a.description}" onclick={() => monitor.stopTask(t.id, taskId)}>{@render stopIcon()}</Button>
+                        {@render stopButton(`task ${taskId}`, !!a.finishedAt, a.stopping, 'Stop this subagent', `Stop ${a.description}`, () => void monitor.stopTask(t.id, taskId))}
                       {:else}
-                        <Button variant="quiet-destructive" size="icon-2xs" disabled class="disabled:cursor-not-allowed" title="Runs inside the turn: interrupt the turn to stop it" aria-label="Can't stop {a.description} on its own">{@render stopIcon()}</Button>
+                        <Button variant="quiet-destructive" size="icon-2xs" disabled class="disabled:cursor-not-allowed" title={a.finishedAt ? 'It has finished' : 'Runs inside the turn: interrupt the turn to stop it'} aria-label="Can't stop {a.description} on its own">{@render stopIcon()}</Button>
                       {/if}
                     </span>
                   </li>
@@ -214,7 +282,7 @@
                   <li class="{COLS} {rowClass(shellSel)}" data-testid="monitor-shell" data-monitor-row={rowMark(shellSel)}>
                     {@render selectButton(shellSel, sh.description)}
                     <span class="pointer-events-none flex min-w-0 items-center gap-2 pl-4">
-                      <Pulse size="xs" />
+                      <Pulse size="xs" {...sh.finishedAt ? FINISHED_MARK : {}} />
                       {#if sh.kind === 'monitor'}
                         <EyeIcon class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span class="shrink-0 text-status-working">Monitor</span>
@@ -224,9 +292,9 @@
                       {/if}
                       <span class="truncate text-muted-foreground">{sh.description}</span>
                     </span>
-                    <span class="pointer-events-none truncate text-muted-foreground">{sh.stopping ? 'Stopping…' : 'In the background'}</span>
+                    <span class="pointer-events-none truncate text-muted-foreground">{sh.finishedAt ? 'Finished' : sh.stopping ? 'Stopping…' : 'In the background'}</span>
                     <span class="relative z-10 flex justify-end">
-                      <Button variant="quiet-destructive" size="icon-2xs" busy={sh.stopping} class="aria-busy:cursor-wait" title={sh.stopping ? 'Stopping…' : `Stop this ${sh.kind}`} aria-label="Stop {sh.description}" onclick={() => monitor.stopTask(t.id, sh.taskId)}>{@render stopIcon()}</Button>
+                      {@render stopButton(`task ${sh.taskId}`, !!sh.finishedAt, sh.stopping, `Stop this ${sh.kind}`, `Stop ${sh.description}`, () => void monitor.stopTask(t.id, sh.taskId))}
                     </span>
                   </li>
                 {/each}

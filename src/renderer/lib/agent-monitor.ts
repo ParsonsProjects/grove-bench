@@ -61,6 +61,8 @@ export interface MonitorSubagent {
   /** From its task, when it has one that has reported. */
   tokens?: number;
   durationMs?: number;
+  /** It has finished, and its row stays a while (keepFinished). */
+  finishedAt?: number;
 }
 
 export interface MonitorShell {
@@ -71,6 +73,7 @@ export interface MonitorShell {
   /** What it runs, when the agent said and the description isn't it. */
   command?: string;
   stopping: boolean;
+  finishedAt?: number;
 }
 
 export interface MonitorThread {
@@ -90,6 +93,7 @@ export interface MonitorThread {
   /** Running subagents only. */
   subagents: MonitorSubagent[];
   shells: MonitorShell[];
+  finishedAt?: number;
 }
 
 /** Everything about one thread the monitor reads, gathered from the stores. */
@@ -279,6 +283,41 @@ export function isActive(t: MonitorThread): boolean {
   const triage = triageForSprite(t.state);
   return triage === 'working' || triage === 'needs-you'
     || t.turnRunning || t.doing.kind === 'waiting' || t.subagents.length > 0 || t.shells.length > 0;
+}
+
+/** How long a finished row stays at most. */
+export const FINISHED_KEEP_MS = 10_000;
+
+/** `now` with the ones of `before` that have gone since, each after the one
+ *  it came after. */
+function withGone<T extends { finishedAt?: number }>(before: readonly T[], now: readonly T[], key: (row: T) => string, at: number, last: (row: T) => T): T[] {
+  const out = [...now];
+  let place = -1;
+  for (const row of before) {
+    const here = out.findIndex((r) => key(r) === key(row));
+    const finishedAt = row.finishedAt ?? at;
+    if (here >= 0) place = here;
+    else if (at - finishedAt < FINISHED_KEEP_MS) out.splice(++place, 0, { ...last(row), finishedAt });
+  }
+  return out;
+}
+
+/**
+ * The rows to draw while you are at the list: `shown`, and for a while the
+ * ones of `before` (what was drawn last) that have finished, so the rest
+ * don't move up as you go to press one. `all` has each thread as it is now,
+ * shown or not.
+ */
+export function keepFinished(before: readonly MonitorThread[], shown: readonly MonitorThread[], all: readonly MonitorThread[], at: number): MonitorThread[] {
+  const drawn = new Map(before.map((t) => [t.id, t]));
+  const closed = (t: MonitorThread): MonitorThread => ({ ...t, state: 'stopped', turnRunning: false, doing: { kind: 'idle' }, subagents: [], shells: [] });
+  return withGone(before, shown, (t) => t.id, at, (t) => all.find((x) => x.id === t.id) ?? closed(t)).map((t) => {
+    const was = drawn.get(t.id);
+    if (!was) return t;
+    const subagents = withGone(was.subagents, t.subagents, (a) => a.toolUseId, at, (a): MonitorSubagent => ({ ...a, doing: { kind: 'idle' } }));
+    const shells = withGone(was.shells, t.shells, (sh) => sh.taskId, at, (sh) => sh);
+    return subagents.length === t.subagents.length && shells.length === t.shells.length ? t : { ...t, subagents, shells };
+  });
 }
 
 /** The text the filter box searches: names, tools, files, subagents, shells. */

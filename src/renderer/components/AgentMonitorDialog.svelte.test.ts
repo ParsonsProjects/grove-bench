@@ -8,6 +8,7 @@ import AgentMonitorTrigger from './AgentMonitorTrigger.svelte';
 import { agentMonitorStore } from '../stores/agentMonitor.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { messageStore, type ChatMessage, type ChatToolCallMessage } from '../stores/messages.svelte.js';
+import { FINISHED_KEEP_MS } from '../lib/agent-monitor.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { subagentPanelStore } from '../stores/subagentPanel.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
@@ -48,7 +49,10 @@ async function openMonitor() {
   return screen.findByRole('dialog', { name: 'Agent monitor' });
 }
 
-beforeEach(seed);
+beforeEach(() => {
+  mockGroveBench.stopSession.mockClear();
+  seed();
+});
 
 afterEach(() => {
   cleanup();
@@ -124,9 +128,89 @@ describe('AgentMonitorDialog', () => {
     const stop = within(dialog).getByRole('button', { name: 'Interrupt the turn in Fix OAuth refresh' });
     stop.focus();
     await fireEvent.click(stop);
-    await waitFor(() => expect(stop).not.toBeInTheDocument());
-    // Its row went too, as nothing runs in it: the one before it.
-    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Show npm start' })).toHaveFocus());
+    // Nothing runs in it now: its row stays while the keyboard is there.
+    expect(stop).toHaveFocus();
+    expect(stop).toHaveAttribute('aria-disabled', 'true');
+    await fireEvent.click(stop);
+    expect(mockGroveBench.stopSession).toHaveBeenCalledTimes(1);
+
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + FINISHED_KEEP_MS);
+    agentMonitorStore.refresh();
+    await tick();
+    expect(stop).not.toBeInTheDocument();
+    // The one before it.
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Show npm start' })).toHaveFocus(), { timeout: 5000 });
+  });
+
+  /** The thread's turn ends, and the monitor reads it. */
+  async function endTurn(id: string) {
+    messageStore.setIsRunning(id, false);
+    messageStore.messagesBySession = { ...messageStore.messagesBySession, [id]: [] };
+    agentMonitorStore.refresh();
+    await tick();
+  }
+
+  it('keeps the row of what finished while the pointer is in the list, and counts only what runs', async () => {
+    const dialog = await openMonitor();
+    const list = within(dialog).getAllByTestId('monitor-thread')[0].closest('section')!.parentElement!;
+    const titles = () => within(dialog).getAllByTestId('monitor-thread').map((r) => r.textContent?.includes('Fix OAuth refresh'));
+    await fireEvent.pointerEnter(list);
+    await endTurn('wait');
+    expect(titles()).toEqual([false, true]);
+    expect(within(dialog).getByRole('button', { name: 'Interrupt the turn in Fix OAuth refresh' })).toHaveAttribute('aria-disabled', 'true');
+    expect(within(dialog).getByTestId('monitor-totals')).toHaveTextContent('1 working 0 need you');
+    await fireEvent.pointerLeave(list);
+    agentMonitorStore.refresh();
+    await tick();
+    expect(titles()).toEqual([false]);
+  });
+
+  it("doesn't keep a row a new filter leaves out", async () => {
+    const dialog = await openMonitor();
+    await fireEvent.pointerEnter(within(dialog).getAllByTestId('monitor-thread')[0].closest('section')!.parentElement!);
+    await fireEvent.input(within(dialog).getByRole('textbox', { name: 'Filter' }), { target: { value: 'oauth' } });
+    expect(within(dialog).getAllByTestId('monitor-thread')).toHaveLength(1);
+  });
+
+  it('stays on the thread it opened with in the side pane, until you pick another', async () => {
+    const dialog = await openMonitor();
+    const details = within(dialog).getByRole('complementary', { name: 'Details' });
+    expect(within(details).getByRole('heading', { name: 'Sidebar revamp' })).toBeInTheDocument();
+    backgroundTaskStore.tasksBySession = {};
+    backgroundTaskStore.shellsBySession = {};
+    await endTurn('work');
+    expect(within(dialog).queryByRole('button', { name: 'Show Sidebar revamp' })).toBeNull();
+    expect(within(details).getByRole('heading', { name: 'Sidebar revamp' })).toBeInTheDocument();
+    expect(within(details).queryByRole('button', { name: 'Interrupt turn' })).toBeNull();
+    // Closed since: nothing, rather than another thread.
+    store.sessions = store.sessions.filter((s) => s.id !== 'work');
+    agentMonitorStore.refresh();
+    await tick();
+    expect(within(details).getByText(/Pick a row/)).toBeInTheDocument();
+  });
+
+  it('stops nothing with a click on a Stop that came under a pointer lying still', async () => {
+    const dialog = await openMonitor();
+    const stop = within(dialog).getByRole('button', { name: 'Interrupt the turn in Fix OAuth refresh' });
+    // jsdom lays nothing out: nothing is under the pointer before the redraw,
+    // and the Stop after it.
+    document.elementFromPoint = vi.fn().mockReturnValueOnce(null).mockReturnValue(stop);
+    try {
+      await fireEvent.pointerMove(stop, { clientX: 10, clientY: 10 });
+      agentMonitorStore.refresh();
+      await tick();
+      await fireEvent.click(stop, { detail: 1 });
+      // The browser's own move, from the same place.
+      await fireEvent.pointerMove(stop, { clientX: 10, clientY: 10 });
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+      await fireEvent.click(stop, { detail: 1 });
+      expect(mockGroveBench.stopSession).not.toHaveBeenCalled();
+      await fireEvent.pointerMove(stop, { clientX: 11, clientY: 10 });
+      await fireEvent.click(stop, { detail: 1 });
+      expect(mockGroveBench.stopSession).toHaveBeenCalledWith('wait');
+    } finally {
+      delete (document as Partial<Document>).elementFromPoint;
+    }
   });
 
   it("leaves room for what a subagent was asked, however long its kind's name", async () => {
