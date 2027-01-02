@@ -235,6 +235,23 @@ describe('AgentMonitorDialog', () => {
     expect(mockGroveBench.stopSession).not.toHaveBeenCalled();
   });
 
+  it('goes through the rows in the order drawn, when the projects take turns', async () => {
+    store.sessions = [...store.sessions, { id: 'late', branch: 'feat-late', repoPath: 'C:/dev/grove-bench', status: 'running', displayName: 'Board columns' }];
+    messageStore.setIsRunning('late', true);
+    const dialog = await openMonitor();
+    const drawn = [...dialog.querySelectorAll<HTMLElement>('[data-monitor-show]')];
+    expect(drawn.map((b) => b.getAttribute('aria-label')).slice(-3)).toEqual(['Show npm start', 'Show Board columns', 'Show Fix OAuth refresh']);
+    drawn[0].focus();
+    for (const next of drawn.slice(1)) {
+      await fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+      expect(next).toHaveFocus();
+    }
+    await fireEvent.keyDown(document.activeElement!, { key: 'Home' });
+    expect(drawn[0]).toHaveFocus();
+    await fireEvent.keyDown(document.activeElement!, { key: 'End' });
+    expect(drawn.at(-1)).toHaveFocus();
+  });
+
   it("leaves room for what a subagent was asked, however long its kind's name", async () => {
     messageStore.messagesBySession = { work: [call('fg', 'Agent', { subagent_type: 'pr-review-toolkit:silent-failure-hunter', description: 'Check the errors', prompt: 'p' }, { pending: true })] };
     const dialog = await openMonitor();

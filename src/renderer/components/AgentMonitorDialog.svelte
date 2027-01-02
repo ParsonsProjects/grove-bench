@@ -91,7 +91,7 @@
   // on last, else the selected one, else the first. From it Tab goes to its
   // Stop, then on to the side pane.
   let navKey = $state<string | null>(null);
-  let keys = $derived(rows.flatMap((t) => [
+  let keys = $derived(projects.flat().flatMap((t) => [
     rowKey({ kind: 'thread', threadId: t.id }),
     ...t.subagents.map((a) => rowKey({ kind: 'subagent', threadId: t.id, toolUseId: a.toolUseId })),
     ...t.shells.map((sh) => rowKey({ kind: 'shell', threadId: t.id, taskId: sh.taskId })),
