@@ -14,8 +14,8 @@ import { messageStore } from './messages.svelte.js';
 import { backgroundTaskStore } from './backgroundTask.svelte.js';
 import { agentsStore } from './agents.svelte.js';
 import { subagentPanelStore } from './subagentPanel.svelte.js';
-import { sessionSpriteState } from '../lib/session-sprite-state.js';
-import { pendingPermissionTool, pendingPermissionView, sessionSubtitle } from '../lib/session-subtitle.js';
+import { sessionSpriteState, threadWaitsForYou } from '../lib/session-sprite-state.js';
+import { threadSubtitle } from '../lib/thread-subtitle.js';
 import { sessionLabel } from '../lib/os-notify.js';
 import { interruptTurn } from '../lib/interrupt-turn.js';
 import { monitorThread, type MonitorThread } from '../lib/agent-monitor.js';
@@ -41,10 +41,8 @@ export function readMonitorThreads(): MonitorThread[] {
     const isRunning = messageStore.getIsRunning(session.id);
     const activity = messageStore.getActivity(session.id);
     // What it waits for you on, as the sidebar's line says it.
-    const needsYou = messageStore.needsInput(session.id);
-    const pendingTool = needsYou ? pendingPermissionTool(messages) : null;
-    const waiting = !needsYou ? null
-      : (pendingTool && sessionSubtitle({ isRunning, activity, pendingTool, pendingToolView: pendingPermissionView(messages), lastText: null, firstPrompt: null })?.text) || 'Waiting for you';
+    const line = threadWaitsForYou(session.id) ? threadSubtitle(session) : null;
+    const waiting = line?.tone === 'waiting' ? line.text : state === 'permission' ? 'Waiting for you' : null;
     threads.push(monitorThread({
       id: session.id,
       title: sessionLabel(session.id),

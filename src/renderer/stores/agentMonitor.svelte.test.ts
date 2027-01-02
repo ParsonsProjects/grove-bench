@@ -52,6 +52,21 @@ describe('readMonitorThreads', () => {
     expect(a.doing).toEqual({ kind: 'waiting', text: expect.stringMatching(/^Wants to run/) });
   });
 
+  it('says why each thread counted as needing you does', () => {
+    // Its first message waits to be sent; the other's turn was cut off.
+    vi.spyOn(messageStore, 'isQueuePaused').mockImplementation((id) => id === 'a');
+    vi.spyOn(messageStore, 'getQueue').mockImplementation((id) => (id === 'a' ? [{ first: true }] : []) as never);
+    messageStore.messagesBySession = { b: [
+      { kind: 'user', id: 'u1', text: 'Go on' },
+      { kind: 'cut_off', id: 'c1' },
+    ] as never };
+    const threads = readMonitorThreads();
+    expect(threads.map((t) => [t.state, t.doing])).toEqual([
+      ['permission', { kind: 'waiting', text: "Your first message hasn't been sent" }],
+      ['permission', { kind: 'waiting', text: 'Cut off when Grove Bench closed' }],
+    ]);
+  });
+
   it('says how long the tool has run', () => {
     messageStore.setIsRunning('a', true);
     messageStore.messagesBySession = { a: [
