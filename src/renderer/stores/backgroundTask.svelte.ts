@@ -209,7 +209,20 @@ class BackgroundTaskStore {
    *  page, which may not reach back to the event that listed them. */
   setLive(sessionId: string, tasks: readonly LiveBackgroundTask[]): void {
     this.log(sessionId).add({ kind: 'live', ids: tasks.map((t) => t.taskId) });
+    if (tasks.length > 0) this.tasksBySession[sessionId] = this.withLive(this.tasksBySession[sessionId] ?? {}, tasks);
     this.setShells(sessionId, tasks);
+  }
+
+  /** `tasks` with the ones in the agent's live list that it doesn't have yet,
+   *  and the types only that list gives. */
+  private withLive(tasks: Record<string, BackgroundTask>, live: readonly LiveBackgroundTask[]): Record<string, BackgroundTask> {
+    const next = { ...tasks };
+    for (const { taskId, description, taskType } of live) {
+      const task = next[taskId];
+      if (!task) next[taskId] = { taskId, description, taskType, status: 'running', totalTokens: 0, toolUses: 0, durationMs: 0 };
+      else if (!task.taskType && taskType) next[taskId] = { ...task, taskType };
+    }
+    return next;
   }
 
   private setShells(sessionId: string, tasks: readonly LiveBackgroundTask[]): void {
@@ -284,26 +297,9 @@ class BackgroundTaskStore {
    */
   reconcile(sessionId: string, event: Extract<AgentEvent, { type: 'background_tasks_changed' }>): void {
     const tasks = this.tasksBySession[sessionId] ?? {};
-    const live = new Map(event.tasks.map((t) => [t.taskId, t]));
-    const next: Record<string, BackgroundTask> = {};
-    for (const [id, task] of Object.entries(tasks)) {
-      const listed = live.get(id);
-      if (listed && !task.taskType && listed.taskType) next[id] = { ...task, taskType: listed.taskType };
-      else if (task.status !== 'running' || listed) next[id] = task;
-    }
-    for (const [id, t] of live) {
-      if (next[id]) continue;
-      next[id] = {
-        taskId: id,
-        description: t.description,
-        taskType: t.taskType,
-        status: 'running',
-        totalTokens: 0,
-        toolUses: 0,
-        durationMs: 0,
-      };
-    }
-    this.tasksBySession[sessionId] = next;
+    const live = new Set(event.tasks.map((t) => t.taskId));
+    const kept = Object.fromEntries(Object.entries(tasks).filter(([id, task]) => task.status !== 'running' || live.has(id)));
+    this.tasksBySession[sessionId] = this.withLive(kept, event.tasks);
     this.note(sessionId, event);
     this.setShells(sessionId, event.tasks);
   }

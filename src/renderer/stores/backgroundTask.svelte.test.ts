@@ -151,6 +151,21 @@ describe('backgroundTaskStore', () => {
     expect(backgroundTaskStore.get(SID).find((t) => t.taskId === 't2')).toMatchObject({ taskType: 'local_agent', totalTokens: 7 });
   });
 
+  it('setLive adds the tasks the loaded history never started, and keeps one the turn waits on', () => {
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'fg', description: 'npm test', taskType: 'local_bash' });
+    backgroundTaskStore.progress(SID, { type: 'task_progress', taskId: 'a1', toolUseId: 'tu1', description: 'Explore', totalTokens: 7, toolUses: 1, durationMs: 1 });
+    backgroundTaskStore.setLive(SID, [
+      { taskId: 'a1', taskType: 'local_agent', description: 'Explore' },
+      { taskId: 'a2', taskType: 'local_agent', description: 'Review' },
+    ]);
+    expect(backgroundTaskStore.runningAgents(SID)).toEqual([
+      expect.objectContaining({ taskId: 'a1', toolUseId: 'tu1', totalTokens: 7 }),
+      expect.objectContaining({ taskId: 'a2', description: 'Review', status: 'running' }),
+    ]);
+    expect(backgroundTaskStore.hasRunningAgent(SID)).toBe(true);
+    expect(backgroundTaskStore.get(SID).find((t) => t.taskId === 'fg')?.status).toBe('running');
+  });
+
   it('reconcile with an empty list clears every running task', () => {
     backgroundTaskStore.start(SID, { type: 'task_started', taskId: 't1', description: 'a' });
     backgroundTaskStore.reconcile(SID, { type: 'background_tasks_changed', tasks: [] });
