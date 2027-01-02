@@ -330,11 +330,11 @@ async function attachContentHashes(cwd: string, entries: GitStatusEntry[], stage
 
 /** Throw when a file's rows are no longer as they were `shown`, by their
  *  content hashes: reverting then would throw away work nobody saw, such as
- *  what the agent wrote meanwhile. Without a hash for each there's nothing to
+ *  what the agent wrote meanwhile. A row shown without a hash has nothing to
  *  compare. A staged row takes the file's unstaged edits with it, so those
  *  count too. */
 async function refuseIfChanged(cwd: string, relPath: string, staged: boolean, shown: unknown): Promise<void> {
-  if (!Array.isArray(shown) || !shown.every(hash => typeof hash === 'string')) return;
+  if (!Array.isArray(shown) || !shown.some(hash => typeof hash === 'string')) return;
   const { entries } = parseGitStatusPorcelain(await statusGit(cwd));
   const rows = entries.filter(e => e.filePath === gitPath(relPath) && (staged || !e.staged));
   const sinceHead = await attachNumstat(cwd, entries);
@@ -342,7 +342,7 @@ async function refuseIfChanged(cwd: string, relPath: string, staged: boolean, sh
   // The list may have had too many files to hash.
   for (const maxHashed of [MAX_HASHED_FILES, 0]) {
     await attachContentHashes(cwd, rows, inIndex, sinceHead, undefined, maxHashed);
-    if (rows.length === shown.length && rows.every((e, i) => e.contentHash === shown[i])) return;
+    if (rows.length === shown.length && rows.every((e, i) => typeof shown[i] !== 'string' || e.contentHash === shown[i])) return;
   }
   throw new Error(changedSinceListed(relPath));
 }

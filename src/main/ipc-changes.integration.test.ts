@@ -369,6 +369,20 @@ describe('reverting', () => {
     await revert(shown, 'both.txt');
     expect(read('both.txt')).toBe('both\n');
   });
+
+  it('compares the other row when one came without a hash', async () => {
+    write('both.txt', 'staged\n');
+    run('add', '.');
+    write('both.txt', 'edited\n');
+    const entries = (await status()).entries.map((e) => (e.staged ? e : { ...e, contentHash: undefined }));
+    write('both.txt', 'staged again\n');
+    run('add', '.');
+    write('both.txt', 'edited again\n');
+    await expect(revert(entries, 'both.txt', true)).rejects.toThrow('has changed since');
+    expect(read('both.txt')).toBe('edited again\n');
+    await revert((await status()).entries.map((e) => (e.staged ? e : { ...e, contentHash: undefined })), 'both.txt', true);
+    expect(read('both.txt')).toBe('both\n');
+  });
 });
 
 describe('the files changed on the branch', () => {
