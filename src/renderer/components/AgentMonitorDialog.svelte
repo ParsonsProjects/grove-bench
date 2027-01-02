@@ -38,6 +38,12 @@
   $effect(() => {
     if (!monitor.open) return;
     untrack(() => {
+      // Nothing from the last time it was open: a list that goes with the
+      // pointer in it doesn't say that the pointer left.
+      pointerInList = false;
+      drawn = { filter: '', rows: [] };
+      navKey = null;
+      onPointerLeave();
       monitor.refresh();
       // The side pane is on the first row from the start, and stays on it: its
       // buttons never become another thread's unless you pick one.

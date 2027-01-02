@@ -165,6 +165,22 @@ describe('AgentMonitorDialog', () => {
     expect(titles()).toEqual([false]);
   });
 
+  it('opens fresh after it was closed with the pointer in the list', async () => {
+    const dialog = await openMonitor();
+    await fireEvent.pointerEnter(within(dialog).getAllByTestId('monitor-thread')[0].closest('section')!.parentElement!);
+    agentMonitorStore.toggle();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 5000 });
+    messageStore.setIsRunning('work', false);
+    backgroundTaskStore.destroy('work');
+    messageStore.setIsRunning('wait', false);
+    messageStore.messagesBySession = { work: [], wait: [] };
+    store.sessions = store.sessions.filter((s) => s.id !== 'work');
+    agentMonitorStore.toggle();
+    expect(await screen.findByText('Nothing running', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByTestId('monitor-thread')).toBeNull();
+    expect(screen.getByText(/Pick a row/)).toBeInTheDocument();
+  });
+
   it("doesn't keep a row a new filter leaves out", async () => {
     const dialog = await openMonitor();
     await fireEvent.pointerEnter(within(dialog).getAllByTestId('monitor-thread')[0].closest('section')!.parentElement!);
