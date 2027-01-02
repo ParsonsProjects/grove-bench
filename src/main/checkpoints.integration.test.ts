@@ -327,6 +327,18 @@ describe('checkpoints with real git', () => {
       await mgr.cleanup('s1', wt);
     });
 
+    it('goes on when its folder is deleted', async () => {
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      write('a.ts', 'two\n');
+      await all(mgr, 'u1');
+      fs.rmSync(view(), { recursive: true });
+      await all(mgr, 'u1');
+      fs.rmSync(view(), { recursive: true });
+      await Promise.all([all(mgr, 'u1'), mgr.diff('s1', wt, 'u1')]);
+      await mgr.cleanup('s1', wt);
+    });
+
     it('takes up again with a folder from before, and deletes it with the thread', async () => {
       const mgr = new CheckpointManager();
       await mgr.capture('s1', wt, 'u1');

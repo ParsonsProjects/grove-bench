@@ -845,7 +845,14 @@ export class CheckpointManager {
     if (!s.view || (s.viewers === 0 && Date.now() - s.view.at > VIEW_KEPT_MS)) s.view = { env: this.emptyView(s, sessionId, cwd), at: Date.now() };
     s.viewers++;
     try {
-      return await withGitEnv(await s.view.env, work);
+      const env = await s.view.env;
+      // A cleanup of the temp folder may have taken it: git then says this
+      // is no repository. What it had is written again.
+      if (env.GIT_OBJECT_DIRECTORY && await fs.promises.mkdir(env.GIT_OBJECT_DIRECTORY, { recursive: true })) {
+        s.viewSeed = null;
+        this.workingTreeMemo.delete(sessionId);
+      }
+      return await withGitEnv(env, work);
     } finally {
       s.viewers--;
     }
