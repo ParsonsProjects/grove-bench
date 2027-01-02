@@ -1,6 +1,7 @@
 <script lang="ts">
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { errorMessage } from '../../shared/error-message.js';
   import { selectionIn } from '$lib/activity-menu.js';
   import { markdownWithLinks, selectionLinks, type FoundLink } from '$lib/selection-links.js';
   import { bookmarkSelection } from '$lib/bookmark-selection.js';
@@ -108,7 +109,13 @@
   async function addBookmark() {
     if (!pendingSelection) return;
     const { text, msgId, links, range } = pendingSelection;
-    await bookmarkSelection(sessionId, text, msgId, links, range);
+    try {
+      await bookmarkSelection(sessionId, text, msgId, links, range);
+    } catch (e) {
+      // The selection stays, to try again.
+      store.setError(errorMessage(e));
+      return;
+    }
     clear();
     window.getSelection()?.removeAllRanges();
   }

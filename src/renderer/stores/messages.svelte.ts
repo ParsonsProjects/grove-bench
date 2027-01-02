@@ -18,7 +18,8 @@ import { previewStore } from './preview.svelte.js';
 import { prerequisitesStore } from './prerequisites.svelte.js';
 import { attachmentPayload, base64Size, formatFileSize, MAX_TOTAL_SIZE, reattach, type AttachedFile } from '../lib/file-attachments.js';
 import { unsentStore, type Unsent } from './unsent.svelte.js';
-import { forgetFirstMessage, forgetQueue, loadQueues, saveQueue, type QueueSaved } from '../lib/queue-storage.js';
+import { forgetFirstMessage, forgetQueue, loadQueues, saveFirstMessage, saveQueue, type QueueSaved } from '../lib/queue-storage.js';
+import { forgetAllTyped, forgetAnswers, forgetTyped } from '../lib/typed-text.js';
 import { buildRefTags, composeMessage, extractAtRefs, withRefTags } from '../lib/prompt-file-refs.js';
 import { approvalRequest, toolCallSummary } from '../lib/tool-names.js';
 import { changesFiles, toolViewOf, type ToolView } from '../../shared/tool-view.js';
@@ -26,7 +27,10 @@ import { finishesReply, liveEventsMissingFrom } from '../../shared/live-events.j
 import { CONTINUE_PROMPT } from '../../shared/cut-off.js';
 import { isSlashCommand } from '../../shared/slash-command.js';
 import { agentCallInput, isAgentCall, isMessageVisible, subagentOf, threadMessages, type MessageViewMode } from '../lib/message-view.js';
+import { rawRecord } from '../lib/raw-record.svelte.js';
 import { limitName, type LimitKind } from '../../shared/limits.js';
+import { formatResetTime } from '../lib/reset-time.js';
+import { usageWindowLabel } from '../../shared/usage.js';
 
 // ─── Chat message types ───
 
@@ -235,6 +239,10 @@ export interface ChatLimitMessage {
   decision?: 'continue' | 'stop';
   /** Stopped because nobody answered in time. */
   timedOut?: boolean;
+  /** When it asked. Older logs don't say. */
+  askedAt?: number;
+  /** How much further Continue let it go, in the limit's units. */
+  granted?: number;
 }
 
 /** The files the agent made in a turn, listed just before its result
@@ -299,6 +307,8 @@ export interface JumpRequest {
 // ─── Store ───
 
 let msgCounter = 0;
+/** How many events a jump far back reads at a time. */
+const JUMP_PAGE_EVENTS = 1000;
 /** What the message boxes held when Grove Bench last closed. */
 const SAVED_UNSENT = unsentStore.loadThreads();
 const NO_FILES: AttachedFile[] = [];
@@ -372,6 +382,10 @@ export interface QueuedMessage {
   /** Attachments there wasn't room to save, by name: they were gone after a
    *  restart (queue-storage.ts). It doesn't go by itself without them. */
   lost?: string[];
+  /** The uuid it went to main with, for one the thread's history didn't have
+   *  yet when the window or its agent went. Should main have had it after
+   *  all, it leaves the queue (user_message), or isn't sent again. */
+  sentAs?: string;
 }
 
 /** Whether two messages were typed and attached the same. */
@@ -417,6 +431,9 @@ export interface SteerItem {
   outgoing: string;
   typed?: { text: string; attachments: AttachedFile[] };
   about?: string[];
+  /** It was sent before, and came back unread from a reload or a restart: the
+   *  agent may have it still, and read it while it waits. */
+  again?: boolean;
   phase: 'holding' | 'sent';
   /** When a holding steer goes to the agent (epoch ms). */
   sendAt: number;
@@ -450,6 +467,7 @@ function queuedSteer(s: SteerItem): QueuedMessage {
     outgoing: s.outgoing,
     ...(s.typed ? { typed: s.typed } : {}),
     ...(s.about ? { about: s.about } : {}),
+    ...(s.again ? { notRead: true, steerUuid: s.id } : {}),
   };
 }
 
@@ -584,8 +602,11 @@ class MessageStore {
     if (sideEffects) globalThis.addEventListener?.('pagehide', () => this.saveEdits());
   }
 
-  /** All finalized messages per session */
-  messagesBySession = $state<Record<string, ChatMessage[]>>({});
+  /** All finalized messages per session. A list and its messages are
+   *  replaced to change them, never edited in place: that draws nothing. */
+  private messageLists = $state.raw(rawRecord<ChatMessage[]>());
+  get messagesBySession(): Record<string, ChatMessage[]> { return this.messageLists; }
+  set messagesBySession(lists: Record<string, ChatMessage[]>) { this.messageLists = rawRecord(lists); }
 
   /** Streaming text that hasn't been finalized yet */
   streamingText = $state<Record<string, string>>({});
@@ -734,6 +755,10 @@ class MessageStore {
    *  Holds the Agent calls of the background subagents that outlive the stop
    *  (an interrupt): theirs still show. */
   private stoppingSession: Record<string, ReadonlySet<string>> = {};
+  /** Messages gone to main that the thread's history doesn't have yet: main
+   *  waits for the agent first, which can take a while. Saved with the queue
+   *  until then (saveWaiting). */
+  private notLogged: Record<string, QueuedMessage[]> = {};
   /** The message sent last, while the agent hasn't begun to answer it, and
    *  the steers it has read since. */
   private unanswered: Record<string, { sent: Omit<QueuedMessage, 'id'>; steers: QueuedMessage[] }> = {};
@@ -833,12 +858,13 @@ class MessageStore {
    * answers from newer events whose calls are in this page are applied to it.
    * Called while a page loads, it waits for that one: a caller paging on
    * (loadOlderUntil, for a jump) would otherwise see nothing load and stop.
+   * `until`: read on to the event with this index.
    */
-  async loadOlderEvents(sessionId: string, pageSize = 200): Promise<void> {
+  async loadOlderEvents(sessionId: string, pageSize = 200, until?: number): Promise<void> {
     const p = this.paginationBySession[sessionId];
     if (p?.loading) return this.olderLoads.get(sessionId);
     if (!p || p.loadedFromIndex <= 0) return;
-    const load = this.loadOlderPage(sessionId, p, pageSize);
+    const load = this.loadOlderPage(sessionId, p, pageSize, until);
     this.olderLoads.set(sessionId, load);
     try {
       await load;
@@ -863,62 +889,88 @@ class MessageStore {
     }
   }
 
-  private async loadOlderPage(sessionId: string, p: { totalCount: number; loadedFromIndex: number; loading: boolean }, pageSize: number) {
+  /** Pages on until the event at `until` is loaded (one page, without it).
+   *  Its messages join the thread together: each page that joined alone
+   *  would draw the thread anew, seconds of it over a long history. */
+  private async loadOlderPage(sessionId: string, p: { totalCount: number; loadedFromIndex: number; loading: boolean }, pageSize: number, until = Infinity) {
     this.paginationBySession[sessionId] = { ...p, loading: true };
+    let older: ChatMessage[] = [];
+    let from = p.loadedFromIndex;
+    // Cleared (/clear, delete, a fresh replay) while this loaded: the page
+    // no longer fits. (State reads come back as proxies, so compare fields.)
+    const fits = () => {
+      const now = this.paginationBySession[sessionId];
+      return !!now?.loading && now.loadedFromIndex === p.loadedFromIndex;
+    };
     try {
       const skipDuringReplay = new Set([
         'partial_text', 'activity', 'tool_progress', 'usage',
       ]);
-      const page = await window.groveBench.getEventHistoryPage(sessionId, pageSize, p.loadedFromIndex);
-      // Cleared (/clear, delete, a fresh replay) while this loaded: the page
-      // no longer fits. (State reads come back as proxies, so compare fields.)
-      const now = this.paginationBySession[sessionId];
-      if (!now?.loading || now.loadedFromIndex !== p.loadedFromIndex) return;
+      do {
+        const page = await window.groveBench.getEventHistoryPage(sessionId, Math.max(pageSize, Math.min(from - until, JUMP_PAGE_EVENTS)), from);
+        if (!fits()) return;
+        older = this.answerOrphans(sessionId, older);
 
-      const scratch = new MessageStore(false);
-      scratch._replayBuffer = [];
-      scratch._replaySessionId = sessionId;
-      for (let i = 0; i < page.events.length; i++) {
-        const event = page.events[i];
-        if (skipDuringReplay.has(event.type)) continue;
-        scratch._currentEventIndex = page.startIndex + i;
-        scratch.ingestEvent(sessionId, event);
-      }
-      scratch._currentEventIndex = null;
-      // Newer results and answers, in order, after this page's own events.
-      for (const event of this.orphanReplayEvents.get(sessionId) ?? []) {
-        scratch.ingestEvent(sessionId, event);
-      }
-      const older = scratch._replayBuffer;
-      backgroundTaskStore.addOlder(sessionId, page.events);
+        const scratch = new MessageStore(false);
+        scratch._replayBuffer = [];
+        scratch._replaySessionId = sessionId;
+        for (let i = 0; i < page.events.length; i++) {
+          const event = page.events[i];
+          if (skipDuringReplay.has(event.type)) continue;
+          scratch._currentEventIndex = page.startIndex + i;
+          scratch.ingestEvent(sessionId, event);
+        }
+        scratch._currentEventIndex = null;
+        // Newer results and answers, in order, after this page's own events.
+        for (const event of this.orphanReplayEvents.get(sessionId) ?? []) {
+          scratch.ingestEvent(sessionId, event);
+        }
+        backgroundTaskStore.addOlder(sessionId, page.events);
 
-      // What still has no match waits for the next page.
-      const stillOrphaned = page.startIndex > 0 ? scratch.orphanReplayEvents.get(sessionId) : undefined;
-      if (stillOrphaned?.length) this.orphanReplayEvents.set(sessionId, stillOrphaned);
-      else this.orphanReplayEvents.delete(sessionId);
+        // What still has no match waits for the next page.
+        const stillOrphaned = page.startIndex > 0 ? scratch.orphanReplayEvents.get(sessionId) : undefined;
+        if (stillOrphaned?.length) this.orphanReplayEvents.set(sessionId, stillOrphaned);
+        else this.orphanReplayEvents.delete(sessionId);
 
-      const stamps = scratch.sourceIndexBySession.get(sessionId);
-      if (stamps) {
-        let own = this.sourceIndexBySession.get(sessionId);
-        if (!own) { own = new Map(); this.sourceIndexBySession.set(sessionId, own); }
-        for (const [id, index] of stamps) own.set(id, index);
-      }
+        const stamps = scratch.sourceIndexBySession.get(sessionId);
+        if (stamps) {
+          let own = this.sourceIndexBySession.get(sessionId);
+          if (!own) { own = new Map(); this.sourceIndexBySession.set(sessionId, own); }
+          for (const [id, index] of stamps) own.set(id, index);
+        }
 
-      const existing = this.messagesBySession[sessionId] ?? [];
-      if (older.length > 0) {
         // Main's prompts still waiting, as of this page (none from a main
         // that doesn't say: then all of them are settled, as before).
         const pending = new Set(page.turn?.pendingPromptIds ?? []);
-        this.messagesBySession[sessionId] = [...this.settleOlderPage(sessionId, older, existing, pending), ...existing];
-      }
-      this.paginationBySession[sessionId] = { totalCount: p.totalCount, loadedFromIndex: page.startIndex, loading: false };
+        older = [...this.settleOlderPage(sessionId, scratch._replayBuffer, [...older, ...this.getMessages(sessionId)], pending), ...older];
+        if (page.startIndex >= from) break; // no progress: stop
+        from = page.startIndex;
+      } while (from > until);
     } finally {
-      // Ensure loading is cleared even on error
-      const cur = this.paginationBySession[sessionId];
-      if (cur?.loading) {
-        this.paginationBySession[sessionId] = { ...cur, loading: false };
+      // Ensure loading is cleared even on error, keeping the pages read
+      // before it.
+      if (fits()) {
+        older = this.answerOrphans(sessionId, older);
+        if (older.length > 0) this.messagesBySession[sessionId] = [...older, ...this.getMessages(sessionId)];
+        this.paginationBySession[sessionId] = { totalCount: p.totalCount, loadedFromIndex: from, loading: false };
       }
     }
+  }
+
+  /** Results and answers that came while a jump read on, for the messages it
+   *  had read by then: those aren't in the thread yet, where they were looked
+   *  for. The rest wait for the next page. */
+  private answerOrphans(sessionId: string, older: ChatMessage[]): ChatMessage[] {
+    const orphans = this.orphanReplayEvents.get(sessionId);
+    if (!orphans || older.length === 0) return older;
+    const scratch = new MessageStore(false);
+    scratch._replayBuffer = older;
+    scratch._replaySessionId = sessionId;
+    for (const event of orphans) scratch.ingestEvent(sessionId, event);
+    const rest = scratch.orphanReplayEvents.get(sessionId);
+    if (rest) this.orphanReplayEvents.set(sessionId, rest);
+    else this.orphanReplayEvents.delete(sessionId);
+    return scratch._replayBuffer;
   }
 
   /**
@@ -970,7 +1022,7 @@ class MessageStore {
     // olderEventCount() === loadedFromIndex; load until it's at/below the target.
     while (this.olderEventCount(sessionId) > eventIndex && guard < 1000) {
       const before = this.olderEventCount(sessionId);
-      await this.loadOlderEvents(sessionId);
+      await this.loadOlderEvents(sessionId, undefined, eventIndex);
       if (this.olderEventCount(sessionId) >= before) break; // no progress — stop
       guard++;
     }
@@ -1528,13 +1580,51 @@ class MessageStore {
     this.setQueue(sessionId, queue.toSpliced(at, 0, ...items));
   }
 
-  /** Save the queue, behind any steer still in its hold: it hasn't gone. The
-   *  message open in the box is saved as it is there. */
+  /** Save the queue, behind what the thread's history may never get: messages
+   *  main hasn't logged yet, one that waits for its /clear, and steers the
+   *  agent hasn't read. The message open in the box is saved as it is there. */
   private saveWaiting(sessionId: string) {
-    const held = this.getSteers(sessionId).filter((s) => s.phase === 'holding').map((s) => queuedSteer(s));
+    const afterClear = this.messageAfterClear[sessionId]?.text;
+    const sent = [
+      ...(this.notLogged[sessionId] ?? []),
+      ...(afterClear !== undefined ? [{ id: nextId(), displayText: afterClear, outgoing: afterClear }] : []),
+      ...this.getSteers(sessionId).map((s): QueuedMessage => ({ ...queuedSteer(s), ...(s.phase === 'sent' ? { notRead: true, steerUuid: s.id } : {}) })),
+    ];
     const editing = this.queuedEditBySession[sessionId]?.id;
     const queue = this.getQueue(sessionId).map((m) => (m.id === editing ? this.asEdited(sessionId, m) ?? m : m));
-    this.queueSavedBySession[sessionId] = saveQueue(sessionId, $state.snapshot<QueuedMessage[]>([...held, ...queue]));
+    const saved = saveQueue(sessionId, $state.snapshot<QueuedMessage[]>([...sent, ...queue]));
+    this.queueSavedBySession[sessionId] = saved;
+    // Saved in both places, it would come back twice.
+    if (saved !== 'none' && queue.some((m) => m.first)) forgetFirstMessage(sessionId);
+  }
+
+  /** A message goes to main: keep it until the history has it. Returns the
+   *  uuid it goes with. */
+  private keepUntilLogged(sessionId: string, item: Omit<QueuedMessage, 'id'>): string {
+    const sentAs = item.sentAs ?? crypto.randomUUID();
+    this.notLogged[sessionId] = [...(this.notLogged[sessionId] ?? []), { ...item, id: nextId(), sentAs }];
+    this.saveWaiting(sessionId);
+    return sentAs;
+  }
+
+  /** The history has a message, or main refused it: it isn't kept longer. */
+  private forgetNotLogged(sessionId: string, uuid: string) {
+    const kept = this.notLogged[sessionId];
+    if (!kept?.some((m) => m.sentAs === uuid)) return;
+    this.notLogged[sessionId] = kept.filter((m) => m.sentAs !== uuid);
+    this.saveWaiting(sessionId);
+  }
+
+  /** The agent has gone: what main hadn't logged by then waits in the paused
+   *  queue, not in the thread. */
+  private queueNotLogged(sessionId: string) {
+    const kept = this.notLogged[sessionId];
+    if (!kept?.length) return;
+    delete this.notLogged[sessionId];
+    const texts = new Set(kept.map((m) => attachedFilesFromSent(m.outgoing).typed));
+    this.messagesBySession[sessionId] = this.getMessages(sessionId).filter((m) => !(isUnsentPrompt(m) && texts.has((m as ChatUserMessage).text)));
+    this.putAhead(sessionId, kept);
+    this.pauseQueue(sessionId);
   }
 
   isQueuePaused(sessionId: string): boolean {
@@ -1636,6 +1726,26 @@ class MessageStore {
     return 'queued';
   }
 
+  /** Replies (submitReply) that go even from a paused queue, by message id. */
+  private replies = new Set<string>();
+
+  /** Send what the user typed with their no to a request, for an agent that
+   *  can't be told it with the no: as their next message, ahead of the queue
+   *  and behind an earlier reply. Typed while the agent waits on them, it
+   *  goes as one typed to an idle agent would: a paused queue stays paused
+   *  for the rest. */
+  submitReply(sessionId: string, text: string) {
+    const item: Omit<QueuedMessage, 'id'> = { displayText: text, outgoing: text, isCommand: false };
+    if (this.canSendNow(sessionId)) {
+      this.dispatch(sessionId, item);
+      return;
+    }
+    const id = nextId();
+    const at = this.getQueue(sessionId).findLastIndex((m) => this.replies.has(m.id)) + 1;
+    this.replies.add(id);
+    this.putAhead(sessionId, [{ ...item, id }], at);
+  }
+
   /** What the running turn is about, from the messages it was given. */
   private workingOnBySession = $state<Record<string, readonly string[]>>({});
   /** Told what a message was about once it is sent, and again if it turns
@@ -1652,6 +1762,19 @@ class MessageStore {
     const waiting = [...this.getQueue(sessionId), ...this.getSteers(sessionId)];
     if (waiting.some((m) => m.about?.includes(about))) return 'queued';
     return this.getIsRunning(sessionId) && this.workingOnBySession[sessionId]?.includes(about) ? 'working' : null;
+  }
+
+  /** All of `done` was dealt with another way: take the messages the app
+   *  queued about nothing else out, with Undo. One edited since, or open in
+   *  the box, holds the user's own words and stays. */
+  removeQueuedAbout(sessionId: string, done: ReadonlySet<string>) {
+    const queue = this.getQueue(sessionId);
+    const open = this.queuedEditBySession[sessionId]?.id;
+    const left = queue.filter((m) => !m.about?.length || !!m.typed || m.id === open || !m.about.every((a) => done.has(a)));
+    if (left.length === queue.length) return;
+    this.offerQueueUndo(sessionId, 'Message about the resolved comment removed.');
+    this.setQueue(sessionId, left);
+    this.flushQueue(sessionId);
   }
 
   /** Submit a slash command. /rewind is client-side and always immediate;
@@ -2036,14 +2159,19 @@ class MessageStore {
     return 'queued';
   }
 
-  private holdSteer(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed' | 'about'>): 'steering' {
-    const id = crypto.randomUUID();
+  private holdSteer(sessionId: string, msg: Pick<QueuedMessage, 'displayText' | 'outgoing' | 'typed' | 'about' | 'steerUuid'>): 'steering' {
+    // One kept over a reload may still be with the agent: main knows it by
+    // its uuid. One given back goes under a new one, as the agent can pass
+    // over a uuid it has had.
+    const before = msg.steerUuid && !this.givenBack.has(msg.steerUuid) ? msg.steerUuid : undefined;
+    const id = before ?? crypto.randomUUID();
     const steer: SteerItem = {
       id,
       displayText: msg.displayText,
       outgoing: msg.outgoing,
       ...(msg.typed ? { typed: msg.typed } : {}),
       ...(msg.about ? { about: msg.about } : {}),
+      ...(before ? { again: true } : {}),
       phase: 'holding',
       sendAt: Date.now() + TAKE_BACK_MS,
     };
@@ -2110,7 +2238,9 @@ class MessageStore {
       if (left > 0) this.steersInFlight.set(sessionId, left);
       else this.steersInFlight.delete(sessionId);
     }
-    if (outcome !== 'steered') this.steersToQueue(sessionId, [steer], { notRead: false });
+    // It may be in the queue already, if its agent went meanwhile.
+    const waiting = this.getSteers(sessionId).some((s) => s.id === id);
+    if (outcome !== 'steered' && waiting) this.steersToQueue(sessionId, [steer], { notRead: false });
     else this.flushQueue(sessionId);
   }
 
@@ -2124,6 +2254,7 @@ class MessageStore {
     for (const id of ids) {
       clearTimeout(this.steerTimers.get(id));
       this.steerTimers.delete(id);
+      if (opts.notRead) this.givenBack.add(id);
     }
     this.setSteers(sessionId, this.getSteers(sessionId).filter((s) => !ids.has(s.id)));
     const items = steers.map((s): QueuedMessage => ({ ...queuedSteer(s), ...(opts.notRead ? { notRead: true, steerUuid: s.id } : {}) }));
@@ -2157,10 +2288,15 @@ class MessageStore {
     if (undone) this.forgetInQueueUndo(sessionId, undone.id);
   }
 
+  /** The steers the agent let go in this run, by uuid. */
+  private givenBack = new Set<string>();
+
   /** Main gave back steers the agent never read (steer_returned). */
   private onSteersReturned(sessionId: string, event: Extract<AgentEvent, { type: 'steer_returned' }>) {
+    for (const { uuid } of event.steers) this.givenBack.add(uuid);
     const steers = this.getSteers(sessionId);
-    const back = event.steers.map((r): SteerItem =>
+    // One saved as sent is in the queue already, after a reload.
+    const back = event.steers.filter((r) => !this.getQueue(sessionId).some((m) => m.steerUuid === r.uuid)).map((r): SteerItem =>
       steers.find((s) => s.id === r.uuid) ?? { id: r.uuid, displayText: r.text, outgoing: r.text, phase: 'sent', sendAt: 0 });
     this.steersToQueue(sessionId, back, { notRead: true, pause: event.stopped === true });
   }
@@ -2311,7 +2447,8 @@ class MessageStore {
   flushQueue(sessionId: string, opts?: { resumed?: boolean }) {
     // Never fire from replayed history: those results are old news.
     if (this._replayBuffer !== null) return;
-    if (this.getIsRunning(sessionId) || this.isQueuePaused(sessionId)) return;
+    if (this.getIsRunning(sessionId)) return;
+    if (this.isQueuePaused(sessionId) && !this.replies.has(this.getQueue(sessionId)[0]?.id)) return;
     // A steer on its way to main may come back to go first (handOverSteer).
     if (this.steersInFlight.has(sessionId)) return;
     if (this.isHeld(sessionId)) return;
@@ -2337,6 +2474,7 @@ class MessageStore {
       return;
     }
     if (this.reading.has(next.id)) return;
+    this.replies.delete(next.id);
     this.setQueue(sessionId, rest);
     this.forgetInQueueUndo(sessionId, next.id);
     this.dispatch(sessionId, next);
@@ -2345,7 +2483,10 @@ class MessageStore {
   /** Hold what is queued until the user resumes it, and what Undo would bring
    *  back to the queue. */
   pauseQueue(sessionId: string) {
-    for (const m of [...this.getQueue(sessionId), ...(this.getQueueUndo(sessionId)?.queue ?? [])]) delete this.reading.get(m.id)?.then;
+    for (const m of [...this.getQueue(sessionId), ...(this.getQueueUndo(sessionId)?.queue ?? [])]) {
+      delete this.reading.get(m.id)?.then;
+      this.replies.delete(m.id);
+    }
     this.pauseQueueUndo(sessionId, true);
     if (this.getQueue(sessionId).length === 0) return;
     this.queuePausedBySession = { ...this.queuePausedBySession, [sessionId]: true };
@@ -2378,7 +2519,7 @@ class MessageStore {
     }
     this.startedOn(sessionId, item.about ?? []);
     if (item.isCommand) {
-      this.sendCommand(sessionId, item.outgoing);
+      this.sendCommand(sessionId, item.outgoing, item.sentAs);
       return;
     }
     this.addSentMessage(sessionId, item);
@@ -2387,9 +2528,11 @@ class MessageStore {
       item.outgoing,
       item.images?.length ? item.images : undefined,
       item.files?.length ? item.files : undefined,
-      ...(item.continued || item.turnedAway?.length
-        ? [{ ...(item.continued ? { continued: true } : {}), ...(item.turnedAway?.length ? { replaces: $state.snapshot(item.turnedAway) } : {}) }]
-        : []),
+      {
+        uuid: this.keepUntilLogged(sessionId, item),
+        ...(item.continued ? { continued: true } : {}),
+        ...(item.turnedAway?.length ? { replaces: $state.snapshot(item.turnedAway) } : {}),
+      },
     );
     sessionStore.updateLastActive(sessionId);
   }
@@ -2405,7 +2548,7 @@ class MessageStore {
     const read = new Set(steers.flatMap((s) => s.turnedAway ?? []));
     this.messagesBySession[sessionId] = msgs.filter((m, i) => i !== at && !(m.kind === 'user' && m.uuid && read.has(m.uuid)));
     // A steer the agent never read that went as a message is an ordinary one.
-    const { notRead: _notRead, steerUuid: _steerUuid, first: _first, ...rest } = item;
+    const { notRead: _notRead, steerUuid: _steerUuid, first: _first, sentAs: _sentAs, ...rest } = item;
     const back: QueuedMessage[] = [{ ...rest, id: nextId(), turnedAway: uuid ? [uuid] : item.turnedAway ?? [] }, ...steers];
     // A steer that came back before the turn ended is behind them already.
     if (!this.getQueue(sessionId).some((m) => m.id === this.steersGoBehind[sessionId])) this.steersGoBehind[sessionId] = back[back.length - 1].id;
@@ -2890,9 +3033,12 @@ class MessageStore {
     // rather than firing the next one into the restarted query.
     this.pauseQueue(sessionId);
     // A steer still in its hold never went: it waits in the queue too. Sent
-    // ones come back from main (steer_returned).
+    // ones come back from main (steer_returned), which a closed thread no
+    // longer hears: once its agent has gone, they aren't waited for.
     this.queueHeldSteers(sessionId, { pause: true });
+    if (opts?.agentGone) this.steersToQueue(sessionId, this.getSteers(sessionId), { notRead: true, pause: true });
     this.returnMessageAfterClear(sessionId);
+    if (opts?.agentGone) this.queueNotLogged(sessionId);
 
     // Resolve any pending tool calls and prompts so spinners/buttons don't linger
     const msgs = this.messagesBySession[sessionId] ?? [];
@@ -2977,6 +3123,15 @@ class MessageStore {
     // The queue's copy is the one now.
     forgetFirstMessage(sessionId);
     this.pauseQueue(sessionId);
+  }
+
+  /** A new thread is made, and its first message goes to main: it is kept with
+   *  what main hasn't logged from here on, no longer apart, so that closing
+   *  the thread puts it in the queue as it does any other. */
+  keepFirstUntilLogged(sessionId: string, msg: Omit<QueuedMessage, 'id' | 'first'>) {
+    // First, so there is room for the other copy.
+    forgetFirstMessage(sessionId);
+    this.keepUntilLogged(sessionId, { ...msg, first: true });
   }
 
   /** The threads whose first message waits in the queue. */
@@ -3175,6 +3330,11 @@ class MessageStore {
           ...(event.auth ? { auth: true } : {}),
         });
         if (event.undelivered && this._replayBuffer === null) {
+          // The thread may never have been set up: its first message is then
+          // what a restart brings back (draftStore.recoverUnstarted).
+          const first = this.notLogged[sessionId]?.find((m) => m.first && m.sentAs === event.uuid);
+          if (event.uuid) this.forgetNotLogged(sessionId, event.uuid);
+          if (first) saveFirstMessage(sessionId, first);
           const about = this.workingOnBySession[sessionId] ?? [];
           delete this.workingOnBySession[sessionId];
           if (about.length > 0) this.onAbout?.(about, 'undelivered');
@@ -3327,7 +3487,8 @@ class MessageStore {
           this.pushMessage(sessionId, {
             kind: 'system',
             id: nextId(),
-            text: `Rate limited${event.rateLimitType ? ` (${event.rateLimitType})` : ''}${event.resetsAt ? ` — resets ${new Date(event.resetsAt * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : ''}`,
+            // In a thread opened again the reset may be long past: give its date.
+            text: `Rate limited${event.rateLimitType ? ` (${usageWindowLabel(event.rateLimitType)})` : ''}${event.resetsAt ? `, resets ${formatResetTime(event.resetsAt, this._replayBuffer === null ? Date.now() : 0)}` : ''}`,
           });
           // Hold queued follow-ups: each would go out when this turn's result
           // arrives and hit the same limit (flushQueue also checks, for ones
@@ -3683,7 +3844,7 @@ class MessageStore {
     }
     // Refresh git status after file-modifying tool calls
     if (this.sideEffects && matchedCall && changesFiles(toolViewOf(matchedCall), matchedCall.toolCategory)) {
-      gitStatusStore.scheduleRefresh(sessionId, 300);
+      gitStatusStore.filesChanged(sessionId);
     }
   }
 
@@ -3807,24 +3968,28 @@ class MessageStore {
       used: event.used,
       reachedAt: event.reachedAt,
       resolved: false,
+      ...(event.at !== undefined ? { askedAt: event.at } : {}),
     });
   }
 
-  private markLimitResolved(sessionId: string, requestId: string, decision: 'continue' | 'stop', timedOut = false): boolean {
+  private markLimitResolved(sessionId: string, requestId: string, decision: 'continue' | 'stop', event?: Extract<AgentEvent, { type: 'limit_resolved' }>): boolean {
     this.dropHeldQuestion(sessionId, requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     const idx = msgs.findIndex((m) => m.kind === 'limit' && m.requestId === requestId && !m.resolved);
     if (idx < 0) return false;
+    const msg = msgs[idx] as ChatLimitMessage;
+    // Older logs have only the new point to stop at, counted from `used`.
+    const granted = event?.setting ?? (event?.allowance !== undefined ? event.allowance - msg.used : undefined);
     this.setMessagesForMutation(sessionId, [
       ...msgs.slice(0, idx),
-      { ...(msgs[idx] as ChatLimitMessage), resolved: true, decision, ...(timedOut ? { timedOut: true } : {}) },
+      { ...msg, resolved: true, decision, ...(event?.reason === 'timeout' ? { timedOut: true } : {}), ...(granted !== undefined ? { granted } : {}) },
       ...msgs.slice(idx + 1),
     ]);
     return true;
   }
 
   private onLimitResolved(sessionId: string, event: Extract<AgentEvent, { type: 'limit_resolved' }>) {
-    const changed = this.markLimitResolved(sessionId, event.requestId, event.decision, event.reason === 'timeout');
+    const changed = this.markLimitResolved(sessionId, event.requestId, event.decision, event);
     if (!changed) this.noteOrphan(sessionId, event);
     // Stopping at a limit is a stop like the Stop button's: hold queued
     // prompts until the user resumes. Main is stopping the turn already. Not
@@ -3846,6 +4011,7 @@ class MessageStore {
   }
 
   private onPermissionResolved(sessionId: string, event: Extract<AgentEvent, { type: 'permission_resolved' }>) {
+    forgetTyped(sessionId, event.requestId);
     const msgs = this.getMessagesForMutation(sessionId);
     let changed = false;
     let asked = false;
@@ -3978,6 +4144,10 @@ class MessageStore {
       return;
     }
     this.firstMessageSent(sessionId, event.text);
+    if (event.uuid && this.sideEffects) {
+      this.forgetNotLogged(sessionId, event.uuid);
+      this.leaveQueue(sessionId, (m) => m.sentAs === event.uuid);
+    }
     if (this._replayBuffer === null) delete this.stoppedTurns[sessionId];
     if (waits) return;
     // Main says what it logged, with the UUID, which goes onto the message
@@ -4089,6 +4259,11 @@ class MessageStore {
     const rewindIdx = msgs.findLastIndex(
       (m) => m.kind === 'user' && m.uuid === event.toMessageId,
     );
+    // The context meter's figures counted the turns taken back.
+    if (this._replayBuffer === null) {
+      this.noteContextChange(sessionId);
+      delete this.usageBySession[sessionId];
+    }
     // Only a live one puts the message back in the box: a replayed rewind is
     // old news, and what it put back then was saved (unsentStore) or has gone.
     const live = this._replayBuffer === null && this.sideEffects;
@@ -4122,7 +4297,7 @@ class MessageStore {
    *  follow. */
   private returnToPrompt(sessionId: string, msg: ChatUserMessage) {
     const plan = this.messageAfterClear[sessionId];
-    delete this.messageAfterClear[sessionId];
+    this.dropMessageAfterClear(sessionId);
     this.replacePrompt(sessionId, msg.text, [], plan && promptStash.add(sessionId, plan.text, []));
     // The box has the only copy now.
     unsentStore.flush();
@@ -4156,7 +4331,7 @@ class MessageStore {
   }
 
   /** Send a slash command (e.g. /compact, /clear, /rewind) */
-  sendCommand(sessionId: string, command: string) {
+  sendCommand(sessionId: string, command: string, sentAs?: string) {
     const trimmed = command.trim();
     // /rewind is handled client-side — open the dialog instead of sending to SDK
     if (trimmed === '/rewind') {
@@ -4175,7 +4350,8 @@ class MessageStore {
     });
     this.setIsRunning(sessionId, true);
     this.awaitingResponse[sessionId] = true;
-    window.groveBench.sendMessage(sessionId, command);
+    const uuid = this.keepUntilLogged(sessionId, { displayText: command, outgoing: command, isCommand: true, sentAs });
+    window.groveBench.sendMessage(sessionId, command, undefined, undefined, { uuid });
   }
 
   /** A turn ended: send the message that waited for its /clear. When a turn
@@ -4206,9 +4382,17 @@ class MessageStore {
   private returnMessageAfterClear(sessionId: string) {
     const next = this.messageAfterClear[sessionId];
     if (!next) return;
-    delete this.messageAfterClear[sessionId];
-    this.pauseQueue(sessionId);
     this.appendToPrompt(sessionId, next.text);
+    this.dropMessageAfterClear(sessionId);
+    this.pauseQueue(sessionId);
+  }
+
+  /** The message that waited for its /clear is elsewhere now: not saved with
+   *  the queue any longer. */
+  private dropMessageAfterClear(sessionId: string) {
+    if (!(sessionId in this.messageAfterClear)) return;
+    delete this.messageAfterClear[sessionId];
+    this.saveWaiting(sessionId);
   }
 
   /** Clear the conversation and send a message once the new session is ready.
@@ -4224,6 +4408,7 @@ class MessageStore {
    *  We use 'deny' because the permission system feeds the message text back to the agent as
    *  tool error output, which is how it receives the user's answer. */
   resolveQuestion(sessionId: string, requestId: string, response: string, selectedLabels?: string[], attached: AttachedFile[] = []) {
+    forgetTyped(sessionId, requestId);
     const { images, files } = attachmentPayload(attached);
     const msgs = this.messagesBySession[sessionId] ?? [];
     // The open one: older history can hold an answered question with the
@@ -4278,6 +4463,7 @@ class MessageStore {
     decision: 'allow' | 'deny' | 'allowAlways',
     opts?: { message?: string; updatedPermissions?: unknown[] },
   ): Promise<boolean> {
+    forgetTyped(sessionId, requestId);
     const resolvedDecision: 'allow' | 'deny' = decision === 'deny' ? 'deny' : 'allow';
 
     // Optimistically update the store so the UI responds instantly.
@@ -4509,6 +4695,17 @@ class MessageStore {
     // (dropAwaitingResponse).
   }
 
+  /** The thread was closed: let go of its messages, which opening it again
+   *  reads from its history. What isn't there stays: its queue, its draft,
+   *  and all of it while a message sent hasn't got to main. */
+  freeMessages(sessionId: string) {
+    if (this.getMessages(sessionId).some(isUnsentPrompt)) return;
+    delete this.messagesBySession[sessionId];
+    delete this.paginationBySession[sessionId];
+    this.sourceIndexBySession.delete(sessionId);
+    this.orphanReplayEvents.delete(sessionId);
+  }
+
   /** Tear down ALL state for a session that is being permanently destroyed.
    *  Unlike clearSession (which clears history for replay but keeps the session
    *  alive), this unsubscribes the IPC listener, cancels pending timers, and
@@ -4527,6 +4724,7 @@ class MessageStore {
     for (const record of this.perSessionRecords()) delete record[sessionId];
     for (const map of this.perSessionMaps()) map.delete(sessionId);
     unsentStore.forget(sessionId);
+    forgetAllTyped(sessionId);
 
     // Extracted stores own their own per-session teardown.
     backgroundTaskStore.destroy(sessionId);
@@ -4559,7 +4757,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
@@ -4710,6 +4908,7 @@ class MessageStore {
    *  ended without an answer in the log: the agent stopped, the thread was
    *  closed, or the app quit or was killed, while they waited. */
   resolveReplayedPermissions(sessionId: string, stillPending: ReadonlySet<string>) {
+    forgetAnswers(sessionId, stillPending);
     const msgs = this.messagesBySession[sessionId] ?? [];
     const updated = settlePrompts(msgs, (id) => stillPending.has(id));
     if (updated !== msgs) {

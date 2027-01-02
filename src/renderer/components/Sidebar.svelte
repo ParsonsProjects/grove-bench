@@ -657,7 +657,7 @@
         continue;
       }
       item.state = 'removing';
-      const removed = await destroySessionById(item.id, deleteBranches, { onError: (message) => { item.error = message; }, conversation: true, mergedHeads: cleanupUnmerged[item.id]?.mergedHeads });
+      const removed = await destroySessionById(item.id, deleteBranches, { onError: (message) => { item.error = message; }, mergedHeads: cleanupUnmerged[item.id]?.mergedHeads });
       item.state = removed ? 'done' : 'failed';
     }
     cleanupStore.finish();
@@ -703,12 +703,21 @@
     // Opening it again shouldn't send its queue.
     messageStore.keepQueuePaused(id);
     terminalStore.markClosed(id);
-    // Refetch this session's preview next time it's needed — the cached one
-    // (if any) predates the conversation that just ended.
-    sessionPreviewStore.invalidate(id);
+    const closes = store.closeCount(id);
     try {
       await window.groveBench.closeSession(id);
     } catch { /* session may already be dead */ }
+    // Its row shows main's preview from here, read now that its history is
+    // whole: the cached one (if any) predates what was just said. Then its
+    // messages can go. Not if it was opened again or deleted meanwhile.
+    const stillClosed = () => store.closeCount(id) === closes && store.sessions.some((s) => s.id === id && !store.isOpenTab(s));
+    if (!stillClosed()) {
+      sessionPreviewStore.invalidate(id);
+      return;
+    }
+    // Main may have none to give (it couldn't read the history): the row
+    // goes on with what is here.
+    if (await sessionPreviewStore.refresh(id) && stillClosed()) messageStore.freeMessages(id);
   }
 
   /** What closing does: the quick ✕'s tooltip, and its description for
@@ -818,7 +827,7 @@
   }
 
   /** The draft row's tooltip, before there is a draft. */
-  let newConversationHint = $derived(store.canCreate ? 'New thread (Ctrl+N)' : 'Add a project to start a thread');
+  let newConversationHint = $derived(store.canCreate ? 'New thread (Ctrl+N)' : store.reposProblem ? "Your projects and threads couldn't be read" : 'Add a project to start a thread');
 
   /** Rows start with a status column: a 20px character or an 8px dot. `lead`
    *  holds the New thread and draft rows' marks in that column (over the
@@ -1000,7 +1009,7 @@
    *  `conversation`: the user deleted the thread itself, so what was said in
    *  it goes from the disk too. `mergedHeads`: what its commits check found
    *  merged (UnmergedCommits), or the branch would be kept as unmerged. */
-  async function destroySessionById(id: string, deleteBranch: boolean, { onError = (m) => store.setError(m), conversation = false, mergedHeads = [] }: { onError?: (message: string) => void; conversation?: boolean; mergedHeads?: string[] } = {}): Promise<boolean> {
+  async function destroySessionById(id: string, deleteBranch: boolean, { onError = (m) => store.setError(m), mergedHeads = [] }: { onError?: (message: string) => void; mergedHeads?: string[] } = {}): Promise<boolean> {
     store.deleting = new Set([...store.deleting, id]);
 
     // Mark stopped immediately so the tab closes right away, and not as one
@@ -1013,7 +1022,7 @@
 
     try {
       const merged = deleteBranch && mergedHeads.length > 0 ? [$state.snapshot(mergedHeads)] : [];
-      const kept = await window.groveBench.destroySession(id, deleteBranch, ...(conversation || merged.length > 0 ? [conversation] : []), ...merged);
+      const kept = await window.groveBench.destroySession(id, deleteBranch, true, ...merged);
       // CleanupToast says which, and why.
       if (kept?.length) cleanupStore.kept = [...cleanupStore.kept, ...kept];
       trackEvent('session_destroyed');
@@ -1035,7 +1044,7 @@
     const deleteBranch = deleteBranchOnDestroy;
     const mergedHeads = destroyUnmerged?.mergedHeads;
     confirmDestroyId = null;
-    await destroySessionById(id, deleteBranch, { conversation: true, mergedHeads });
+    await destroySessionById(id, deleteBranch, { mergedHeads });
   }
 
   /** The conversations the remove-project dialog checked and will delete.
@@ -1197,7 +1206,7 @@
       await window.groveBench.removeRepo(repoPath);
       store.removeRepo(repoPath);
       // Threads that weren't listed, as its folder is missing, went too.
-      void forgetGoneThreads().catch((e: unknown) => { console.warn('Could not check which threads are gone:', e); });
+      void forgetGoneThreads(repoPath).catch((e: unknown) => { console.warn('Could not check which threads are gone:', e); });
       // Its tile, which asked, is gone. From its heading, the list finds
       // the keyboard's next place itself (followRow).
       if (!inList) void keepFocus(...['[data-project-tile="all"]', '[data-view-picker]'].map((s) => () => sidebar?.querySelector(s)));
@@ -2378,12 +2387,14 @@
         {/if}
       {/if}
 
-      {#if store.repos.length === 0}
+      {#if store.reposProblem}
+        <p class="text-xs text-destructive pl-4 pr-2 mt-2">Your projects and threads couldn't be read.</p>
+      {:else if store.repos.length === 0}
         <p class="text-xs text-muted-foreground pl-4 mt-2">Add a project to get started.</p>
       {/if}
       <!-- Grouped by project: adding one goes where the projects are, as it was
            under the Projects heading. It is in the view menu too. -->
-      {#if view.groupBy === 'project' || store.repos.length === 0}
+      {#if !store.reposProblem && (view.groupBy === 'project' || store.repos.length === 0)}
         <button
           type="button"
           onclick={() => addProjectStore.show()}
@@ -2970,10 +2981,10 @@
         <Dialog.Description>
           Remove <span class="text-foreground font-medium">{store.repoDisplayName(confirmRemoveRepo)}</span> from Grove Bench?
           {#if n > 0}
-            This also deletes its {n} {n === 1 ? 'thread' : 'threads'}{hasWorktrees ? ' and their copies of the project (worktrees)' : ''}.
+            This also deletes its {n} {n === 1 ? 'thread' : 'threads'}{hasWorktrees ? ' and their copies of the project (worktrees)' : ''}. {n === 1 ? "The thread's conversation goes" : 'Their conversations go'} too, and can't be brought back.
           {/if}
           {#if store.isMissingProject(confirmRemoveRepo)}
-            Its folder wasn't found when Grove Bench started, so its threads aren't listed. Those with their own copy of the project stay, and come back if you add the project again. Those that run in the project folder are deleted. To keep them too, connect its drive and restart Grove Bench instead.
+            Its folder wasn't found when Grove Bench started, so its threads aren't listed. Those with their own copy of the project stay, and come back if you add the project again. Those that run in the project folder are deleted with their conversations, which can't be brought back. To keep them too, connect its drive and restart Grove Bench instead.
           {/if}
           The project folder itself isn't touched.
         </Dialog.Description>

@@ -103,6 +103,46 @@ describe('FilePickerPopup', () => {
   });
 });
 
+describe('FilePickerPopup: what it keeps of a listing', () => {
+  /** Whether the thread's files show before the fresh listing is in. */
+  async function atOnce(sessionId: string): Promise<boolean> {
+    const { unmount } = render(FilePickerPopup, { sessionId, query: '', listId: 'files', onselect: vi.fn(), onclose: vi.fn() });
+    await tick();
+    const shown = screen.queryAllByRole('option').length > 0;
+    await vi.advanceTimersByTimeAsync(50);
+    unmount();
+    return shown;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mockGroveBench.listFiles.mockImplementation(() => new Promise((r) => setTimeout(() => r(['a.ts', 'b.ts']), 50)));
+  });
+  afterEach(() => {
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+  });
+
+  it('shows it at once for the threads it was last open in, and lets go of the others', async () => {
+    for (const id of ['keep-a', 'keep-b', 'keep-c']) expect(await atOnce(id)).toBe(false);
+    expect(await atOnce('keep-a')).toBe(true);
+    expect(await atOnce('keep-d')).toBe(false);
+    expect(await atOnce('keep-c')).toBe(true);
+    expect(await atOnce('keep-a')).toBe(true);
+    expect(await atOnce('keep-b')).toBe(false);
+  });
+
+  it('lets go of them all once it has not been open for a while', async () => {
+    await atOnce('idle-a');
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(await atOnce('idle-a')).toBe(true);
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(await atOnce('idle-a')).toBe(true);
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(await atOnce('idle-a')).toBe(false);
+  });
+});
+
 describe('FilePickerPopup: threads', () => {
   beforeEach(() => {
     store.sessions = Array.from({ length: 5 }, (_, i) => ({ id: `t${i}`, branch: `b${i}`, repoPath: '/repo', status: 'stopped' as const, displayName: `f1 thread ${i}`, lastActiveAt: i }));

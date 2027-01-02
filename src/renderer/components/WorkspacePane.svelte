@@ -81,6 +81,10 @@
   let changedCount = $derived(gitStatusStore.getChanged(sessionId).length + linkedStore.uncommitted(sessionId));
   let terminalRunning = $derived(terminalStore.isAlive(sessionId));
   let checkpointCount = $derived(checkpointStore.getCheckpoints(sessionId).filter((c) => !c.missing).length);
+  // Beside Overall, in the switch to By turn, which reads its own.
+  $effect(() => {
+    if (!noGit && activeTab === 'changes' && store.activeSessionId === sessionId) return untrack(() => checkpointStore.watchCount(sessionId));
+  });
   let previewLoading = $derived(!!previewStore.getUser(sessionId)?.loading || !!previewStore.getAgent(sessionId)?.loading);
   let previewUnseen = $derived(previewStore.hasUnseenAgentActivity(sessionId));
   let previewVisible = $derived(activeTab === 'preview' && dockShowing === 'work' && store.activeSessionId === sessionId);
@@ -254,15 +258,18 @@
     }
   });
 
+  // App covers the empty chat with the walk until the history is in, rather
+  // than showing "Waiting for input...". Not in onMount: a thread opened
+  // before would have the chat below go by its last time, and look for a
+  // message to jump to before there are any.
+  untrack(() => messageStore.setHistoryLoaded(sessionId, false));
+
   onMount(async () => {
     window.addEventListener('keydown', handleKeydown);
     // How long loading the history took, for the performance log.
     const timing = timeSteps('conversation view', sessionId);
     let eventCount = 0;
     let historyFailed = false;
-    // Before any await, so App covers the empty chat with the walk until the
-    // history is in, rather than showing "Waiting for input...".
-    messageStore.setHistoryLoaded(sessionId, false);
 
     // Always replay history on mount — clear any stale state first to avoid
     // duplicates. This is critical after refresh/restart where prior state is
@@ -316,6 +323,8 @@
       ]);
 
       const page = await window.groveBench.getEventHistoryPage(sessionId, INITIAL_PAGE_SIZE);
+      // Closed meanwhile. Opened again, its new pane reads its own.
+      if (destroyed) return;
       timing.step('history fetch');
       // A prompt sent that main hadn't finished when it answered (see
       // applyTurnState). Read before the replay, whose results clear it.
@@ -368,6 +377,7 @@
         if (messageStore.olderEventCount(sessionId) !== unloaded) timing.step('older history');
       }
     } catch (e) {
+      if (destroyed) return;
       historyFailed = true;
       console.error(`[WorkspacePane] history replay failed for ${sessionId}:`, e);
       messageStore.ingestEvent(sessionId, {
@@ -375,9 +385,11 @@
         message: `Failed to load thread history: ${errorMessage(e)}`,
       });
     } finally {
-      messageStore.releaseLiveEvents(sessionId, replayedPage);
       gitStatusStore.unsuppressRefresh(sessionId);
-      messageStore.setHistoryLoaded(sessionId, true);
+      if (!destroyed) {
+        messageStore.releaseLiveEvents(sessionId, replayedPage);
+        messageStore.setHistoryLoaded(sessionId, true);
+      }
     }
 
     // Single git status refresh after replay (none without git)

@@ -792,6 +792,16 @@ describe('ClaudeCodeAdapter.start(): the events', () => {
       });
     });
 
+    it('asks for plan usage without reading every transcript of the week', async () => {
+      const fake = fakeQuery();
+      const ask = vi.fn(async () => ({ subscription_type: 'max', rate_limits_available: true, rate_limits: { five_hour: { utilization: 40, resets_at: null } }, behaviors: null }));
+      query.mockImplementationOnce(() => Object.assign(fake.q, { usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: ask }));
+      const handle = await adapter().start(config());
+      expect(await handle.getUsage!()).toMatchObject({ available: true, plan: 'max', windows: [{ id: 'five_hour', utilization: 0.4 }] });
+      expect(ask.mock.calls).toEqual([[{ skipBehaviors: true }]]);
+      fake.end();
+    });
+
     describe('from the totals Claude Code says it resumed from', () => {
       const ASK = 'usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET';
       const usage = (input: number, output: number, costUSD: number) => ({

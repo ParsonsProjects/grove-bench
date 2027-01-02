@@ -22,7 +22,7 @@ import { agentsStore } from './agents.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { savedPermissionMode } from '../../shared/project-settings.js';
 import { resolveBaseBranch } from '../lib/base-branch.js';
-import { loadFirstSetup, saveFirstMessage } from '../lib/queue-storage.js';
+import { forgetFirstSetup, loadFirstSetup, saveFirstMessage } from '../lib/queue-storage.js';
 import { findControl } from '../lib/control-shortcuts.js';
 import { attachmentPayload, isAttachedFile, type AttachedFile } from '../lib/file-attachments.js';
 import { buildOutgoingMessage } from '../lib/prompt-file-refs.js';
@@ -287,28 +287,69 @@ class DraftStore {
     this.unstarted = [];
     let kept = 0;
     for (const id of ids) {
-      if (await window.groveBench.hasThread(id).catch(() => true) !== false) continue;
       const setup = loadFirstSetup(id);
-      const first = messageStore.takeFirstMessage(id);
-      const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
-      dropRow(id);
-      keepForNext('', left);
-      if (!first) continue;
-      const { repos } = sessionStore;
-      const draft = asDraft({
-        // Older versions saved only the message.
-        ...(repos.length === 1 ? { repoPath: repos[0] } : {}), ...setup,
-        text: first.typed?.text ?? first.displayText,
-        attachments: (first.typed?.attachments ?? []).filter(isAttachedFile),
-      });
-      this.keepRefused(draft, `Grove Bench closed before this thread was set up.${first.lost ? ` There wasn't room to save ${first.lost.join(', ')}.` : ''}`);
-      kept++;
+      if (await window.groveBench.hasThread(id).catch(() => true) !== false) {
+        // Made, but the window went before it heard.
+        const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
+        if (sessionStore.sessions.some((s) => s.id === id) && groupStore.ready) {
+          void this.threadMade(id, {
+            ...(groupStore.groupOf(id) ? {} : { groupId: text(setup.groupId), newGroupName: text(setup.newGroupName) }),
+            followUpId: text(setup.followUpId),
+          });
+        }
+        continue;
+      }
+      if (this.giveBack(id, setup, 'Grove Bench closed before this thread was set up.')) kept++;
     }
     if (kept > 0) {
       sessionStore.setError(kept === 1
         ? "Grove Bench closed before a new thread was set up. Its message is kept in your next new thread."
         : `Grove Bench closed before ${kept} new threads were set up. Their messages are kept in your next new thread.`);
     }
+  }
+
+  /** Main has no such thread after all: drop its row, keep its first message
+   *  as a refused draft and what else was written in it for the next thread.
+   *  `setup` is what it was to start with. Whether it had a first message. */
+  private giveBack(id: string, setup: Record<string, unknown>, why: string): boolean {
+    const first = messageStore.takeFirstMessage(id);
+    const left = [...promptStash.list(id).toReversed(), ...messageStore.unsentMessages(id)];
+    dropRow(id);
+    keepForNext('', left);
+    if (!first) return false;
+    const { repos } = sessionStore;
+    const draft = asDraft({
+      // Older versions saved only the message.
+      ...(repos.length === 1 ? { repoPath: repos[0] } : {}), ...setup,
+      text: first.typed?.text ?? first.displayText,
+      attachments: (first.typed?.attachments ?? []).filter(isAttachedFile),
+    });
+    this.keepRefused(draft, `${why}${first.lost ? ` There wasn't room to save ${first.lost.join(', ')}.` : ''}`);
+    return true;
+  }
+
+  /** Whether main refuses a thread that was starting when the window
+   *  reloaded, so launch() is no longer there to hear of it. Its row then
+   *  goes. */
+  async refusedSinceReload(id: string): Promise<boolean> {
+    // Before the wait: a change to its queue drops it.
+    const setup = loadFirstSetup(id);
+    if (await window.groveBench.hasThread(id).catch(() => true) !== false) return false;
+    if (this.isDeleted(id)) return true;
+    const again = 'Start it again to see why.';
+    const kept = this.giveBack(id, setup, `This thread couldn't be made. ${again}`);
+    sessionStore.setError(`A new thread couldn't be made. ${kept ? 'Its message is kept in your next new thread.' : again}`);
+    return true;
+  }
+
+  /** A new thread is made: put it in the group it was started for, and note it
+   *  on the follow-up it is about. */
+  private threadMade(id: string, { groupId, newGroupName, followUpId }: Pick<Draft, 'groupId' | 'newGroupName' | 'followUpId'>): Promise<void> | undefined {
+    // A group ungrouped while this ran is gone, and add() does nothing.
+    if (groupId) groupStore.add(groupId, id);
+    else if (newGroupName) groupStore.create(newGroupName, [id]);
+    forgetFirstSetup(id);
+    return followUpId ? followUpsStore.started(followUpId, id) : undefined;
   }
 
   /** Follow-ups whose thread is starting: noted as started only once it has. */
@@ -982,6 +1023,9 @@ class DraftStore {
     const text = d.text.trim();
     // Text files go in the message text; images and other files alongside it.
     const { tags, images, files } = attachmentPayload(d.attachments);
+    // The thread's id, and the whole of it its first message's.
+    const uuid = crypto.randomUUID();
+    const id = uuid.slice(0, 8);
     const sent = hasMessage(d)
       ? {
           outgoing: buildOutgoingMessage(tags, text),
@@ -989,10 +1033,10 @@ class DraftStore {
           typed: { text, attachments: d.attachments },
           ...(images.length > 0 ? { images } : {}),
           ...(files.length > 0 ? { files } : {}),
+          sentAs: uuid,
         }
       : null;
     const direct = d.start.kind === 'folder';
-    const id = crypto.randomUUID().slice(0, 8);
     // Name the row from the message straight away; the automatic name
     // replaces it after the first reply.
     const placeholderName = text ? deriveSessionName(text) : null;
@@ -1077,16 +1121,14 @@ class DraftStore {
         // through installing to running.
         ...(direct ? { status: 'running' as const } : {}),
       });
-      // A group ungrouped while this ran is gone, and add() does nothing.
-      if (d.groupId) groupStore.add(d.groupId, id);
-      else if (d.newGroupName) groupStore.create(d.newGroupName, [id]);
-      if (followUpId) void followUpsStore.started(followUpId, id).then(followUpNoted);
+      void this.threadMade(id, d)?.then(followUpNoted);
       if (!this.isDeleted(id)) promptStash.settle(id);
       // Main holds a prompt sent during setup until the agent is ready. Not
       // for a thread closed or deleted meanwhile: main closes that one once
       // it's up. The message waits in its queue, should it be opened again.
       if (sent && this.stillOpen(id)) {
-        window.groveBench.sendMessage(id, sent.outgoing, sent.images, sent.files);
+        messageStore.keepFirstUntilLogged(id, sent);
+        window.groveBench.sendMessage(id, sent.outgoing, sent.images, sent.files, { uuid });
         // Stopped before main had it to stop: main puts it in the history,
         // and doesn't give it to the agent.
         if (messageStore.userStopCount(id) !== stopsBefore) void window.groveBench.stopSession(id);

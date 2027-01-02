@@ -32,6 +32,7 @@
   import AddProjectToast from './components/AddProjectToast.svelte';
   import TrashedThreadsToast from './components/TrashedThreadsToast.svelte';
   import BackgroundStartToast from './components/BackgroundStartToast.svelte';
+  import SaveTroubleToast from './components/SaveTroubleToast.svelte';
   import SettingsLeftOutToast from './components/SettingsLeftOutToast.svelte';
   import DoneToast from './components/DoneToast.svelte';
   import CutOffToast from './components/CutOffToast.svelte';
@@ -694,8 +695,8 @@
     void boardStore.load();
     memoryStore.init();
     previewStore.init();
-    store.loadRepos().then(() => restoreApp()).catch((e) => {
-      console.error('Failed to load repos:', e);
+    store.loadReposWhenReadable().then(() => restoreApp()).catch((e) => {
+      console.error('Failed to restore the threads:', e);
     });
     window.addEventListener('keydown', handleGlobalKeydown);
     window.addEventListener('keydown', handleHistoryKeydown, true);
@@ -742,7 +743,7 @@
         messageStore.pauseQueue(sessionId);
         if (before !== undefined && before !== 'error') notifyOs('turn_complete', sessionId, "The agent couldn't start");
       } else if (status === 'stopped') {
-        messageStore.markSessionStopped(sessionId);
+        messageStore.markSessionStopped(sessionId, { agentGone: true });
       }
     });
 
@@ -762,7 +763,7 @@
         // that event hasn't been applied yet.
         if (session.status !== 'stopped') {
           store.updateStatus(id, 'stopped');
-          messageStore.markSessionStopped(id);
+          messageStore.markSessionStopped(id, { agentGone: true });
         }
         if (id === store.activeSessionId) {
           resumeStoppedSession(store.sessions.find((s) => s.id === id));
@@ -1071,6 +1072,7 @@
   <AddProjectToast />
   <TrashedThreadsToast />
   <SettingsLeftOutToast />
+  <SaveTroubleToast />
   <DoneToast />
   <BackgroundStartToast />
   <CutOffToast

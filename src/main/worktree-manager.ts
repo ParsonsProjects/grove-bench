@@ -134,6 +134,10 @@ interface ManifestEntry {
   /** What its agent is still to be told of projects linked or unlinked
    *  (linkChangeNote), ahead of the thread's next message. */
   linkNote?: string;
+  /** What is being set up now: the thread's own worktree as '', other
+   *  projects by name. Still there when the thread is next opened: a crash
+   *  cut it off. */
+  settingUp?: string[];
   /** One-line goal pinned at the top of the Thread tab (see session-goal). */
   goal?: string;
   /** Who wrote the goal. Absent until one is generated or typed, which is
@@ -710,6 +714,7 @@ export class WorktreeManager {
           // setting may name another folder by the time it's read back.
           ...(inDataFolder ? {} : { path: wtPath }),
           ...(useExisting ? {} : { createdBranches: [branchName] }),
+          ...(config.settingUp ? { settingUp: config.settingUp } : {}),
         };
       });
 
@@ -1191,6 +1196,27 @@ export class WorktreeManager {
 
   async getLinkNote(worktreeId: string): Promise<string | undefined> {
     return (await this.loadManifest())[worktreeId]?.linkNote;
+  }
+
+  /** Note that setting up `what` (see ManifestEntry.settingUp) began, or has
+   *  ended, however it went. */
+  async saveSettingUp(worktreeId: string, what: string[], underway: boolean): Promise<void> {
+    await this.withManifest((manifest) => {
+      const entry = manifest[worktreeId];
+      if (!entry) return false;
+      const before = entry.settingUp ?? [];
+      const now = [...before.filter((name) => !what.includes(name)), ...(underway ? what : [])];
+      if (now.length === before.length && !underway) return false;
+      if (now.length > 0) entry.settingUp = now;
+      else delete entry.settingUp;
+      return true;
+    }, (written) => written);
+  }
+
+  /** What was being set up when Grove Bench last stopped. Ask only once
+   *  nothing is any more. */
+  async getSettingUp(worktreeId: string): Promise<string[]> {
+    return [...(await this.loadManifest())[worktreeId]?.settingUp ?? []];
   }
 
   /** The agent a session runs, or undefined for an unknown session. */
@@ -1842,13 +1868,14 @@ export class WorktreeManager {
 
   /** Drop the direct threads of a project being removed. With its folder not
    *  found they aren't listed, so the user can't delete them one by one, and
-   *  left behind they would bring the project back at the next launch. */
-  async forgetDirectThreads(repoPath: string): Promise<number> {
+   *  left behind they would bring the project back at the next launch.
+   *  Returns their ids. */
+  async forgetDirectThreads(repoPath: string): Promise<string[]> {
     return this.withManifest((m) => {
       const ids = Object.keys(m).filter((id) => m[id].direct && m[id].repoPath === repoPath);
       for (const id of ids) delete m[id];
-      return ids.length;
-    }, (count) => count > 0);
+      return ids;
+    }, (ids) => ids.length > 0);
   }
 
   /** Return all unique repo paths recorded in the manifest. */
@@ -2526,8 +2553,7 @@ export class WorktreeManager {
    *  user was told of it that long ago: with the app closed for a week, it
    *  would otherwise go before anyone knew. Returns how many. */
   async purgeTrash(now = Date.now()): Promise<number> {
-    // A manifest that can't be read still leaves the data folder's trash.
-    const manifest = await this.loadManifest().catch((): ReadonlyManifest => ({}));
+    const manifest = await this.loadManifest();
     const trashed = loadTrashedThreads();
     // Which ones the user was told of can't be read: nothing goes until it can.
     if (!trashed) return 0;
@@ -2774,6 +2800,9 @@ export class WorktreeManager {
     } catch {
       return 0;
     }
+
+    // Nothing goes while the manifest can't be read: it says what there is.
+    await this.loadManifest();
 
     // Phase 0: finish removals that were deferred because the directory was
     // locked, and empty the trash of folders past their retention.

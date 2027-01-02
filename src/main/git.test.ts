@@ -94,6 +94,8 @@ function scriptGit(answers: Record<string, string | Error>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Clearing leaves what another test had git answer.
+  mockExeca.mockReset();
 });
 
 describe('gitExit', () => {

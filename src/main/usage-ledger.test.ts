@@ -46,6 +46,14 @@ describe('summarize', () => {
     expect(s.undated.turns).toBe(0);
   });
 
+  it('counts a turn dated later than now, by a clock that was ahead, in all time only', () => {
+    const records = [rec({ at: 100 }), rec({ at: 300, usd: 2 })];
+    expect(summarize(records, 50, labels, 200).total.usd).toBe(1);
+    expect(summarize(records, null, labels, 200).total.usd).toBe(3);
+    // Once that day has come it is a turn like any other.
+    expect(summarize(records, 50, labels, 300).total.usd).toBe(3);
+  });
+
   it('counts undated turns in all time only, and says so', () => {
     const s = summarize([rec({ at: 100 }), rec({})], null, labels);
     expect(s.total.turns).toBe(2);

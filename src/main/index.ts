@@ -16,7 +16,7 @@ import { IPC, type CutOffReason } from '../shared/types.js';
 import { followDefaultAgent, initAdapters, refreshAgentModels } from './adapters/index.js';
 import { initAutoUpdater, reopenWithUpdate } from './auto-updater.js';
 import { installProcessErrorHandlers, reloadWhenPageCrashes, tellOfDamagedFiles } from './crash-handling.js';
-import { takeDamagedFiles } from './json-file.js';
+import { removeOldTempFiles, takeDamagedFiles } from './json-file.js';
 import { appMenuTemplate } from './app-menu.js';
 import { installSpellcheckMenu } from './spellcheck.js';
 import { loadOnlyAppFiles, lockToAppPage } from './window-guard.js';
@@ -29,6 +29,7 @@ import { closePerfLog } from './perf-log.js';
 import { startHealthLog } from './perf-health.js';
 import { measureSystem } from './perf-system.js';
 import { agentHostPid, startProcessHost, stopProcessHost } from './process-host.js';
+import { gitSettled, gitUnderway } from './git-underway.js';
 import { measureProcesses, windowsExeName } from './process-memory.js';
 import { startSkillScheduler, stopSkillScheduler } from './skill-schedules.js';
 import { recheckGhLogin } from './gh.js';
@@ -216,6 +217,7 @@ void app.whenReady().then(() => {
     return worktree && folderHolding(worktree, filePath).path;
   });
   void removeDeletedFolders();
+  void removeOldTempFiles(app.getPath('userData'));
   // Before the window: without one, Electron adds a menu that reloads it.
   Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(app.isPackaged)));
   createWindow();
@@ -238,8 +240,9 @@ void app.whenReady().then(() => {
   const runSweep = () => {
     worktreeManager.sweepStaleWorktrees().catch((e) => {
       logger.warn('Background worktree sweep failed:', e);
-    });
-    void sessionManager.finishDeletedConversations();
+    // After it: a thread whose delete was cut off with its worktree already
+    // gone is still listed until then, and would keep its conversation.
+    }).finally(() => sessionManager.finishDeletedConversations());
   };
   let firstSweepScheduled = false;
   const scheduleFirstSweep = () => {
@@ -248,7 +251,10 @@ void app.whenReady().then(() => {
     setTimeout(runSweep, 5_000);
   };
   appEvents.once('restore-complete', scheduleFirstSweep);
-  appEvents.once('restore-complete', () => tellOfDamagedFiles(mainWindow, takeDamagedFiles()));
+  // With the same fallback, as a restore that fails never says it is done.
+  const tellOfDamage = () => tellOfDamagedFiles(mainWindow, takeDamagedFiles());
+  appEvents.once('restore-complete', tellOfDamage);
+  setTimeout(tellOfDamage, 60_000);
   setTimeout(scheduleFirstSweep, 60_000);
 
   // The ACP Registry and models.dev (catalogs.ts): at most once a day, after
@@ -332,9 +338,11 @@ app.on('will-quit', () => {
 
 /** Nothing running: no live conversation, none being set up, none still
  *  closing (one closed just before quitting), no project being added to one,
- *  no terminal, no clone. */
+ *  no terminal, no clone, and no thread with messages still to be saved. */
 function nothingRunning(): boolean {
-  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && linksUnderway().length === 0 && terminalManager.count === 0 && !cloneRunning();
+  // Nor a commit or a push from the window.
+  if (gitUnderway()) return false;
+  return sessionManager.count === 0 && sessionManager.pendingSetupCount === 0 && sessionManager.closingCount === 0 && !sessionManager.threadsUnsaved && linksUnderway().length === 0 && terminalManager.count === 0 && !cloneRunning();
 }
 
 let shutdownDone: Promise<void> | null = null;
@@ -344,7 +352,8 @@ let shutdownDone: Promise<void> | null = null;
 let quitReason: CutOffReason = 'quit';
 
 /**
- * Graceful shutdown: stop every agent and shell, and a clone still running. Worktrees, branches and
+ * Graceful shutdown: stop every agent and shell, and a clone still running,
+ * and let git finish what it is doing (git-underway.ts). Worktrees, branches and
  * checkpoints are left alone; conversations reopen on the next launch.
  * Runs once: quitting and "Restart to update" both wait on it.
  */
@@ -361,7 +370,7 @@ function shutdown(reason: CutOffReason = quitReason): Promise<void> {
     }
     logger.info(`Closing ${sessionManager.count} sessions...`);
     // closeAll() also waits for conversations already closing or being set up.
-    await runQuitCleanup(() => Promise.all([terminalManager.killAll(), sessionManager.closeAll(reason), stopClone()]));
+    await runQuitCleanup(() => Promise.all([terminalManager.killAll(), sessionManager.closeAll(reason), stopClone(), gitSettled()]));
   })();
   return shutdownDone;
 }

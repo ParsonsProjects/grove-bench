@@ -158,7 +158,7 @@ describe('PromptEditor: rewind', () => {
     read('AAAA');
     expect(await screen.findByRole('button', { name: /Remove shot\.png/ })).toBeInTheDocument();
     await fireEvent.keyDown(box, { key: 'Enter' });
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'look', [expect.objectContaining({ data: 'AAAA' })], undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, 'look', [expect.objectContaining({ data: 'AAAA' })], undefined, { uuid: expect.any(String) });
   });
 });
 
@@ -332,7 +332,7 @@ describe('PromptEditor: attachments', () => {
 
     await fireEvent.keyDown(container.querySelector('textarea')!, { key: 'Enter' });
 
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, '', [{ name: 'shot.png', data: 'AAAA', mediaType: 'image/png' }], undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, '', [{ name: 'shot.png', data: 'AAAA', mediaType: 'image/png' }], undefined, { uuid: expect.any(String) });
     expect(send).toBeDisabled();
   });
 

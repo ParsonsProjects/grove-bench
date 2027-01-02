@@ -103,7 +103,7 @@ const api: GroveBenchAPI = {
     content: string,
     images?: import('../shared/types.js').ImageAttachment[],
     files?: import('../shared/types.js').FileAttachment[],
-    opts?: { continued?: boolean; replaces?: string[] },
+    opts?: { continued?: boolean; replaces?: string[]; uuid?: string },
   ) => ipcRenderer.send(IPC.AGENT_SEND, sessionId, content, images, files, opts),
   dismissCutOff: (sessionId: string) => ipcRenderer.invoke(IPC.SESSION_DISMISS_CUT_OFF, sessionId) as Promise<boolean>,
   /** Send a message into the turn that is running now (Claude Code). Says
@@ -208,6 +208,15 @@ const api: GroveBenchAPI = {
     ipcRenderer.on(IPC.TRASHED_THREADS_CHANGED, handler);
     return () => {
       ipcRenderer.removeListener(IPC.TRASHED_THREADS_CHANGED, handler);
+    };
+  },
+
+  getSaveTrouble: () => ipcRenderer.invoke(IPC.SAVE_TROUBLE_GET),
+  onSaveTroubleChanged: (callback: () => void) => {
+    const handler = () => callback();
+    ipcRenderer.on(IPC.SAVE_TROUBLE_CHANGED, handler);
+    return () => {
+      ipcRenderer.removeListener(IPC.SAVE_TROUBLE_CHANGED, handler);
     };
   },
 

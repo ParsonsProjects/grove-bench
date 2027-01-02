@@ -9,11 +9,26 @@ const WINDOW_LABELS: Record<string, string> = {
   seven_day: 'Weekly',
   seven_day_opus: 'Weekly · Opus',
   seven_day_sonnet: 'Weekly · Sonnet',
+  seven_day_overage_included: 'Weekly · some models',
   extra_usage: 'Extra usage',
+  overage: 'Extra usage',
 };
 
 export function usageWindowLabel(id: string): string {
   return WINDOW_LABELS[id] ?? id.replace(/_/g, ' ');
+}
+
+/** The window a rate-limit event is about, by the id a full fetch gives it:
+ *  the events have their own names for extra usage and for the weekly limit
+ *  of single models, which a fetch names after the model. */
+function windowIdOf(rateLimitType: string, windows: readonly UsageWindow[]): string {
+  if (rateLimitType === 'overage') return 'extra_usage';
+  if (rateLimitType === 'seven_day_overage_included') {
+    const models = windows.filter((w) => w.id.startsWith('model:'));
+    // With several, the event doesn't say which.
+    if (models.length === 1) return models[0].id;
+  }
+  return rateLimitType;
 }
 
 /**
@@ -25,7 +40,7 @@ export function usageWindowLabel(id: string): string {
 export function applyRateLimit(current: ProviderUsage | null, event: RateLimitEvent, now = Date.now()): ProviderUsage | null {
   if (event.utilization === undefined || !event.rateLimitType) return current;
   const incoming: UsageWindow = {
-    id: event.rateLimitType,
+    id: windowIdOf(event.rateLimitType, current?.windows ?? []),
     label: usageWindowLabel(event.rateLimitType),
     utilization: Math.max(0, Math.min(1, event.utilization)),
     ...(event.resetsAt ? { resetsAt: event.resetsAt } : {}),

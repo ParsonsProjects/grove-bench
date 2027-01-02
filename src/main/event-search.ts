@@ -2,6 +2,7 @@ import { subagentParent, type AgentEvent, type EventSearchHit, type SessionPrevi
 import { lastTurnFailedIn } from '../shared/last-turn.js';
 import { stripFileContext, userEventText } from '../shared/prompt-text.js';
 import { oneLine, plainSnippet, stripMarkdown } from '../shared/plain-text.js';
+import { searchPattern } from '../shared/search-pattern.js';
 import { isSlashCommand } from '../shared/slash-command.js';
 import type { ToolView } from '../shared/tool-view.js';
 
@@ -87,7 +88,7 @@ export function searchableEventText(event: AgentEvent): string {
 }
 
 /** Marks inside a line, which part the words the thread shows side by side. */
-const INLINE_MARKS = /[`*~]|\]\(|<http/;
+const INLINE_MARKS = /[`*~]|\]\(|<http|(?<![\p{L}\p{N}_])__?[\p{L}\p{N}]|\\[!-/:-@[-`{-~]/u;
 /** Longer lines are kept as they are: the rules for emphasis take time by the
  *  square of a line. */
 const LONG_LINE = 4000;
@@ -98,7 +99,7 @@ function plainText(event: AgentEvent, text: string): string | undefined {
   const markdown = event.type === 'user_message' || event.type === 'assistant_text' || event.type === 'tool_use_summary'
     || (event.type === 'permission_request' && !!event.planText);
   if (!markdown || !INLINE_MARKS.test(text)) return undefined;
-  const plain = stripMarkdown(text, LONG_LINE);
+  const plain = stripMarkdown(text, LONG_LINE, true);
   return plain === text ? undefined : plain;
 }
 
@@ -194,12 +195,8 @@ export function extractSessionPreview(events: AgentEvent[]): SessionPreview {
   return { firstPrompt, lastText, ...(lastTurnFailedIn(events) ? { failed: true } : {}) };
 }
 
-/** Escape a string for literal use in a RegExp. */
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** One piece of a query, compiled for case-insensitive matching. */
+/** One piece of a query, compiled to match in any case, with or
+ *  without accents (searchPattern). */
 interface Term {
   /** Tests raw event text: any whitespace run matches a space in the query,
    *  so events don't need normalising until one actually matches. */
@@ -225,7 +222,7 @@ export interface EventSearchOptions {
 }
 
 function compileTerm(text: string): Term {
-  const literal = escapeRegExp(text);
+  const literal = searchPattern(text);
   return { raw: new RegExp(literal.replace(/ /g, '\\s+'), 'i'), normalized: new RegExp(literal, 'i') };
 }
 
@@ -268,7 +265,8 @@ function makeHit(text: string, terms: readonly Term[], eventIndex: number, kind:
   return { eventIndex, kind, snippet: makeSnippet(normalized, from, to, lead) };
 }
 
-/** An event's text, as an index keeps it. */
+/** An event's text, as an index keeps it: in Unicode's composed form,
+ *  so a letter is the same however it was written. */
 interface IndexedText {
   text: string;
   /** Its words without their Markdown (plainText), when that differs. */
@@ -355,7 +353,7 @@ export class EventSearchIndex {
   append(events: readonly AgentEvent[]): void {
     for (let i = this.indexedCount; i < events.length; i++) {
       const event = events[i];
-      const text = repeatsReply(events, i) ? '' : searchableEventText(event);
+      const text = repeatsReply(events, i) ? '' : searchableEventText(event).normalize('NFC');
       let call: number | undefined;
       if (event.type === 'assistant_tool_use' || event.type === 'tool_update') {
         const known = event.type === 'tool_update' ? this.calls.get(event.toolUseId) : undefined;

@@ -125,7 +125,7 @@ describe('MessageSearchBar (dropdown)', () => {
     mockGroveBench.searchEventHistory.mockResolvedValue([]);
     const { input, getByText } = renderBar();
     await typeQuery(input, 'zzz-nope');
-    expect(getByText('no results')).toBeInTheDocument();
+    expect(getByText('no results')).toHaveTextContent("no results, subagents aren't searched");
   });
 
   it('Escape closes the search', async () => {

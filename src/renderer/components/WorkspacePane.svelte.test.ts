@@ -18,6 +18,7 @@ import { linkedStore } from '../stores/linked.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
+import { checkpointStore } from '../stores/checkpoints.svelte.js';
 import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { dockStore } from '../stores/dock.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
@@ -114,6 +115,16 @@ describe('WorkspacePane in a conversation without git', () => {
     expect(document.querySelector('[data-thread]')).not.toHaveClass('hidden');
     expect(screen.queryByTitle('Back to the thread (Alt+1)')).toBeNull();
   });
+});
+
+it('counts the turns beside Overall, without working out what each changed', async () => {
+  store.sessions = [{ id: 'n1', branch: 'feat', repoPath: '/notes', status: 'running' }] as any;
+  messageStore.setActiveTab('n1', 'changes');
+  mockGroveBench.listCheckpoints.mockResolvedValueOnce([{ uuid: 'u2', turn: 2, ref: 'r2' }, { uuid: 'u1', turn: 1, ref: 'r1' }]);
+  render(WorkspacePane, { sessionId: 'n1' });
+  await waitFor(() => expect(screen.getByTitle(/What each turn changed/)).toHaveTextContent('By turn2'));
+  expect(mockGroveBench.getDiffHistory).not.toHaveBeenCalled();
+  checkpointStore.clear('n1');
 });
 
 describe('WorkspacePane thread view picker', () => {
@@ -441,7 +452,6 @@ describe('WorkspacePane load timing', () => {
     // Closed while its history is still on the way.
     unmount();
     answerPage({ events: [], totalCount: 0, startIndex: 0, turn: IDLE_TURN });
-    await waitFor(() => expect(messageStore.isHistoryLoaded('n1')).toBe(true));
     await new Promise((r) => setTimeout(r, 50));
     expect(mockGroveBench.reportTiming).not.toHaveBeenCalled();
   });
@@ -518,12 +528,18 @@ describe('WorkspacePane opening a thread at a message', () => {
     mockGroveBench.getEventHistoryPage.mockReset().mockResolvedValue({ events: [], totalCount: 0, startIndex: 0, turn: IDLE_TURN });
   });
 
-  it('goes to one further back than the newest page', async () => {
-    const log = Array.from({ length: 700 }, (_, i) => ({ type: 'user_message', text: `message ${i}`, uuid: `u${i}` }));
+  /** Main has this many messages for the thread, and gives pages of them. */
+  function historyOf(length: number) {
+    const log = Array.from({ length }, (_, i) => ({ type: 'user_message', text: `message ${i}`, uuid: `u${i}` }));
     mockGroveBench.getEventHistoryPage.mockImplementation((async (_id: string, limit: number, before = log.length) => {
       const startIndex = Math.max(0, before - limit);
       return { events: log.slice(startIndex, before), totalCount: log.length, startIndex, turn: IDLE_TURN };
     }) as never);
+    return log;
+  }
+
+  it('goes to one further back than the newest page', async () => {
+    historyOf(700);
     // Asked for before the thread's pane is there, as the finder does.
     messageStore.requestJump(SID, { eventIndex: 150, uuid: null, bookmarkId: '' });
     render(WorkspacePane, { sessionId: SID });
@@ -531,6 +547,45 @@ describe('WorkspacePane opening a thread at a message', () => {
     await waitFor(() => expect(scrolledTo).toHaveLength(1));
     expect(messageStore.getMessages(SID).find((m) => m.id === scrolledTo[0])).toMatchObject({ text: 'message 150' });
     expect(messageStore.pendingJumpBySession[SID]).toBeUndefined();
+  });
+
+  it('goes to one in a thread closed and opened again, its messages let go of or not', async () => {
+    const log = historyOf(700);
+    const { unmount } = render(WorkspacePane, { sessionId: SID });
+    await waitFor(() => expect(messageStore.isHistoryLoaded(SID)).toBe(true));
+    unmount();
+    for (const [at, freed] of [[150, true], [250, false], [690, true]] as const) {
+      if (freed) messageStore.freeMessages(SID);
+      scrolledTo = [];
+      messageStore.requestJump(SID, { eventIndex: at, uuid: null, bookmarkId: '' });
+      const pane = render(WorkspacePane, { sessionId: SID });
+
+      await waitFor(() => expect(messageStore.pendingJumpBySession[SID]).toBeUndefined());
+      expect(screen.queryByText(/^Couldn't/)).toBeNull();
+      await waitFor(() => expect(scrolledTo).toHaveLength(1));
+      const messages = messageStore.getMessages(SID);
+      expect(messages.find((m) => m.id === scrolledTo[0])).toMatchObject({ text: `message ${at}` });
+      // Each once, from as far back as it read.
+      expect(messages.map((m) => ('text' in m ? m.text : m.kind))).toEqual(log.slice(-messages.length).map((e) => e.text));
+      pane.unmount();
+    }
+  });
+
+  it('reads the history once when opened again before it was in', async () => {
+    const log = historyOf(3);
+    const page = { events: log, totalCount: log.length, startIndex: 0, turn: IDLE_TURN };
+    const answers: Array<() => void> = [];
+    mockGroveBench.getEventHistoryPage.mockImplementation((() => new Promise((r) => { answers.push(() => r(page)); })) as never);
+    render(WorkspacePane, { sessionId: SID }).unmount();
+    render(WorkspacePane, { sessionId: SID });
+    await waitFor(() => expect(answers).toHaveLength(2));
+
+    answers[0]();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(messageStore.isHistoryLoaded(SID)).toBe(false);
+    answers[1]();
+    await waitFor(() => expect(messageStore.isHistoryLoaded(SID)).toBe(true));
+    expect(messageStore.getMessages(SID)).toHaveLength(3);
   });
 
   it("says it couldn't when the history doesn't load, rather than wait", async () => {

@@ -57,6 +57,8 @@ class GitStatusStore {
   /** Checkouts whose next read someone waits on (GitStatusOptions.waiting). */
   private awaited = new Set<string>();
   private pendingTimeout = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Checkouts whose files changed while the window was hidden, not read since. */
+  private unseen = new Set<string>();
   /** Each session's repo default branch, looked up once. */
   private detectedBases = new Map<string, Promise<string>>();
   /** The base of the session's open PR, if any (set by the PR store). */
@@ -219,6 +221,7 @@ class GitStatusStore {
     const starting = this.starting.get(id);
     if (starting) return starting;
     this.lastFetch.set(id, Date.now());
+    this.unseen.delete(id);
     this.loadingBySession = { ...this.loadingBySession, [id]: true };
     // Whatever changed the files may have switched branches too.
     if (!parseCheckoutId(id).linkedRepo) void sessionStore.syncBranch(id);
@@ -338,6 +341,15 @@ class GitStatusStore {
     );
   }
 
+  /** A tool call changed files mid-turn: read the status again soon. Not
+   *  while the window is hidden, where nobody sees it: then as the turn ends
+   *  (its own refresh), or the window shows again (refreshOnFocus). */
+  filesChanged(sessionId: string): void {
+    if (this.suppressedSessions.has(sessionId)) return;
+    if (document.hidden) this.unseen.add(sessionId);
+    else this.scheduleRefresh(sessionId);
+  }
+
   /** Whether a thread runs on git, so has a status to read. */
   hasGit(sessionId: string): boolean {
     const session = sessionStore.sessions.find((s) => s.id === sessionId);
@@ -353,12 +365,25 @@ class GitStatusStore {
 
   /** Read the status again, for the thread on screen, when the window comes
    *  back into focus: git may have changed in another app meanwhile (a
-   *  commit in an editor, say). Returns a function that stops it. */
+   *  commit in an editor, say). And for every thread whose files changed
+   *  while the window was hidden, once it shows. Returns a function that
+   *  stops it. */
   refreshOnFocus(onScreen: () => string | null): () => void {
-    return window.groveBench.onWindowFocus(() => {
+    const stopFocus = window.groveBench.onWindowFocus(() => {
       const sessionId = onScreen();
       if (sessionId && this.hasGit(sessionId)) void this.refresh(sessionId);
     });
+    const onVisibilityChange = () => {
+      if (document.hidden) return;
+      // A moment later: the focus that comes with it reads the thread on
+      // screen, which would be read twice.
+      setTimeout(() => { for (const id of [...this.unseen]) void this.refresh(id); }, 100);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stopFocus();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }
 
   // ── Git write actions (proxy the CLI via IPC, then refresh status) ──
@@ -444,6 +469,7 @@ class GitStatusStore {
     // A read still out is older than this, so its answer isn't shown.
     this.shown.set(id, ++this.lastRead);
     this.detectedBases.delete(id);
+    this.unseen.delete(id);
     this.suppressedSessions.delete(id);
     this.opening.delete(id);
     this.awaited.delete(id);

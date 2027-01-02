@@ -4,7 +4,7 @@
   import { messageStore } from '../stores/messages.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
-  import { limitGrantText, limitReachedText, limitSetting, type LimitKind } from '../../shared/limits.js';
+  import { limitGrantText, limitReachedText, limitSetting, localDay, type LimitKind } from '../../shared/limits.js';
   import { PERMISSION_TIMEOUT_MINUTES } from '../../shared/types.js';
 
   let {
@@ -16,6 +16,8 @@
     resolved,
     decision,
     timedOut = false,
+    askedAt,
+    granted,
   }: {
     sessionId: string;
     requestId: string;
@@ -25,16 +27,29 @@
     resolved: boolean;
     decision?: 'continue' | 'stop';
     timedOut?: boolean;
+    askedAt?: number;
+    granted?: number;
   } = $props();
 
   let busy = $state(false);
 
   const spend = $derived(limit === 'dailySpend' || limit === 'threadSpend');
-  // The grant is the setting as it is now: Continue gives another round of it.
-  const grant = $derived(limitGrantText(limit, limitSetting(settingsStore.current, limit)));
+
+  let today = $state(localDay());
+  $effect(() => {
+    if (resolved || limit !== 'dailySpend') return;
+    const timer = setInterval(() => { today = localDay(); }, 30_000);
+    return () => clearInterval(timer);
+  });
+
+  // Continue gives another round of the setting as it is now. With the limit
+  // off, or today's spend started again at midnight, the thread just goes on.
+  const setting = $derived(limitSetting(settingsStore.current, limit));
+  const newDay = $derived(limit === 'dailySpend' && askedAt !== undefined && localDay(askedAt) !== today);
+  const grant = $derived(setting > 0 && !newDay ? ` for ${limitGrantText(limit, setting)}` : '');
 
   const resolvedLabel = $derived(
-    decision === 'continue' ? `continued for ${grant}`
+    decision === 'continue' ? `continued${granted !== undefined ? ` for ${limitGrantText(limit, granted)}` : ''}`
       : timedOut ? `stopped: no answer within ${PERMISSION_TIMEOUT_MINUTES} minutes`
         : 'stopped',
   );
@@ -71,7 +86,7 @@
   {:else}
     <div class="flex flex-wrap items-center gap-2 mt-2">
       <Button variant="outline-success" size="sm" onclick={() => respond('continue')} {busy}>
-        Continue for {grant}
+        Continue{grant}
       </Button>
       <Button variant="quiet" size="sm" onclick={() => respond('stop')} {busy} data-waiting-focus>Stop the turn</Button>
       <Button variant="link" size="inline" class="text-xs" onclick={() => settingsStore.openAt('limits')}>Change limits</Button>

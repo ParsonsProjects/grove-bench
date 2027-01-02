@@ -81,6 +81,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { backgroundFor } from './background-work.js';
 import { freezeLog, launchLabel } from './freeze-log.js';
+import { trackGit } from './git-underway.js';
 import { logger } from './logger.js';
 import { perfLine } from './perf-log.js';
 import {
@@ -107,6 +108,8 @@ export interface SpawnProcessOptions {
   shell?: boolean;
   /** Windows: its arguments as they are, with no quoting added (SpawnRequest). */
   verbatimArgs?: boolean;
+  /** 'latin1': its output with a character for each byte (SpawnRequest). */
+  encoding?: 'latin1';
   /** false: its output isn't an agent's (the commands runInAgentHost runs:
    *  gh, typeperf, the claude CLI's calls), so it is handed on without
    *  timeOutput, and the health line's "agent output" leaves it out. Kept in
@@ -1113,7 +1116,7 @@ export function runProcess(file: string, args: string[], options?: HostedOptions
 export function runProcess(file: string, args: string[], options?: HostedOptions): Promise<unknown> {
   const withPath = withGrovePath(options);
   const background = backgroundFor();
-  return processHost.run(file, args, background ? { ...withPath, ...background, background: true, timeout: withPath?.timeout ?? BACKGROUND_LIMIT_MS } : withPath);
+  return trackGit(file, args, processHost.run(file, args, background ? { ...withPath, ...background, background: true, timeout: withPath?.timeout ?? BACKGROUND_LIMIT_MS } : withPath));
 }
 
 /**

@@ -57,15 +57,40 @@ export interface Turn {
   prompt?: UserMessage;
   /** The messages after the prompt, in order. */
   msgs: ChatMessage[];
-  /** How the turn ended: its cost and time. None while it runs, or when it
-   *  was cut off. */
+  /** How the turn last ended. None while it runs, or when it was cut off. */
   result?: ResultMessage;
+  /** What the turn took and cost, as far as its results say. The agent can
+   *  carry on after it ended (settledCount), so there can be several, each
+   *  with only its own part. */
+  durationMs?: number;
+  costUsd?: number;
 }
 
 /** A run of rows drawn as they are (before the first prompt), or a turn. */
 export type ThreadGroup =
   | { kind: 'rows'; id: string; msgs: ChatMessage[] }
   | { kind: 'turn'; turn: Turn };
+
+/** How a turn ended, and what it took and cost. */
+type TurnFigures = Pick<Turn, 'result' | 'durationMs' | 'costUsd'>;
+
+function addResult(turn: TurnFigures, msg: ResultMessage): void {
+  turn.result = msg;
+  if (msg.durationMs !== undefined) turn.durationMs = (turn.durationMs ?? 0) + msg.durationMs;
+  if (msg.totalCostUsd !== undefined) turn.costUsd = (turn.costUsd ?? 0) + msg.totalCostUsd;
+}
+
+/** The figures of the thread's latest turn that has ended, as its summary
+ *  line has them. A result before the first prompt stands alone, as there. */
+export function lastTurnFigures(thread: readonly ChatMessage[]): TurnFigures {
+  const figures: TurnFigures = {};
+  const end = thread.findLastIndex((m) => m.kind === 'result');
+  const prompt = thread.findLastIndex((m, i) => i < end && isPrompt(m));
+  for (const msg of thread.slice(prompt < 0 ? Math.max(end, 0) : prompt, end + 1)) {
+    if (msg.kind === 'result') addResult(figures, msg);
+  }
+  return figures;
+}
 
 /**
  * The drawn messages in turns. `continuesTurn`: the first of them comes after
@@ -88,7 +113,7 @@ export function groupTurns(drawn: readonly ChatMessage[], continuesTurn: boolean
     }
     if (turn) {
       turn.msgs.push(msg);
-      if (msg.kind === 'result') turn.result = msg;
+      if (msg.kind === 'result') addResult(turn, msg);
       continue;
     }
     if (!rows) {

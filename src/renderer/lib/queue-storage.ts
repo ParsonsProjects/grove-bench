@@ -13,11 +13,12 @@
  *
  * A steer in its hold is saved ahead of the queue, and comes back in it.
  *
- * A new thread's first message is kept too, apart, until main has it in the
- * thread's history: setting the thread up can take minutes, and Grove Bench
- * may close meanwhile. It then comes back first in the thread's queue. What
- * the thread was to be started with is saved along with it, for when the
- * thread wasn't made (draftStore.recoverUnstarted).
+ * A new thread's first message is kept too, apart until main says the thread
+ * is made, and then with the queue until it is in the thread's history:
+ * setting the thread up can take minutes, and Grove Bench may close
+ * meanwhile. It then comes back first in the thread's queue. What the thread
+ * was to be started with is saved along with it while it is apart
+ * (draftStore.recoverUnstarted).
  */
 import type { QueuedMessage } from '../stores/messages.svelte.js';
 import { attachmentPayload, type AttachedFile } from './file-attachments.js';
@@ -92,7 +93,7 @@ export function saveQueue(sessionId: string, items: QueuedMessage[]): QueueSaved
 }
 
 /** Keep a new thread's first message, and what the thread starts with, until
- *  main has it (forgetFirstMessage). */
+ *  main says it is made (forgetFirstMessage). */
 export function saveFirstMessage(sessionId: string, item: Omit<QueuedMessage, 'id' | 'first'>, setup?: object): QueueSaved {
   return save(FIRST_PREFIX + sessionId, [{ ...item, id: `first-${sessionId}`, first: true }], setup);
 }
@@ -104,6 +105,17 @@ export function loadFirstSetup(sessionId: string): Record<string, unknown> {
     return setup && typeof setup === 'object' ? { ...setup } : {};
   } catch {
     return {};
+  }
+}
+
+/** The thread is made, and in its group: its first message stays. */
+export function forgetFirstSetup(sessionId: string): void {
+  try {
+    const key = FIRST_PREFIX + sessionId;
+    const { setup, ...rest } = JSON.parse(storage()?.getItem(key) ?? '{}') as Partial<SavedQueue>;
+    if (setup) localStorage.setItem(key, JSON.stringify(rest));
+  } catch {
+    // It stays, and is looked at again at the next start.
   }
 }
 

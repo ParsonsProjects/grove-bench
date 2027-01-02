@@ -1409,11 +1409,13 @@ export interface ClaudeUsageResponse {
  * Map the SDK's `/usage` response to the neutral ProviderUsage shape. SDK
  * utilization is a 0–100 percentage and resets are ISO strings; the neutral
  * shape uses 0–1 fractions and epoch seconds (matching rate_limit events).
- * Windows without a utilization value are dropped.
+ * Windows without a utilization value are dropped. Null when there is a plan
+ * but its figures couldn't be read just now: that says nothing new.
  */
-export function mapClaudeUsage(res: ClaudeUsageResponse | null | undefined, now = Date.now()): ProviderUsage {
+export function mapClaudeUsage(res: ClaudeUsageResponse | null | undefined, now = Date.now()): ProviderUsage | null {
   const plan = res?.subscription_type ?? null;
   const rl = res?.rate_limits;
+  if (res?.rate_limits_available && !rl) return null;
   if (!res?.rate_limits_available || !rl) return { available: false, plan, windows: [], fetchedAt: now };
 
   const windows: UsageWindow[] = [];
@@ -3198,7 +3200,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
         // of throwing from the status bar.
         const fn = (q as unknown as Record<string, unknown>)['usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET'];
         if (typeof fn !== 'function') return null;
-        const res = await (fn as () => Promise<ClaudeUsageResponse>).call(q);
+        // Without skipBehaviors it reads every transcript of the last seven
+        // days, for figures Grove doesn't show.
+        const res = await (fn as (opts: { skipBehaviors: boolean }) => Promise<ClaudeUsageResponse>).call(q, { skipBehaviors: true });
         return mapClaudeUsage(res);
       },
 

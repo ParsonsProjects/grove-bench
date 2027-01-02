@@ -89,6 +89,16 @@ describe('SelectionMenu: links in the selection', () => {
     expect(add.mock.calls[0][0].links![0]).not.toHaveProperty('shown');
   });
 
+  it("says so when the bookmark can't be saved, and keeps the selection", async () => {
+    vi.spyOn(bookmarkStore, 'add').mockRejectedValue(new Error("Couldn't save your bookmarks"));
+    store.error = null;
+    await select();
+    await fireEvent.click(await screen.findByText('Bookmark'));
+    await vi.waitFor(() => expect(store.error).toBe("Couldn't save your bookmarks"));
+    expect(screen.getByText('Bookmark')).toBeInTheDocument();
+    store.error = null;
+  });
+
   it('writes them into the prompt', async () => {
     await select();
 

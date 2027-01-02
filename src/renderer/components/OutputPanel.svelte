@@ -162,6 +162,35 @@
   // new history draws as a load. Scrolled up, it all joins below the reader
   // at once.
   let held = $state<{ from: number; to: number } | null>(null);
+  // ─── A jump far back leaves the messages between out ───
+  // Drawn to the end, a jump to the start of a long thread would freeze the
+  // window for seconds. So Detailed and Focus draw the messages around where
+  // it goes and the newest ones, and a row stands in for those between until
+  // the reader scrolls near it (drawIntoGap). Summary draws whole turns,
+  // their steps folded, which is quick enough.
+  /** The ids of the messages drawn on either side of the gap. */
+  let gap = $state.raw<{ above: string; below: string } | null>(null);
+  /** The messages left out, by index in filteredMessages. */
+  let gapRange = $derived.by(() => {
+    if (!gap || turnView) return null;
+    const { above, below } = gap;
+    const from = filteredMessages.findIndex((m) => m.id === above) + 1;
+    const to = filteredMessages.findLastIndex((m) => m.id === below);
+    return from > 0 && to > from ? { from, to } : null;
+  });
+
+  /** Leave out the messages from index `from` up to `to`, or none. */
+  function setGap(from: number, to: number) {
+    gap = !turnView && to > from ? { above: filteredMessages[from - 1].id, below: filteredMessages[to].id } : null;
+  }
+
+  /** Draw from the message at `index` on, but for a gap after the page it's
+   *  in when it's far above the ones drawn from `to` on. */
+  function drawFrom(index: number, to: number) {
+    visibleCount = Math.max(PAGE_SIZE, filteredMessages.length - index);
+    setGap(index + PAGE_SIZE, to);
+  }
+
   // The newest message drawn while hidden. Not state: only this effect reads it.
   let lastDrawnWhileHidden: { id: string | undefined } | null = null;
   $effect.pre(() => {
@@ -177,6 +206,7 @@
     const came = msgs.length - seen - 1;
     if (msgs.slice(seen + 1).some((m) => m.kind === 'user')) untrack(followLatest);
     if (came <= RENDER_BATCH || !untrack(() => shouldAutoScroll)) return;
+    if (untrack(() => gap)) untrack(followLatest);
     if (seen < 0) renderCap = RENDER_BATCH;
     else held = { from: seen + 1, to: msgs.length - RENDER_BATCH };
   });
@@ -217,6 +247,7 @@
     const id = row?.dataset.msgId ?? row?.querySelector<HTMLElement>('[data-msg-id]')?.dataset.msgId;
     const before = row ? placeOf(row, id).getBoundingClientRect().top : 0;
     const hadKeyboard = !!el?.contains(document.activeElement);
+    const from = el?.scrollTop ?? 0;
     change();
     await tick();
     // The "Load older" button may have gone, with the keyboard on it.
@@ -226,6 +257,8 @@
     if (!now) return;
     const moved = placeOf(now, id).getBoundingClientRect().top - before;
     if (Math.abs(moved) >= 1) el.scrollTop += moved;
+    // Further down than it was, but not by the reader (handleScroll).
+    last.top += el.scrollTop - from;
   }
 
   /** Where the reader sees a row's message `id`: the row itself, for a
@@ -266,14 +299,19 @@
   let drawn = $derived.by(() => {
     const all = filteredMessages;
     const start = windowStart(renderedCount);
-    if (held && held.to > start && held.to <= all.length) {
-      const before = all.slice(start, Math.max(start, held.from));
-      return { msgs: [...before, ...all.slice(held.to)], gapAt: before.length };
+    const out = held ?? gapRange;
+    if (out && out.to > start && out.to <= all.length) {
+      const before = all.slice(start, Math.max(start, out.from));
+      return { msgs: [...before, ...all.slice(out.to)], gapAt: before.length };
     }
     return { msgs: start > 0 ? all.slice(start) : all, gapAt: -1 };
   });
   let messages = $derived(drawn.msgs);
-  let rows = $derived(turnView ? [] : foldNarration(messages, notes));
+  let rows = $derived.by((): (ThreadRow | { kind: 'gap' })[] => {
+    if (turnView) return [];
+    if (!gapRange || held || drawn.gapAt < 0) return foldNarration(messages, notes);
+    return [...foldNarration(messages.slice(0, drawn.gapAt), notes), { kind: 'gap' }, ...foldNarration(messages.slice(drawn.gapAt), notes)];
+  });
 
   // ─── Summary: the drawn messages as turns ───
   /** A run of drawn messages starting at `first` comes after a prompt that
@@ -349,14 +387,15 @@
       if ((status === 'working' || status === 'attention') && foldedByReader[key]) foldedByReader[key] = false;
     }
   });
-  /** On a plan, a turn's cost isn't billed, so turns leave it out. */
-  let showCost = $derived(coveredByPlan(sessionId) !== true);
+  /** On a plan, a turn's cost isn't billed, so turns leave it out, and while
+   *  it isn't known whether it's one. */
+  let showCost = $derived(coveredByPlan(sessionId) === false);
   // Whether it's a plan isn't known until plan usage is asked for, which a
   // live turn's end does, but not a thread opened from history: ask, as the
   // status bar does (the store throttles and shares it across threads).
   $effect(() => {
     if (!paneShown || coveredByPlan(sessionId) !== null) return;
-    if (!groups.some((g) => g.kind === 'turn' && g.turn.result?.totalCostUsd !== undefined)) return;
+    if (!messages.some((m) => m.kind === 'result' && m.totalCostUsd !== undefined)) return;
     void untrack(() => usageStore.refresh(sessionId).catch(() => {}));
   });
 
@@ -436,6 +475,7 @@
   $effect(() => {
     sessionId; // track
     visibleCount = PAGE_SIZE;
+    gap = null;
     filledCount = 0;
     foldedByReader = {};
     stepsByReader = {};
@@ -483,6 +523,9 @@
   let jumpScrolling = false;
   /** Where the jump under way scrolls to (-1: it hasn't begun to). */
   let jumpTop = -1;
+  /** Counts the jumps, the places kept (keepPlaceInView) and the reader's own
+   *  moves, so that one knows when another has taken the view over. */
+  let viewTaken = 0;
 
   async function loadOlderOnScroll() {
     if (jumpScrolling || renderCap !== Infinity || held) return;
@@ -505,6 +548,36 @@
     const drawn = filteredMessages.length - olderCount;
     visibleCount = Math.min(drawn + PAGE_SIZE, filteredMessages.length);
     renderCap = drawn + RENDER_BATCH;
+  }
+
+  /** Scrolling near the gap a jump left draws on into it, a batch per frame:
+   *  below the reader coming down to it, above the one coming up. */
+  let drawingIntoGap = false;
+  async function drawIntoGap() {
+    if (drawingIntoGap) return;
+    drawingIntoGap = true;
+    try {
+      while (gapRange && paneShown && !jumpScrolling && renderCap === Infinity && !held) {
+        const el = scrollContainer;
+        const row = el?.querySelector('[data-gap]')?.getBoundingClientRect();
+        if (!el || el.clientHeight === 0 || !row) return;
+        const view = el.getBoundingClientRect();
+        if (row.top > view.bottom + el.clientHeight || row.bottom < view.top - el.clientHeight) return;
+        const { from, to } = gapRange;
+        if (row.top >= view.top) setGap(from + RENDER_BATCH, to);
+        else await keepingPlace(() => setGap(from, to - RENDER_BATCH));
+        await new Promise(requestAnimationFrame);
+      }
+    } finally {
+      drawingIntoGap = false;
+    }
+  }
+
+  /** The gap's buttons: the next `count` messages below the ones above it. */
+  function drawMoreOfGap(count: number) {
+    if (!gapRange) return;
+    setGap(gapRange.from + count, gapRange.to);
+    void keepFocus(() => scrollContainer?.querySelector('[data-gap] button'), () => scrollContainer);
   }
 
   /** Read the next page of history into the store. False if none loaded
@@ -584,6 +657,7 @@
   }
 
   function endJumpScroll() {
+    viewTaken++;
     jumpScrolling = false;
   }
 
@@ -593,6 +667,7 @@
     const el = scrollContainer;
     if (!el) return;
     shouldAutoScroll = false;
+    viewTaken++;
     jumpScrolling = true;
     const row = target instanceof Element;
     const { top, height } = target.getBoundingClientRect();
@@ -608,15 +683,20 @@
   }
 
   /** A jump has got where it was going. At the very end, new output is
-   *  followed again. */
+   *  followed again, but not with the gap in view: then the end is only near
+   *  for as long as the messages before it are left out. */
   function jumpOver() {
     endJumpScroll();
+    const el = scrollContainer;
+    const gapRow = el?.querySelector('[data-gap]');
+    const gapInView = !!el && !!gapRow && gapRow.getBoundingClientRect().bottom > el.getBoundingClientRect().top;
+    if (el && el.clientHeight > 0 && !gapInView && el.scrollHeight - el.scrollTop - el.clientHeight < 2) shouldAutoScroll = true;
     handleScroll();
   }
 
   function handleScrollEnd() {
-    // Not the end of a scroll from before the jump.
-    if (jumpScrolling && scrollContainer && Math.abs(scrollContainer.scrollTop - jumpTop) < 2) jumpOver();
+    // Not the end of a scroll from before the jump, nor before it began to.
+    if (jumpScrolling && jumpTop >= 0 && scrollContainer && Math.abs(scrollContainer.scrollTop - jumpTop) < 2) jumpOver();
   }
 
   /** The lowest scrollTop since a key or the wheel scrolled up while
@@ -650,12 +730,17 @@
     atEnd = { drawn: messages, streamed: streamingText };
   }
 
-  /** The reader goes down with the end still far off, though no output has
-   *  come since the view was there: through something they opened at the end,
-   *  which made the thread longer with no scroll to tell of it. */
+  /** The reader goes down. At the very end no scroll comes to say so, so new
+   *  output is followed from here. With the end still far off, though no
+   *  output has come since the view was there, they go through something they
+   *  opened at the end, which made the thread longer with no scroll to tell
+   *  of it. */
   function readerScrollsDown(el: HTMLElement) {
     const below = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (below >= FOLLOW_PX && messages === atEnd.drawn && streamingText === atEnd.streamed) shouldAutoScroll = false;
+    if (below < 2) {
+      movedUpTo = null;
+      shouldAutoScroll = true;
+    } else if (below >= FOLLOW_PX && messages === atEnd.drawn && streamingText === atEnd.streamed) shouldAutoScroll = false;
   }
 
   function readerScrollsUp(el: HTMLElement) {
@@ -678,9 +763,7 @@
     if (!el || e.ctrlKey || e.shiftKey || e.deltaY === 0) return;
     if (e.deltaY > 0) {
       movedUpTo = null;
-      // At the very end, where no scroll comes to say so.
-      if (el.scrollHeight - el.scrollTop - el.clientHeight < 2) shouldAutoScroll = true;
-      else readerScrollsDown(el);
+      readerScrollsDown(el);
     }
     else if (shouldAutoScroll && !scrollsUpInside(e.target, el)) readerScrollsUp(el);
   }
@@ -816,6 +899,7 @@
     currentMatchId = id;
     // Not following new output, nor drawing above, from here to the scroll.
     shouldAutoScroll = false;
+    viewTaken++;
     jumpScrolling = true;
     jumpTop = -1;
     requestAnimationFrame(() => void (async () => {
@@ -853,11 +937,9 @@
       await tick();
     }
     // If the target is older than the rendered window, expand to include it.
-    if (hasOlderMessages && !messages.some((m) => m.id === id)) {
+    if (!messages.some((m) => m.id === id)) {
       const matchIdx = filteredMessages.findIndex((m) => m.id === id);
-      if (matchIdx >= 0) {
-        visibleCount = Math.max(visibleCount, filteredMessages.length - matchIdx);
-      }
+      if (matchIdx >= 0) drawFrom(matchIdx, gapRange?.to ?? olderCount);
       await tick();
     }
     // In Summary, the turn it's in may be folded, or its steps hidden.
@@ -1276,6 +1358,11 @@
     const msgs = filteredMessages;
     const prev = prevMessages;
     prevMessages = msgs;
+    // A message beside the gap went (a rewind, another view): the newest page.
+    if (untrack(() => gap && !gapRange)) {
+      gap = null;
+      visibleCount = PAGE_SIZE;
+    }
     if (msgs.length <= prev.length) return;
     const last = msgs.at(-1);
     // A prompt sent, not one already last when an older page joined above.
@@ -1285,8 +1372,9 @@
     }
     untrack(() => {
       // Following, the window slides. Not off the turns the fill drew above a
-      // short one in Summary, or it would draw them again, over and over.
-      if (!hasOlderMessages || (shouldAutoScroll && !(turnView && filledCount > 0))) return;
+      // short one in Summary, or it would draw them again, over and over, nor
+      // off the messages above a gap.
+      if (!hasOlderMessages || (shouldAutoScroll && !gap && !(turnView && filledCount > 0))) return;
       // Scrolled up to read: the window runs from the oldest message drawn
       // (maybe the one being read) to the end, so new output grows it
       // instead of sliding it, and an older page joining above stays out.
@@ -1316,32 +1404,52 @@
   async function keepPlaceInView() {
     const el = scrollContainer;
     if (!el || el.clientHeight === 0) return;
+    endJumpScroll();
     if (shouldAutoScroll) {
       await tick();
       if (shouldAutoScroll) toEnd(el);
       return;
     }
     const viewTop = el.getBoundingClientRect().top;
-    const seen = [...el.querySelectorAll<HTMLElement>('[data-msg-id]')].find((m) => m.getBoundingClientRect().bottom > viewTop);
+    // One in a closed fold is where the fold is, not where it would be open.
+    const rowOf = (m: HTMLElement) => m.closest<HTMLElement>('details[data-notes]:not([open])') ?? m;
+    const seen = [...el.querySelectorAll<HTMLElement>('[data-msg-id]')].find((m) => rowOf(m).getBoundingClientRect().bottom > viewTop);
     const at = seen ? thread.findIndex((m) => m.id === seen.dataset.msgId) : -1;
     if (!seen || at < 0) return;
-    const before = seen.getBoundingClientRect().top - viewTop;
+    const before = rowOf(seen).getBoundingClientRect().top - viewTop;
     // The view may leave the message out: the last one before it, then.
     const upTo = new Set(thread.slice(0, at + 1).map((m) => m.id));
     const nearest = Math.max(0, filteredMessages.findLastIndex((m) => upTo.has(m.id)));
     drawAll();
-    visibleCount = Math.max(PAGE_SIZE, filteredMessages.length - nearest);
+    drawFrom(nearest, filteredMessages.length - PAGE_SIZE);
+    // Until it's in its place, a scroll isn't the reader's: the browser makes
+    // one when the thread gets shorter.
+    const taken = ++viewTaken;
+    jumpScrolling = true;
+    jumpTop = -1;
     await tick();
-    // Nor is all of it drawn: a turn's steps are folded.
-    const rows = new Map([...el.querySelectorAll<HTMLElement>('[data-msg-id]')].map((m) => [m.dataset.msgId, m]));
-    const shown = filteredMessages.slice(0, nearest + 1).findLast((m) => rows.has(m.id));
-    const message = rows.get(shown?.id);
-    const row = message?.closest<HTMLElement>('details[data-notes]:not([open])') ?? message;
-    if (!row) return;
-    const { top, height } = row.getBoundingClientRect();
-    // As far down as it was, if it's the same one, with some of it in view.
-    const to = shown?.id === seen.dataset.msgId ? Math.max(before, Math.min(0, FOLLOW_PX - height)) : 0;
-    el.scrollTop += top - viewTop - to;
+    while (viewTaken === taken && el.clientHeight > 0) {
+      // Nor is all of it drawn: a turn's steps are folded.
+      const rows = new Map([...el.querySelectorAll<HTMLElement>('[data-msg-id]')].map((m) => [m.dataset.msgId, m]));
+      const shown = filteredMessages.findLast((m) => upTo.has(m.id) && rows.has(m.id));
+      const message = rows.get(shown?.id);
+      const row = message && rowOf(message);
+      if (!row) break;
+      const { top, height } = row.getBoundingClientRect();
+      // As far down as it was, if it's the same one, with some of it in view.
+      const to = shown?.id === seen.dataset.msgId ? Math.max(before, Math.min(0, FOLLOW_PX - height)) : 0;
+      const place = el.scrollTop + top - viewTop - to;
+      el.scrollTop = place;
+      // Folded, a page of messages can be a few lines, with too little under
+      // the place to scroll to it: draw on into the gap until there is enough.
+      if (!gapRange || (place - el.scrollTop < 1 && el.scrollHeight > el.clientHeight)) break;
+      setGap(gapRange.from + PAGE_SIZE, gapRange.to);
+      await new Promise(requestAnimationFrame);
+    }
+    if (viewTaken !== taken) return;
+    endJumpScroll();
+    last = { top: el.scrollTop, height: el.scrollHeight, drawn: messages };
+    if (gap) void drawIntoGap();
   }
 
   $effect(() => {
@@ -1463,14 +1571,16 @@
     // Only the reader's scroll stops it, up, or down through something they
     // opened (readerScrollsDown), and getting to the end starts it. Not how
     // far off the end is: when much comes at once, the scroll to where the
-    // end was finds the new end far below.
+    // end was finds the new end far below. Nor the end coming up to the view
+    // as the thread gets shorter (another view, something folded).
     if (movedUpTo !== null) shouldAutoScroll = false;
     else if (below < 2 || (moved > 0 && below < FOLLOW_PX)) {
-      shouldAutoScroll = true;
+      if (moved > 0) shouldAutoScroll = true;
       noteAtEnd();
     } else if (moved <= -1 && (sameThread || dragging)) shouldAutoScroll = false;
     else if (moved >= 1 && (sameThread || dragging)) readerScrollsDown(scrollContainer);
     if (!shouldAutoScroll && scrollTop < clientHeight) void loadOlderOnScroll();
+    if (gap) void drawIntoGap();
   }
 
   function scrollToBottom() {
@@ -1492,6 +1602,7 @@
     endJumpScroll();
     shouldAutoScroll = true;
     movedUpTo = null;
+    gap = null;
     visibleCount = Math.max(PAGE_SIZE, filledCount);
   }
 </script>
@@ -1624,10 +1735,32 @@
     </div>
   {/snippet}
 
-  {#snippet threadRows(list: ThreadRow[])}
-    {#each list as row (row.kind === 'message' ? row.msg.id : `notes-${row.msgs[0].id}`)}
+  {#snippet threadRows(list: (ThreadRow | { kind: 'gap' })[])}
+    {#each list as row (row.kind === 'message' ? row.msg.id : row.kind === 'gap' ? 'gap' : `notes-${row.msgs[0].id}`)}
       {#if row.kind === 'message'}
         {@render messageRow(row.msg, true)}
+      {:else if row.kind === 'gap'}
+        {@const count = gapRange ? gapRange.to - gapRange.from : 0}
+        <div data-gap class="flex items-center justify-center gap-2 py-2 relative z-10 [overflow-anchor:none]">
+          <Button
+            variant="subtle"
+            size="xs"
+            onclick={() => drawMoreOfGap(PAGE_SIZE)}
+            class="bg-card/80"
+          >
+            &darr; Load {Math.min(PAGE_SIZE, count)} newer messages
+          </Button>
+          {#if count > PAGE_SIZE}
+            <Button
+              variant="subtle"
+              size="xs"
+              onclick={() => drawMoreOfGap(count)}
+              class="bg-card/80"
+            >
+              Show all ({count})
+            </Button>
+          {/if}
+        </div>
       {:else}
         <!-- Keyed by its first note, so it stays open as more notes join. -->
         <details data-notes class="py-1 text-xs" use:watchRow>

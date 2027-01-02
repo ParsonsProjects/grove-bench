@@ -19,6 +19,7 @@
   import FilesMadeBlock from './FilesMadeBlock.svelte';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { coveredByPlan } from '$lib/plan-cost.svelte.js';
   import { focusImagesOnly, type MessageViewMode } from '$lib/message-view.js';
 
   let { sessionId, msg, viewMode, headless = false }: {
@@ -117,6 +118,8 @@
     resolved={msg.resolved}
     decision={msg.decision}
     timedOut={msg.timedOut}
+    askedAt={msg.askedAt}
+    granted={msg.granted}
   />
 
 {:else if msg.kind === 'thinking'}
@@ -159,7 +162,7 @@
   <div class="py-1 border-t border-border mt-1">
     <div class="text-xs text-muted-foreground">
       {msg.isError ? 'completed with errors' : 'done'}
-      {#if msg.totalCostUsd !== undefined && viewMode !== 'focus'}
+      {#if msg.totalCostUsd !== undefined && viewMode !== 'focus' && coveredByPlan(sessionId) === false}
         <span class="ml-2">${msg.totalCostUsd.toFixed(4)}</span>
       {/if}
       {#if msg.durationMs !== undefined && viewMode !== 'focus'}

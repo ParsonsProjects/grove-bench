@@ -276,6 +276,14 @@ describe('shipTrack next', () => {
     expect(t.next).toMatchObject({ headline: 'Changes requested', detail: 'From alice.', action: 'address-reviews', tone: 'act' });
   });
 
+  it('waits for the reviewer once no comment is left to answer, after what else the PR needs', () => {
+    const asked = pr({ checks: green, reviewDecision: 'CHANGES_REQUESTED', reviewers: [{ login: 'alice', state: 'changes_requested' }] });
+    expect(next({ pr: asked, openComments: 2 })).toEqual({ next: 'act: Changes requested [address-reviews]', marked: true });
+    expect(next({ pr: asked, openComments: 0 })).toEqual({ next: 'wait: Waiting for another review [open-pr]', marked: false });
+    expect(track({ pr: asked, openComments: 0 }).next?.detail).toBe('No comments are left to answer. alice asked for changes and has to look again.');
+    expect(next({ pr: { ...asked, mergeState: 'dirty', baseRefName: 'main' }, openComments: 0 }).next).toContain('Conflicts with main');
+  });
+
   it('calls for conflicts and a branch behind its base, but only waits on a draft, running checks or a review', () => {
     expect(next({ pr: pr({ checks: green, mergeState: 'dirty', baseRefName: 'main' }) })).toEqual({ next: 'act: Conflicts with main [resolve-conflicts]', marked: true });
     expect(next({ pr: pr({ checks: green, mergeState: 'behind', baseRefName: 'main' }) })).toEqual({ next: 'act: Behind main [update-branch]', marked: true });
@@ -307,6 +315,7 @@ describe('shipTrack next', () => {
     expect(t.stage.state).toBe('todo');
     expect(t.steps[4]).toMatchObject({ state: 'todo', detail: 'blocked' });
     expect(t.next?.detail).toContain("A rule on main isn't met, and GitHub doesn't say which here");
+    expect(t.next?.detail).toContain('which you can resolve under Comments');
     expect(track({ sync: pushed, pr: { ...blocked, mergeState: 'clean' } }).stage.state).toBe('done');
     // One it does list is said in its own words.
     expect(track({ sync: pushed, pr: { ...blocked, reviewDecision: 'REVIEW_REQUIRED' } }).steps[4].detail).toBe('');

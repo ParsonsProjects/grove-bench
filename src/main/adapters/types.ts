@@ -52,6 +52,10 @@ export interface AgentCapabilities {
    *  current tool calls finish (AgentQueryHandle.steer). Other agents queue
    *  it for the next turn. */
   steering?: boolean;
+  /** False: saying no to a request tells the agent only that, without the
+   *  message (PermissionResponse). What the user typed with it is then sent
+   *  as their next message (messageStore.submitReply). */
+  denyMessages?: boolean;
   /** Supports image attachments in messages */
   imageAttachments: boolean;
   /** Supports structured JSON output */

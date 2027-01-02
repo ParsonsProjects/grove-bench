@@ -17,6 +17,7 @@ beforeEach(() => {
   usageStore.reset();
   sessionStore.sessions = [{ id: SID, branch: 'b', repoPath: '/r', status: 'running', agentType: 'claude-code' }] as any;
   mockGroveBench.getUsage.mockResolvedValue(SNAPSHOT);
+  mockGroveBench.getCachedUsage.mockResolvedValue(null);
 });
 
 describe('usageStore.refresh', () => {
@@ -54,9 +55,42 @@ describe('usageStore.refresh', () => {
     expect(usageStore.get('claude-code')?.plan).toBe('max');
 
     mockGroveBench.getUsage.mockRejectedValueOnce(new Error('boom'));
-    await usageStore.refresh(SID);
+    await usageStore.refresh(SID, { minAgeMs: 0 });
+    expect(mockGroveBench.getUsage).toHaveBeenCalledTimes(2);
     expect(usageStore.get('claude-code')?.plan).toBe('max');
     expect(usageStore.loading['claude-code']).toBe(false);
+  });
+
+  it('waits after a try that gave no figures, as after one that did, but not when asked to look', async () => {
+    mockGroveBench.getUsage.mockResolvedValue(null);
+    for (let i = 0; i < 3; i++) await usageStore.refresh(SID);
+    expect(mockGroveBench.getUsage).toHaveBeenCalledTimes(1);
+
+    // The popup opening: the figures show as soon as there are some.
+    mockGroveBench.getUsage.mockResolvedValue(SNAPSHOT);
+    await usageStore.refresh(SID, { minAgeMs: 15_000 });
+    expect(usageStore.get('claude-code')).toEqual(SNAPSHOT);
+  });
+
+  it('asks again a minute after a try that gave no figures', async () => {
+    vi.useFakeTimers();
+    try {
+      mockGroveBench.getUsage.mockRejectedValueOnce(new Error('offline'));
+      await usageStore.refresh(SID);
+      vi.advanceTimersByTime(USAGE_REFRESH_MIN_AGE_MS);
+      await usageStore.refresh(SID);
+      expect(usageStore.get('claude-code')).toEqual(SNAPSHOT);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("doesn't wait after a thread with no agent running couldn't say", async () => {
+    sessionStore.sessions = [...sessionStore.sessions, { id: 'closed', branch: 'c', repoPath: '/r', status: 'stopped', agentType: 'claude-code' }] as any;
+    mockGroveBench.getUsage.mockResolvedValueOnce(null);
+    await usageStore.refresh('closed');
+    await usageStore.refresh(SID);
+    expect(usageStore.get('claude-code')).toEqual(SNAPSHOT);
   });
 
   it('falls back to a shared default key for sessions without an agent type', () => {

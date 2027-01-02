@@ -24,6 +24,8 @@ export interface WorktreeConfig {
   id?: string;
   /** Which adapter will run in this worktree (for generating agent-specific settings). */
   adapterType?: string;
+  /** What is set up in the worktree once it is made (the manifest's settingUp). */
+  settingUp?: string[];
 }
 
 /** A folder the user picked to add as a project. A folder outside any git
@@ -214,6 +216,11 @@ export interface SessionInfo {
   createdAt: number;
   /** User-assigned display name — shown instead of branch when set. */
   displayName?: string | null;
+  /** A new thread whose worktree is being made or set up: its agent starts
+   *  after that, and the worktree may not be listed yet. */
+  settingUp?: true;
+  /** One of those that will work in the project folder. */
+  direct?: true;
 }
 
 /** Who wrote a conversation's goal: generated ('auto') or typed ('user').
@@ -547,8 +554,9 @@ export type AgentEvent =
   | { type: 'status'; message: string; level?: 'warning'; newConversation?: true }
   /** `auth`: a sign-in failure, so the UI offers a way to fix it. `keyRejected`:
    *  the provider refused the credentials outright (a bad or revoked key).
-   *  `undelivered`: the last message never reached the agent (ipc.ts). */
-  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; undelivered?: boolean }
+   *  `undelivered`: the last message never reached the agent (ipc.ts);
+   *  `uuid` is the one the window gave it. */
+  | { type: 'error'; message: string; auth?: boolean; keyRejected?: boolean; undelivered?: boolean; uuid?: string }
   | { type: 'process_exit'; exitCode?: number }
   /** The agent did a /clear: it has started afresh and remembers nothing
    *  above. Only the agent's adapter sends it, so nothing empties a thread for
@@ -641,10 +649,12 @@ export type AgentEvent =
     }
   // A limit was reached (shared/limits.ts): the thread waits before its next
   // tool call until the user continues or stops. `used` and `reachedAt` are
-  // in the limit's units (USD, tool calls, minutes).
-  | { type: 'limit_request'; requestId: string; limit: LimitKind; used: number; reachedAt: number; nextAllowance: number }
+  // in the limit's units (USD, tool calls, minutes). `at`: when it asked.
+  | { type: 'limit_request'; requestId: string; limit: LimitKind; used: number; reachedAt: number; nextAllowance: number; at?: number }
   // How it ended. `allowance`: the new point to stop at after Continue, kept
-  // in the log so a thread's spend allowance survives a restart.
+  // in the log so a thread's spend allowance survives a restart, and
+  // `setting` the round of the limit it gave. Neither when nothing was in
+  // the way any more (a new day, the limit turned off).
   | { type: 'limit_resolved'; requestId: string; limit: LimitKind; decision: 'continue' | 'stop'; allowance?: number; setting?: number; reason?: 'timeout' | 'withdrawn' }
   // Memory auto-save status. `savedTo`: how many of the history's events have
   // been read for memory by then, so a thread opened again isn't read afresh,
@@ -1347,6 +1357,10 @@ export interface PrReviewComment {
    *  account may do to that. */
   thread?: { id: string; canReply?: true; /** Or reopen it, when resolved. */ canResolve?: true };
 }
+
+/** How the failure ends when a reply to a review comment may have been posted
+ *  all the same (prReply). */
+export const PR_REPLY_UNSURE = 'The reply may still have been posted, so check the PR before you post it again.';
 
 /** GitHub's own limit on a comment's length. */
 export const MAX_COMMENT_CHARS = 65_536;
@@ -2307,8 +2321,10 @@ export interface GroveBenchAPI {
   getCheckoutSharers(sessionId: string): Promise<string[]>;
 
   // Agent I/O (replaces terminal I/O)
-  /** `opts.continued`: Continue on a cut-off turn sends it (cut-off.ts). */
-  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean; replaces?: string[] }): void;
+  /** `opts.continued`: Continue on a cut-off turn sends it (cut-off.ts).
+   *  `opts.uuid`: the uuid its user_message is to have, so the window knows it
+   *  again. One main has already isn't sent a second time. */
+  sendMessage(sessionId: string, content: string, images?: ImageAttachment[], files?: FileAttachment[], opts?: { continued?: boolean; replaces?: string[]; uuid?: string }): void;
   /** Dismiss the turn a thread had cut off (cut-off.ts). False when there was
    *  nothing to dismiss, or no thread. */
   dismissCutOff(sessionId: string): Promise<boolean>;
@@ -2420,6 +2436,10 @@ export interface GroveBenchAPI {
   dismissTrashedThreads(): Promise<void>;
   openTrashedThreads(): Promise<void>;
   onTrashedThreadsChanged(callback: () => void): () => void;
+
+  /** Whether threads' newest messages can't be saved right now. */
+  getSaveTrouble(): Promise<SaveTrouble | null>;
+  onSaveTroubleChanged(callback: () => void): () => void;
 
   /** Branches kept though asked to go, by the sweep finishing a delete later
    *  or as a project left a thread. Each is given once: take them only to
@@ -3086,6 +3106,13 @@ export interface SettingsLeftOut {
   copies: string[];
   /** The last couldn't be copied: nothing is saved over the file until it is. */
   notSaving: boolean;
+}
+
+/** Threads' newest messages can't be written to their history files, and are
+ *  kept in memory until they can (main's session-event-store.ts). */
+export interface SaveTrouble {
+  /** The disk has no room. */
+  full: boolean;
 }
 
 /** How much the app log keeps: everything, no debug lines, or warnings and
@@ -3934,6 +3961,8 @@ export const IPC = {
   TRASHED_THREADS_OPEN: 'trashedThreads:open',
   /** Main → renderer: the sweep put more there, or removed a thread with none. */
   TRASHED_THREADS_CHANGED: 'trashedThreads:changed',
+  SAVE_TROUBLE_GET: 'saveTrouble:get',
+  SAVE_TROUBLE_CHANGED: 'saveTrouble:changed',
   /** Renderer → main: the branches kept since it last asked (KeptBranch). */
   KEPT_BRANCHES_TAKE: 'keptBranches:take',
   /** Main → renderer: there are some. */

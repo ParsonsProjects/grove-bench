@@ -54,7 +54,7 @@ import {
   loadOpenTabs, loadSessionSort, loadSidebarWidth, loadCollapsedPanels,
   saveCollapsedPanels, flushPendingSaves, validateAppState, upgradeAppState, APP_STATE_SCHEMA_VERSION,
   loadPrerequisiteCache, loadAgentSignIn, saveAgentSignIn, forgetAgentSignIn, loadModelCatalog, saveModelCatalog, loadUsageSnapshot, saveUsageSnapshot,
-  loadSkillSuggestionCache, saveSkillSuggestionCache,
+  loadSkillSuggestionCache, saveSkillSuggestionCache, forgetSkillSuggestions,
   mergeProjects, listProjects, lastAddedProject, rememberProject, forgetProject, removedProjects,
   loadConversationGroups, saveConversationGroups,
   loadTodoSessionIds, saveTodoSessionIds, loadPinnedSessionIds, savePinnedSessionIds, loadSnoozedSessions, saveSnoozedSessions,
@@ -292,6 +292,40 @@ describe('validateAppState', () => {
 });
 
 describe('saving', () => {
+  it("leaves a newer version's file alone until something changes, and copies it first", async () => {
+    const newer = { schemaVersion: V + 1, openTabIds: ['a'], brandNew: { kept: true } };
+    const file = useDisk(newer);
+    expect(loadOpenTabs()).toEqual(['a']);
+    await appStateSaved();
+    flushPendingSaves();
+    expect(file.get()).toEqual(newer);
+
+    // No copy, no save: it is tried again later.
+    sync.copyFileSync.mockImplementationOnce(() => { throw disk.error('ENOSPC', FILE); });
+    saveOpenTabs(['b']);
+    flushPendingSaves();
+    expect(file.get()).toEqual(newer);
+
+    const copied: [string, string][] = [];
+    sync.copyFileSync.mockImplementation((from: string, to: string) => { copied.push([to, disk.files.get(from)!]); });
+    flushPendingSaves();
+    saveOpenTabs(['c']);
+    flushPendingSaves();
+    sync.copyFileSync.mockReset();
+    expect(copied).toEqual([[expect.stringMatching(/app-state-copy-[0-9a-f]{8}\.json$/), JSON.stringify(newer)]]);
+    expect(file.get()).toMatchObject({ schemaVersion: V, openTabIds: ['c'] });
+  });
+
+  it('keeps what a later version with the same schema added, but not what nothing reads any more', () => {
+    const file = useDisk({ schemaVersion: V, openTabIds: ['a'], brandNew: { kept: true }, activeTabId: 'a', knownSkills: {} });
+    saveOpenTabs(['b']);
+    flushPendingSaves();
+    expect(file.get()).toMatchObject({ openTabIds: ['b'], brandNew: { kept: true } });
+    expect(file.get()).not.toHaveProperty('activeTabId');
+    expect(file.get()).not.toHaveProperty('knownSkills');
+    expect(loadAppState()).not.toHaveProperty('brandNew');
+  });
+
   it('coalesces rapid saves into one background write and keeps other fields', async () => {
     const file = useDisk({ schemaVersion: V, openTabIds: ['keep'] });
     saveUnreadSessionIds(['a']);
@@ -394,6 +428,15 @@ describe('saving', () => {
     unlock();
     expect(loadTrashedThreads()).toEqual([old, added]);
     expect(loadSkillSuggestionCache('/r')).toMatchObject({ suggestions: [{ id: 'new' }], dismissedIds: ['d', 'f'], dismissedEvidence: ['e', 'g'], analyzedAt: 2 });
+  });
+
+  it("drops a removed project's skill suggestions, and no other's", () => {
+    const file = useDisk({ schemaVersion: V, skillSuggestions: { '/a': cache('x'), '/b': cache('y') } });
+    forgetSkillSuggestions('/a');
+    flushPendingSaves();
+    expect(loadSkillSuggestionCache('/a')).toBeNull();
+    expect(file.get()).toMatchObject({ skillSuggestions: { '/b': cache('y') } });
+    expect(JSON.stringify(file.get())).not.toContain('/a');
   });
 
   it('remembers the threads whose files are in the trash', async () => {

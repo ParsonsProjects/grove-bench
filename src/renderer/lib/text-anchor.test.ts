@@ -138,6 +138,14 @@ describe('findPhrase', () => {
     expect(findPhrase(el, '`this`')?.toString()).toBe('`this`');
   });
 
+  it('finds what a search does: other accents, quote marks and underscores', () => {
+    const el = mount('<p>It\u2019s the cafe\u0301 on <em>very</em> snake_case</p>');
+    expect(findPhrase(el, "it's the CAFÉ")?.toString()).toBe('It\u2019s the cafe\u0301');
+    expect(findPhrase(el, 'cafe on')?.toString()).toBe('cafe\u0301 on');
+    expect(findPhrase(el, '_very_ snake\\_case')?.toString()).toBe('very snake_case');
+    expect(findPhrase(mount('<p>Go to <b>İstanbul</b></p>'), 'to istanbul')?.toString()).toBe('to İstanbul');
+  });
+
   it('is null when the row has none, or nothing was searched', () => {
     const el = mount('<p>Something</p><button>hidden words</button>');
     expect(findPhrase(el, 'hidden')).toBeNull();

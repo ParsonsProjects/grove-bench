@@ -487,7 +487,7 @@ describe('starting in the background', () => {
 
   it('keeps the screen on an empty draft with the same settings', async () => {
     expect(await draftStore.start({ background: true })).toBe(true);
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix the login', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix the login', undefined, undefined, { uuid: expect.any(String) });
     expect(store.activeSessionId).toBeNull();
     expect(draftStore.visible).toBe(true);
     expect(draftStore.draft).toMatchObject({ repoPath: '/repo/one', model: 'haiku', controls: { permissionMode: 'plan' }, text: '' });
@@ -586,11 +586,11 @@ describe('draftStore.start', () => {
 
     expect(await draftStore.start()).toBe(true);
     expect(createSessionMock()).toHaveBeenCalledWith(expect.objectContaining({ repoPath: '/repo/one', branchName: '', baseBranch: 'main' }));
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined, { uuid: expect.any(String) });
     expect(addUserMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
     // Kept for the next run until main has it in the thread's history.
     expect(loadQueues().new1).toMatchObject([{ outgoing: 'Fix API-12 login crash', typed: { text: 'Fix API-12 login crash' } }]);
-    messageStore.ingestEvent('new1', { type: 'user_message', text: 'Fix API-12 login crash', uuid: 'u1' });
+    messageStore.ingestEvent('new1', { type: 'user_message', text: 'Fix API-12 login crash', uuid: mockGroveBench.sendMessage.mock.calls[0][4]!.uuid });
     expect(loadQueues().new1).toBeUndefined();
     expect(store.activeSessionId).toBe('new1');
     // The keyboard goes to the thread's message box, as the draft's is gone.
@@ -645,6 +645,7 @@ describe('draftStore.start', () => {
       outgoing,
       [{ name: 'shot.png', data: 'AAAA', mediaType: 'image/png' }],
       [{ name: 'spec.pdf', data: 'BBBB', mediaType: 'application/pdf' }],
+      { uuid: expect.any(String) },
     );
     expect(addUserMessage).toHaveBeenCalledWith(
       'new1',
@@ -744,7 +745,7 @@ describe('draftStore.start', () => {
     finish({ id: 'new1', branch: 'grove/new1', agentType: 'codex' });
     expect(await started).toBe(true);
     expect(store.sessions.find((s) => s.id === 'new1')?.agentType).toBe('codex');
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Fix API-12 login crash', undefined, undefined, { uuid: expect.any(String) });
     addUserMessage.mockRestore();
     arrivalScene.end('new1');
   });
@@ -969,8 +970,62 @@ describe('draftStore.start', () => {
     messageStore.ingestEvent('new1', { type: 'system_init', sessionId: 'p1', model: 'opus', tools: [] });
     expect(mockGroveBench.sendMessage).not.toHaveBeenCalled();
     messageStore.resumeQueue('new1');
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith('new1', 'hello', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith('new1', 'hello', undefined, undefined, { uuid: expect.any(String) });
     expect(queue()).toEqual(['then this']);
+    messageStore.destroySession('new1');
+  });
+
+  it.each(['hello', '/review the last commit'])('keeps the first message (%s) of a thread closed before its agent is up in its paused queue, once', async (text) => {
+    const shot = { name: 'a.png', type: 'image' as const, mediaType: 'image/png', dataUrl: 'data:image/png;base64,aGk=' };
+    const saved = () => loadQueues().new1?.map((m) => m.outgoing);
+    createSessionMock().mockResolvedValueOnce({ id: 'new1', branch: 'grove/new1', agentType: 'claude-code' });
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText(text);
+    // A command takes no files.
+    if (!text.startsWith('/')) draftStore.addAttachments([shot]);
+    expect(await draftStore.start()).toBe(true);
+    const [, , images, , opts] = mockGroveBench.sendMessage.mock.calls.at(-1)!;
+    expect(images?.length).toBe(text.startsWith('/') ? undefined : 1);
+    // Main waits for the setup, and the app may close meanwhile.
+    expect(saved()).toEqual([text]);
+    expect(loadQueues().new1).toMatchObject([{ first: true, sentAs: opts!.uuid }]);
+
+    store.updateStatus('new1', 'stopped');
+    messageStore.markSessionStopped('new1', { agentGone: true });
+    const queue = () => messageStore.getQueue('new1').map((m) => m.outgoing);
+    expect(queue()).toEqual([text]);
+    expect(messageStore.isQueuePaused('new1')).toBe(true);
+    expect(messageStore.getMessages('new1')).toEqual([]);
+
+    // Another message goes first: this one still waits.
+    store.updateStatus('new1', 'running');
+    messageStore.ingestEvent('new1', { type: 'system_init', sessionId: 'p1', model: 'opus', tools: [] });
+    messageStore.ingestEvent('new1', { type: 'user_message', text: 'another', uuid: 'u1' });
+    messageStore.ingestEvent('new1', { type: 'result', subtype: 'success', isError: false });
+    expect(queue()).toEqual([text]);
+    expect(saved()).toEqual([text]);
+
+    mockGroveBench.sendMessage.mockClear();
+    messageStore.resumeQueue('new1');
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith('new1', text, images, undefined, opts);
+    messageStore.ingestEvent('new1', { type: 'user_message', text, uuid: opts!.uuid });
+    expect(queue()).toEqual([]);
+    expect(saved()).toBeUndefined();
+    messageStore.destroySession('new1');
+  });
+
+  it('keeps the first message for a restart when main could not deliver it, until another has gone', async () => {
+    createSessionMock().mockResolvedValueOnce({ id: 'new1', branch: 'grove/new1', agentType: 'claude-code' });
+    draftStore.open('/repo/one');
+    await settle();
+    draftStore.setText('hello');
+    await draftStore.start();
+    const { uuid } = mockGroveBench.sendMessage.mock.calls.at(-1)![4]!;
+    messageStore.ingestEvent('new1', { type: 'error', message: 'Message not delivered', undelivered: true, uuid });
+    expect(loadQueues().new1).toMatchObject([{ outgoing: 'hello', first: true }]);
+    messageStore.ingestEvent('new1', { type: 'user_message', text: 'hello', uuid: 'u2' });
+    expect(loadQueues().new1).toBeUndefined();
     messageStore.destroySession('new1');
   });
 
@@ -1128,7 +1183,7 @@ describe('draftStore.start', () => {
     draftStore.addAttachments([{ name: 'shot.png', dataUrl: 'data:image/png;base64,AAAA', type: 'image' }]);
     expect(draftStore.attachmentProblem).toBeNull();
     expect(await draftStore.start()).toBe(true);
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', '', [{ name: 'shot.png', data: 'AAAA', mediaType: 'image/png' }], undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', '', [{ name: 'shot.png', data: 'AAAA', mediaType: 'image/png' }], undefined, { uuid: expect.any(String) });
     arrivalScene.end('new1');
   });
 
@@ -1444,7 +1499,7 @@ describe('draftStore.startThread', () => {
     expect(createSessionMock()).toHaveBeenCalledWith(expect.objectContaining({
       repoPath: '/repo/one', adapterType: 'codex', model: 'o4', branchName: '', baseBranch: 'main',
     }));
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Write a skill', undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith('new1', 'Write a skill', undefined, undefined, { uuid: expect.any(String) });
     expect(store.activeSessionId).toBe('new1');
     expect(draftStore.draft).toMatchObject({ repoPath: '/repo/two', text: 'half typed' });
     arrivalScene.end('new1');

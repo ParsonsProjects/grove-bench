@@ -49,12 +49,17 @@ export function createRotatingLog({ path, maxSize, maxFiles, header, checkEvery 
     void closed.then(() => closing.delete(closed));
   }
 
-  /** Shift file → file.1 → file.2 ..., dropping the oldest. */
+  /** Shift file → file.1 → file.2 ..., dropping the oldest once every name is
+   *  taken. Ends at a file that can't be moved (open in another program), and
+   *  the next try fills the gap that leaves: shifting them all each time
+   *  would drop one more of the older logs at every try. */
   function rotate(file: string): void {
     if (sizeOf(file) < maxSize) return;
-    for (let i = maxFiles - 1; i >= 1; i--) {
+    let free = 1;
+    while (free < maxFiles - 1 && fs.existsSync(`${file}.${free}`)) free++;
+    for (let i = free; i >= 1; i--) {
       const from = i === 1 ? file : `${file}.${i - 1}`;
-      try { fs.renameSync(from, `${file}.${i}`); } catch { /* not there yet */ }
+      try { fs.renameSync(from, `${file}.${i}`); } catch { return; }
     }
   }
 

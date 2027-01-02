@@ -12,6 +12,7 @@ import path from 'node:path';
 import { app, dialog, type BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { AppErrorReport } from '../shared/types.js';
+import type { DamagedFile } from './json-file.js';
 import { logger } from './logger.js';
 
 /** Forwarding is rate-limited so a tight error loop can't flood the renderer. */
@@ -131,13 +132,14 @@ const SAVED: Record<string, string> = {
 };
 
 /** Tell the user of saved files that were damaged, so start afresh. */
-export function tellOfDamagedFiles(win: BrowserWindow | null, files: readonly string[]): void {
-  const lost = files.filter((f) => path.basename(f) in SAVED);
+export function tellOfDamagedFiles(win: BrowserWindow | null, files: readonly DamagedFile[]): void {
+  const lost = files.filter(({ file }) => path.basename(file) in SAVED);
   if (lost.length === 0 || !win || win.isDestroyed()) return;
   void dialog.showMessageBox(win, {
     type: 'warning',
     message: "Some of what Grove Bench had saved couldn't be read",
-    detail: lost.map((f) => `The file with ${SAVED[path.basename(f)]} was damaged, so they start afresh. What was in it is kept in:\n${f}.corrupt`).join('\n\n'),
+    detail: lost.map(({ file, copy }) => `The file with ${SAVED[path.basename(file)]} was damaged, so they start afresh. ${
+      copy ? `What was in it is kept in:\n${copy}` : `It couldn't be copied, so what was in it may be lost:\n${file}`}`).join('\n\n'),
     buttons: ['OK'],
     noLink: true,
   });

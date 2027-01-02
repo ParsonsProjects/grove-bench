@@ -5,6 +5,7 @@ import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-li
 import QuestionBlock from './QuestionBlock.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
+import { forgetAllTyped } from '../lib/typed-text.js';
 
 const questions = [
   {
@@ -19,6 +20,7 @@ const props = { sessionId: 's1', requestId: 'r1', questions };
 
 afterEach(() => {
   cleanup();
+  forgetAllTyped('s1');
   settingsStore.current = { ...settingsStore.current, groveCharacters: true };
 });
 
@@ -49,6 +51,71 @@ describe('QuestionBlock with a question cut short', () => {
     expect(screen.getByText('All of the question')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
     expect(screen.getByText('Which database should the tests use?')).toBeInTheDocument();
+  });
+});
+
+describe('QuestionBlock half answered', () => {
+  const own = () => screen.getByRole('textbox', { name: 'Your own answer' });
+  const open = (requestId: string, over = {}) => render(QuestionBlock, { ...props, sessionId: 'half', requestId, resolved: false, ...over });
+  const saved = () => localStorage.getItem('grove-bench:typed:half');
+  afterEach(() => messageStore.destroySession('half'));
+
+  it('has what was picked and typed after a reload, until it is answered', async () => {
+    open('q1');
+    await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
+    await fireEvent.input(own(), { target: { value: 'version 16' } });
+    cleanup();
+
+    open('q2');
+    expect(own()).toHaveValue('');
+    cleanup();
+    open('q1');
+    expect(own()).toHaveValue('version 16');
+    expect(screen.getByRole('button', { name: /Postgres/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /SQLite/ })).toHaveAttribute('aria-pressed', 'false');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(saved()).toBeNull();
+  });
+
+  it('is forgotten once the agent stopped waiting', async () => {
+    open('q1');
+    await fireEvent.input(own(), { target: { value: 'version 16' } });
+    messageStore.resolveReplayedPermissions('half', new Set(['q1']));
+    expect(saved()).toContain('version 16');
+    messageStore.resolveReplayedPermissions('half', new Set());
+    expect(saved()).toBeNull();
+  });
+
+  const ask = (question: string) => open('q1', { questions: [{ header: 'Setup', question, multiSelect: false, options: [] }] });
+
+  it.each([
+    'What is the API key for staging?', 'What is your AWS access key?', 'Paste the Stripe live key', 'SSH key for the server?', 'What is the license key?',
+    'What is STRIPE_KEY set to?', 'Enter the encryption key', '2FA code from your authenticator', 'Which verification code did you get?',
+    'Database connection string for production?', 'What is the DATABASE_URL?', 'Your GitHub PAT?', 'pwd for the admin user', 'What is your sudo password?',
+  ])('is never saved when it may be a password or a key: %s', async (question) => {
+    ask(question);
+    await fireEvent.input(own(), { target: { value: 'abc123' } });
+    expect(saved()).toBeNull();
+  });
+
+  it.each([
+    'Which keyboard layout?', 'Which hotkey opens it?', 'What should the primary key be?', 'Which path should the docs go in?', 'Should it compare patterns or strings?', 'Which status code should it return?',
+  ])('is saved when it is an ordinary one: %s', async (question) => {
+    ask(question);
+    await fireEvent.input(own(), { target: { value: 'the second one' } });
+    expect(saved()).toContain('the second one');
+  });
+
+  it.each([
+    'use abc_16C7e42F292c6912E7710c83', 'madeUp4Key39HqLyjW', 'postgres://app:hunter2@db.example.com/app', '-----BEGIN PRIVATE KEY-----',
+  ])('is not saved, nor what was of it, once it reads like a key: %s', async (key) => {
+    open('q1');
+    await fireEvent.click(screen.getByRole('button', { name: /Postgres/ }));
+    await fireEvent.input(own(), { target: { value: 'use' } });
+    expect(saved()).toContain('use');
+    await fireEvent.input(own(), { target: { value: key } });
+    expect(JSON.parse(saved()!)).toEqual({ q1: { text: '', picked: expect.any(Array) } });
   });
 });
 

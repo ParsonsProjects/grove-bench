@@ -5,6 +5,7 @@ import {
   groupTurns,
   isWorkStep,
   lastTurnFailed,
+  lastTurnFigures,
   lineChanges,
   retryLinks,
   settledCount,
@@ -63,12 +64,44 @@ describe('groupTurns', () => {
     expect((groups[2] as { turn: Turn }).turn.result).toBeUndefined();
   });
 
+  it('adds up what a turn took and cost when the agent carried on after it ended, and goes by its last end', () => {
+    const ended = (id: string, totalCostUsd: number | undefined, isError = false) => ({ ...result(id, isError), totalCostUsd }) as ChatMessage;
+    const [first, second, third] = groupTurns([
+      user('u1'), text('a'), ended('r1', 1.25, true), text('b'), ended('r2', 0.5),
+      user('u2'), ended('r3', 2), ended('r4', undefined),
+      user('u3'), text('c'),
+    ], false).map((g) => (g as { turn: Turn }).turn);
+    expect(first).toMatchObject({ costUsd: 1.75, durationMs: 2000, result: { id: 'r2' } });
+    expect(turnStatus(first, false)).toBe('done');
+    expect(second).toMatchObject({ costUsd: 2, durationMs: 2000 });
+    expect([third.costUsd, third.durationMs]).toEqual([undefined, undefined]);
+  });
+
   it("opens with the rest of a turn whose prompt isn't drawn", () => {
     const groups = groupTurns([text('a'), result('r1'), user('u2')], true);
     const first = (groups[0] as { turn: Turn }).turn;
     expect(first.id).toBe('continued:a');
     expect(first.prompt).toBeUndefined();
     expect(first.result?.id).toBe('r1');
+  });
+});
+
+describe('lastTurnFigures', () => {
+  it('has the same figures as the summary line of the last turn that ended', () => {
+    const thread = [
+      user('u1'), { ...result('r1'), totalCostUsd: 5 } as ChatMessage,
+      user('u2'), { ...result('r2'), totalCostUsd: 0.5 } as ChatMessage, user('s1', { steer: true }), { ...result('r3'), totalCostUsd: 0.25 } as ChatMessage,
+    ];
+    const { result: end, durationMs, costUsd } = (groupTurns(thread, false)[1] as { turn: Turn }).turn;
+    expect(lastTurnFigures(thread)).toEqual({ result: end, durationMs, costUsd });
+    expect(lastTurnFigures(thread)).toMatchObject({ result: { id: 'r3' }, durationMs: 2000, costUsd: 0.75 });
+    // The next one is under way.
+    expect(lastTurnFigures([...thread, user('u3'), text('a')])).toMatchObject({ result: { id: 'r3' }, costUsd: 0.75 });
+  });
+
+  it('takes a result before the first prompt on its own, and none as no figures', () => {
+    expect(lastTurnFigures([result('r1'), text('a'), result('r2'), user('u1')])).toEqual({ result: result('r2'), durationMs: 1000 });
+    expect(lastTurnFigures([user('u1'), text('a')])).toEqual({});
   });
 });
 

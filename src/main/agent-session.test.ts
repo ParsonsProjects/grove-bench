@@ -24,18 +24,29 @@ vi.mock('electron', () => ({
 }));
 
 // Mock node:fs
+const files = vi.hoisted(() => ({
+  promises: {
+    /** An event log being appended to. */
+    open: vi.fn(async () => ({ stat: async () => ({ size: 0 }), appendFile: async () => {}, close: async () => {} })),
+    writeFile: vi.fn(async () => {}),
+    rename: vi.fn(async () => {}),
+    rm: vi.fn(async () => {}),
+  },
+}));
 vi.mock('node:fs', () => ({
+  ...files,
   default: {
-    readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
-    statSync: vi.fn(() => { throw new Error('ENOENT'); }),
+    ...files,
+    readFileSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
+    statSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
     existsSync: vi.fn(() => false),
     writeFileSync: vi.fn(),
     appendFileSync: vi.fn(),
     mkdirSync: vi.fn(),
   },
   existsSync: vi.fn(() => false),
-  readFileSync: vi.fn(() => { throw new Error('ENOENT'); }),
-  statSync: vi.fn(() => { throw new Error('ENOENT'); }),
+  readFileSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
+  statSync: vi.fn(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); }),
   writeFileSync: vi.fn(),
   appendFileSync: vi.fn(),
   mkdirSync: vi.fn(),
@@ -79,6 +90,8 @@ vi.mock('./worktree-manager.js', () => ({
     getToldConventions: vi.fn().mockResolvedValue(undefined),
     saveLinkNote: vi.fn().mockResolvedValue(undefined),
     getLinkNote: vi.fn().mockResolvedValue(undefined),
+    saveSettingUp: vi.fn().mockResolvedValue(undefined),
+    getSettingUp: vi.fn().mockResolvedValue([]),
     writeAgentSettings: vi.fn().mockResolvedValue(undefined),
     list: vi.fn().mockResolvedValue([]),
     getWorktreeOrManifest: vi.fn().mockResolvedValue(undefined),
@@ -235,13 +248,14 @@ vi.mock('./app-state.js', async (importOriginal) => {
 
 // ─── Mock Adapter ───
 
-const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}), underway: [] as { threadId: string; project: string }[], stopAll: vi.fn(async () => {}) }));
+const linkProject = vi.hoisted(() => ({ others: null as string[] | null, make: vi.fn(), stop: vi.fn(async (_id: string) => {}), close: vi.fn(async (_id: string) => {}), underway: [] as { threadId: string; project: string }[], stopAll: vi.fn(async (): Promise<unknown[]> => []) }));
 vi.mock('./link-project.js', () => ({
   folderKey: (p: string) => path.resolve(p),
   otherGitProjects: async () => linkProject.others,
   linkProject: linkProject.make,
   isLinking: () => false,
   stopLinking: linkProject.stop,
+  closeLinking: linkProject.close,
   linksUnderway: () => linkProject.underway,
   stopAllLinking: linkProject.stopAll,
 }));
@@ -958,7 +972,7 @@ describe('AgentSessionManager event processing', () => {
     const report = { type: 'system_init', sessionId: 'p', model: 'm', tools: [], skills: ['review'], slashCommands: ['review'] };
     const log = `${JSON.stringify(report)}\n${JSON.stringify({ type: 'assistant_text', text: 'later', uuid: 'a1' })}\n`;
     const isLog = (p: unknown) => String(p).endsWith('test-info-log.jsonl');
-    const missing = () => { throw new Error('ENOENT'); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => isLog(p) ? { mtimeMs: 1, size: log.length } : missing()) as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => isLog(p) ? log : missing());
     const info = { tools: [], agents: [], skills: ['review'], slashCommands: ['review'], mcpServers: [] };
@@ -979,7 +993,7 @@ describe('AgentSessionManager event processing', () => {
   it('resumes from the log its pane already read, without parsing it again', async () => {
     const log = `${JSON.stringify({ type: 'assistant_text', text: 'before', uuid: 'b1' })}\n`;
     const isLog = (p: unknown) => String(p).endsWith('test-resume-log.jsonl');
-    const missing = () => { throw new Error('ENOENT'); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => isLog(p) ? { mtimeMs: 1, size: log.length } : missing()) as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => isLog(p) ? log : missing());
     const parses = () => vi.mocked(fs.readFileSync).mock.calls.filter(([p]) => isLog(p)).length;
@@ -1002,11 +1016,25 @@ describe('AgentSessionManager event processing', () => {
     }
   });
 
+  it("doesn't start a thread whose history can't be read", async () => {
+    const busy = () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
+    vi.mocked(fs.statSync).mockImplementation(busy);
+    try {
+      await expect(sessionManager.createSession({
+        id: 'test-locked-log', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+      })).rejects.toThrow("This thread's history can't be read (EBUSY)");
+      expect(sessionManager.getSession('test-locked-log')).toBeUndefined();
+    } finally {
+      vi.mocked(fs.statSync).mockImplementation(missing);
+    }
+  });
+
   it('marks a turn the last run left unfinished as cut off, as its agent starts again', async () => {
     const line = (e: object) => `${JSON.stringify(e)}\n`;
     const log = line({ type: 'user_message', text: 'run the tests', uuid: 'p1', at: 1 }) + line({ type: 'assistant_text', text: 'Running them', uuid: 'a1' });
     const isLog = (p: unknown) => String(p).endsWith('test-resume-crash.jsonl');
-    const missing = () => { throw new Error('ENOENT'); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => isLog(p) ? { mtimeMs: 1, size: log.length } : missing()) as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => isLog(p) ? log : missing());
     try {
@@ -1657,7 +1685,7 @@ describe('AgentSessionManager: conventions changed while a thread is open', () =
   async function reopened(id: string) {
     const log = [{ type: 'user_message', text: 'first' }, { type: 'result', subtype: 'success', isError: false }]
       .map((e) => `${JSON.stringify(e)}\n`).join('');
-    const missing = () => { throw new Error('ENOENT'); };
+    const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation((() => ({ mtimeMs: 1, size: log.length })) as unknown as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation(() => log);
     try {
@@ -1920,6 +1948,87 @@ describe('AgentSessionManager: a project change the agent has not heard of yet',
     await sessionManager.setLinked('test-note-closed', [], 'Note: b is linked.\n');
     expect(kept).toBe('Note: a is gone.\nNote: b is linked.\n');
   });
+
+  it('reaches the agent that took over from one that died while the project was added', async () => {
+    const id = 'test-note-restart';
+    await open(id);
+    await sessionManager.closeSession(id, undefined, { restarting: true });
+    let start!: () => void;
+    const resumed = new Promise<void>((r) => { start = r; }).then(() => open(id, 'mock-session-id'));
+    sessionManager.trackPendingSetup(id, resumed);
+    const web = { repoPath: path.resolve('/code/web'), path: path.resolve('/wt/web1'), branch: 'feat' };
+    const told = sessionManager.setLinked(id, [web], 'Note: web is linked.\n');
+    start();
+    await resumed;
+    await told;
+    await vi.waitFor(() => expect(mockAdapter.lastConfig!.additionalDirectories).toEqual([web.path]));
+    await sessionManager.sendMessage(id, 'Carry on');
+    expect(sent(id).at(-1)).toBe('Note: web is linked.\nCarry on');
+    await sessionManager.destroySession(id);
+  });
+
+  it('is kept for the next start when that agent fails to start', async () => {
+    let fail!: (e: Error) => void;
+    sessionManager.trackPendingSetup('test-note-restart-failed', new Promise((_, reject) => { fail = reject; }));
+    const told = sessionManager.setLinked('test-note-restart-failed', [], 'Note: web is linked.\n');
+    fail(new Error('no agent'));
+    await told;
+    expect(kept).toBe('Note: web is linked.\n');
+  });
+
+  it("says once that a crash cut the thread's setup off, to the user and with the agent's next message", async () => {
+    vi.mocked(worktreeManager.getSettingUp).mockResolvedValueOnce(['', 'web']);
+    await open('test-note-crash');
+    const said = sessionManager.getEventHistory('test-note-crash').filter((e) => e.type === 'status' && e.level === 'warning');
+    expect(said).toEqual([{ type: 'status', level: 'warning', message: expect.stringMatching(/^Grove Bench closed while this thread was being set up.*doesn't work in web yet/) }]);
+    expect(worktreeManager.saveSettingUp).toHaveBeenCalledWith('test-note-crash', ['', 'web'], false);
+    await sessionManager.sendMessage('test-note-crash', 'Carry on');
+    expect(sent('test-note-crash').at(-1)).toMatch(/^Note from Grove Bench: setting up this thread didn't all work\..*was being set up.*\n\nCarry on$/s);
+    await sessionManager.destroySession('test-note-crash');
+
+    vi.mocked(worktreeManager.getSettingUp).mockResolvedValueOnce(['web']);
+    await open('test-note-crash-link');
+    expect(JSON.stringify(sessionManager.getEventHistory('test-note-crash-link'))).toContain('closed while web was being added');
+    await sessionManager.destroySession('test-note-crash-link');
+  });
+});
+
+describe('AgentSessionManager: a quit while a project is added', () => {
+  const web = { repoPath: path.resolve('/code/web'), path: path.resolve('/wt/web1'), branch: 'feat' };
+  afterEach(() => {
+    linkProject.underway = [];
+    vi.mocked(worktreeManager.saveLinkNote).mockReset().mockResolvedValue(undefined);
+    vi.mocked(worktreeManager.getLinkNote).mockReset().mockResolvedValue(undefined);
+  });
+
+  it("tells the next agent where the project is and what it may lack, over what the closing thread keeps", async () => {
+    let kept = 'Note: a is gone.\n';
+    vi.mocked(worktreeManager.saveLinkNote).mockImplementation(async (_id, note) => { kept = note; });
+    vi.mocked(worktreeManager.getLinkNote).mockImplementation(async () => kept || undefined);
+    const id = 'test-quit-told';
+    const open = () => sessionManager.createSession({ id, branch: 'feat', cwd: '/wt/a1', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock', linked: [web] });
+    await open();
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    linkProject.underway = [{ threadId: id, project: 'web' }];
+    linkProject.stopAll.mockResolvedValueOnce([{ threadId: id, link: web }]);
+    // A thread that closes slowly can still write its own note.
+    const session = sessionManager.getSession(id)!;
+    session.resultLogging = new Promise<void>((r) => { setTimeout(() => { void worktreeManager.saveLinkNote(id, 'Note: a is gone.\n').then(r); }, 20); });
+    await sessionManager.closeAll();
+    linkProject.underway = [];
+    const note = kept;
+    expect(note).toMatch(/^Note: a is gone\.\nNote from Grove Bench: this thread now also works in web,/);
+    expect(note).toContain(web.path);
+    expect(note).toContain('Grove Bench closed while web was being added');
+
+    await open();
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    // Said to the user as it quit, so not again.
+    expect(sessionManager.getEventHistory(id).filter((e) => e.type === 'status' && e.level === 'warning')).toEqual([]);
+    await sessionManager.sendMessage(id, 'Carry on');
+    expect(vi.mocked(sessionManager.getSession(id)!.queryHandle!.sendMessage).mock.lastCall![0].text).toBe(`${note}Carry on`);
+    await sessionManager.destroySession(id);
+  });
 });
 
 describe('AgentSessionManager: the agent asks to work in another project', () => {
@@ -2051,6 +2160,29 @@ describe('AgentSessionManager: the agent asks to work in another project', () =>
     await sessionManager.setLinked('test-manual-mid-turn', [b], 'Note: b is linked.\n');
     expect(config).toMatchObject({ protectedEditRoots: [b.repoPath], linkedWorktrees: [b.path] });
     await sessionManager.destroySession('test-manual-mid-turn');
+  });
+
+  it('gives one asked for by an agent that died since to the one in its place', async () => {
+    const id = 'test-ask-restart';
+    let made!: (made: unknown) => void;
+    linkProject.make.mockReset().mockReturnValue(new Promise((r) => { made = r; }));
+    const { config } = await working(id);
+    const asked = config.projectOperations!.link('b').catch(() => {});
+    await answer(id, 'Add it to this thread');
+    await vi.waitFor(() => expect(linkProject.make).toHaveBeenCalled());
+    await sessionManager.closeSession(id, undefined, { restarting: true });
+    await sessionManager.createSession({ id, branch: 'feat', cwd: '/wt/a1', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    const session = sessionManager.getSession(id)!;
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+
+    made({ link: b, links: [b], warning: 'npm install failed in b' });
+    await asked;
+    await vi.waitFor(() => expect(mockAdapter.lastConfig!.additionalDirectories).toEqual([b.path]));
+    expect(session.linked).toEqual([b]);
+    expect(session.linkNote).toContain(`${b.path}, on the same branch`);
+    expect(session.linkNote).toContain('npm install failed in b');
+    expect(session.eventHistory).toContainEqual(expect.objectContaining({ type: 'status', level: 'warning', message: 'npm install failed in b' }));
+    await sessionManager.destroySession(id);
   });
 
   it('waits for a project being added before a deleted thread goes', async () => {
@@ -2654,10 +2786,12 @@ describe('AgentSessionManager limits', () => {
       const request = sessionManager.getEventHistory('test-spend-allow').find((e) => e.type === 'limit_request');
       expect(request).toMatchObject({ limit: 'threadSpend' });
 
+      // Changed while the thread waits: Continue goes by the limit as it is now.
+      settingsMock.getSettings.mockImplementation(() => ({ ...baseSettings(), threadSpendLimitUsd: 2 }));
       vi.mocked(worktreeManager.saveThreadLimits).mockClear();
       sessionManager.respondToLimit('test-spend-allow', (request as { requestId: string }).requestId, 'continue');
       await expect(call).resolves.toBe('continue');
-      expect(worktreeManager.saveThreadLimits).toHaveBeenCalledWith('test-spend-allow', { spendUsd: 1.5, allowanceUsd: 2.5, allowedAt: 1 });
+      expect(worktreeManager.saveThreadLimits).toHaveBeenCalledWith('test-spend-allow', { spendUsd: 1.5, allowanceUsd: 3.5, allowedAt: 2 });
 
       await sessionManager.destroySession('test-spend-allow');
     } finally {
@@ -2688,8 +2822,8 @@ describe('AgentSessionManager limits', () => {
     try {
       expect((await sessionManager.threadUsage('test-spend-saved')).spendUsd).toBeCloseTo(0.75);
     } finally {
-      vi.mocked(fs.statSync).mockImplementation(() => { throw new Error('ENOENT'); });
-      vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
+      vi.mocked(fs.statSync).mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+      vi.mocked(fs.readFileSync).mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
     }
   });
 
@@ -4304,6 +4438,51 @@ describe('AgentSessionManager close/destroy during setup', () => {
     await sessionManager.destroySession(id);
   });
 
+  it('gives a thread no second agent while it has one, or while one starts', async () => {
+    const id = 'test-one-agent';
+    const { release, setup } = pendingSetup(id);
+    const underway = sessionManager.startUnderway(id);
+    expect(underway).toBeDefined();
+    release();
+    await setup;
+    await underway;
+    expect(sessionManager.startUnderway(id)).toBeUndefined();
+    const first = sessionManager.getSession(id);
+    await expect(sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    })).rejects.toThrow('has an agent already');
+    expect(sessionManager.getSession(id)).toBe(first);
+    await sessionManager.destroySession(id);
+  });
+
+  it('gives a thread one agent when two are started at once', async () => {
+    const id = 'test-one-agent-at-once';
+    const start = () => sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    const outcomes = await Promise.allSettled([start(), start()]);
+    expect(outcomes.map((o) => o.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(outcomes.find((o) => o.status === 'rejected')?.reason).toMatchObject({ message: 'This thread has an agent already.' });
+    await sessionManager.destroySession(id);
+  });
+
+  it('waits for the reopening of a thread closed during its setup, not for that setup', async () => {
+    const id = 'test-start-underway';
+    const { release, setup } = pendingSetup(id);
+    const closing = sessionManager.closeSession(id);
+    expect(sessionManager.startUnderway(id)).toBeUndefined();
+    const reopened = reopen(id);
+    const underway = sessionManager.startUnderway(id);
+    expect(underway).toBeDefined();
+    release();
+    await setup;
+    await closing;
+    await underway;
+    expect(sessionManager.getSession(id)).toBeDefined();
+    await reopened;
+    await sessionManager.destroySession(id);
+  });
+
   it('closing it again closes the one opened again, but not one opened after that', async () => {
     const id = 'test-close-reopen-twice';
     const { release } = pendingSetup(id);
@@ -4466,6 +4645,73 @@ describe('AgentSessionManager close/destroy during setup', () => {
   });
 });
 
+describe('a project being added to a thread', () => {
+  const open = async (id: string) => {
+    const window = makeMockWindow();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window, adapterType: 'mock' });
+    linkProject.underway = [{ threadId: id, project: 'web' }, { threadId: 'another', project: 'docs' }];
+    return window;
+  };
+  afterEach(() => { linkProject.underway = []; });
+
+  it('counts as a thread at work, which closing the window asks about', async () => {
+    const before = sessionManager.workingCount;
+    await open('test-count-link');
+    // The thread, idle, and the other one.
+    expect(sessionManager.workingCount).toBe(before + 2);
+    linkProject.underway.push({ threadId: 'test-count-link', project: 'docs' });
+    expect(sessionManager.workingCount).toBe(before + 2);
+    await sessionManager.destroySession('test-count-link');
+  });
+
+  it('is cut short as the thread is closed, which waits for it and says so', async () => {
+    const window = await open('test-close-link');
+    let stopped!: () => void;
+    linkProject.close.mockImplementationOnce(() => new Promise<void>((r) => { stopped = r; }));
+    let closed = false;
+    const closing = sessionManager.closeSession('test-close-link').then(() => { closed = true; });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(linkProject.close).toHaveBeenCalledWith('test-close-link');
+    expect(closed).toBe(false);
+    stopped();
+    await closing;
+    const said = window._send.mock.calls.map((call: unknown[]) => call[1] as { message?: string } | undefined).filter((e: { message?: string } | undefined) => e?.message?.includes('closed while'));
+    expect(said).toEqual([{ type: 'status', level: 'warning', message: expect.stringMatching(/^This thread was closed while web was being added/) }]);
+  });
+
+  it('goes on when only the agent died and another takes its place', async () => {
+    const id = 'test-restart-link';
+    const window = await open(id);
+    linkProject.close.mockClear();
+    await sessionManager.closeSession(id, undefined, { restarting: true });
+    expect(linkProject.close).not.toHaveBeenCalled();
+    expect(JSON.stringify(window._send.mock.calls)).not.toContain('closed while');
+
+    // Its setup is under way here, so no crash cut it off. Another's was.
+    vi.mocked(worktreeManager.getSettingUp).mockResolvedValueOnce(['web', 'docs']);
+    vi.mocked(worktreeManager.saveSettingUp).mockClear();
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    const session = sessionManager.getSession(id)!;
+    expect(session.linkNote).toContain('closed while docs was being added');
+    expect(session.linkNote).not.toContain('web');
+    expect(worktreeManager.saveSettingUp).toHaveBeenCalledWith(id, ['docs'], false);
+    await sessionManager.destroySession(id);
+  });
+
+  it('is cut short by a close while the agent starts again, and after that failed', async () => {
+    linkProject.underway = [];
+    linkProject.close.mockClear();
+    let fail!: (e: Error) => void;
+    sessionManager.trackPendingSetup('test-close-failed-link', new Promise((_, reject) => { fail = reject; }));
+    const closing = sessionManager.closeSession('test-close-failed-link');
+    fail(new Error('no agent'));
+    await closing;
+    expect(linkProject.close).toHaveBeenCalledTimes(1);
+    await sessionManager.closeSession('test-close-failed-link');
+    expect(linkProject.close).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('AgentSessionManager.closeAll()', () => {
   it('stops a project being added to a thread, waits for it, and says so in the thread', async () => {
     const window = makeMockWindow();
@@ -4474,7 +4720,7 @@ describe('AgentSessionManager.closeAll()', () => {
     });
     linkProject.underway = [{ threadId: 'test-quit-link', project: 'web' }];
     let stopped!: () => void;
-    linkProject.stopAll.mockImplementationOnce(() => new Promise<void>((r) => { stopped = r; }));
+    linkProject.stopAll.mockImplementationOnce(() => new Promise((r) => { stopped = () => r([]); }));
     let closed = false;
     try {
       const closing = sessionManager.closeAll().then(() => { closed = true; });
@@ -4541,16 +4787,48 @@ describe('AgentSessionManager.closeAll()', () => {
     expect(late.status).toBe('stopped');
   });
 
-  it("says in a thread's history that a quit stopped its setup", () => {
+  it("says in a thread's history that a quit stopped its setup", async () => {
     vi.mocked(fs.appendFileSync).mockClear();
-    sessionManager.noteSetupCutOff('test-quit-note');
+    void sessionManager.noteSetupCutOff('test-quit-note');
     const [file, line] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
     expect(String(file)).toContain('test-quit-note');
     expect(JSON.parse(String(line))).toMatchObject({ type: 'status', level: 'warning', message: expect.stringContaining('was being set up') });
+    await vi.waitFor(() => expect(worktreeManager.saveLinkNote).toHaveBeenCalledWith('test-quit-note', expect.stringContaining('was being set up')));
 
-    sessionManager.noteSetupCutOff('test-quit-note', ['web', 'docs']);
+    void sessionManager.noteSetupCutOff('test-quit-note', ['web', 'docs']);
     const [, named] = vi.mocked(fs.appendFileSync).mock.calls.at(-1)!;
     expect(JSON.parse(String(named)).message).toMatch(/doesn't work in web, docs yet: to add them, .* Add a project…$/);
+  });
+
+  it.each(['quits', 'is ended by Windows'])("writes what a closed thread's log still lacks when Grove Bench %s", async (how) => {
+    const id = `test-left-${how === 'quits' ? 'quit' : 'windows'}`;
+    await sessionManager.createSession({
+      id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const written: string[] = [];
+    const open = vi.mocked(fs.promises.open);
+    const before = open.getMockImplementation();
+    let locked = true;
+    open.mockImplementation((file) => (locked
+      ? Promise.reject(Object.assign(new Error('locked'), { code: 'EBUSY' }))
+      : Promise.resolve({ stat: async () => ({ size: 0 }), appendFile: async (data: string) => { written.push(`${String(file)} ${data}`); }, close: async () => {} })) as never);
+    vi.mocked(fs.appendFileSync).mockClear();
+    try {
+      await sessionManager.closeSession(id);
+      expect(sessionManager.threadsUnsaved).toBe(true);
+      locked = false;
+      if (how === 'quits') {
+        await sessionManager.closeAll();
+      } else {
+        sessionManager.endWithWindows();
+        written.push(...vi.mocked(fs.appendFileSync).mock.calls.map(([file, data]) => `${String(file)} ${String(data)}`));
+      }
+      expect(written.filter((w) => w.includes(id))).toHaveLength(1);
+      expect(sessionManager.threadsUnsaved).toBe(false);
+    } finally {
+      open.mockImplementation(before!);
+    }
   });
 
   it('stops every live agent on quit and keeps their checkpoints', async () => {
@@ -6080,8 +6358,8 @@ describe('AgentSessionManager.searchEventHistory()', () => {
   const log = (...texts: string[]) => texts.map((text) => JSON.stringify({ type: 'user_message', text })).join('\n') + '\n';
 
   afterEach(() => {
-    vi.mocked(fs.statSync).mockImplementation(() => { throw new Error('ENOENT'); });
-    vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
+    vi.mocked(fs.statSync).mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+    vi.mocked(fs.readFileSync).mockImplementation(() => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
   });
 
   it('indexes a live session and picks up events emitted since the last search', async () => {
@@ -6135,9 +6413,9 @@ describe('AgentSessionManager.searchEventHistory()', () => {
       .mockImplementationOnce(() => { throw new Error('EBUSY'); })
       .mockImplementation(() => content);
 
-    expect(sessionManager.getEventHistory('test-read-busy')).toEqual([]);
+    expect(() => sessionManager.getEventHistory('test-read-busy')).toThrow("can't be read");
     sessionManager.beginSearch();
-    expect(sessionManager.searchEventHistory('test-search-busy', 'parser', 10)).toEqual([]);
+    expect(() => sessionManager.searchEventHistory('test-search-busy', 'parser', 10)).toThrow("can't be read");
 
     expect(sessionManager.getEventHistory('test-read-busy')).toHaveLength(1);
     sessionManager.beginSearch();
@@ -6471,6 +6749,21 @@ describe('AgentSessionManager.sendMessage()', () => {
     await sessionManager.destroySession('test-send-order');
   });
 
+  it('holds a prompt from the checks of a new thread through the rest of its setup', async () => {
+    const id = 'test-send-checks';
+    let checked!: () => void;
+    let made!: () => void;
+    sessionManager.trackPendingSetup(id, new Promise<void>((r) => { checked = r; }));
+    const sent = sessionManager.sendMessage(id, 'early');
+    sessionManager.trackPendingSetup(id, new Promise<void>((r) => { made = r; }));
+    checked();
+    await new Promise((r) => setTimeout(r, 20));
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    made();
+    expect(await sent).toBe(true);
+    await sessionManager.destroySession(id);
+  });
+
   it('returns false when the pending setup fails without creating the session', async () => {
     let failSetup!: (err: Error) => void;
     const setup = new Promise<void>((_, reject) => { failSetup = reject; });
@@ -6482,6 +6775,41 @@ describe('AgentSessionManager.sendMessage()', () => {
 
     // The entry is cleared once settled: later sends fail fast, not hang.
     expect(await sessionManager.sendMessage('test-send-failed-setup', 'Hello again')).toBe(false);
+  });
+
+  it("logs a message under the window's uuid, and sends it once however often it comes", async () => {
+    const id = 'test-send-uuid';
+    const uuid = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+    let openGate!: () => void;
+    mockAdapter.startGate = new Promise<void>((r) => { openGate = r; });
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    const first = sessionManager.sendMessage(id, 'fix it', undefined, undefined, { uuid });
+    // The window was reloaded, and the user sent its copy.
+    expect(await sessionManager.sendMessage(id, 'fix it', undefined, undefined, { uuid })).toBe('sending');
+    openGate();
+    expect(await first).toBe(true);
+    expect(await sessionManager.sendMessage(id, 'fix it', undefined, undefined, { uuid })).toBe('sent-before');
+    const sent = () => sessionManager.getEventHistory(id).filter((e) => e.type === 'user_message');
+    expect(sent()).toMatchObject([{ text: 'fix it', uuid }]);
+
+    // Not a uuid: it gets one.
+    expect(await sessionManager.sendMessage(id, 'next', undefined, undefined, { uuid: '../x' })).toBe(true);
+    expect(sent()[1]).toMatchObject({ text: 'next', uuid: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    await sessionManager.destroySession(id);
+  });
+
+  it('says a thread is closing while messages on their way give up', async () => {
+    const id = 'test-send-closing';
+    let openGate!: () => void;
+    mockAdapter.startGate = new Promise<void>((r) => { openGate = r; });
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    expect(sessionManager.isClosing(id)).toBe(false);
+    const closed = sessionManager.closeSession(id);
+    expect(sessionManager.isClosing(id)).toBe(true);
+    expect(sessionManager.isClosing('another')).toBe(false);
+    openGate();
+    await closed;
+    expect(sessionManager.isClosing(id)).toBe(false);
   });
 });
 
@@ -6549,6 +6877,25 @@ describe('AgentSessionManager.steerMessage()', () => {
       { type: 'steer_returned', steers: [{ uuid: UUID, text: 'never mind' }] },
     ));
     await sessionManager.destroySession('test-steer-dropped');
+  });
+
+  it('takes a steer the agent still has as sent, not twice, and one it let go as not', async () => {
+    steerOn();
+    await running('test-steer-again');
+    await sessionManager.sendMessage('test-steer-again', 'go');
+    const { steer } = mockAdapter.lastHandle!;
+    const again = () => sessionManager.steerMessage('test-steer-again', 'wait', UUID);
+    expect(again()).toBe('steered');
+    // The window was reloaded meanwhile, and sends it again.
+    expect(again()).toBe('steered');
+    expect(steer).toHaveBeenCalledTimes(1);
+
+    // The agent passes over a uuid it has had, so it goes as a message.
+    mockAdapter.control!.emitEvent({ type: 'steer_dropped', uuid: UUID });
+    await vi.waitFor(() => expect(again()).toBe('not-running'));
+    expect(steer).toHaveBeenCalledTimes(1);
+
+    await sessionManager.destroySession('test-steer-again');
   });
 
   it('ignores a steer read reported by a run that was stopped', async () => {
@@ -6746,7 +7093,7 @@ describe('AgentSessionManager.bringBackFiles()', () => {
 });
 
 describe('a restore Grove Bench quit during', () => {
-  const missing = () => { throw new Error('ENOENT'); };
+  const missing = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
   /** Open a thread whose log holds `events`. */
   async function reopen(id: string, events: AgentEvent[]) {
     const log = events.map((e) => `${JSON.stringify(e)}\n`).join('');
@@ -6794,6 +7141,25 @@ describe('a restore Grove Bench quit during', () => {
 });
 
 describe('AgentSessionManager.rewindFiles()', () => {
+  it('forgets how full the context was, unless only files go back', async () => {
+    const id = 'test-rewind-context';
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    const session = sessionManager.getSession(id)!;
+    await sessionManager.sendMessage(id, 'First');
+    const { uuid } = session.eventHistory.find((e) => e.type === 'user_message') as { uuid: string };
+    mockAdapter.control!.emitEvent({ type: 'usage', inputTokens: 10, outputTokens: 5, cacheReadTokens: 180_000 });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false, contextWindow: 200_000 });
+    await vi.waitFor(() => expect(session.contextUsage).toMatchObject({ cacheReadTokens: 180_000 }));
+
+    await sessionManager.rewindFiles(id, uuid, { filesOnly: true });
+    expect(await sessionManager.contextUsage(id)).toMatchObject({ cacheReadTokens: 180_000 });
+    await sessionManager.rewindFiles(id, uuid, { conversationOnly: true });
+    expect(await sessionManager.contextUsage(id)).toBeNull();
+    expect(worktreeManager.saveContextUsage).toHaveBeenLastCalledWith(id, null);
+    await sessionManager.destroySession(id);
+  });
+
   it('offers the replaced files back after a rewind of files and thread, but not of the thread only', async () => {
     await sessionManager.createSession({
       id: 'test-rewind-kept', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
@@ -7981,6 +8347,27 @@ describe('AgentSessionManager wake-from-sleep', () => {
     await sessionManager.destroySession('test-sleep-alive');
   });
 
+  it('leaves a thread alone whose agent was only starting when the PC went to sleep', async () => {
+    const id = 'test-sleep-waking';
+    const win = await makeRunningSession(id);
+    expect(await sessionManager.sleepSession(id)).toBe(true);
+    let openGate!: () => void;
+    mockAdapter.startGate = new Promise<void>((r) => { openGate = r; });
+    const sent = sessionManager.sendMessage(id, 'go');
+    await vi.waitFor(() => expect(sessionManager.getSession(id)!.status).toBe('running'));
+    expect(sessionManager.getSession(id)!.queryHandle).toBeNull();
+    win._send.mockClear();
+
+    sessionManager.captureSuspendState();
+    expect(sessionManager.healthCheckAll()).toEqual([]);
+    expect(win._send).not.toHaveBeenCalledWith(expect.any(String), id, 'stopped');
+    openGate();
+    expect(await sent).toBe(true);
+    expect(sessionManager.getSession(id)!.status).toBe('running');
+
+    await sessionManager.destroySession(id);
+  });
+
   it("doesn't count the time asleep toward a turn's minutes, said once or twice", async () => {
     await makeRunningSession('test-sleep-clock');
     await sessionManager.sendMessage('test-sleep-clock', 'go');
@@ -8576,7 +8963,7 @@ describe('AgentSessionManager.switchAgent', () => {
   function logOf(id: string, events: AgentEvent[]): () => void {
     const log = events.map((e) => JSON.stringify(e)).join('\n');
     const isLog = (p: unknown) => String(p).endsWith(`${id}.jsonl`);
-    const none = () => { throw new Error('ENOENT'); };
+    const none = () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
     vi.mocked(fs.statSync).mockImplementation(((p: fs.PathLike) => (isLog(p) ? { mtimeMs: 1, size: log.length } : none())) as typeof fs.statSync);
     vi.mocked(fs.readFileSync).mockImplementation((p: fs.PathOrFileDescriptor) => (isLog(p) ? log : none()));
     return () => {

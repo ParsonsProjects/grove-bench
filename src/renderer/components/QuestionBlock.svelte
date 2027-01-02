@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { messageStore, type QuestionItem, type ThreadFile, type ThreadImage } from '../stores/messages.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
@@ -11,6 +12,7 @@
   import { type AttachedFile, filesFromPaste, isPlainPaste, longPasteNote, processFiles } from '../lib/file-attachments.js';
   import { dragKind } from '../lib/prompt-references.js';
   import { sessionRepoColor } from '../lib/session-repo-color.js';
+  import { loadTyped, saveTyped } from '../lib/typed-text.js';
   import { PERMISSION_TIMEOUT_MINUTES } from '../../shared/types.js';
 
   let {
@@ -46,6 +48,35 @@
   // Track selections per question (index in questions array → selected option indices)
   let selections = $state<Record<number, Set<number>>>({});
   let freeformText = $state('');
+  // Kept over a reload or a crash, until it is answered or the agent stops
+  // waiting. Never an answer that may be a password or a key: better one too
+  // many left out. Only a whole word "key" counts (not a hotkey), and not a
+  // database's.
+  const ASKS_FOR_SECRET = new RegExp([
+    /pass(word|phrase|code|wd)|\bpwd\b|secret|token|credential|bearer|\bpin\b|\bpat\b|(seed|recovery|backup).?phrase/,
+    /(api|access|private|encryption|licen[cs]e).?key|(?<![a-z]|primary |foreign )keys?(?![a-z])/,
+    /\b(2fa|mfa|t?otp)\b|authenticator|(verification|security|recovery|backup|confirmation|one.?time).?code/,
+    /connection.?string|(database|db|webhook).?ur[il]|\bdsn\b/,
+  ].map((r) => r.source).join('|'), 'i');
+  /** What such an answer looks like, whatever was asked: a private key, an
+   *  address with a password, or a long run of letters and digits. */
+  const LOOKS_SECRET = /-----BEGIN |:\/\/[^\s/@]*:[^\s@]+@|(?=[a-z]*\d)(?=\d*[a-z])[a-z\d+=]{16,}/i;
+  let maySave = $derived(!questions.some((q) => ASKS_FOR_SECRET.test(`${q.header} ${q.full ?? q.question}`)));
+  untrack(() => {
+    const saved = resolved || !maySave ? null : loadTyped(sessionId, requestId) as { text?: unknown; picked?: unknown } | undefined;
+    if (typeof saved?.text === 'string') freeformText = saved.text;
+    const picked = Array.isArray(saved?.picked) ? saved.picked as unknown[] : [];
+    questions.forEach((q, i) => {
+      const own = picked[i];
+      if (Array.isArray(own) && own.length > 0) selections[i] = new Set(q.options.flatMap((_, o) => (own.includes(o) ? [o] : [])));
+    });
+  });
+  $effect(() => {
+    if (resolved || !maySave) return;
+    const picked = questions.map((_, i) => [...(selections[i] ?? [])]);
+    const text = LOOKS_SECRET.test(freeformText) ? '' : freeformText;
+    saveTyped(sessionId, requestId, text.trim() || picked.some((p) => p.length > 0) ? { text, picked } : null, 'answer');
+  });
   let attached = $state<AttachedFile[]>([]);
   /** Questions shown with nothing left out (QuestionItem.full). */
   let unfolded = $state<Record<number, boolean>>({});

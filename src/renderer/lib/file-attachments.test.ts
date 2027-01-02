@@ -203,6 +203,20 @@ describe('processFiles', () => {
     expect(result.skipped).toHaveLength(0);
   });
 
+  it('keeps the order the files were given in, whichever is read first', async () => {
+    const readAsDataURL = FileReader.prototype.readAsDataURL;
+    const slow = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader, file) {
+      setTimeout(() => readAsDataURL.call(this, file), (file as File).name === 'before.png' ? 30 : 0);
+    });
+    try {
+      const files = [makeFile('before.png', 'a', 'image/png'), makeFile('after.png', 'b', 'image/png'), makeFile('notes.md', 'c')];
+      const result = await processFiles(files, []);
+      expect(result.files.map((f) => f.name)).toEqual(['before.png', 'after.png', 'notes.md']);
+    } finally {
+      slow.mockRestore();
+    }
+  });
+
   /** A file that reports `size` without holding that much data. */
   function sized(file: File, size: number): File {
     Object.defineProperty(file, 'size', { value: size });

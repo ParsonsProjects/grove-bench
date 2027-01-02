@@ -531,6 +531,8 @@ export class AcpAdapter implements AgentAdapter {
     // ACP has no compaction request; an agent that lists a compact command
     // gets it from its own command list.
     compact: false,
+    // The protocol's answer is only which option was picked.
+    denyMessages: false,
     // Sent only when the agent says it takes images (promptCapabilities).
     imageAttachments: true,
     structuredOutput: false,
@@ -1305,7 +1307,8 @@ class AcpQuery {
     // from where the conversation had got to, even when the agent's answer
     // to the resume is empty.
     if (fresh) {
-      this.sessionCost = 0;
+      // Not 0: an agent that never reports a cost would seem free.
+      this.sessionCost = undefined;
       this.contextUsed = 0;
       this.runningCost = new RunningCost();
     } else {

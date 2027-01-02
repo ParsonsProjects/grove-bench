@@ -44,13 +44,13 @@ describe('reloadWhenPageCrashes', () => {
 });
 
 describe('tellOfDamagedFiles', () => {
-  it("says what was lost and where it is kept, but not of a list that is fetched again", () => {
+  it("says what was lost and where it is kept, if it is, but not of a list that is fetched again", () => {
     vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0, checkboxChecked: false });
-    tellOfDamagedFiles(makeWin(), ['/data/catalogs/models.json']);
+    tellOfDamagedFiles(makeWin(), [{ file: '/data/catalogs/models.json', copy: '/data/catalogs/models.json.corrupt' }]);
     expect(dialog.showMessageBox).not.toHaveBeenCalled();
-    tellOfDamagedFiles(makeWin(), ['/data/app-state.json']);
+    tellOfDamagedFiles(makeWin(), [{ file: '/data/app-state.json', copy: '/data/app-state.json.1a2b3c4d.corrupt' }, { file: '/data/bookmarks.json', copy: null }]);
     expect(dialog.showMessageBox).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      detail: expect.stringMatching(/your projects, open threads and layout[^]*\/data\/app-state\.json\.corrupt/),
+      detail: expect.stringMatching(/your projects, open threads and layout[^]*kept in:\n\/data\/app-state\.json\.1a2b3c4d\.corrupt[^]*your bookmarks[^]*couldn't be copied[^]*\/data\/bookmarks\.json$/),
     }));
   });
 });

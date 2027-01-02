@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { store } from '../stores/sessions.svelte.js';
+import { draftStore } from '../stores/draft.svelte.js';
+import { messageStore } from '../stores/messages.svelte.js';
+import { NEXT_THREAD, promptStash } from '../stores/promptStash.svelte.js';
+import { unsentStore } from '../stores/unsent.svelte.js';
+import { loadQueues, saveFirstMessage } from './queue-storage.js';
 import { restoreAddedProject, restoreWorktrees } from './restore-worktrees.js';
 import type { WorktreeInfo, SessionInfo } from '../../shared/types.js';
 
@@ -228,6 +233,82 @@ describe('restoreWorktrees', () => {
     expect(store.sessions[0].status).toBe('sleeping');
     // Resume only reattaches the window to the session main still holds.
     expect(mockGroveBench.resumeSession).toHaveBeenCalledWith('wt1', '/repo/a');
+  });
+
+  it('shows a thread still being set up as that, whether or not its worktree is there, until main has its agent', async () => {
+    store.repos = ['/repo/a'];
+    const setup = (id: string, status: 'starting' | 'installing') => makeSessionInfo({ id, branch: id, repoPath: '/repo/a', status, settingUp: true });
+    mockGroveBench.listSessions.mockResolvedValueOnce([setup('made', 'installing'), setup('unmade', 'starting'), setup('failing', 'starting')]);
+    mockGroveBench.listWorktrees.mockResolvedValueOnce([makeWorktree({ id: 'made', branch: 'made' })]);
+    const ready: Record<string, (ok: boolean) => void> = {};
+    mockGroveBench.resumeSession.mockImplementation(((id: string) => new Promise((resolve, reject) => {
+      ready[id] = (ok) => (ok ? resolve({ id }) : reject(new Error('No agent')));
+    })) as never);
+    try {
+      await restoreWorktrees(new Set(['made', 'unmade', 'failing']));
+      const statuses = () => Object.fromEntries(store.sessions.map((s) => [s.id, s.status]));
+      expect(statuses()).toEqual({ made: 'installing', unmade: 'starting', failing: 'starting' });
+      ready.made(true);
+      // Closed meanwhile.
+      store.updateStatus('unmade', 'stopped');
+      ready.unmade(true);
+      ready.failing(false);
+      await vi.waitFor(() => expect(store.error).toBe('No agent'));
+      expect(statuses()).toEqual({ made: 'running', unmade: 'stopped', failing: 'error' });
+    } finally {
+      mockGroveBench.resumeSession.mockReset();
+      mockGroveBench.resumeSession.mockResolvedValue({ id: '' });
+    }
+  });
+
+  it('shows a thread whose checks still run, and takes it away again when they fail', async () => {
+    store.repos = ['/repo/a'];
+    const checking = (id: string, over: Partial<SessionInfo> = {}) => makeSessionInfo({ id, branch: id, repoPath: '/repo/a', status: 'starting', settingUp: true, ...over });
+    mockGroveBench.listSessions.mockResolvedValueOnce([checking('refused'), checking('quiet'), checking('folder', { branch: '', direct: true })]);
+    mockGroveBench.listWorktrees.mockResolvedValueOnce([]);
+    const has: Record<string, (there: boolean) => void> = {};
+    mockGroveBench.hasThread.mockImplementation(((id: string) => new Promise((r) => { has[id] = r; })) as never);
+    mockGroveBench.resumeSession.mockImplementation(((id: string) => (id === 'folder'
+      ? Promise.resolve({ id, branch: 'main' })
+      : Promise.reject(new Error(`Worktree ${id} not found`)))) as never);
+    // As it was saved before the reload.
+    saveFirstMessage('refused', { displayText: 'build it', outgoing: 'build it', typed: { text: 'build it', attachments: [] } }, { repoPath: '/repo/a', start: { kind: 'new', branchName: 'feat', baseBranch: 'dev' } });
+    messageStore.queuedBySession = loadQueues();
+    try {
+      await restoreWorktrees();
+      expect(store.sessions.map((s) => s.id)).toEqual(['refused', 'quiet', 'folder']);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.sessions.slice(0, 2).map((s) => s.status)).toEqual(['starting', 'starting']);
+      expect(store.error).toBeNull();
+      has.folder(true);
+      await vi.waitFor(() => expect(store.sessions.find((s) => s.id === 'folder')).toMatchObject({ status: 'running', branch: 'main', direct: true }));
+
+      has.quiet(false);
+      await vi.waitFor(() => expect(store.sessions.map((s) => s.id)).toEqual(['refused', 'folder']));
+      expect(store.error).toBe("A new thread couldn't be made. Start it again to see why.");
+
+      // Something else queued in it meanwhile.
+      messageStore.queuePausedBySession = { refused: true };
+      messageStore.setIsRunning('refused', true);
+      messageStore.submitMessage('refused', { displayText: 'then this', outgoing: 'then this' });
+      has.refused(false);
+      await vi.waitFor(() => expect(store.sessions.map((s) => s.id)).toEqual(['folder']));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.error).toBe("A new thread couldn't be made. Its message is kept in your next new thread.");
+      expect(draftStore.refusedDrafts).toMatchObject([{
+        error: "This thread couldn't be made. Start it again to see why.",
+        draft: { repoPath: '/repo/a', text: 'build it', start: { kind: 'new', branchName: 'feat', baseBranch: 'dev' } },
+      }]);
+      expect(loadQueues()).toEqual({});
+      expect(promptStash.list(NEXT_THREAD).map((p) => p.text)).toEqual(['then this']);
+    } finally {
+      for (const r of draftStore.refusedDrafts) unsentStore.forget(r.id);
+      draftStore.refusedDrafts = [];
+      messageStore.destroyAllSessions();
+      promptStash.clear(NEXT_THREAD);
+      mockGroveBench.hasThread.mockReset().mockResolvedValue(true);
+      mockGroveBench.resumeSession.mockReset().mockResolvedValue({ id: '' });
+    }
   });
 
   it('continues restoring other repos when one throws', async () => {

@@ -8,6 +8,7 @@
  */
 import { stripVTControlCharacters } from 'node:util';
 import { projectSettings } from '../shared/project-settings.js';
+import { decodeConsoleOutput, unfinishedChar } from './console-output.js';
 import { logger } from './logger.js';
 import { spawnProcess } from './process-host.js';
 import { getSettings } from './settings.js';
@@ -18,9 +19,13 @@ export const SETUP_LIMIT_MS = 20 * 60_000;
 /** How long after it has ended, or been stopped, its output may stay open: a
  *  program it left running in the background keeps it open. */
 export const CLOSE_WAIT_MS = 2_000;
-/** How much of its output a failure shows, from the end. */
+/** How much of its output a failure shows, from the end: in bytes, as it is
+ *  decoded only then. */
 const MAX_ERROR_LINES = 20;
-const MAX_ERROR_CHARS = 8_000;
+/** The last lines of its error output are shown whatever came after them: the
+ *  two outputs can arrive in another order than they were written in. */
+const MAX_STDERR_LINES = 5;
+const MAX_ERROR_BYTES = 8_000;
 
 /** Said when it ended but something it started is still running. Nothing
  *  ties that to the thread any more, so Grove can't stop it later. */
@@ -34,15 +39,13 @@ export const setupCommand = (repoPath: string): string => projectSettings(getSet
 export const setupCommandFailed = (e: unknown, project?: string): string =>
   `${project ? `${project}'s` : 'The'} setup command ${e instanceof Error ? e.message : String(e)}`;
 
-/** The last lines worth reading: one rewritten with \r as it last was, with
- *  no colours. */
-function lastLines(output: string): string {
+/** The lines worth reading: one rewritten with \r as it last was, with no
+ *  colours. */
+function readable(output: string): string[] {
   return stripVTControlCharacters(output)
     .split(/\r?\n/)
     .map((line) => line.split('\r').filter((part) => part.trim()).pop()?.trimEnd() ?? '')
-    .filter(Boolean)
-    .slice(-MAX_ERROR_LINES)
-    .join('\n');
+    .filter(Boolean);
 }
 
 /**
@@ -66,13 +69,28 @@ export async function runSetupCommand(command: string, cwd: string, signal: Abor
   const [file, args] = process.platform === 'win32'
     ? [process.env.COMSPEC || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`]] as const
     : ['/bin/sh', ['-c', command]] as const;
-  const proc = spawnProcess(file, [...args], { cwd, verbatimArgs: true, agentOutput: false });
+  const proc = spawnProcess(file, [...args], { cwd, verbatimArgs: true, encoding: 'latin1', agentOutput: false });
   proc.stdin.on('error', () => { /* it ended without reading it */ });
   proc.stdin.end();
-  let output = '';
-  const keep = (chunk: string) => { output = (output + chunk).slice(-MAX_ERROR_CHARS); };
-  proc.stdout.on('data', keep);
-  proc.stderr.on('data', keep);
+  const both = { text: '', cut: false };
+  const errors = { text: '', cut: false };
+  const add = (from: 'stdout' | 'stderr', chunk: string) => {
+    for (const kept of from === 'stderr' ? [both, errors] : [both]) {
+      kept.text += chunk;
+      kept.cut ||= kept.text.length > MAX_ERROR_BYTES;
+      kept.text = kept.text.slice(-MAX_ERROR_BYTES);
+    }
+  };
+  // The start of a character waits for the rest of it, as the other output
+  // may write in between.
+  const held = { stdout: '', stderr: '' };
+  for (const from of ['stdout', 'stderr'] as const) {
+    proc[from].on('data', (chunk: string) => {
+      const all = held[from] + chunk;
+      held[from] = unfinishedChar(all);
+      add(from, all.slice(0, all.length - held[from].length));
+    });
+  }
 
   const ended: { code: number | null; exited: boolean; leftRunning: boolean; timedOut: boolean; stopFailed: boolean; startError?: Error } =
     { code: null, exited: false, leftRunning: false, timedOut: false, stopFailed: false };
@@ -110,6 +128,13 @@ export async function runSetupCommand(command: string, cwd: string, signal: Abor
   const how = timedOut ? `hadn't finished after ${SETUP_LIMIT_MS / 60_000} minutes and ${stopped}`
     : closed?.aborted ? `${stopFailed ? stopped : 'was stopped when the thread was closed, so'}`
     : code === null ? 'was stopped, so' : `failed with exit code ${code}, so`;
-  const said = lastLines(output);
-  throw new Error(`${how} the worktree may not be fully set up${said ? `:\n${said}` : '.'}`);
+  add('stdout', held.stdout);
+  add('stderr', held.stderr);
+  const lines = readable(await decodeConsoleOutput(both.text, both));
+  const said = lines.slice(-MAX_ERROR_LINES);
+  if (both.cut || lines.length > said.length) {
+    const last = readable(await decodeConsoleOutput(errors.text, errors)).slice(-MAX_STDERR_LINES);
+    said.unshift(...last.filter((line) => !said.some((shown) => shown.includes(line))));
+  }
+  throw new Error(`${how} the worktree may not be fully set up${said.length > 0 ? `:\n${said.join('\n')}` : '.'}`);
 }

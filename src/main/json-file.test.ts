@@ -7,7 +7,7 @@ vi.mock('./logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { readJsonFile, readJsonFileAsync, takeDamagedFiles, writeFileAtomic, writeFileAtomicSync } from './json-file.js';
+import { readJsonFile, readJsonFileAsync, removeOldTempFiles, takeDamagedFiles, writeFileAtomic, writeFileAtomicSync } from './json-file.js';
 
 let dir: string;
 let file: string;
@@ -46,8 +46,26 @@ describe('readJsonFile', () => {
     fs.writeFileSync(file, '{"a":');
     expect(readJsonFile(file)).toEqual({ kind: 'corrupt' });
     expect(fs.readFileSync(`${file}.corrupt`, 'utf8')).toBe('{"a":');
-    expect(takeDamagedFiles()).toEqual([file]);
+    expect(takeDamagedFiles()).toEqual([{ file, copy: `${file}.corrupt` }]);
     expect(takeDamagedFiles()).toEqual([]);
+  });
+
+  it('keeps the copy of an earlier time when the file is damaged again', () => {
+    for (const text of ['{"first":', '{"first":', '{"second":', '{"second":']) {
+      fs.writeFileSync(file, text);
+      readJsonFile(file);
+    }
+    const [{ copy }] = takeDamagedFiles();
+    expect(fs.readFileSync(`${file}.corrupt`, 'utf8')).toBe('{"first":');
+    expect(fs.readFileSync(copy!, 'utf8')).toBe('{"second":');
+    expect(fs.readdirSync(dir)).toHaveLength(3);
+  });
+
+  it('names no copy when none could be made', () => {
+    fs.writeFileSync(file, '{"a":');
+    vi.spyOn(fs, 'copyFileSync').mockImplementation(() => { throw new Error('ENOSPC'); });
+    expect(readJsonFile(file)).toEqual({ kind: 'corrupt' });
+    expect(takeDamagedFiles()).toEqual([{ file, copy: null }]);
   });
 
   it('reports a file that stays locked as unreadable, not missing', () => {
@@ -98,6 +116,32 @@ describe('writeFileAtomicSync', () => {
       .mockImplementation((from, to) => rename(from, to));
     writeFileAtomicSync(file, 'new');
     expect(fs.readFileSync(file, 'utf8')).toBe('new');
+  });
+});
+
+describe('removeOldTempFiles', () => {
+  it("deletes only old temp files of Grove's own, in its own folders", async () => {
+    const old = Date.now() - 25 * 60 * 60 * 1000;
+    const gone = [
+      `state.json.12.${old}.3.tmp`, `worktrees/manifest.json.12.${old}.tmp`, `worktrees/events/a.jsonl.12.${old}.1.tmp`,
+      `catalogs/models.json.12.${old}.1.tmp`, `memory/proj/repo/note.md.12.${old}.1.tmp`,
+    ];
+    const kept = [
+      'state.json', `state.json.12.${Date.now()}.3.tmp`, 'mine.tmp', `state.json.12.${old}.3.tmp.bak`,
+      'worktrees/events/a.jsonl', 'memory/proj/repo/note.md',
+      `worktrees/wt1/src/x.12.${old}.tmp`, `Partitions/p/x.12.${old}.1.tmp`,
+    ];
+    for (const name of [...gone, ...kept]) {
+      fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+      fs.writeFileSync(path.join(dir, name), 'x');
+    }
+    await removeOldTempFiles(dir);
+    expect(gone.filter((name) => fs.existsSync(path.join(dir, name)))).toEqual([]);
+    expect(kept.filter((name) => !fs.existsSync(path.join(dir, name)))).toEqual([]);
+  });
+
+  it('copes with folders that are not there yet', async () => {
+    await expect(removeOldTempFiles(path.join(dir, 'none'))).resolves.toBeUndefined();
   });
 });
 

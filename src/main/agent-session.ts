@@ -1,7 +1,7 @@
 import path from 'node:path';
 import type { BrowserWindow } from 'electron';
 import { IPC } from '../shared/types.js';
-import type { AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageRecord, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage, LiveBackgroundTask } from '../shared/types.js';
+import type { SaveTrouble, SessionPreview, AgentSystemInfo, SessionInfo, SessionStatus, AgentEvent, ThreadUsage, UsageRecord, UsageSummary, PermissionDecision, PermissionMode, McpServerInfo, McpAuthStartResult, McpElicitationResponse, McpServerContextCost, ProviderUsage, SessionControls, ThreadTurnState, EventHistoryPage, LinkedCheckout, CutOffReason, ThreadContextUsage, LiveBackgroundTask } from '../shared/types.js';
 import { AGENT_TASK_TYPES, CONTROL_IDS, MCP_SIGN_IN_TIMEOUT_MS, isMcpServerDown, isPermissionMode, subagentParent } from '../shared/types.js';
 import { userEventText } from '../shared/prompt-text.js';
 import { openCutOff } from '../shared/cut-off.js';
@@ -47,7 +47,7 @@ import { within } from './within.js';
 import { previewManager } from './preview.js';
 import { SETUP_QUIT } from './session-types.js';
 import type { Emit, ManagedSession, SessionCompletionResult } from './session-types.js';
-import { SessionEventStore, TRANSIENT_EVENT_TYPES, eventLogPath, getEventsDir } from './session-event-store.js';
+import { SessionEventStore, whenReadable, TRANSIENT_EVENT_TYPES, eventLogPath, getEventsDir } from './session-event-store.js';
 import { UsageLedger, eventLogSources, recordOf, summarize, usageLedgerPath, type ThreadLabel } from './usage-ledger.js';
 import { finishesReply, lastSystemInit, systemInfoOf } from '../shared/live-events.js';
 import { StreamDeltas, isStreamDelta } from './session-stream.js';
@@ -66,11 +66,11 @@ import { nextContextUsage, sameContextUsage } from './session-context-usage.js';
 import { contextBreakdownLines, promptPartSizes } from './token-usage-log.js';
 import {
   readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode, restoredPermissionMode,
-  initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote,
+  initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote, setupNote,
 } from './session-config.js';
 import { agentFolders, linkedProjectNotes } from './linked-projects.js';
 import { gitRepoOf, hasCommits, inOtherCheckout, inTempFolder } from './git-repo-of.js';
-import { folderKey, isLinking, linkProject, linksUnderway, otherGitProjects, stopAllLinking, stopLinking, type MadeLink } from './link-project.js';
+import { closeLinking, folderKey, isLinking, linkProject, linksUnderway, otherGitProjects, stopAllLinking, stopLinking, type MadeLink } from './link-project.js';
 import { SessionProjectLinks, type ProjectLinksHost } from './session-project-links.js';
 
 // SDK teardown rejections (a query closed with control responses in flight)
@@ -106,11 +106,14 @@ type RunError = {
  *  working. Windows gives an app about 5 s before it calls it unresponsive. */
 const SESSION_END_WRITE_MS = 2_000;
 
+/** How long a quit goes on trying to write what closed threads' logs lack. */
+const QUIT_WRITE_MS = 2_000;
+
 /** Said when a running agent goes into Read-safe mode. */
 const READ_SAFE_BEFORE_RESTART = 'Read-safe mode on: read-only tool calls run without asking. The sandbox only applies once the agent restarts, and may not start at all on this machine.';
 
 /** A steer's uuid, as the renderer makes it (crypto.randomUUID). */
-const STEER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const WINDOW_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Whether `session` is in a turn: from the prompt's user_message (still on
  *  its way to the agent, see unsentPrompts) or the agent starting to reply,
@@ -295,6 +298,16 @@ async function killAgentTree(handle: AgentQueryHandle, id: string): Promise<void
  *  are now. */
 const UNSURE_CONVENTIONS = 'unsure';
 
+/** Said in a thread whose setup Grove Bench stopped in. `unlinked`: the other
+ *  projects it was to work in and doesn't yet. */
+const setupCutOff = (unlinked: string[]): string =>
+  'Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules, dependencies or what its setup command does.'
+  + (unlinked.length > 0 ? ` It doesn't work in ${unlinked.join(', ')} yet: to add ${unlinked.length > 1 ? 'them' : 'it'}, open the thread, click the project's name beside its title and pick Add a project…` : '');
+
+/** The same for a project that was being added to one. */
+const linkCutOff = (project: string): string =>
+  `Grove Bench closed while ${project} was being added to this thread, so its worktree may lack copied files, dependencies or its setup command's work.`;
+
 class AgentSessionManager {
   /** How long destroySession waits once the agent is stopped, so Windows
    *  releases the files its processes held before the worktree is removed.
@@ -340,6 +353,17 @@ class AgentSessionManager {
   private eventListeners = new Map<string, ((event: AgentEvent) => void)[]>();
 
   private events = new SessionEventStore();
+  /** Threads can't be saved right now (SessionEventStore.onSaveTrouble). */
+  saveTrouble: SaveTrouble | null = null;
+  onSaveTroubleChanged: (() => void) | null = null;
+
+  constructor() {
+    this.events.onSaveTrouble = (trouble) => {
+      this.saveTrouble = trouble;
+      this.onSaveTroubleChanged?.();
+    };
+  }
+
   /** Every turn's usage, across threads, for the Usage dialog. */
   private usage = new UsageLedger(usageLedgerPath, async () => eventLogSources(getEventsDir(), new Map([
     ...Object.entries(loadConversationsToDelete()),
@@ -638,6 +662,13 @@ class AgentSessionManager {
       logger.warn(`Couldn't read what ${id}'s agent is to be told of its projects:`, e);
       return undefined;
     });
+    // Setup nothing finished: Grove Bench crashed or was killed during it. Not
+    // that of a project still being added, as when only the agent died.
+    const beingAdded = new Set(linksUnderway().filter((l) => l.threadId === id).map((l) => l.project));
+    const cutOffSetup = opts.adoptSetupEvents ? [] : (await worktreeManager.getSettingUp(id).catch((e: unknown) => {
+      logger.warn(`Couldn't read whether ${id} was set up:`, e);
+      return [];
+    })).filter((name) => !beingAdded.has(name));
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
       threadId: id,
@@ -657,9 +688,17 @@ class AgentSessionManager {
     // A folder project isn't a git repository: no checkpoints, no commits.
     const gitBacked = !opts.noGit;
 
+    // Put in its place, a live agent would go on in the same folder with
+    // nothing left to stop it.
+    const refuseSecond = () => { if (this.sessions.has(id)) throw new Error('This thread has an agent already.'); };
+    refuseSecond();
+
     // The log a stopped thread's pane already read, if still cached. The
     // store keeps no copy from now on: the session's own history is read.
-    const eventHistory = this.events.startLive(id);
+    // One that can't be read stops here: the thread doesn't start without it.
+    const eventHistory = await whenReadable(() => this.events.startLive(id));
+    // Another may have started during that wait.
+    refuseSecond();
 
     const session: ManagedSession = {
       id,
@@ -745,6 +784,16 @@ class AgentSessionManager {
     if (openCutOff(session.eventHistory, true)?.inferred) {
       emit({ type: 'turn_cut_off', reason: 'unknown' });
       emit({ type: 'process_exit' });
+    }
+    if (cutOffSetup.length > 0) {
+      const has = new Set(session.linked.map((l) => path.basename(l.repoPath)));
+      const messages = cutOffSetup.includes('') ? [setupCutOff(cutOffSetup.filter((name) => name && !has.has(name)))] : cutOffSetup.map(linkCutOff);
+      for (const message of messages) emit({ type: 'status', level: 'warning', message });
+      session.linkNote = `${session.linkNote ?? ''}${setupNote(messages)}`;
+      this.keepLinkNote(session);
+      worktreeManager.saveSettingUp(id, cutOffSetup, false).catch((e) => {
+        logger.warn(`Failed to record that ${id}'s setup was seen to be cut off:`, e);
+      });
     }
 
     // Tell the renderer which mode the conversation starts in. It shows
@@ -1777,6 +1826,14 @@ class AgentSessionManager {
     return this.pendingSetups.has(id);
   }
 
+  /** Settles when the start of `id` under way ends, for one that leaves the
+   *  thread open: not a setup whose thread was closed meanwhile, which
+   *  waitingClose is for, unless it was opened again since. */
+  startUnderway(id: string): Promise<void> | undefined {
+    const start = this.pendingSetups.get(id);
+    return this.closesWaiting.has(id) && start === this.setupSteps.get(id) ? undefined : start;
+  }
+
   /** Settles when the setup for `id` in flight now ends, made or not (it
    *  never rejects); undefined when there is none. One step can replace
    *  another (the checks, then the worktree and the rest), so ask again
@@ -1858,13 +1915,18 @@ class AgentSessionManager {
     const handle = session?.queryHandle;
     if (!session || !handle || session.destroying) return 'not-running';
     if (!session.adapter.capabilities.steering || typeof handle.steer !== 'function') return 'unsupported';
+    // The window was reloaded, and doesn't know that the agent has it still:
+    // it is read, or given back, as before.
+    if (session.pendingSteers?.has(uuid)) return 'steered';
     // Only into a turn the agent is running. A prompt still waiting for its
     // checkpoint hasn't reached it, and a stop is under way.
     if (session.turnHandle !== handle || session.unsentPrompts?.size || session.interrupting) return 'not-running';
     const { handoffSent } = session;
     if (!(handoffSent?.handle === handle && !handoffSent.behindTurn) && pendingHandoff(session.eventHistory)) return 'not-running';
     // The renderer names it, so it can match the read that comes back.
-    if (!content.trim() || !STEER_UUID.test(uuid) || session.pendingSteers?.has(uuid)) return 'not-running';
+    if (!content.trim() || !WINDOW_UUID.test(uuid)) return 'not-running';
+    // This agent let it go, and can pass over a uuid it has had.
+    if (session.returnedSteers?.get(uuid)?.handle === handle) return 'not-running';
     const steers = session.pendingSteers ??= new Map();
     steers.set(uuid, { text: content, sentAt: Date.now(), handle });
     try {
@@ -1898,7 +1960,7 @@ class AgentSessionManager {
       const steer = session.pendingSteers?.get(event.uuid);
       if (!steer) return;
       session.pendingSteers!.delete(event.uuid);
-      (session.returnedSteers ??= new Map()).set(event.uuid, { text: steer.text, sentAt: steer.sentAt });
+      (session.returnedSteers ??= new Map()).set(event.uuid, { text: steer.text, sentAt: steer.sentAt, handle: steer.handle });
       if (steer.own) return;
       session.emit?.({ type: 'steer_returned', steers: [{ uuid: event.uuid, text: steer.text }] });
       return;
@@ -1922,7 +1984,7 @@ class AgentSessionManager {
     for (const [uuid, steer] of pending) {
       if (handle && steer.handle !== handle) continue;
       pending.delete(uuid);
-      (session.returnedSteers ??= new Map()).set(uuid, { text: steer.text, sentAt: steer.sentAt });
+      (session.returnedSteers ??= new Map()).set(uuid, { text: steer.text, sentAt: steer.sentAt, handle: steer.handle });
       if (!steer.own) back.push({ uuid, text: steer.text });
     }
     if (back.length === 0) return;
@@ -1933,7 +1995,7 @@ class AgentSessionManager {
   /** Prompts on their way to an agent, per thread: waiting on its setup, its
    *  agent or the checkpoint. A Stop marks them, and they aren't sent. Kept
    *  here, not on the session, which a new thread doesn't have yet. */
-  private sending = new Map<string, Set<{ stopped: boolean }>>();
+  private sending = new Map<string, Set<{ stopped: boolean; uuid?: string }>>();
 
   /** Stop the thread's prompts that haven't reached the agent yet. */
   private stopSending(id: string): void {
@@ -1952,16 +2014,21 @@ class AgentSessionManager {
    *  `opts.continued`: Continue on a cut-off turn sent it (cut-off.ts); the
    *  thread marks it so. `opts.replaces`: the messages (their uuids) a usage
    *  limit turned away that this one sends again. It takes their place, so
-   *  the thread doesn't have it twice. */
+   *  the thread doesn't have it twice. `opts.uuid`: the window's name for it,
+   *  which its user_message gets. The window offers a message again after a
+   *  restart or a crash unless it knows that main had it, so one that is on
+   *  its way ('sending') or in the history ('sent-before') doesn't go twice. */
   async sendMessage(
     id: string,
     content: string,
     images?: import('../shared/types.js').ImageAttachment[],
     files?: import('../shared/types.js').FileAttachment[],
-    opts: { continued?: boolean; replaces?: string[] } = {},
-  ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
-    const send = { stopped: false };
+    opts: { continued?: boolean; replaces?: string[]; uuid?: string } = {},
+  ): Promise<boolean | 'nothing-to-send' | 'stopped' | 'sending' | 'sent-before'> {
+    const uuid = opts.uuid && WINDOW_UUID.test(opts.uuid) ? opts.uuid : undefined;
+    const send = { stopped: false, uuid };
     const sending = this.sending.get(id) ?? new Set();
+    if (uuid && [...sending].some((other) => other.uuid === uuid)) return 'sending';
     this.sending.set(id, sending.add(send));
     try {
       return await this.sendPrompt(id, content, images, files, opts, send);
@@ -1977,8 +2044,8 @@ class AgentSessionManager {
     images: import('../shared/types.js').ImageAttachment[] | undefined,
     files: import('../shared/types.js').FileAttachment[] | undefined,
     opts: { continued?: boolean; replaces?: string[] },
-    send: { stopped: boolean },
-  ): Promise<boolean | 'nothing-to-send' | 'stopped'> {
+    send: { stopped: boolean; uuid?: string },
+  ): Promise<boolean | 'nothing-to-send' | 'stopped' | 'sent-before'> {
     // When it was sent, for the thread to show. Taken before the waits below
     // (setup, a wake), which can take minutes.
     const sentAt = Date.now();
@@ -1986,20 +2053,20 @@ class AgentSessionManager {
 
     // The session object is created at the end of setup; a prompt that
     // arrives during worktree creation or dependency install has nowhere to
-    // go yet. Wait for setup to settle and look the session up again.
-    if (!session) {
-      const setup = this.pendingSetups.get(id);
-      if (setup) {
-        logger.debug(`[sendMessage] session=${id} waiting for session setup`);
-        await setup;
-        session = this.sessions.get(id);
-      }
+    // go yet. Wait for setup to settle and look the session up again. A
+    // window reloaded during the checks sends before the setup's other steps.
+    for (let setup = this.pendingSetups.get(id); !session && setup; setup = this.pendingSetups.get(id)) {
+      logger.debug(`[sendMessage] session=${id} waiting for session setup`);
+      await setup;
+      session = this.sessions.get(id);
     }
 
     if (!session) {
       logger.debug(`[sendMessage] session=${id} no session`);
       return false;
     }
+
+    if (send.uuid && session.eventHistory.some((e) => e.type === 'user_message' && e.uuid === send.uuid)) return 'sent-before';
 
     if (!(await this.awaitQueryHandle(session)) || session.destroying) return false;
 
@@ -2018,7 +2085,7 @@ class AgentSessionManager {
     // Attached images and files are saved to disk and the event refers to
     // them, so the thread can show them again when the conversation is
     // reopened, and an agent can be given a file's path.
-    const uuid = crypto.randomUUID();
+    const uuid = send.uuid ?? crypto.randomUUID();
     // The composer only offers attachments to agents that take images; this
     // catches any that arrive anyway (a paste racing an agent switch).
     if (images?.length && !session.adapter.capabilities.imageAttachments) {
@@ -2211,7 +2278,7 @@ class AgentSessionManager {
     const emit = session.emit ?? this.createEmitter(session);
     return {
       limits: session.limits,
-      settings: settings.getSettings(),
+      get settings() { return settings.getSettings(); },
       emit: (event) => {
         emit(event);
         // Letting the thread past its spend limit is saved with its spend.
@@ -2891,10 +2958,13 @@ class AgentSessionManager {
    * agents too.
    */
   async setLinked(id: string, linked: LinkedCheckout[], note: string): Promise<void> {
+    // Its agent died meanwhile and another is starting: that one gets it, as
+    // it may have read the thread's projects before this one was there.
+    while (!this.sessions.has(id) && this.hasPendingSetup(id)) await this.setupSettled(id);
     const session = this.sessions.get(id);
     if (!session) {
       // Closed meanwhile: its agent hears of it once the thread is opened.
-      await this.saveLinkNote(id, `${await worktreeManager.getLinkNote(id).catch(() => undefined) ?? ''}${note}`);
+      await this.tellWithFirstMessage(id, note);
       return;
     }
     if (session.destroying) return;
@@ -2907,11 +2977,19 @@ class AgentSessionManager {
     await this.stopQuery(id);
   }
 
+  /** Have `note` put ahead of the next message to the agent of a thread that
+   *  isn't up. The thread itself doesn't show it. */
+  async tellWithFirstMessage(id: string, note: string): Promise<void> {
+    await this.saveLinkNote(id, `${await worktreeManager.getLinkNote(id).catch(() => undefined) ?? ''}${note}`);
+  }
+
   /** How the thread's agent asks to work in another project. `take` gives a
    *  link that was made to the run that asked. */
   private projectLinksHost(session: ManagedSession, emitter: Emit, take: (made: MadeLink, told: boolean) => Promise<void>): ProjectLinksHost {
     // The setup can outlast the thread, whose log is then closed or gone.
     const emit: Emit = (event) => { if (!session.destroying) emitter(event); };
+    // Or only its agent died, and the thread goes on with another.
+    const say: Emit = (event) => (session.destroying ? this.sessions.get(session.id)?.emit : emitter)?.(event);
     return {
       session,
       projects: async () => await otherGitProjects(session.id, { unsure: true }) ?? [],
@@ -2927,16 +3005,16 @@ class AgentSessionManager {
         const thread = await worktreeManager.getWorktreeOrManifest(session.id);
         if (!thread || session.destroying) throw new Error('The thread was closed.');
         const name = path.basename(repoPath);
-        emit({ type: 'status', message: `Making a worktree of ${name}…` });
+        say({ type: 'status', message: `Making a worktree of ${name}…` });
         try {
           const made = await linkProject(thread, repoPath, { anyRepo: true });
           await take(made, told());
           if (!session.window.isDestroyed()) session.window.webContents.send(IPC.SESSION_LINKS_CHANGED, session.id, made.links.map((l) => l.repoPath));
-          emit({ type: 'status', message: `This thread now also works in ${name}, on the branch ${made.link.branch}.` });
-          if (made.warning) emit({ type: 'status', level: 'warning', message: made.warning });
+          say({ type: 'status', message: `This thread now also works in ${name}, on the branch ${made.link.branch}.` });
+          if (made.warning) say({ type: 'status', level: 'warning', message: made.warning });
           return made;
         } catch (e) {
-          emit({ type: 'status', level: 'warning', message: `Couldn't add ${name} to this thread: ${errorMessage(e)}` });
+          say({ type: 'status', level: 'warning', message: `Couldn't add ${name} to this thread: ${errorMessage(e)}` });
           throw e;
         }
       })()),
@@ -2946,11 +3024,16 @@ class AgentSessionManager {
   /** Give the run that asked for a link its folders, without ending its turn.
    *  An agent that can't take them all as it runs restarts once it ends. One
    *  that hasn't been `told` hears of the project with the next message. */
-  private async takeLink(session: ManagedSession, handle: AgentQueryHandle, { link, links }: MadeLink, told: boolean): Promise<void> {
-    const running = session.queryHandle === handle && !this.stoppedRuns.has(handle);
+  private async takeLink(session: ManagedSession, handle: AgentQueryHandle, { link, links, warning }: MadeLink, told: boolean): Promise<void> {
+    const running = session.queryHandle === handle && !this.stoppedRuns.has(handle) && !session.destroying;
     // One taken as it runs doesn't have the project's CLAUDE.md loaded.
     const [note] = linkedProjectNotes([link], !running && session.adapter.capabilities.additionalDirectoryInstructions === true);
-    this.applyLinks(session, links, told && running ? '' : linkChangeNote({ linked: note }));
+    // The agent died, and the thread was opened again with another.
+    if (session.destroying && (this.sessions.has(session.id) || this.hasPendingSetup(session.id))) {
+      await this.setLinked(session.id, links, linkChangeNote({ linked: note, warning }));
+      return;
+    }
+    this.applyLinks(session, links, told && running ? '' : linkChangeNote({ linked: note, warning }));
     if (!running) {
       // The run that has taken its place started without it.
       if (session.queryHandle || session.isStartingQuery) session.restartAfterTurn = true;
@@ -3444,8 +3527,10 @@ class AgentSessionManager {
    * refs and the worktree are kept.
    */
   /** `cutOff`: Grove Bench is quitting, and why: a turn under way is logged
-   *  as cut off (cut-off.ts), so the next start offers to continue it. */
-  closeSession(id: string, cutOff?: CutOffReason): Promise<void> {
+   *  as cut off (cut-off.ts), so the next start offers to continue it.
+   *  `restarting`: its agent has ended and the thread gets another at once, so
+   *  a project being added to it goes on, for that one (setLinked). */
+  closeSession(id: string, cutOff?: CutOffReason, { restarting = false } = {}): Promise<void> {
     // Closed before it was up: say so, rather than leave the run waiting.
     perfSteps.fail(id, 'closed');
     const session = this.sessions.get(id);
@@ -3453,7 +3538,17 @@ class AgentSessionManager {
       // Still being set up (new worktree, dependency install, resume): close
       // it once it exists, or setup would start an agent after the close.
       const setup = this.pendingSetups.get(id);
-      return setup ? this.closeAfterSetup(id, setup, cutOff) : this.closing.get(id) ?? Promise.resolve();
+      // A project can still be being added to one whose agent didn't start again.
+      return setup ? this.closeAfterSetup(id, setup, cutOff) : this.closing.get(id) ?? closeLinking(id);
+    }
+
+    // A project being added to it stays, set up as far as it got. A quit has
+    // said so already (closeAll).
+    const links = restarting ? undefined : closeLinking(id);
+    if (!cutOff && !restarting) {
+      for (const { threadId, project } of linksUnderway()) {
+        if (threadId === id) session.emit?.({ type: 'status', level: 'warning', message: `This thread was closed while ${project} was being added to it, so that was cut short and its worktree may lack copied files, submodules, dependencies or its setup command's work.` });
+      }
     }
 
     // Out of the map at once so a reopen can't reattach to the dying agent;
@@ -3465,6 +3560,7 @@ class AgentSessionManager {
       } catch (err) {
         logger.warn(`Closing session ${id} failed:`, err);
       } finally {
+        await links;
         // Written before the close settles: a resume waits on it, then reads
         // the log back from disk.
         await this.events.closeLog(session);
@@ -3488,7 +3584,7 @@ class AgentSessionManager {
         const next = this.sessions.has(id) ? undefined : this.setupSteps.get(id);
         step = next !== step ? next : undefined;
       }
-      if (this.sessions.has(id)) await this.closeSession(id, cutOff);
+      await (this.sessions.has(id) ? this.closeSession(id, cutOff) : closeLinking(id));
     })().finally(() => {
       if (this.closesWaiting.get(id) === closed) this.closesWaiting.delete(id);
     });
@@ -3547,9 +3643,20 @@ class AgentSessionManager {
     this.sessions.delete(id);
   }
 
-  /** Delete the saved conversation of a thread the user deleted, after
-   *  destroySession and once the thread is gone from the manifest. In the
-   *  background: what can't go yet is left to finishDeletedConversations. */
+  /** Before the worktree of a thread the user is deleting goes. Then
+   *  deleteConversation, or keepConversation when that failed. */
+  beginConversationDelete(id: string, thread?: DeletedThread): void {
+    this.deletedConversations.begin(id, thread);
+  }
+
+  keepConversation(id: string): void {
+    void this.deletedConversations.failed(id);
+  }
+
+  /** Delete the saved conversation of a thread the user deleted, with its
+   *  attachments and bookmarks, after destroySession and once the thread is
+   *  gone from the manifest. In the background: what can't go yet is left to
+   *  finishDeletedConversations. */
   deleteConversation(id: string, thread?: DeletedThread): void {
     void this.deletedConversations.delete(id, thread);
   }
@@ -3656,10 +3763,10 @@ class AgentSessionManager {
       for (const { threadId, project } of linksUnderway()) {
         this.sessions.get(threadId)?.emit?.({
           type: 'status', level: 'warning',
-          message: `Grove Bench closed while ${project} was being added to this thread, so its worktree may lack copied files, dependencies or its setup command's work.`,
+          message: linkCutOff(project),
         });
       }
-      const links = stopAllLinking();
+      const links = stopAllLinking().then((cut) => this.tellOfCutLinks(cut));
       const closeSessions = () => { for (const id of [...this.sessions.keys()]) void this.closeSession(id, cutOff); };
       closeSessions();
       // New threads still being set up stop where they can, once their
@@ -3673,22 +3780,34 @@ class AgentSessionManager {
       closeSessions();
       await links;
       await this.waitForCloses();
+      // Threads closed earlier too, while their logs were locked.
+      await this.events.writeLeft(QUIT_WRITE_MS);
     } finally {
       this.quitting = false;
     }
   }
 
+  /** Have the next agent of each thread a quit stopped a project being added
+   *  to told of it: one carrying on a conversation may not get its projects
+   *  any other way, nor what this one lacks. */
+  private async tellOfCutLinks(cut: { threadId: string; link: LinkedCheckout }[]): Promise<void> {
+    for (const { threadId, link } of cut) {
+      // As it closes, a thread can still write over what its agent is to be told.
+      await this.closing.get(threadId);
+      const [linked] = linkedProjectNotes([link], false);
+      await this.tellWithFirstMessage(threadId, linkChangeNote({ linked, warning: linkCutOff(linked.name) }));
+    }
+  }
+
   /** Say in a new thread's history that a quit stopped its setup: nothing
-   *  picks it up again, and its worktree may lack what was still to come.
-   *  `unlinked`: the other projects it was to work in and doesn't yet. */
-  noteSetupCutOff(id: string, unlinked: string[] = []): void {
-    const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
-    this.events.append(log, {
-      type: 'status', level: 'warning',
-      message: 'Grove Bench closed while this thread was being set up, so its worktree may lack copied files, submodules, dependencies or what its setup command does.'
-        + (unlinked.length > 0 ? ` It doesn't work in ${unlinked.join(', ')} yet: to add ${unlinked.length > 1 ? 'them' : 'it'}, open the thread, click the project's name beside its title and pick Add a project…` : ''),
-    });
+   *  picks it up again. Its agent is told with its first message. */
+  async noteSetupCutOff(id: string, unlinked: string[] = []): Promise<void> {
+    const message = setupCutOff(unlinked);
+    // Only added to, so what the log has needn't be read.
+    const log = { id, eventHistory: [], eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
+    this.events.append(log, { type: 'status', level: 'warning', message });
     this.events.flushSync(log);
+    await this.tellWithFirstMessage(id, setupNote([message]));
   }
 
   /** The threads working when Windows last asked whether its session can end,
@@ -3728,6 +3847,8 @@ class AgentSessionManager {
       if (Date.now() - started > SESSION_END_WRITE_MS) break;
       this.events.flushSync(session);
     }
+    // And what closed ones' logs lack.
+    this.events.writeLeftSync(started + SESSION_END_WRITE_MS);
   }
 
   /** Dismiss the turn this thread had cut off (cut-off.ts): logged, so it
@@ -3739,6 +3860,11 @@ class AgentSessionManager {
     if (!session?.emit || !openCutOff(session.eventHistory)) return false;
     session.emit({ type: 'turn_cut_off_dismissed' });
     return true;
+  }
+
+  /** Whether a thread is being closed, by the user or as Grove Bench quits. */
+  isClosing(id: string): boolean {
+    return this.quitting || this.closing.has(id);
   }
 
   /** Resolves once every conversation being closed has finished shutting down. */
@@ -4001,7 +4127,7 @@ class AgentSessionManager {
     const [fromSession, fromModel] = [await worktreeManager.getProviderSessionId(id), await worktreeManager.getModel(id)];
     if (!worktree || !from || adapterRegistry.get(from) || this.sessions.has(id)) throw new Error(`Thread ${id} not found`);
     this.events.ensureDir();
-    const log = { id, eventHistory: this.events.startLive(id), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
+    const log = { id, eventHistory: await whenReadable(() => this.events.startLive(id)), eventLogPath: eventLogPath(id), logBuffer: [], logBufferBytes: 0, logFlushTimer: null };
     const back = this.sessionToReturnTo(log.eventHistory, adapter);
     await worktreeManager.saveAdapterType(id, adapter.id);
     await worktreeManager.saveProviderSessionId(id, back?.sessionId ?? '');
@@ -4107,6 +4233,8 @@ class AgentSessionManager {
     const rewound: Extract<AgentEvent, { type: 'rewind' }> = { type: 'rewind', toMessageId: userMessageId, ...(options?.conversationOnly && { conversationOnly: true }) };
     const target = cutEvents[0]?.type === 'user_message' ? cutEvents[0] : null;
     this.flushStream(session);
+    // They counted the turns just cut. The next reply brings new ones.
+    this.resetContextUsage(session);
     this.events.append(session, rewound);
     this.deliver(session, !target ? rewound : {
       ...rewound,
@@ -4271,6 +4399,11 @@ class AgentSessionManager {
     return this.events.load(id);
   }
 
+  /** A closed thread's preview (SessionEventStore.preview). */
+  storedPreview(id: string): Promise<SessionPreview> {
+    return this.events.preview(id);
+  }
+
   /** Return the total number of events for a session. */
   getEventHistoryCount(id: string): number {
     const session = this.sessions.get(id);
@@ -4352,8 +4485,14 @@ class AgentSessionManager {
       });
     } else {
       // Session not running — clear disk log directly
-      const history = this.events.load(id);
-      this.events.clearStored(id, [...clearedHistory(history), ...keptFileOffers(history)]);
+      try {
+        const history = this.events.load(id);
+        this.events.clearStored(id, [...clearedHistory(history), ...keptFileOffers(history)]);
+      } catch (err) {
+        // Left whole, with the images and files its messages have.
+        logger.warn(`[clearEventHistory] could not clear the log of ${id}:`, err);
+        return;
+      }
     }
     worktreeManager.saveContextUsage(id, null).catch((e) => {
       logger.warn(`Failed to forget the context usage of ${id}:`, e);
@@ -4399,8 +4538,9 @@ class AgentSessionManager {
       if (session.status !== 'running') continue;
 
       // A running session should have a queryHandle. If it's null,
-      // the query finished/crashed but the status was never updated.
-      if (!session.queryHandle) {
+      // the query finished/crashed but the status was never updated. Or its
+      // agent is only starting (a wake), which says itself how that goes.
+      if (!session.queryHandle && !session.resolveQueryReady) {
         logger.warn(`[healthCheck] session ${id} has no queryHandle but status=running — marking stopped`);
         session.status = 'stopped';
         session.emit?.({ type: 'process_exit' });
@@ -4435,18 +4575,25 @@ class AgentSessionManager {
     return this.closing.size;
   }
 
+  /** Whether some thread's log, a closed one's too, still lacks something: a
+   *  quit tries to write it (closeAll). */
+  get threadsUnsaved(): boolean {
+    return this.events.lacksSome;
+  }
+
   /** Setups still in flight: threads about to have an agent. */
   get pendingSetupCount(): number {
     return this.pendingSetups.size;
   }
 
-  /** Threads working now, new ones still being set up too: what closing the
+  /** Threads working now, new ones still being set up and those a project is
+   *  being added to too: what closing the
    *  window would stop, and what the tray menu counts. */
   get workingCount(): number {
-    let n = 0;
-    for (const id of this.pendingSetupAborts.keys()) if (!this.sessions.has(id)) n++;
-    for (const session of this.sessions.values()) if (working(session)) n++;
-    return n;
+    const ids = new Set([...this.pendingSetupAborts.keys()].filter((id) => !this.sessions.has(id)));
+    for (const session of this.sessions.values()) if (working(session)) ids.add(session.id);
+    for (const { threadId } of linksUnderway()) ids.add(threadId);
+    return ids.size;
   }
 }
 

@@ -46,6 +46,38 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('what is typed elsewhere in a thread, with no room to save it', () => {
+  it('is said once in its message box: a comment, a linked project\'s too, an answer and a commit message', async () => {
+    const { unsentStore } = await start();
+    const { reviewStore, linkedReviewKey } = await import('./review.svelte.js');
+    const { threadCommentStore } = await import('./threadComments.svelte.js');
+    const { COMMIT_MESSAGE, saveTyped } = await import('../lib/typed-text.js');
+    const line = { filePath: 'a.ts', side: 'new' as const, startLine: 1, endLine: 1, snippet: 'x', body: 'Why?' };
+    const restore = room(10);
+    try {
+      reviewStore.addComment('own', line);
+      reviewStore.openDraft(linkedReviewKey('linked', '/code/billing'), line);
+      threadCommentStore.add('thread', { msgId: 'm1', messageUuid: 'u1', quote: { exact: 'x', prefix: '', suffix: '' }, at: 0, passage: 'x', body: 'Yes' });
+      saveTyped('answer', 'r1', 'Postgres', 'answer');
+      saveTyped('commit', COMMIT_MESSAGE, 'Fix it', 'commit message');
+      const comments = { text: "There isn't room to save your comments, so they will be lost if Grove Bench closes.", isError: true };
+      expect(unsentStore.notices).toEqual({
+        own: comments, linked: comments, thread: comments,
+        answer: { text: "There isn't room to save your answer, so it will be lost if Grove Bench closes.", isError: true },
+        commit: { text: "There isn't room to save your commit message, so it will be lost if Grove Bench closes.", isError: true },
+      });
+      unsentStore.takeNotice('own');
+      reviewStore.addComment('own', line);
+      // Nothing of the user's own words in a viewed mark.
+      reviewStore.setViewed('marks', 'a.ts', 'h1', true);
+      expect(unsentStore.notices.own).toBeUndefined();
+      expect(unsentStore.notices.marks).toBeUndefined();
+    } finally {
+      restore();
+    }
+  });
+});
+
 /** localStorage with room for only `max` characters of values. */
 function room(max: number) {
   const setItem = vi.mocked(localStorage.setItem);
@@ -481,6 +513,62 @@ describe('a thread Grove Bench closed on while it was being set up', () => {
     mockGroveBench.hasThread.mockClear();
     await app.draftStore.recoverUnstarted();
     expect(mockGroveBench.hasThread).not.toHaveBeenCalled();
+  });
+
+  it('puts the thread in its group, and notes it on its follow-up, when main made it after all', async () => {
+    let app = await startApp();
+    mockGroveBench.createSession.mockReturnValueOnce(new Promise(() => {}));
+    app.draftStore.open('/repo/two');
+    await settle();
+    app.draftStore.setText('build it');
+    Object.assign(app.draftStore.draft!, { newGroupName: 'Login', followUpId: 'f1' });
+    void app.draftStore.start();
+    const [thread] = app.store.sessions;
+    close();
+
+    const restart = async () => {
+      app = await startApp();
+      const { groupStore } = await import('./groups.svelte.js');
+      app.store.sessions = [{ ...thread, status: 'stopped' }];
+      mockGroveBench.hasThread.mockResolvedValueOnce(true);
+      return groupStore;
+    };
+    // The groups couldn't be read: nothing is lost by that.
+    await restart();
+    await app.draftStore.recoverUnstarted();
+    expect(mockGroveBench.followUpStarted).not.toHaveBeenCalled();
+
+    const groupStore = await restart();
+    await groupStore.load();
+    await app.draftStore.recoverUnstarted();
+    expect(groupStore.groups).toMatchObject([{ name: 'Login', sessionIds: [thread.id] }]);
+    expect(mockGroveBench.followUpStarted).toHaveBeenCalledExactlyOnceWith('f1', thread.id);
+    expect(app.messageStore.getQueue(thread.id).map((m) => m.outgoing)).toEqual(['build it']);
+
+    // Taken out of the group since: it stays out.
+    const again = await restart();
+    await again.load();
+    await app.draftStore.recoverUnstarted();
+    expect(again.groups).toEqual([]);
+    expect(app.messageStore.getQueue(thread.id).map((m) => m.outgoing)).toEqual(['build it']);
+  });
+
+  it('goes again under the uuid it first went with, which main has on its way', async () => {
+    let app = await startApp();
+    mockGroveBench.createSession.mockResolvedValueOnce({ branch: 'feat/x', agentType: 'claude-code' } as never);
+    app.draftStore.open('/repo/two');
+    await settle();
+    app.draftStore.setText('build it');
+    await app.draftStore.start();
+    const { id } = app.store.sessions[0];
+    const { uuid } = mockGroveBench.sendMessage.mock.calls.at(-1)![4]!;
+    expect(uuid).toMatch(new RegExp(`^${id}-`));
+    close();
+
+    app = await startApp();
+    mockGroveBench.sendMessage.mockClear();
+    app.messageStore.resumeQueue(id);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledExactlyOnceWith(id, 'build it', undefined, undefined, { uuid });
   });
 
   it('comes back from an older version too, which saved only the message, and says which files are gone', async () => {

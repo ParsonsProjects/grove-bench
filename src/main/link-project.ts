@@ -30,16 +30,17 @@ export const folderKey = (p: string) => (process.platform === 'win32' ? path.res
  * them (worktree-submodules.ts): git worktree add leaves them empty.
  * Before untracked files are copied and dependencies installed, for the
  * same reasons. Null when done or not asked for in Settings; else what to
- * tell the user. Throws only when `signal` aborts.
+ * tell the user. Throws only when `signal` aborts; `closed` (the thread was
+ * closed) stops it too, and is said as a failure.
  */
-export async function linkSubmodules(dir: string, project: string, signal: AbortSignal, onStart?: () => void): Promise<string | null> {
+export async function linkSubmodules(dir: string, project: string, signal: AbortSignal, onStart?: () => void, closed?: AbortSignal): Promise<string | null> {
   const submodules = settings.getSettings().submoduleSetup ?? 'off';
   if (submodules === 'off' || !(await hasSubmodules(dir))) return null;
   onStart?.();
   const config = await readSubmoduleConfig(dir);
   const args = submoduleArgs(submodules, config.active);
   try {
-    await initSubmodules(dir, args, submoduleEnv(process.env, config), signal);
+    await initSubmodules(dir, args, submoduleEnv(process.env, config), closed ? AbortSignal.any([signal, closed]) : signal);
     logger.info(`Submodules set up in linked worktree ${dir} (${submodules})`);
     return null;
   } catch (e) {
@@ -102,22 +103,22 @@ export async function planLinks(repoPath: string, linkedRepos: unknown, branch: 
 
 /** A project's untracked files (.env, ...) copied into its new worktree, its
  *  dependencies installed and its setup command run, as Settings ask. What
- *  didn't work. */
-async function setUpLink(link: LinkedCheckout, project: string, signal: AbortSignal): Promise<(string | null)[]> {
+ *  didn't work, as what `closed` stops or keeps from starting doesn't. */
+async function setUpLink(link: LinkedCheckout, project: string, signal: AbortSignal, closed: AbortSignal): Promise<(string | null)[]> {
   try {
     await worktreeManager.copyConfigFiles(link.repoPath, link.path);
   } catch (e) {
     logger.warn(`Failed to copy untracked files to ${link.path}:`, e);
   }
-  return [await installLink(link, project, signal), await runLinkSetup(link, project, signal)];
+  return [await installLink(link, project, signal, closed), await runLinkSetup(link, project, signal, closed)];
 }
 
 /** Run a linked project's setup command. What to say of it, or null. */
-async function runLinkSetup(link: LinkedCheckout, project: string, signal: AbortSignal): Promise<string | null> {
+async function runLinkSetup(link: LinkedCheckout, project: string, signal: AbortSignal, closed: AbortSignal): Promise<string | null> {
   const command = setupCommand(link.repoPath);
   if (!command) return null;
   try {
-    const { leftRunning } = await runSetupCommand(command, link.path, signal);
+    const { leftRunning } = await runSetupCommand(command, link.path, signal, closed);
     return leftRunning ? leftRunningNote(project) : null;
   } catch (e) {
     if (signal.aborted) throw e;
@@ -127,13 +128,13 @@ async function runLinkSetup(link: LinkedCheckout, project: string, signal: Abort
 }
 
 /** Install a linked project's dependencies. What to say if it failed, or null. */
-async function installLink(link: LinkedCheckout, project: string, signal: AbortSignal): Promise<string | null> {
+async function installLink(link: LinkedCheckout, project: string, signal: AbortSignal, closed: AbortSignal): Promise<string | null> {
   if (!settings.getSettings().autoInstallDeps) return null;
   let manager: PackageManager = 'npm';
   try {
     await fs.access(path.join(link.path, 'package.json'));
     manager = await detectPackageManager(link.path);
-    await installDependencies(link.path, manager, signal);
+    await installDependencies(link.path, manager, AbortSignal.any([signal, closed]));
     return null;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -157,6 +158,10 @@ interface Making {
   project: string;
   made: Promise<MadeLink>;
   stop: AbortController;
+  /** Ends its setup, and keeps the link: the thread was closed. */
+  close: AbortController;
+  /** Once its worktree is made. */
+  link?: LinkedCheckout;
 }
 
 /** The links being made, by thread and then project (folderKey). */
@@ -175,11 +180,13 @@ export function linkProject(thread: WorktreeInfo, repoPath: string, opts?: { any
   const underway = links.get(key);
   if (underway) return underway.made;
   const stop = new AbortController();
-  const made = makeLink(thread, repoPath, stop.signal, opts).finally(() => {
+  const close = new AbortController();
+  const made = makeLink(thread, repoPath, stop.signal, close.signal, (link) => { entry.link = link; }, opts).finally(() => {
     links.delete(key);
     if (links.size === 0) making.delete(thread.id);
   });
-  links.set(key, { project: path.basename(repoPath), made, stop });
+  const entry: Making = { project: path.basename(repoPath), made, stop, close };
+  links.set(key, entry);
   making.set(thread.id, links);
   return made;
 }
@@ -195,19 +202,34 @@ export async function stopLinking(threadId: string): Promise<void> {
   await Promise.allSettled(links.map(({ made }) => made));
 }
 
+/** Stop the setup of a thread's links as it is closed, and wait as stopLinking
+ *  does. They stay linked, with what the stop cut short in their `warning`. */
+export async function closeLinking(threadId: string): Promise<void> {
+  const links = [...making.get(threadId)?.values() ?? []];
+  for (const { close } of links) close.abort(new Error('It was stopped when the thread was closed.'));
+  await Promise.allSettled(links.map(({ made }) => made));
+}
+
 /** The links being made in every thread. */
 export const linksUnderway = (): { threadId: string; project: string }[] =>
   [...making].flatMap(([threadId, links]) => [...links.values()].map(({ project }) => ({ threadId, project })));
 
 /** Stop them all, as Grove Bench quits: an install or a setup command would
- *  otherwise run on without it. Waits until they have ended. */
-export async function stopAllLinking(): Promise<void> {
-  const links = [...making.values()].flatMap((byProject) => [...byProject.values()]);
-  for (const { stop } of links) stop.abort(new Error('Grove Bench closed while the project was being added.'));
-  await Promise.allSettled(links.map(({ made }) => made));
+ *  otherwise run on without it. Waits until they have ended. Gives those
+ *  whose worktree was made and stays linked, as set up as they got. */
+export async function stopAllLinking(): Promise<{ threadId: string; link: LinkedCheckout }[]> {
+  const links = [...making].flatMap(([threadId, byProject]) => [...byProject.values()].map((entry) => ({ threadId, entry })));
+  for (const { entry } of links) entry.stop.abort(new Error('Grove Bench closed while the project was being added.'));
+  const ended = await Promise.allSettled(links.map(({ entry }) => entry.made));
+  return links.flatMap(({ threadId, entry: { link } }, i) => (link && ended[i].status === 'rejected' ? [{ threadId, link }] : []));
 }
 
-async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSignal, opts?: { anyRepo?: boolean }): Promise<MadeLink> {
+const saveSettingUp = (threadId: string, project: string, underway: boolean) =>
+  worktreeManager.saveSettingUp(threadId, [project], underway).catch((e: unknown) => {
+    logger.warn(`Couldn't note that ${project} ${underway ? 'is being' : 'was'} set up for ${threadId}:`, e);
+  });
+
+async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSignal, closed: AbortSignal, onLink: (link: LinkedCheckout) => void, opts?: { anyRepo?: boolean }): Promise<MadeLink> {
   // Said as it is, not as its branch being checked out in its own worktree.
   if (thread.linked?.some((l) => folderKey(l.repoPath) === folderKey(repoPath))) {
     throw new Error(`This thread already works in ${path.basename(repoPath)}.`);
@@ -230,13 +252,20 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
       branch = e.branch;
     }
   }
+  onLink(link);
   const project = path.basename(link.repoPath);
-  const warning = [
-    notice,
-    hookError && linkHookFailed(project, hookError),
-    await linkSubmodules(link.path, project, signal),
-    ...await setUpLink(link, project, signal),
-  ].filter(Boolean).join('\n\n');
+  let warning: string;
+  await saveSettingUp(thread.id, project, true);
+  try {
+    warning = [
+      notice,
+      hookError && linkHookFailed(project, hookError),
+      await linkSubmodules(link.path, project, signal, undefined, closed),
+      ...await setUpLink(link, project, signal, closed),
+    ].filter(Boolean).join('\n\n');
+  } finally {
+    await saveSettingUp(thread.id, project, false);
+  }
   signal.throwIfAborted();
   logger.info(`Linked ${link.repoPath} to thread ${thread.id} at ${link.path}`);
   return { link, links: worktreeManager.getWorktree(thread.id)?.linked ?? [], ...(warning ? { warning } : {}) };

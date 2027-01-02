@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Confirm } from '$lib/components/ui/confirm/index.js';
@@ -14,9 +15,12 @@
   import MarkdownBlock from './MarkdownBlock.svelte';
   import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
   import { settingsStore } from '../stores/settings.svelte.js';
+  import { agentsStore } from '../stores/agents.svelte.js';
+  import { store as sessionStore } from '../stores/sessions.svelte.js';
   import AgentSprite from './AgentSprite.svelte';
   import { sessionRepoColor } from '../lib/session-repo-color.js';
   import { alwaysAllowLabel } from '../lib/always-allow.js';
+  import { loadTyped, saveTyped } from '../lib/typed-text.js';
   import { PERMISSION_TIMEOUT_MINUTES, PLAN_RESTART_MESSAGE } from '../../shared/types.js';
   import { toolViewOf, toolViewSummary, type ToolFileEdit, type ToolView } from '../../shared/tool-view.js';
 
@@ -61,7 +65,14 @@
   /** The plan or details, opened or closed by hand (expanded). */
   let toggled = $state<boolean | null>(null);
   let sideBySide = $state(false);
-  let replyText = $state('');
+  /** Kept over a reload or a crash, until the plan is answered. */
+  let replyText = $state(untrack(() => {
+    const saved = resolved ? null : loadTyped(sessionId, requestId);
+    return typeof saved === 'string' ? saved : '';
+  }));
+  $effect(() => {
+    if (!isResolved) saveTyped(sessionId, requestId, replyText, 'reply');
+  });
   let submitting = $state(false);
 
   let input = $derived(toolInput as Record<string, unknown>);
@@ -181,8 +192,13 @@
 
   async function sendReply() {
     const text = replyText.trim();
-    if (!text) return;
-    await deny(text);
+    if (!text || submitting) return;
+    if (agentsStore.supports(sessionStore.sessions.find((s) => s.id === sessionId)?.agentType, 'denyMessages')) {
+      await deny(text);
+    } else {
+      await deny();
+      messageStore.submitReply(sessionId, text);
+    }
     replyText = '';
   }
 

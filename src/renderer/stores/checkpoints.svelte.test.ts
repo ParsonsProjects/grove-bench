@@ -165,6 +165,40 @@ describe('refresh()', () => {
   });
 });
 
+describe('a change to a thread whose By turn is not on screen', () => {
+  const settled = () => new Promise((r) => setTimeout(r, 20));
+
+  it('is read when it shows, once', async () => {
+    checkpointStore.scheduleRefresh(SID, 0);
+    await settled();
+    expect(mockGroveBench.listCheckpoints).not.toHaveBeenCalled();
+    expect(mockGroveBench.getDiffHistory).not.toHaveBeenCalled();
+
+    checkpointStore.watch(SID)();
+    await settled();
+    expect(mockGroveBench.getDiffHistory).toHaveBeenCalledTimes(1);
+    checkpointStore.watch(SID)();
+    await settled();
+    expect(mockGroveBench.getDiffHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('only counts the checkpoints while just their number shows', async () => {
+    mockGroveBench.listCheckpoints.mockResolvedValue(MOCK_CHECKPOINTS);
+    const stop = checkpointStore.watchCount(SID);
+    checkpointStore.scheduleRefresh(SID, 0);
+    await settled();
+    stop();
+    expect(mockGroveBench.listCheckpoints).toHaveBeenCalledTimes(2);
+    expect(checkpointStore.getCheckpoints(SID)).toEqual(MOCK_CHECKPOINTS);
+    expect(mockGroveBench.getDiffHistory).not.toHaveBeenCalled();
+
+    // By turn reads the rest as it shows.
+    checkpointStore.watch(SID)();
+    await settled();
+    expect(mockGroveBench.getDiffHistory).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('a refresh soon after another', () => {
   it('runs once the throttle ends, with the files of the turn picked', async () => {
     mockGroveBench.getCheckpointFiles.mockResolvedValue(files('a.ts'));

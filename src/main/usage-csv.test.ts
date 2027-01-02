@@ -1,7 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { UsageRecord } from '../shared/types.js';
 import { summarize, type ThreadLabel } from './usage-ledger.js';
-import { usageCsv, usageFileName } from './usage-csv.js';
+
+const run = vi.hoisted(() => vi.fn());
+vi.mock('./process-host.js', () => ({ runProcess: run }));
+vi.mock('electron', () => ({ app: { getSystemLocale: () => 'de-DE' } }));
+
+import { csvMarksIn, readCsvMarks, usageCsv, usageFileName, type CsvMarks } from './usage-csv.js';
+
+const COMMAS: CsvMarks = { separator: ',', decimal: '.' };
+const SEMICOLONS: CsvMarks = { separator: ';', decimal: ',' };
 
 const rec = (extra: Partial<UsageRecord> = {}): UsageRecord => ({
   thread: 't1', agent: 'claude-code', usd: 1, tokens: { input: 100, output: 10 }, ms: 1500, ...extra,
@@ -18,14 +26,14 @@ function parse(text: string): string[][] {
   }
   return rows.slice(0, -1);
 }
-const rowsOf = (records: UsageRecord[], since: number | null = null, named = labels) => parse(usageCsv(records, since, named).text).slice(1);
+const rowsOf = (records: UsageRecord[], since: number | null = null, named = labels) => parse(usageCsv(records, since, named, COMMAS).text).slice(1);
 
 describe('usageCsv', () => {
   it('writes a row per turn, oldest first, as a file Excel reads as UTF-8', () => {
     const { text, rows } = usageCsv([
       rec({ at: at(10, 15, 4, 5), title: 'Old name', models: [{ model: 'opus', input: 100, output: 10, costUsd: 1 }] }),
       rec({ at: at(9), usd: 0.25 }),
-    ], null, labels);
+    ], null, labels, COMMAS);
     expect(text).toBe('\uFEFF' + [
       'Date,Time,Thread,Thread ID,Project,Agent,Model,Cost (USD),Tokens in,Tokens out,Seconds,Turns',
       '2026-06-09,00:00:00,Now named,t1,C:\\repo,claude-code,,0.25,100,10,1.5,1',
@@ -80,6 +88,12 @@ describe('usageCsv', () => {
     expect(rowsOf(records, at(9)).map((r) => r[0])).toEqual(['2026-06-09']);
   });
 
+  it('leaves out of a range what the dialog does: a turn dated later than now', () => {
+    const records = [rec({ at: at(9), usd: 1 }), rec({ at: at(20), usd: 2 })];
+    expect(usageCsv(records, at(8), labels, COMMAS, at(10)).rows).toBe(1);
+    expect(usageCsv(records, null, labels, COMMAS, at(10)).rows).toBe(2);
+  });
+
   it('names a removed thread by its latest title on every row', () => {
     const rows = rowsOf([
       rec({ thread: 'gone', at: at(9), title: 'Latest', repoPath: '/new' }),
@@ -90,7 +104,7 @@ describe('usageCsv', () => {
 
   it('quotes commas, quotes and line breaks', () => {
     const title = 'Fix "login", then\r\nlogout';
-    const { text } = usageCsv([rec({ thread: 'gone', at: at(9), title })], null, labels);
+    const { text } = usageCsv([rec({ thread: 'gone', at: at(9), title })], null, labels, COMMAS);
     expect(text).toContain(',"Fix ""login"", then\r\nlogout",gone,');
     expect(parse(text)[1][2]).toBe(title);
   });
@@ -114,9 +128,51 @@ describe('usageCsv', () => {
     expect(cell('Fix a; then b - c')).toBe('Fix a; then b - c');
   });
 
+  it('writes the separator and decimal mark it is given, quoting a title with that separator', () => {
+    const csv = (title: string) => usageCsv([rec({ thread: 'gone', title, usd: 0.25 })], null, labels, SEMICOLONS).text.split('\r\n');
+    expect(csv('a, b')[0]).toBe('\uFEFFDate;Time;Thread;Thread ID;Project;Agent;Model;Cost (USD);Tokens in;Tokens out;Seconds;Turns');
+    expect(csv('a, b')[1]).toBe(';;a, b;gone;;claude-code;;0,25;100;10;1,5;1');
+    expect(csv('a; b')[1]).toBe(';;"a; b";gone;;claude-code;;0,25;100;10;1,5;1');
+    // Opened where the list separator is a comma, it would be split there.
+    expect(csv('Fix,=1+1')[1]).toContain(";Fix,'=1+1;");
+    expect(csv('=1+1')[1]).toContain(";'=1+1;");
+  });
+
   it('is only the header when nothing ran', () => {
-    expect(usageCsv([], null, labels).rows).toBe(0);
+    expect(usageCsv([], null, labels, COMMAS).rows).toBe(0);
     expect(rowsOf([])).toEqual([]);
+  });
+});
+
+describe('csvMarksIn', () => {
+  /** What reg.exe prints of the regional format. */
+  const printed = (values: Record<string, string>) => ['', 'HKEY_CURRENT_USER\\Control Panel\\International', ...Object.entries(values).map(([k, v]) => `    ${k}    REG_SZ    ${v}`), '', ''].join('\r\n');
+
+  it("takes the regional format's own list separator and decimal symbol", () => {
+    expect(csvMarksIn(printed({ sDecimal: ',', sList: ';', sMonDecimalSep: '.' }), 'en-US')).toEqual(SEMICOLONS);
+    expect(csvMarksIn(printed({ sDecimal: '.', sList: ',', sMonDecimalSep: ',' }), 'de-DE')).toEqual(COMMAS);
+    // Swiss German has both.
+    expect(csvMarksIn(printed({ sDecimal: '.', sList: ';' }), 'en-US')).toEqual({ separator: ';', decimal: '.' });
+  });
+
+  it('never uses the decimal mark between cells, or a separator it does not know', () => {
+    expect(csvMarksIn(printed({ sDecimal: ',', sList: ',' }), 'en-US')).toEqual(SEMICOLONS);
+    expect(csvMarksIn(printed({ sDecimal: '.', sList: '?' }), 'en-US')).toEqual(COMMAS);
+  });
+
+  it('goes by the locale without them', () => {
+    expect(csvMarksIn('', 'de-DE')).toEqual(SEMICOLONS);
+    expect(csvMarksIn('', 'en-GB')).toEqual(COMMAS);
+  });
+});
+
+describe('readCsvMarks', () => {
+  it("asks reg.exe, and goes by Windows' locale when it can't", async () => {
+    run.mockResolvedValueOnce({ stdout: '    sDecimal    REG_SZ    .\r\n    sList    REG_SZ    ,\r\n' });
+    expect(await readCsvMarks()).toEqual(COMMAS);
+    expect(run).toHaveBeenLastCalledWith(expect.stringMatching(/\\System32\\reg\.exe$/), ['query', 'HKCU\\Control Panel\\International'], expect.anything());
+    run.mockRejectedValueOnce(new Error('Registry editing has been disabled by your administrator'));
+    expect(await readCsvMarks()).toEqual(SEMICOLONS);
   });
 });
 

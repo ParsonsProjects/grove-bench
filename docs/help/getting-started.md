@@ -49,6 +49,8 @@ Git can't ask for a password in Grove Bench. It uses the sign-in it already has,
 
 A folder that isn't a git repository (or any folder, when git isn't installed) is added as it is. Each thread in it works in the folder itself: there is no separate copy and no branch, the agent edits your files in place, and its edits can't be rewound. The **Changes** tab says it needs git, and rewinding a message only resets the thread. To get separate copies, branches and rewinding, run `git init` in the folder and make a first commit; the next thread you start there uses git. Threads that already exist keep running without it.
 
+If Grove Bench can't read its list of threads when it starts, because another program has the file open or it is damaged, it says so and names the file. Your projects and threads are still there, and nothing is changed or cleaned up meanwhile. It tries again by itself, or click **Try again**.
+
 ## Starting a Thread
 
 Click **New** in the sidebar, or press `Ctrl+N`. It starts in the project picked in the tiles, or else the one of the thread you have open. In the **Projects** view, **+** on a project's heading starts one there.

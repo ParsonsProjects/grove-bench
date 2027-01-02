@@ -57,6 +57,33 @@ beforeEach(() => {
   mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
 });
 
+describe('App: projects that can\'t be read', () => {
+  it('says so and names the file, saves nothing over what is there, and goes on once they can', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const locked = new Error("Error invoking remote method 'worktree:listRepos': Error: Could not read the worktree manifest C:\\data\\manifest.json: EBUSY");
+    mockGroveBench.listRepos.mockReset().mockRejectedValue(locked);
+    vi.mocked(mockGroveBench.setOpenTabs).mockClear();
+    mockGroveBench.notifyRestoreComplete.mockClear();
+    render(App);
+
+    await screen.findByRole('button', { name: 'Try again' });
+    expect(document.body).toHaveTextContent('Your projects and threads couldn\'t be read');
+    expect(document.body).toHaveTextContent('Could not read the worktree manifest C:\\data\\manifest.json: EBUSY');
+    expect(document.body).not.toHaveTextContent(/Add a project to/);
+    expect(mockGroveBench.notifyRestoreComplete).not.toHaveBeenCalled();
+    expect(mockGroveBench.setOpenTabs).not.toHaveBeenCalled();
+
+    mockGroveBench.listRepos.mockResolvedValue(['/repo']);
+    // The button as it is now: the one found first goes when the app, as it
+    // loads, draws this screen again.
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.waitFor(() => expect(mockGroveBench.notifyRestoreComplete).toHaveBeenCalled(), { timeout: 5000 });
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(store.repos).toEqual(['/repo']);
+    consoleError.mockRestore();
+  });
+});
+
 describe('App: closing a thread while its agent starts', () => {
   type Start = { resolve: (r: { id: string }) => void; reject: (e: Error) => void };
   let starts: Start[];
@@ -1064,7 +1091,10 @@ describe('App: an agent that ends by itself', () => {
     await vi.waitFor(() => { for (const id of ids) expect(messageStore.isHistoryLoaded(id)).toBe(true); });
     for (const id of ids) {
       messageStore.setIsReady(id, true);
-      if (!idle) messageStore.submitMessage(id, { displayText: 'Go', outgoing: 'Go' });
+      if (idle) continue;
+      messageStore.submitMessage(id, { displayText: 'Go', outgoing: 'Go' });
+      // Main has logged it: the turn is under way.
+      messageStore.ingestEvent(id, { type: 'user_message', text: 'Go', uuid: mockGroveBench.sendMessage.mock.calls.at(-1)![4].uuid });
     }
     flushSync();
     mockGroveBench.notify.mockClear();

@@ -244,6 +244,8 @@ describe('message checks', () => {
     expect(isSpawnRequest({ type: 'spawn', id: 1, file: 'claude', args: [], shell: 'cmd.exe' })).toBe(false);
     expect(isSpawnRequest({ type: 'spawn', id: 1, file: 'cmd.exe', args: ['/c', 'x'], verbatimArgs: true })).toBe(true);
     expect(isSpawnRequest({ type: 'spawn', id: 1, file: 'cmd.exe', args: [], verbatimArgs: 'yes' })).toBe(false);
+    expect(isSpawnRequest({ type: 'spawn', id: 1, file: 'cmd.exe', args: [], encoding: 'latin1' })).toBe(true);
+    expect(isSpawnRequest({ type: 'spawn', id: 1, file: 'cmd.exe', args: [], encoding: 'hex' })).toBe(false);
     expect(isSpawnRequest({ type: 'spawn', id: 1, file: 'claude.exe', args: [], cwd: 3 })).toBe(false);
     expect(isSpawnRequest({ type: 'spawn', id: 1, file: 'claude.exe', args: [], env: null })).toBe(false);
     expect(isSpawnRequest({ id: 1, file: 'claude.exe', args: [] })).toBe(false);

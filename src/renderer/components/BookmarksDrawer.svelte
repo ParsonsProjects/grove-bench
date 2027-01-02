@@ -13,6 +13,7 @@
   import { bookmarkStore } from '../stores/bookmarks.svelte.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
+  import { errorMessage } from '../../shared/error-message.js';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { getRepoColor } from '../lib/repo-colors.js';
   import { keepFocus } from '../lib/return-focus.js';
@@ -77,6 +78,8 @@
     try {
       await bookmarkStore.updateNote(b.id, noteDraft.trim());
       if (editingId === b.id) editingId = null;
+    } catch (e) {
+      store.setError(errorMessage(e));
     } finally {
       savingId = null;
     }
@@ -211,7 +214,7 @@
                     <Button
                       variant="quiet-destructive"
                       size="2xs"
-                      onclick={() => bookmarkStore.remove(b.id)}
+                      onclick={() => bookmarkStore.remove(b.id).catch((e: unknown) => store.setError(errorMessage(e)))}
                       class="ml-auto"
                       title="Delete bookmark"
                     >Delete</Button>

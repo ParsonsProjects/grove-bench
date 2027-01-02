@@ -1,4 +1,6 @@
 import type { ReviewComment, ReviewDraft } from '../lib/diff-types.js';
+import { saveText } from '../lib/saved-messages.js';
+import { unsentStore } from './unsent.svelte.js';
 
 /** Per-session review state for the Changes tab: which files the user has
  *  marked viewed (with the content hash they saw, so a later edit shows
@@ -16,6 +18,7 @@ const DRAFTS_PREFIX = 'grove-bench:review-drafts:';
 /** Between a thread's id and a linked project's folder in that project's
  *  review key (linkedReviewKey). */
 const LINKED_SEPARATOR = '::linked::';
+export const COMMENTS_NOT_SAVED = "There isn't room to save your comments, so they will be lost if Grove Bench closes.";
 
 /** The review key for a thread's view of one of its linked projects
  *  (docs/linked-projects-plan.md): its viewed marks and comments are kept
@@ -35,12 +38,17 @@ function load(sessionId: string): SessionReview {
   return { viewed: {}, comments: [] };
 }
 
+/** Said in the thread's message box, also for a linked project's. */
+function sayNotSaved(key: string): void {
+  unsentStore.say(key.split(LINKED_SEPARATOR)[0], COMMENTS_NOT_SAVED, true);
+}
+
 function persist(sessionId: string, review: SessionReview): void {
   try {
     if (Object.keys(review.viewed).length === 0 && review.comments.length === 0) {
       localStorage.removeItem(STORAGE_PREFIX + sessionId);
-    } else {
-      localStorage.setItem(STORAGE_PREFIX + sessionId, JSON.stringify(review));
+    } else if (!saveText(STORAGE_PREFIX + sessionId, JSON.stringify(review)) && review.comments.length > 0) {
+      sayNotSaved(sessionId);
     }
   } catch { /* best-effort */ }
 }
@@ -177,7 +185,7 @@ class ReviewStore {
     try {
       const typed = this.drafts(key).filter((d) => !this.isUntouched(key, d));
       if (typed.length === 0) localStorage.removeItem(DRAFTS_PREFIX + key);
-      else localStorage.setItem(DRAFTS_PREFIX + key, JSON.stringify(typed));
+      else if (!saveText(DRAFTS_PREFIX + key, JSON.stringify(typed))) sayNotSaved(key);
     } catch { /* best-effort */ }
   }
 

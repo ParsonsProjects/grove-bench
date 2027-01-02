@@ -147,10 +147,13 @@
     () => rootEl?.querySelector('button:not(:disabled)'),
   ];
   const onlost = () => void keepFocus(...placeFor);
+  /** The next step as text: the track is made anew with each comment read or
+   *  resolved, and the comments keep the keyboard themselves (PrComments). */
+  let nextWords = $derived(`${track.next?.action} ${track.next?.headline}`);
   // What GitHub, git or the agent says next can take a control away too.
   keepPanelFocus(
     () => rootEl,
-    () => [prInfo, track.next, prStore.getActionOptions(id), working, pushing],
+    () => [prInfo, nextWords, prStore.getActionOptions(id), working, pushing],
     // Follow: the PR followed before is in the list now, with its own.
     (was) => (was.getAttribute('aria-label')?.startsWith('Follow #') ? rootEl?.querySelector('[aria-label^="Follow #"]') : null),
     ...placeFor,

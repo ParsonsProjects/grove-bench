@@ -22,9 +22,9 @@
  * and that branch is checked out in the thread's worktree: the branch goes
  * on GitHub only (deletePrBranch), and only once nothing needs it.
  */
-import { gh, ghReason, isRateLimitError, GH_API_LIMIT_MESSAGE } from './gh.js';
+import { gh, ghReason, isRateLimitError, surelyNotMade, GH_API_LIMIT_MESSAGE } from './gh.js';
 import { ghRepoArg, parsePrUrl, type GithubRepoRef } from '../shared/github-links.js';
-import { MAX_COMMENT_CHARS, MERGE_METHODS, type MergeMethod, type PrActionOptions, type PrActionResult, type PrMergeRequest, type PrReviewComment } from '../shared/types.js';
+import { MAX_COMMENT_CHARS, MERGE_METHODS, PR_REPLY_UNSURE, type MergeMethod, type PrActionOptions, type PrActionResult, type PrMergeRequest, type PrReviewComment } from '../shared/types.js';
 
 /** Changes on GitHub can be slow to answer; a merge waits on its checks. */
 export const PR_ACTION_TIMEOUT_MS = 60_000;
@@ -235,11 +235,11 @@ export async function prReply(repoPath: string, target: PrTarget, { commentId, b
       `repos/${target.repo.owner}/${target.repo.name}/pulls/${target.number}/comments/${commentId}/replies`, '--input', '-',
     ], repoPath, JSON.stringify({ body }));
   } catch (e) {
-    // Posting again would add a second one.
-    if ((e as { cause?: { timedOut?: unknown } }).cause?.timedOut === true) {
-      throw new Error("GitHub didn't answer in time. The reply may still have been posted, so check the PR before you post it again.", { cause: e });
-    }
-    throw e;
+    const { message, cause } = e as Error;
+    if (surelyNotMade(cause)) throw e;
+    // Posting again could add a second one.
+    const why = (cause as { timedOut?: unknown } | undefined)?.timedOut === true ? "GitHub didn't answer in time" : message.replace(/[.\s]+$/, '');
+    throw new Error(`${why}. ${PR_REPLY_UNSURE}`, { cause: e });
   }
   try {
     const c = JSON.parse(out) as { id?: number; body?: string; path?: string; line?: number | null; original_line?: number | null; user?: { login?: string } | null; author_association?: string; created_at?: string; html_url?: string };

@@ -1,5 +1,5 @@
 import type { FailingJob, FailingRun, MergeMethod, PrActionOptions, PrActionResult, PrInfo, PrRef, PrUpdateResult, GitSyncStatus, SyncPr, PrCreateOpts, PrReviewComment, PrReviewSubmit, PrReviewSubmitResult } from '../../shared/types.js';
-import { PUSH_STOPPED } from '../../shared/types.js';
+import { PR_REPLY_UNSURE, PUSH_STOPPED } from '../../shared/types.js';
 import type { PublishOpts } from '../../shared/publish.js';
 import { CI_RERUN_UNANSWERED, type CiLogTail } from '../../shared/ci-log.js';
 import { errorMessage } from '../../shared/error-message.js';
@@ -16,7 +16,7 @@ import { notifyOs } from '../lib/os-notify.js';
 import { detectPrEvents, newPrWatchState } from '../lib/pr-watch.js';
 import { isTrustedAssociation } from '../../shared/author-association.js';
 import type { PrWatchState, PrWatchEvent } from '../lib/pr-watch.js';
-import { commentThreads, commentVersion, shownComments, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
+import { commentThreads, commentVersion, openThreads, shownComments, threadMarked, threadsToSend, type PrCommentThread } from '../lib/pr-comments.js';
 import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
 import { isBranchPr, moreWork, shipTrack, type ShipTrack } from '../lib/ship-track.js';
 import { markdownPreviewStore } from './markdownPreview.svelte.js';
@@ -598,6 +598,7 @@ class PrStore {
       canCreatePr: this.canCreatePr(sessionId),
       canPublish: this.canPublish(sessionId),
       branch: this.branchOf(sessionId),
+      openComments: this.openCommentCount(sessionId),
     });
     // Before the sync status comes in, getSync's empty default would read
     // as "not pushed yet". A PR's own push step doesn't lean on it.
@@ -1392,6 +1393,15 @@ class PrStore {
     return state && state.prNumber === this.getPr(sessionId)?.number ? state : null;
   }
 
+  /** How many comments are left to answer, as the tab counts them. Undefined
+   *  while that isn't known: they aren't all read, or there may be new ones. */
+  private openCommentCount(id: string): number | undefined {
+    const pr = this.getPr(id);
+    const read = this.getComments(id);
+    if (!pr || !read?.list || read.key !== commentsKey(pr) || read.failed || read.more) return undefined;
+    return openThreads(read.list, new Set(this.getDismissedComments(id))).length;
+  }
+
   /** Read the primary PR's review comments for the PR tab, unless what is
    *  there is fresh. A failure keeps the last ones. */
   async loadComments(sessionId: string, force = false): Promise<void> {
@@ -1438,8 +1448,18 @@ class PrStore {
   postReply(id: string, thread: PrCommentThread): Promise<boolean> {
     const body = this.getThreadWork(id, thread.id).draft?.trim();
     if (!body) return Promise.resolve(false);
+    const known = new Set(this.getComments(id)?.list?.map((c) => c.id));
     return this.changeThread(id, thread, 'reply', async (pr) => {
-      const reply = await window.groveBench.replyToPrComment(id, pr, thread.id, body);
+      let reply: PrReviewComment | null;
+      try {
+        reply = await window.groveBench.replyToPrComment(id, pr, thread.id, body);
+      } catch (e) {
+        if (!errorMessage(e, '').includes(PR_REPLY_UNSURE)) throw e;
+        await this.loadComments(id, true);
+        const posted = this.getComments(id)?.list?.some((c) => c.mine && c.replyTo === thread.id && !known.has(c.id) && c.body.replace(/\r\n/g, '\n').trim() === body);
+        if (!posted) throw e;
+        return (list) => list;
+      }
       // Without what GitHub made of it, the comments are read again.
       return reply && ((list) => [...list.filter((c) => c.id !== reply.id), { ...reply, ...(thread.resolved ? { resolved: true as const } : {}) }]);
     });
@@ -1452,9 +1472,11 @@ class PrStore {
       await window.groveBench.setPrThreadResolved(id, pr, thread.github.id, resolved);
       return (list) => list.map((c) => ((c.replyTo ?? c.id) === thread.id ? { ...c, resolved: resolved ? true as const : undefined } : c));
     });
+    if (!done) return false;
+    if (resolved) messageStore.removeQueuedAbout(threadOf(id), new Set(thread.comments.map((c) => aboutTag(id, `comment:${c.id}`))));
     // A merge can wait for every conversation to be resolved.
-    if (done) void this.refresh(id, true);
-    return done;
+    void this.refresh(id, true);
+    return true;
   }
 
   /** Change a thread on GitHub, then the comments here in the same way, so
@@ -1628,7 +1650,7 @@ class PrStore {
    *  waiting, being answered, or neither. */
   commentsAskState(id: string): 'queued' | 'working' | null {
     const list = this.getComments(id)?.list ?? [];
-    const threads = commentThreads(list).filter((t) => !t.resolved && !threadMarked(t, new Set(this.getDismissedComments(id))));
+    const threads = openThreads(list, new Set(this.getDismissedComments(id)));
     const handled = this.handledComments(id, list);
     if (threads.some((t) => !threadMarked(t, handled))) return null;
     const states = threads.flatMap((t) => t.comments.map((c) => this.askState(id, `comment:${c.id}`)));

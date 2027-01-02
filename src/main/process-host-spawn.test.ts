@@ -462,6 +462,20 @@ describe('createSpawnRunner', () => {
     expect(calls.map((o) => o.windowsVerbatimArguments)).toEqual([true, undefined]);
   });
 
+  it("sends each byte of a process's output as it is when asked", async () => {
+    const proc = new HostedProcess(process.execPath);
+    const runner = createSpawnRunner((event) => proc.receive(event), noKill);
+    let output = '';
+    proc.stdout.on('data', (chunk: string) => { output += chunk; });
+    const closed = new Promise((resolve) => proc.once('close', resolve));
+    runner.handle({
+      type: 'spawn', id: 1, file: process.execPath, args: ['-e', "process.stdout.write(Buffer.from('5282c3a9ff', 'hex'))"], encoding: 'latin1',
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    });
+    await closed;
+    expect(Buffer.from(output, 'latin1').toString('hex')).toBe('5282c3a9ff');
+  });
+
   it('runs a real command line in a shell', async () => {
     const events: SpawnEvent[] = [];
     await new Promise<void>((resolve) => {

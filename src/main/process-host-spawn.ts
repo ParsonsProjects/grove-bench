@@ -307,7 +307,7 @@ export function createSpawnRunner(
       });
   }
 
-  function start({ id, file, args, cwd, env, findCommand, stdout, shell, verbatimArgs }: SpawnRequest): void {
+  function start({ id, file, args, cwd, env, findCommand, stdout, shell, verbatimArgs, encoding }: SpawnRequest): void {
     const startedAt = now();
     let child: ChildProcess;
     // The part of the launch that was finding the command (process-host-launch.ts):
@@ -355,7 +355,7 @@ export function createSpawnRunner(
         post({ type: `${name}-end`, id });
         continue;
       }
-      stream.setEncoding('utf8');
+      stream.setEncoding(encoding ?? 'utf8');
       stream.on('data', (data: string) => post({ type: name, id, data }));
       stream.on('end', () => post({ type: `${name}-end`, id }));
     }

@@ -41,7 +41,7 @@ describe('CutOffBlock', () => {
     expect(screen.getByText(/Grove Bench closed to install an update, while the agent was still working\. Its last step may not have finished\./)).toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, CONTINUE_PROMPT, undefined, undefined, { continued: true });
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, CONTINUE_PROMPT, undefined, undefined, { uuid: expect.any(String), continued: true });
     expect(await screen.findByText('Cut off when Grove Bench closed to install an update')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Continue/ })).not.toBeInTheDocument();
   });

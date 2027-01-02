@@ -14,7 +14,7 @@ import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
-import { PR_MADE_UNREAD, PUSH_STOPPED, type PrActionOptions, type PrInfo, type PrReviewComment } from '../../shared/types.js';
+import { PR_MADE_UNREAD, PR_REPLY_UNSURE, PUSH_STOPPED, type PrActionOptions, type PrInfo, type PrReviewComment } from '../../shared/types.js';
 import { NOT_ON_GITHUB } from '../../shared/github-links.js';
 
 const ACTIVE = 's-active';
@@ -288,7 +288,7 @@ describe('The Branch button and tab', () => {
 
     await fireEvent.click(within(row('checks')).getByRole('checkbox'));
 
-    expect(window.groveBench.sendMessage).toHaveBeenCalledWith(ACTIVE, expect.stringContaining('CI is failing on PR #42'), undefined, undefined);
+    expect(window.groveBench.sendMessage).toHaveBeenCalledWith(ACTIVE, expect.stringContaining('CI is failing on PR #42'), undefined, undefined, { uuid: expect.any(String) });
     expect(within(row('checks')).getByRole('checkbox')).toBeChecked();
   });
 
@@ -386,6 +386,7 @@ describe('The Branch button and tab', () => {
   });
 
   it('makes answering requested changes the next step, naming who asked, with the new comments counted over them', async () => {
+    vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValueOnce({ list: [{ id: 'comment-1', author: 'alice', authorAssociation: 'MEMBER', body: 'Rename this' }], more: false });
     await renderWithPrs(pr({ reviewDecision: 'CHANGES_REQUESTED', reviewers: [{ login: 'alice', state: 'changes_requested' }, { login: 'bob', state: 'approved' }] }));
     prStore.alertsBySession = { [ACTIVE]: [{ kind: 'new_comments', count: 2, id: 2, prNumber: 42 }] };
     await openBranch();
@@ -503,6 +504,59 @@ describe('The Branch button and tab', () => {
         expect(within(comments()).queryByRole('alert')).toBeNull();
       });
 
+      it('leaves the box you write in where it is, whatever happens on GitHub', async () => {
+        const at = (day: number) => `2026-01-0${day}T00:00:00Z`;
+        const alice = comment({ thread: on, createdAt: at(3) });
+        const bob = comment({ id: 'comment-4', author: 'bob', path: 'src/b.ts', body: 'Typo', thread: { ...on, id: 'T4' }, createdAt: at(2) });
+        const reads = async (...list: PrReviewComment[]) => {
+          vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list, more: false });
+          await prStore.loadComments(ACTIVE, true);
+          await tick();
+        };
+        await reads(alice, bob);
+        await fireEvent.click(button(/^Reply: alice/));
+        const box = within(comments()).getByRole('textbox');
+        await waitFor(() => expect(box).toHaveFocus());
+        await fireEvent.input(box, { target: { value: 'Half a' } });
+
+        await reads(alice, bob, comment({ id: 'comment-5', author: 'cy', replyTo: 'comment-4', body: 'Agreed', createdAt: at(5) }));
+        expect(box).toHaveFocus();
+        expect(words(cards()[1])).toContain('Agreed');
+
+        // Resolved by someone else: still there to finish, and it says so.
+        await reads({ ...alice, resolved: true }, bob);
+        expect(box).toHaveFocus();
+        expect(within(cards()[0]).getByText('resolved')).toBeInTheDocument();
+        expect(within(comments()).getByText('1 unresolved')).toBeInTheDocument();
+        await closeBranch();
+        await openBranch();
+        expect(within(comments()).getByRole('textbox')).toHaveValue('Half a');
+
+        await fireEvent.click(button(/^Cancel/));
+        expect(cards()).toHaveLength(1);
+        await waitFor(() => expect(button(/^Show 1 resolved/)).toHaveFocus());
+      });
+
+      it('looks for a reply that may have been posted before it says so', async () => {
+        const mine = (id: string) => comment({ id, author: 'me', mine: true, replyTo: 'comment-1', body: 'Done' });
+        const said = [comment({ thread: on }), mine('comment-8')];
+        vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: said, more: false });
+        await prStore.loadComments(ACTIVE, true);
+        await fireEvent.click(button(/^Reply: alice/));
+        await fireEvent.input(within(comments()).getByRole('textbox'), { target: { value: 'Done' } });
+        vi.mocked(window.groveBench.replyToPrComment).mockRejectedValue(new Error(`unexpected EOF. ${PR_REPLY_UNSURE}`));
+        // The one from before says the same, but isn't it.
+        await fireEvent.click(button(/^Post reply/));
+        expect(await within(comments()).findByRole('alert')).toHaveTextContent('check the PR before you post it again');
+        expect(within(comments()).getByRole('textbox')).toHaveValue('Done');
+
+        vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [...said, mine('comment-9')], more: false });
+        await fireEvent.click(button(/^Post reply/));
+        await waitFor(() => expect(within(comments()).queryByRole('textbox')).toBeNull());
+        expect(within(comments()).queryByRole('alert')).toBeNull();
+        expect(within(cards()[0]).getAllByText('Done')).toHaveLength(2);
+      });
+
       it('resolves a thread, and opens it again', async () => {
         await fireEvent.click(button(/^Resolve: alice/));
         await waitFor(() => expect(cards()).toHaveLength(2));
@@ -516,6 +570,40 @@ describe('The Branch button and tab', () => {
         await fireEvent.click(button(/^Resolve: alice/));
         expect(await within(comments()).findByRole('alert')).toHaveTextContent('GitHub is down');
         expect(cards()).toHaveLength(3);
+      });
+
+      it('has nothing left to send once the last one is resolved or dismissed', async () => {
+        const changes = { reviewDecision: 'CHANGES_REQUESTED' as const, commentSignature: ['1'] };
+        const show = (shown: PrInfo) => { prStore.prsBySession = { ...prStore.prsBySession, [ACTIVE]: [shown] }; };
+        vi.mocked(window.groveBench.getPrReviewComments).mockResolvedValue({ list: [comment({ thread: on })], more: false });
+        show(pr(changes));
+        await prStore.loadComments(ACTIVE, true);
+        await waitFor(() => expect(nextNotice()).toHaveTextContent('Send comments to agent'));
+        await fireEvent.click(button(/^Resolve: alice/));
+        await waitFor(() => expect(nextNotice()).toHaveTextContent('Waiting for another review'));
+        expect(screen.queryByRole('button', { name: 'Send comments to agent' })).toBeNull();
+        // There may be new ones, which aren't read yet.
+        vi.mocked(window.groveBench.getPrReviewComments).mockImplementation(() => new Promise(() => {}));
+        show(pr({ ...changes, commentSignature: ['1', '2'] }));
+        expect(prStore.branchShip(ACTIVE).track.next?.action).toBe('address-reviews');
+      });
+
+      it('takes what was queued about a comment out as you resolve it, but not a message about others too', async () => {
+        vi.mocked(window.groveBench.sendMessage).mockClear();
+        messageStore.setIsRunning(ACTIVE, true);
+        try {
+          const [alice, bob] = prStore.getComments(ACTIVE)!.list!;
+          expect(prStore.sendComments(ACTIVE, [alice])).toBe('queued');
+          expect(prStore.sendComments(ACTIVE, [alice, bob])).toBe('queued');
+          const [, both] = messageStore.getQueue(ACTIVE);
+          await fireEvent.click(button(/^Resolve: alice/));
+          await waitFor(() => expect(messageStore.getQueue(ACTIVE)).toEqual([both]));
+          messageStore.undoQueueChange(ACTIVE);
+          expect(messageStore.getQueue(ACTIVE)).toHaveLength(2);
+        } finally {
+          messageStore.clearQueue(ACTIVE);
+          messageStore.setIsRunning(ACTIVE, false);
+        }
       });
 
       it('asks again whether the PR can merge, which can wait for resolved threads', async () => {

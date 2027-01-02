@@ -262,6 +262,67 @@ describe('beforeToolUse', () => {
     await expect(beforeToolUse(gate(other, { dailySpendLimitUsd: 20 }).ctx, 'u1')).resolves.toBe('continue');
   });
 
+  const ask = (events: AgentEvent[], i = 0) => (events[i] as { requestId: string }).requestId;
+
+  it('asked before midnight and answered after it, goes on without an allowance for the new day', async () => {
+    vi.setSystemTime(new Date(2026, 9, 11, 23, 50));
+    turnEnded(limitsFromHistory([]), result(5.2));
+    const limits = limitsFromHistory([]);
+    const { ctx, events } = gate(limits, { dailySpendLimitUsd: 5 });
+    const call = beforeToolUse(ctx, 't1');
+    vi.setSystemTime(new Date(2026, 9, 12, 0, 5));
+    respondToLimit(limits, ask(events), 'continue');
+    await expect(call).resolves.toBe('continue');
+    expect(events[1]).toMatchObject({ type: 'limit_resolved', decision: 'continue' });
+    expect(events[1]).not.toHaveProperty('allowance');
+    expect(todaySpend()).toEqual({ usd: 0, allowanceUsd: null });
+    // The new day's own limit holds, and Continue past it counts from there.
+    turnEnded(limitsFromHistory([]), result(6));
+    void beforeToolUse(ctx, 't2');
+    expect(events[2]).toMatchObject({ type: 'limit_request', used: 6, reachedAt: 5 });
+    respondToLimit(limits, ask(events, 2), 'continue');
+    expect(todaySpend()).toMatchObject({ usd: 6, allowanceUsd: 11 });
+  });
+
+  it('counts a daily allowance from what every thread has spent when it is answered', async () => {
+    turnEnded(limitsFromHistory([]), result(5));
+    const [a, b] = [limitsFromHistory([]), limitsFromHistory([])];
+    const [first, second] = [gate(a, { dailySpendLimitUsd: 5 }), gate(b, { dailySpendLimitUsd: 5 })];
+    const calls = [beforeToolUse(first.ctx, 'a1'), beforeToolUse(second.ctx, 'b1')];
+    // Another thread's turn ends while both wait.
+    turnEnded(limitsFromHistory([]), result(5.5));
+    respondToLimit(a, ask(first.events), 'continue');
+    expect(todaySpend().allowanceUsd).toBe(15.5);
+    respondToLimit(b, ask(second.events), 'continue');
+    await Promise.all(calls);
+    expect(todaySpend().allowanceUsd).toBe(15.5);
+    await expect(beforeToolUse(first.ctx, 'a2')).resolves.toBe('continue');
+  });
+
+  it('gives another round of the limit as it is set when answered', async () => {
+    const limits = limitsFromHistory([]);
+    limits.threadSpendUsd = 5.5;
+    const { ctx, events } = gate(limits, { threadSpendLimitUsd: 5 });
+    const call = beforeToolUse(ctx, 't1');
+    Object.assign(ctx.settings, { threadSpendLimitUsd: 2 });
+    respondToLimit(limits, ask(events), 'continue');
+    await call;
+    expect(events[1]).toMatchObject({ allowance: 7.5, setting: 2 });
+    await expect(beforeToolUse(ctx, 't2')).resolves.toBe('continue');
+  });
+
+  it('gives no allowance past a limit turned off while it asked', async () => {
+    const limits = limitsFromHistory([]);
+    limits.threadSpendUsd = 5.5;
+    const { ctx, events } = gate(limits, { threadSpendLimitUsd: 5 });
+    const call = beforeToolUse(ctx, 't1');
+    Object.assign(ctx.settings, { threadSpendLimitUsd: 0 });
+    respondToLimit(limits, ask(events), 'continue');
+    await expect(call).resolves.toBe('continue');
+    expect(events[1]).not.toHaveProperty('allowance');
+    expect(limits.threadAllowanceUsd).toBeNull();
+  });
+
   it('pauses a turn that has run too long, and the pause doesn\'t count toward it', async () => {
     const limits = limitsFromHistory([]);
     promptSent(limits);

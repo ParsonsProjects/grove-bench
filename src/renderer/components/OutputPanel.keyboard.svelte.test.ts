@@ -12,6 +12,7 @@ import ThreadCommentsBar from './ThreadCommentsBar.svelte';
 import { messageStore, type ChatMessage } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { bookmarkStore } from '../stores/bookmarks.svelte.js';
+import { settingsStore } from '../stores/settings.svelte.js';
 import { threadCommentStore } from '../stores/threadComments.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import { guardHeldKeys } from '../lib/held-key.js';
@@ -137,6 +138,9 @@ describe('OutputPanel: answering with the keyboard', () => {
   });
 
   it('goes on when a limit is answered, once the main process says so', async () => {
+    const settings = settingsStore.current;
+    onTestFinished(() => { settingsStore.current = settings; });
+    settingsStore.current = { ...settings, dailySpendLimitUsd: 5 };
     show(prompt, limit, permission(1));
     render(OutputPanel, { sessionId: SID });
     vi.mocked(window.groveBench.respondToLimit).mockResolvedValueOnce(true);

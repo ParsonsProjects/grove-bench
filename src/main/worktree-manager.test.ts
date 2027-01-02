@@ -146,6 +146,24 @@ describe('saveLinkNote / getLinkNote', () => {
   });
 });
 
+describe('saveSettingUp / getSettingUp', () => {
+  it('keeps what is being set up until each has ended', async () => {
+    mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
+    expect(await manager.getSettingUp('wt-1')).toEqual([]);
+    await manager.saveSettingUp('wt-1', ['', 'web'], true);
+    await manager.saveSettingUp('wt-1', ['web'], true);
+    expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000, settingUp: ['', 'web'] } });
+    await manager.saveSettingUp('wt-1', [''], false);
+    expect(await manager.getSettingUp('wt-1')).toEqual(['web']);
+    await manager.saveSettingUp('wt-1', ['web'], false);
+    expect(savedManifest).toEqual({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } });
+    mockFs.writeFile.mockClear();
+    await manager.saveSettingUp('wt-1', ['web'], false);
+    await manager.saveSettingUp('gone', ['web'], true);
+    expect(mockFs.writeFile).not.toHaveBeenCalled();
+  });
+});
+
 describe('saveContextUsage / getContextUsage', () => {
   it('records how full a thread\'s context is, reads it back, and forgets it', async () => {
     mockFs.readFile.mockResolvedValue(JSON.stringify({ 'wt-1': { repoPath: '/repo', branch: 'feature', createdAt: 1000 } }));
@@ -1632,11 +1650,13 @@ describe('manifest safety', () => {
   it('the sweep deletes nothing when the manifest is corrupt', async () => {
     mockFs.readFile.mockResolvedValue('not json');
     mockFs.access.mockResolvedValue(undefined);
-    mockFs.readdir.mockResolvedValue(['abcd1234']);
+    // One the trash has had long enough, and one a delete left behind.
+    mockFs.readdir.mockResolvedValue(['abcd1234', `${Date.now() - 30 * 86_400_000}-abcd1234-a0000001`, `a0000002~${(Date.now() - 86_400_000).toString(36)}`]);
     mockFs.stat.mockResolvedValue({ isDirectory: () => true });
 
     await expect(manager.sweepStaleWorktrees()).rejects.toThrow('corrupt');
     expect(mockFsUtils.removeDirectory).not.toHaveBeenCalled();
+    expect(mockRemoveTree).not.toHaveBeenCalled();
     expect(mockFs.writeFile).not.toHaveBeenCalled();
   });
 
@@ -1929,7 +1949,7 @@ describe('sweepStaleWorktrees: direct entries', () => {
     };
     mockFs.readFile.mockImplementation(async () => JSON.stringify(savedManifest));
 
-    expect(await manager.forgetDirectThreads('/usb/a')).toBe(1);
+    expect(await manager.forgetDirectThreads('/usb/a')).toEqual(['wt-direct']);
 
     expect(Object.keys(savedManifest)).toEqual(['wt-own-copy', 'wt-other']);
   });

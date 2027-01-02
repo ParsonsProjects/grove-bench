@@ -16,18 +16,18 @@ const m = vi.hoisted(() => {
     Object.fromEntries(names.map((n) => [n, vi.fn()])) as Record<T, Mock<(...args: any[]) => any>>;
   return {
     sessionManager: fns(
-      'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'setupSettled', 'interruptQuery',
-      'closeSession', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'deleteConversation', 'listSessions', 'renameSession',
-      'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
+      'getSessionsByRepo', 'createSession', 'getSession', 'reattachWindow', 'trackPendingSetup', 'noteSetupCutOff', 'hasPendingSetup', 'startUnderway', 'setupSettled', 'interruptQuery',
+      'closeSession', 'isClosing', 'waitingClose', 'trackReopen', 'sleepSession', 'wakeSession', 'stopTask', 'destroySession', 'beginConversationDelete', 'keepConversation', 'deleteConversation', 'listSessions', 'renameSession',
+      'setBranch', 'isWorking', 'isLive', 'dismissCutOff', 'turnState', 'storedPreview', 'getEventHistory', 'getEventHistoryPage', 'getEventHistoryCount', 'searchEventHistory',
       'beginSearch', 'sendMessage', 'setMode', 'setModel', 'getControls', 'getUsage', 'setControl',
       'listMcpServers', 'getMcpContextCost', 'reconnectMcpServer', 'setMcpServerEnabled', 'authenticateMcpServer', 'reconnectDownMcpServers',
       'getSessionAdapter', 'getWorktreePath', 'analyzeSkillSuggestionsForRepo', 'respondToPermission',
       'respondToElicitation', 'rewindFiles', 'bringBackFiles', 'getCheckpointDiff', 'listCheckpoints', 'getDiffHistory',
-      'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'usageRecords', 'getSystemInfo', 'setLinked', 'unlinkStopped',
+      'getCheckpointFiles', 'getCheckpointFileDiff', 'getCheckpointFileLines', 'threadUsage', 'usageRecords', 'getSystemInfo', 'setLinked', 'unlinkStopped', 'tellWithFirstMessage',
     ),
     worktreeManager: fns(
       'validateRepo', 'cleanupOrphans', 'forgetDirectThreads', 'getWorktreeOrManifest', 'registerDirect', 'create', 'copyPatterns', 'defaultCopyPatterns',
-      'copyConfigFiles', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
+      'copyConfigFiles', 'saveSettingUp', 'getProviderSessionId', 'getModel', 'getPermissionMode', 'getAdapterType', 'getThreadLimits', 'remove',
       'saveDisplayName', 'getDisplayNameState', 'saveAutoDisplayName', 'renameBranch', 'switchBranch',
       'syncBranch', 'list', 'register', 'clearHalfMadeLinks', 'listRepos', 'threadIds', 'getWorktree', 'whenRegistered', 'assertRemovable', 'checkoutSharers',
       'remoteHead', 'catchUpWithRemote', 'fetchBranch',
@@ -40,7 +40,7 @@ const m = vi.hoisted(() => {
     registerClaudeAccount: vi.fn((account: { id: string }) => ({ id: account.id, refreshModels: vi.fn(() => Promise.resolve()) })),
     settings: fns('getSettings', 'saveSettings', 'applyImmediateEffects', 'settingsLeftOut', 'dismissSettingsLeftOut', 'forgetProjectSettings'),
     appState: fns(
-      'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'removedProjects', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
+      'listProjects', 'lastAddedProject', 'rememberProject', 'forgetProject', 'forgetSkillSuggestions', 'removedProjects', 'saveCollapsedPanels', 'loadConversationGroups', 'saveConversationGroups',
       'loadOpenTabs', 'saveOpenTabs', 'loadSessionSort', 'saveSessionSort',
       'loadSidebarWidth', 'saveSidebarWidth', 'loadCollapsedPanels', 'saveUnreadSessionIds',
       'loadProjectTrust', 'saveProjectTrust', 'loadUnreadSessionIds', 'loadTodoSessionIds', 'saveTodoSessionIds', 'loadPinnedSessionIds', 'savePinnedSessionIds', 'loadSnoozedSessions', 'saveSnoozedSessions', 'flushPendingSaves', 'loadPrerequisiteCache', 'savePrerequisiteCache', 'forgetAgentSignIn',
@@ -106,6 +106,10 @@ vi.mock('./worktree-submodules.js', async (importOriginal) => ({
 vi.mock('./disk-usage.js', async (importOriginal) => ({ ...(await importOriginal<object>()), ignoredFiles: vi.fn() }));
 const newProject = vi.hoisted(() => ({ cloneProject: vi.fn(), createProject: vi.fn(), stopClone: vi.fn() }));
 vi.mock('./new-project.js', () => newProject);
+vi.mock('./usage-csv.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./usage-csv.js')>()),
+  readCsvMarks: vi.fn(async () => ({ separator: ';', decimal: ',' })),
+}));
 vi.mock('./commit-message.js', () => ({ generateCommitMessage: vi.fn() }));
 vi.mock('./notifications.js', () => ({ showOsNotification: vi.fn(), shouldAnnounce: vi.fn() }));
 vi.mock('./auto-updater.js', () => ({ applyUpdateSettings: vi.fn(), checkForUpdate: vi.fn(), downloadUpdate: vi.fn(), getUpdateState: vi.fn(), restartToUpdate: vi.fn() }));
@@ -149,7 +153,7 @@ import { shouldAnnounce, showOsNotification } from './notifications.js';
 import { IPC, PUSH_STOPPED } from '../shared/types.js';
 import { checkoutId } from '../shared/checkout-id.js';
 import { NOT_ON_GITHUB } from '../shared/github-links.js';
-import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionPreview } from '../shared/types.js';
+import type { AgentEvent, EventHistoryPage, GitStatusEntry, GroveBenchAPI, SessionInfo, SessionPreview } from '../shared/types.js';
 import { localDay } from '../shared/limits.js';
 import * as git from './git.js';
 import * as gh from './gh.js';
@@ -166,6 +170,8 @@ import * as prActions from './pr-actions.js';
 import { applyAttentionBadge } from './attention-badge.js';
 import { namedBackgroundModel, recordedAgent } from './background-tasks.js';
 import { generateCommitMessage } from './commit-message.js';
+import { HistoryUnreadableError } from './session-event-store.js';
+import { threadPreview } from './session-previews.js';
 import { registerHandlers, IDLE_LOG_MAX_CHARS } from './ipc.js';
 import { backgroundFor, isBackground } from './background-work.js';
 
@@ -243,12 +249,15 @@ beforeEach(() => {
     id: c.id, path: wt, branch: c.branchName, repoPath: '/repo', createdAt: 0,
   }));
   m.worktreeManager.copyConfigFiles.mockResolvedValue(0);
+  m.worktreeManager.saveSettingUp.mockResolvedValue(undefined);
   m.worktreeManager.copyPatterns.mockResolvedValue(['.env']);
   vi.mocked(ignoredFiles).mockResolvedValue({ ignored: [], changedCopies: [] });
   m.worktreeManager.threadsLinking.mockResolvedValue([]);
   m.appState.rememberProject.mockImplementation((p: string) => p);
   m.appState.removedProjects.mockReturnValue([]);
   m.worktreeManager.listRepos.mockResolvedValue([]);
+  m.worktreeManager.threadLabels.mockResolvedValue(new Map());
+  m.worktreeManager.forgetDirectThreads.mockResolvedValue([]);
   vi.mocked(detectPackageManager).mockResolvedValue('npm');
 
   vi.mocked(git.validateBranchName).mockResolvedValue(true);
@@ -376,6 +385,24 @@ describe('repos', () => {
     expect(m.worktreeManager.forgetDirectThreads.mock.invocationCallOrder[0]).toBeLessThan(m.worktreeManager.listRepos.mock.invocationCallOrder[0]);
   });
 
+  it('REPO_REMOVE deletes the conversations of the threads it drops', async () => {
+    m.sessionManager.getSessionsByRepo.mockReturnValue([]);
+    m.projectPath.projectKind.mockResolvedValue('missing');
+    const label = { title: 'Fix it', repoPath: '/repo', agent: 'claude-code' };
+    m.worktreeManager.threadLabels.mockResolvedValue(new Map([['d1', label], ['w1', { ...label, title: 'Stays' }]]));
+    m.worktreeManager.forgetDirectThreads.mockResolvedValue(['d1']);
+    m.worktreeManager.listRepos.mockResolvedValue(['/repo']);
+    await invoke(IPC.REPO_REMOVE, '/repo');
+    expect(m.sessionManager.deleteConversation).toHaveBeenCalledExactlyOnceWith('d1', label);
+    // Its other threads come back with the project, so what was made of them stays.
+    expect(m.appState.forgetSkillSuggestions).not.toHaveBeenCalled();
+
+    m.worktreeManager.forgetDirectThreads.mockResolvedValue([]);
+    m.worktreeManager.listRepos.mockResolvedValue([]);
+    await invoke(IPC.REPO_REMOVE, '/repo');
+    expect(m.appState.forgetSkillSuggestions).toHaveBeenCalledExactlyOnceWith('/repo');
+  });
+
   it("REPO_REMOVE drops the project's own settings, and tells the window", async () => {
     m.sessionManager.getSessionsByRepo.mockReturnValue([]);
     m.projectPath.projectKind.mockResolvedValue('folder');
@@ -468,7 +495,7 @@ describe('SESSION_LINK_PROJECT and SESSION_UNLINK_PROJECT', () => {
 
     expect(result.link).toEqual({ repoPath: '/b', path: linkDir, branch: 'feat' });
     expect(result.warning).toContain("b's post-checkout hook failed, so its worktree may not be fully set up:\ngit-lfs was not found\n\nNot all of b's submodules");
-    expect(m.sessionManager.setLinked).toHaveBeenCalled();
+    expect(m.sessionManager.setLinked).toHaveBeenCalledWith('s1', expect.anything(), expect.stringContaining('git-lfs was not found'));
   });
 
   it('refuses mid-turn, for a thread not open, in the project folder, or for its own project', async () => {
@@ -640,6 +667,58 @@ describe('SESSION_CREATE', () => {
     expect(result.agentType).toBe('gemini-cli');
     await lastSetup().promise;
     expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ adapterType: 'gemini-cli' }));
+  });
+
+  it('lists a thread while it is set up, for a window that was reloaded', async () => {
+    m.settings.getSettings.mockReturnValue({ autoInstallDeps: true, branchNamingRule: '' });
+    m.sessionManager.listSessions.mockReturnValue([]);
+    let made!: () => void;
+    m.worktreeManager.create.mockImplementationOnce((c: { id: string; branchName: string }) => new Promise((r) => {
+      made = () => r({ id: c.id, path: wt, branch: c.branchName, repoPath: '/repo', createdAt: 0 });
+    }));
+    let installed!: () => void;
+    vi.mocked(installDependencies).mockReturnValueOnce(new Promise<void>((r) => { installed = r; }));
+    fs.writeFileSync(path.join(wt, 'package.json'), '{}');
+    try {
+      const { id } = await create({ branchName: 'feat-x' });
+      const listed = () => invoke(IPC.SESSION_LIST) as Promise<SessionInfo[]>;
+      expect(await listed()).toMatchObject([{ id, branch: 'feat-x', repoPath: '/repo', status: 'starting', agentType: 'claude-code', settingUp: true }]);
+      made();
+      await vi.waitFor(() => expect(installDependencies).toHaveBeenCalled());
+      expect(await listed()).toMatchObject([{ id, status: 'installing' }]);
+      installed();
+      await lastSetup().promise;
+      expect(await listed()).toEqual([]);
+    } finally {
+      fs.rmSync(path.join(wt, 'package.json'));
+    }
+  });
+
+  it('lists a thread whose checks run, and says whether it is there once they are done', async () => {
+    m.sessionManager.listSessions.mockReturnValue([]);
+    m.sessionManager.getSession.mockReturnValue(undefined);
+    m.sessionManager.hasPendingSetup.mockReturnValue(false);
+    m.worktreeManager.getWorktreeOrManifest.mockResolvedValue(undefined);
+    const listed = () => invoke(IPC.SESSION_LIST) as Promise<SessionInfo[]>;
+    for (const direct of [false, true]) {
+      let fail!: (e: Error) => void;
+      vi.mocked(direct ? git.currentBranch : git.branchExists).mockReturnValueOnce(new Promise<never>((_, reject) => { fail = reject; }));
+      const created = create({ id: 'abc12345', ...(direct ? { direct: true } : { branchName: 'feat' }) });
+      expect(await listed()).toMatchObject([{ id: 'abc12345', branch: direct ? '' : 'feat', repoPath: '/repo', status: 'starting', settingUp: true, ...(direct ? { direct: true } : {}) }]);
+      // Live already, it isn't listed twice.
+      m.sessionManager.listSessions.mockReturnValueOnce([{ id: 'abc12345', status: 'starting' }]);
+      expect(await listed()).toHaveLength(1);
+
+      const exists = vi.fn();
+      const asked = invoke(IPC.SESSION_EXISTS, 'abc12345').then(exists);
+      await flush();
+      expect(exists).not.toHaveBeenCalled();
+      fail(new Error('No'));
+      await expect(created).rejects.toThrow('No');
+      await asked;
+      expect(exists).toHaveBeenCalledExactlyOnceWith(false);
+      expect(await listed()).toEqual([]);
+    }
   });
 
   describe('opening a branch that is checked out already', () => {
@@ -827,6 +906,7 @@ describe('SESSION_CREATE', () => {
     expect(tabEvents(result.id).map((e) => (e as { message?: string }).message)).toEqual([
       'Creating worktree…', 'Starting agent…',
     ]);
+    expect(m.sessionManager.tellWithFirstMessage).not.toHaveBeenCalled();
   });
 
   it('installs dependencies only when enabled and the project has a package.json', async () => {
@@ -935,6 +1015,23 @@ describe('SESSION_CREATE', () => {
       { type: 'status', level: 'warning', message: "b's setup command failed with exit code 2, so it is not set up." },
     ]);
     expect(m.sessionManager.createSession).toHaveBeenCalled();
+    // The agent reads both ahead of its first message.
+    const [told] = m.sessionManager.tellWithFirstMessage.mock.calls;
+    expect(told).toEqual([id, expect.stringMatching(/^Note from Grove Bench: .*left a program running.*b's setup command failed with exit code 2/s)]);
+    expect(m.sessionManager.tellWithFirstMessage.mock.invocationCallOrder[0]).toBeLessThan(m.sessionManager.createSession.mock.invocationCallOrder[0]);
+    // Noted from the moment there is a worktree until the end, for a crash.
+    expect(m.worktreeManager.create).toHaveBeenCalledWith(expect.objectContaining({ settingUp: ['', 'b'] }));
+    expect(m.worktreeManager.saveSettingUp.mock.calls).toEqual([[id, ['', 'b'], false]]);
+  });
+
+  it('tells the agent how a long failure begins and ends, not all of it', async () => {
+    m.settings.getSettings.mockReturnValue({ projectSettings: { '/repo': { setupCommand: 'make' } } });
+    vi.mocked(runSetupCommand).mockRejectedValueOnce(new Error(`failed with exit code 2:\n${'x'.repeat(9_000)}\nno rule for target`));
+    await create();
+    await lastSetup().promise;
+    const note = m.sessionManager.tellWithFirstMessage.mock.calls[0][1] as string;
+    expect(note).toMatch(/The setup command failed with exit code 2:.*\[…\].*no rule for target\n/s);
+    expect(note.length).toBeLessThan(4_500);
   });
 
   it('starts no agent when the thread is deleted during the setup command', async () => {
@@ -1196,6 +1293,27 @@ describe('conversation lifecycle', () => {
     expect(m.sessionManager.createSession).not.toHaveBeenCalled();
   });
 
+  it('SESSION_RESUME of a thread that is still starting waits, and takes the agent that makes', async () => {
+    let started!: () => void;
+    m.sessionManager.startUnderway.mockReturnValueOnce(new Promise<void>((r) => { started = r; }));
+    const result = invoke(IPC.SESSION_RESUME, 's1', '/repo');
+    await flush();
+    expect(m.sessionManager.trackPendingSetup).not.toHaveBeenCalled();
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    m.sessionManager.getSession.mockReturnValue({ id: 's1', branch: 'feat', status: 'starting' });
+    started();
+    expect(await result).toEqual({ id: 's1', branch: 'feat' });
+    expect(m.sessionManager.reattachWindow).toHaveBeenCalledWith('s1', win);
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+
+    // Closed meanwhile: it stays closed.
+    m.sessionManager.startUnderway.mockReturnValueOnce(Promise.resolve());
+    m.sessionManager.waitingClose.mockReturnValueOnce(Promise.resolve());
+    await expect(invoke(IPC.SESSION_RESUME, 's1', '/repo')).rejects.toThrow('closed while it was starting');
+    expect(m.sessionManager.createSession).not.toHaveBeenCalled();
+  });
+
   it('SESSION_RESUME starts a new agent for a held conversation whose agent ended', async () => {
     for (const status of ['stopped', 'error']) {
       vi.clearAllMocks();
@@ -1208,7 +1326,8 @@ describe('conversation lifecycle', () => {
       await invoke(IPC.SESSION_RESUME, 's1', '/repo');
 
       expect(m.sessionManager.reattachWindow).not.toHaveBeenCalled();
-      expect(m.sessionManager.closeSession).toHaveBeenCalledWith('s1');
+      // Not as the user's close, which cuts a project being added short.
+      expect(m.sessionManager.closeSession).toHaveBeenCalledWith('s1', undefined, { restarting: true });
       expect(m.sessionManager.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 's1', resumeSessionId: 'prov-1' }));
       expect(m.sessionManager.closeSession.mock.invocationCallOrder[0]).toBeLessThan(m.sessionManager.createSession.mock.invocationCallOrder[0]);
     }
@@ -1389,7 +1508,8 @@ describe('conversation lifecycle', () => {
     expect(order(m.terminalManager.killAllForSession)).toBeLessThan(order(m.sessionManager.destroySession));
     expect(order(m.sessionManager.destroySession)).toBeLessThan(order(m.worktreeManager.remove));
     expect(order(m.worktreeManager.remove)).toBeLessThan(order(m.bookmarks.removeBookmarksForSession));
-    // Not asked to: removing a project keeps what its threads said.
+    // Not asked to.
+    expect(m.sessionManager.beginConversationDelete).not.toHaveBeenCalled();
     expect(m.sessionManager.deleteConversation).not.toHaveBeenCalled();
 
     // With the commits found merged, and nothing that isn't one.
@@ -1403,9 +1523,14 @@ describe('conversation lifecycle', () => {
     m.worktreeManager.remove.mockRejectedValueOnce(new Error('in use'));
     await expect(invoke(IPC.SESSION_DESTROY, 's1', false, true)).rejects.toThrow('in use');
     expect(m.sessionManager.deleteConversation).not.toHaveBeenCalled();
+    // Noted before the worktree starts to go, should Grove be killed meanwhile.
+    expect(m.sessionManager.beginConversationDelete).toHaveBeenCalledExactlyOnceWith('s1', label);
+    expect(m.sessionManager.beginConversationDelete.mock.invocationCallOrder[0]).toBeLessThan(m.worktreeManager.remove.mock.invocationCallOrder[0]);
+    expect(m.sessionManager.keepConversation).toHaveBeenCalledExactlyOnceWith('s1');
 
     await invoke(IPC.SESSION_DESTROY, 's1', false, true);
     expect(m.sessionManager.deleteConversation).toHaveBeenCalledExactlyOnceWith('s1', label);
+    expect(m.sessionManager.keepConversation).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1864,7 +1989,9 @@ describe('USAGE_EXPORT', () => {
     expect(path.basename(options().defaultPath!)).toBe(`grove-usage-${localDay(2000)}-to-${localDay()}.csv`);
     const lines = fs.readFileSync(file, 'utf8').trimEnd().split('\r\n');
     expect(lines).toHaveLength(2);
-    expect(lines[1]).toContain(',New,gone,');
+    // As the PC's regional format has it.
+    expect(lines[1]).toContain(';New;gone;');
+    expect(lines[1]).toContain(';0,5;');
     expect(m.logger.info).toHaveBeenCalledWith('Exported usage as CSV (1 rows)');
   });
 
@@ -1931,6 +2058,27 @@ describe('agent I/O', () => {
     expect(sender.send).toHaveBeenCalledWith(channel, { type: 'process_exit' });
   });
 
+  it("names the message it couldn't deliver, and refuses none as its thread closes", async () => {
+    const uuid = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
+    m.sessionManager.sendMessage.mockResolvedValue(false);
+    invoke(IPC.AGENT_SEND, 's1', 'hello', undefined, undefined, { uuid });
+    await flush();
+    expect(m.sessionManager.sendMessage.mock.calls[0][4]).toEqual({ continued: false, uuid });
+    expect(sender.send).toHaveBeenCalledWith(`${IPC.AGENT_EVENT}:s1`, expect.objectContaining({ type: 'error', undelivered: true, uuid }));
+
+    // The window keeps it for when the thread is opened again.
+    sender.send.mockClear();
+    m.sessionManager.isClosing.mockReturnValueOnce(true);
+    invoke(IPC.AGENT_SEND, 's1', 'hello', undefined, undefined, { uuid });
+    await flush();
+    expect(sender.send).not.toHaveBeenCalled();
+
+    m.sessionManager.sendMessage.mockResolvedValue('sent-before');
+    invoke(IPC.AGENT_SEND, 's1', 'hello', undefined, undefined, { uuid });
+    await flush();
+    expect(sender.send).toHaveBeenCalledWith(`${IPC.AGENT_EVENT}:s1`, expect.objectContaining({ message: expect.stringContaining('has it already'), uuid }));
+  });
+
   it('says why when nothing was left to send', async () => {
     m.sessionManager.sendMessage.mockResolvedValue('nothing-to-send');
     invoke(IPC.AGENT_SEND, 's1', '');
@@ -1963,11 +2111,21 @@ describe('agent I/O', () => {
 describe('history', () => {
   const ev = (n: number): AgentEvent => ({ type: 'assistant_text', text: `h${n}` } as AgentEvent);
 
-  it('passes paging straight through when there is no setup status', () => {
+  it('passes paging straight through when there is no setup status', async () => {
     const page = { events: [ev(1)], totalCount: 9, startIndex: 8 };
     m.sessionManager.getEventHistoryPage.mockReturnValue(page);
-    expect(invoke(IPC.AGENT_HISTORY_PAGE, 's1', 1, 9)).toBe(page);
+    expect(await invoke(IPC.AGENT_HISTORY_PAGE, 's1', 1, 9)).toBe(page);
     expect(m.sessionManager.getEventHistoryPage).toHaveBeenCalledWith('s1', 1, 9);
+  });
+
+  it("waits a moment for a history that can't be read, and says so rather than give an empty page", async () => {
+    const page = { events: [ev(1)], totalCount: 1, startIndex: 0 };
+    const locked = () => { throw new HistoryUnreadableError(Object.assign(new Error('busy'), { code: 'EBUSY' })); };
+    m.sessionManager.getEventHistoryPage.mockImplementationOnce(locked).mockReturnValue(page);
+    expect(await invoke(IPC.AGENT_HISTORY_PAGE, 's1', 1)).toBe(page);
+
+    m.sessionManager.getEventHistoryPage.mockImplementation(locked);
+    await expect(invoke(IPC.AGENT_HISTORY_PAGE, 's1', 1)).rejects.toThrow("can't be read (EBUSY)");
   });
 
   it("gives the thread's tasks and files from its whole history", () => {
@@ -2013,14 +2171,14 @@ describe('history', () => {
     m.sessionManager.turnState.mockReturnValue(idle);
 
     expect(invoke(IPC.AGENT_HISTORY_COUNT, id)).toBe(5);
-    const newest = invoke(IPC.AGENT_HISTORY_PAGE, id, 2) as EventHistoryPage;
+    const newest = await invoke(IPC.AGENT_HISTORY_PAGE, id, 2) as EventHistoryPage;
     expect(newest).toMatchObject({ totalCount: 5, startIndex: 3, turn: idle });
     expect(m.sessionManager.turnState).toHaveBeenCalledWith(id);
     expect(texts(newest)).toEqual(['h1', 'h2']);
-    const older = invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 3) as EventHistoryPage;
+    const older = await invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 3) as EventHistoryPage;
     expect(older.startIndex).toBe(1);
     expect(texts(older)).toEqual(['Installing dependencies…', 'h0']);
-    expect(texts(invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 1) as EventHistoryPage)).toEqual(['Creating worktree…']);
+    expect(texts(await invoke(IPC.AGENT_HISTORY_PAGE, id, 2, 1) as EventHistoryPage)).toEqual(['Creating worktree…']);
 
     // The setup status was sent with its place in it.
     expect(win.webContents.send.mock.calls.filter(([channel]) => channel === `${IPC.AGENT_EVENT}:${id}`).map(([, , index]) => index)).toEqual([0, 1]);
@@ -2085,19 +2243,25 @@ describe('history', () => {
   it("previews say when a thread's last turn was cut off, counting one left unfinished only with no agent running", async () => {
     const quit = [{ type: 'user_message', text: 'Run the tests' }, { type: 'turn_cut_off', reason: 'update', at: 5 }, { type: 'process_exit' }];
     const crashed = [{ type: 'user_message', text: 'Run the tests' }, { type: 'assistant_text', text: 'Running them' }];
-    m.sessionManager.getEventHistory.mockImplementation((id: string) => (id === 'quit' ? quit : crashed));
+    m.sessionManager.getEventHistory.mockReturnValue(crashed);
+    m.sessionManager.storedPreview.mockImplementation(async (id: string) => threadPreview((id === 'quit' ? quit : crashed) as AgentEvent[], true));
     m.sessionManager.isLive.mockImplementation((id: string) => id === 'live');
     const previews = await (invoke(IPC.SESSION_PREVIEWS, ['quit', 'crashed', 'live']) as Promise<Record<string, SessionPreview>>);
     expect(previews.quit.cutOff).toEqual({ reason: 'update', at: 5 });
     expect(previews.crashed.cutOff).toEqual({ reason: 'unknown' });
     // Its turn is still running.
     expect(previews.live.cutOff).toBeUndefined();
+
+    // One that starts while its log is read has its turn running too.
+    m.sessionManager.isLive.mockReturnValueOnce(false).mockReturnValue(true);
+    const { started } = await (invoke(IPC.SESSION_PREVIEWS, ['started']) as Promise<Record<string, SessionPreview>>);
+    expect(started).toEqual({ firstPrompt: 'Run the tests', lastText: 'Running them' });
   });
 
   it('previews skip a conversation whose history cannot be read', async () => {
-    m.sessionManager.getEventHistory.mockImplementation((id: string) => {
-      if (id === 'bad') throw new Error('corrupt log');
-      return [{ type: 'user_message', text: 'Hello there' }];
+    m.sessionManager.storedPreview.mockImplementation(async (id: string) => {
+      if (id === 'bad') throw new Error('locked log');
+      return { firstPrompt: 'Hello there', lastText: 'Hello there' };
     });
     const previews = await (invoke(IPC.SESSION_PREVIEWS, ['ok', 'bad']) as Promise<Record<string, SessionPreview>>);
     expect(Object.keys(previews)).toEqual(['ok']);

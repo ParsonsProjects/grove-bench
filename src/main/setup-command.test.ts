@@ -8,6 +8,8 @@ import { killTreeWith } from './process-tree-kill.js';
 
 const hosted = vi.hoisted(() => ({ spawnProcess: vi.fn() }));
 vi.mock('./process-host.js', () => ({ spawnProcess: hosted.spawnProcess }));
+const registry = vi.hoisted(() => ({ read: vi.fn() }));
+vi.mock('./process-host-run.js', () => ({ runInAgentHost: registry.read }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 const own = vi.hoisted((): { projectSettings: Record<string, { setupCommand?: string }> } => ({ projectSettings: {} }));
 vi.mock('./settings.js', () => ({ getSettings: () => own }));
@@ -98,8 +100,102 @@ describe('runSetupCommand', () => {
     proc.receive({ type: 'close', id: 1 });
     await run;
     expect(hosted.spawnProcess).toHaveBeenCalledWith(
-      'C:\\Windows\\System32\\cmd.exe', ['/d', '/s', '/c', '""C:\\my tools\\x.exe" && npm ci"'], { cwd: 'C:\\wt', verbatimArgs: true, agentOutput: false },
+      'C:\\Windows\\System32\\cmd.exe', ['/d', '/s', '/c', '""C:\\my tools\\x.exe" && npm ci"'], { cwd: 'C:\\wt', verbatimArgs: true, encoding: 'latin1', agentOutput: false },
     );
+  });
+
+  /** What is shown of a command that wrote this, on a PC with that console code page. */
+  async function shown(codePage: string | null, ...written: ['stdout' | 'stderr', Buffer][]): Promise<string[]> {
+    vi.useRealTimers();
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    registry.read.mockReset();
+    if (codePage === null) registry.read.mockRejectedValue(new Error('no reg.exe'));
+    else registry.read.mockResolvedValue({ stdout: `\r\nHKEY_LOCAL_MACHINE\\X\r\n    OEMCP    REG_SZ    ${codePage}\r\n\r\n` });
+    const { proc } = fake();
+    const run = runSetupCommand('x', 'C:\\wt', never()).then(() => '', (e: unknown) => String(e));
+    for (const [type, data] of written) {
+      proc.receive({ type, id: 1, data: data.toString('latin1') });
+      await new Promise((r) => setImmediate(r));
+    }
+    proc.receive({ type: 'exit', id: 1, code: 1, signal: null });
+    proc.receive({ type: 'close', id: 1 });
+    return (await run).split('\n').slice(1);
+  }
+
+  it("reads the lines that aren't UTF-8 in the PC's console code page", async () => {
+    const said = (codePage: string | null, ...lines: Buffer[]) => shown(codePage, ['stderr', Buffer.concat(lines.flatMap((line) => [line, Buffer.from('\r\n')]))]);
+    const utf8 = Buffer.from('é ł 語');
+    const french = Buffer.from('528273656175', 'hex');
+    expect(await said('850', utf8, french)).toEqual(['é ł 語', 'Réseau']);
+    expect(await said('866', utf8, Buffer.from('e1a5e2ec', 'hex'))).toEqual(['é ł 語', 'сеть']);
+    expect(await said('932', Buffer.from('93fa967b', 'hex'))).toEqual(['日本']);
+    for (const unknown of ['65001', null]) expect(await said(unknown, french)).toEqual(['R\uFFFDseau']);
+    // Nothing to look up for what every program of today writes.
+    await said('850', utf8);
+    expect(registry.read).not.toHaveBeenCalled();
+  });
+
+  it('keeps what is UTF-8 in a line where a few bytes are not', async () => {
+    const line = (...parts: (string | number[])[]) => Buffer.concat(parts.map((part) => (typeof part === 'string' ? Buffer.from(part) : Buffer.from(part))));
+    expect(await shown('850', ['stdout', line('compilé compilé ', [0x82])])).toEqual(['compilé compilé é']);
+    expect(await shown('850', ['stdout', line([0x82], 'chec à la fin')])).toEqual(['échec à la fin']);
+    // 83 5C is one character, though its second byte is a backslash in ASCII.
+    expect(await shown('932', ['stdout', line('セットアップに失敗 ', [0x83, 0x5c])])).toEqual(['セットアップに失敗 ソ']);
+  });
+
+  it('reads text in the code page whole, though some of its bytes could be UTF-8', async () => {
+    for (const [codePage, text, hex] of [
+      ['932', 'ﾃｽﾄを実行できませんでした', 'c3bdc482f08ec08d7382c582ab82dc82b982f182c582b582bd'],
+      ['932', 'ソース ファイルが見つかりません。', '835c815b835820837483408343838b82aa8ca982c282a982e882dc82b982f18142'],
+      ['949', '한국어 창 설정에 실패했습니다', 'c7d1b1b9beee20c3a220bcb3c1a4bfa120bdc7c6d0c7dfbdc0b4cfb4d9'],
+      ['936', '找不到文件，安装失败', 'd5d2b2bbb5bdcec4bcfea3acb0b2d7b0caa7b0dc'],
+      ['950', '找不到檔案，安裝失敗', 'a7e4a4a3a8ecc0c9aed7a141a677b8cba5a2b1d1'],
+      ['950', '檔案管理', 'c0c9aed7badeb27a'],
+      ['850', 'Accès refusé à la clé', '4163638a73207265667573822085206c6120636c82'],
+      ['850', '┌──┐ │é│ ╔══╗', 'dac4c4bf20b382b320c9cdcdbb'],
+      ['866', 'Ошибка сборки проекта', '8ee8a8a1aaa020e1a1aee0aaa820afe0aea5aae2a0'],
+    ]) {
+      expect(await shown(codePage, ['stderr', Buffer.from(hex, 'hex')])).toEqual([text]);
+    }
+  });
+
+  it('starts at a whole character when only the end of a long output is kept', async () => {
+    const lines = Array.from({ length: 12 }, (_, i) => `${i} ${'日本語の長い行'.repeat(40)} 終わり`);
+    // 日本 in Shift_JIS.
+    const japan = Buffer.from('93fa967b'.repeat(200), 'hex');
+    const old = Buffer.concat(Array.from({ length: 12 }, () => [japan, Buffer.from(' ok\n')]).flat());
+    for (const more of ['', 'x', 'xx', 'xxx']) {
+      const written = `${lines.join('\n')}${more}`;
+      const said = await shown('850', ['stdout', Buffer.from(written)]);
+      expect(said.length).toBeGreaterThan(5);
+      expect(written.endsWith(said.join('\n'))).toBe(true);
+
+      const [first, second] = await shown('932', ['stdout', Buffer.concat([old, Buffer.from(more)])]);
+      expect(first.trim()).toBe('ok');
+      expect(second).toBe(`${'日本'.repeat(200)} ok`);
+    }
+  });
+
+  it("doesn't put one output inside a character of the other", async () => {
+    const text = Buffer.from('créé à la fin\n');
+    const cut = text.indexOf(0xc3) + 1;
+    expect(await shown('850', ['stdout', text.subarray(0, cut)], ['stderr', Buffer.from('warn\n')], ['stdout', text.subarray(cut)])).toEqual(['crwarn', 'éé à la fin']);
+    // What is held isn't lost when no more comes, nor is a character of a code page held.
+    expect(await shown('850', ['stdout', Buffer.from('c3', 'hex')])).toEqual(['├']);
+    expect(await shown('949', ['stdout', Buffer.from('c7d1', 'hex')], ['stderr', Buffer.from(' x')])).toEqual(['한 x']);
+  });
+
+  it('shows the last errors also when more than it shows of the other output came after them', async () => {
+    const errors = Buffer.from(Array.from({ length: 7 }, (_, i) => `error ${i + 1}\n`).join(''));
+    const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i + 1}`);
+    const last = (count: number) => lines(count).slice(-20);
+    const five = ['error 3', 'error 4', 'error 5', 'error 6', 'error 7'];
+    for (const count of [30, 5000]) {
+      expect(await shown('850', ['stderr', errors], ['stdout', Buffer.from(lines(count).join('\n'))])).toEqual([...five, ...last(count)]);
+    }
+    // Once, where they are among the last lines already.
+    expect(await shown('850', ['stdout', Buffer.from(`${lines(30).join('\n')}\n`)], ['stderr', errors])).toEqual([...last(30).slice(7), 'error 1', 'error 2', ...five]);
+    expect(await shown('850', ['stderr', errors], ['stdout', Buffer.from(lines(3).join('\n'))])).toEqual(['error 1', 'error 2', ...five, ...lines(3)]);
   });
 
   it('stops one that never ends, and says why', async () => {

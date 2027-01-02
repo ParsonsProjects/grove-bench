@@ -4,6 +4,7 @@
   import { addProjectStore } from '../stores/addProject.svelte.js';
   import { helpStore } from '../stores/help.svelte.js';
   import { Button } from '$lib/components/ui/button/index.js';
+  import { Notice } from '$lib/components/ui/notice/index.js';
   import GitNotice from './GitNotice.svelte';
   import { gitReady } from '../../shared/prerequisites.js';
 
@@ -18,7 +19,18 @@
   const newestRepo = $derived(store.repos.at(-1) ?? '');
 </script>
 
-{#if store.repos.length === 0}
+{#if store.reposProblem}
+  <Notice tone="danger" layout="stacked" title="Your projects and threads couldn't be read" class="max-w-md text-left">
+    {#snippet actions()}
+      <Button size="xs" variant="subtle-primary" onclick={() => store.tryReposNow()}>Try again</Button>
+    {/snippet}
+    <p class="wrap-anywhere">{store.reposProblem}</p>
+    <p>
+      They are still there, and Grove Bench keeps trying. If another program has the file open, close it. If the file is
+      damaged, put back a copy of it from a backup.
+    </p>
+  </Notice>
+{:else if store.repos.length === 0}
   <p class="text-sm mb-2 text-foreground/80">Add a project to start</p>
   <p class="text-xs text-muted-foreground max-w-sm">
     A project is a folder on this computer. With git, each thread works in its own copy, so the agent's changes stay

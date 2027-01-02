@@ -497,6 +497,17 @@ describe('StatusBar last turn', () => {
     expect((await lastTurn()).title).toContain('$0.0423 at list price');
   });
 
+  it('adds up a turn the agent carried on with after it ended', async () => {
+    usageStore.byProvider = { 'claude-code': { available: false, windows: [], fetchedAt: Date.now() } };
+    const end = (id: string, totalCostUsd: number, durationMs: number) => ({ kind: 'result', id, totalCostUsd, durationMs });
+    messageStore.messagesBySession[ACTIVE] = [
+      { kind: 'user', id: 'u1', text: 'Fix it' }, end('r1', 5, 9000),
+      { kind: 'user', id: 'u2', text: 'Test it' }, end('r2', 0.5, 60_000), { kind: 'text', id: 't1', text: 'It passed.' }, end('r3', 0.02, 2500),
+    ] as any;
+    render(StatusBar, { props: { sessionId: ACTIVE } });
+    expect(await figures()).toBe('62.5s · $0.52');
+  });
+
   it('leaves the cost out on a plan, which it is not billed against', async () => {
     usageStore.byProvider = { 'claude-code': { available: true, plan: 'max', windows: [], fetchedAt: Date.now() } };
     finishTurn(0.0423);
@@ -583,7 +594,13 @@ describe('StatusBar last turn', () => {
       await toggle();
       await waitFor(() => expect(row('This thread')).toHaveTextContent('$1.23'));
 
-      api().getThreadUsage.mockResolvedValue(usage(2));
+      api().getThreadUsage.mockClear().mockResolvedValue(usage(2));
+      messageStore.messagesBySession[ACTIVE] = [
+        ...messageStore.messagesBySession[ACTIVE],
+        { kind: 'user', id: 'u2', text: 'More' } as any,
+      ];
+      await tick();
+      expect(api().getThreadUsage).not.toHaveBeenCalled();
       messageStore.messagesBySession[ACTIVE] = [
         ...messageStore.messagesBySession[ACTIVE],
         { kind: 'result', id: 'r2', totalCostUsd: 0.5, durationMs: 1000 } as any,
@@ -610,6 +627,7 @@ describe('StatusBar last turn', () => {
       api().getThreadUsage.mockRejectedValue(new Error('gone'));
       messageStore.messagesBySession[ACTIVE] = [
         ...messageStore.messagesBySession[ACTIVE],
+        { kind: 'user', id: 'u2', text: 'More' } as any,
         { kind: 'result', id: 'r2', totalCostUsd: 0.5, durationMs: 1000 } as any,
       ];
       await waitFor(() => expect(row('This thread')).toHaveTextContent('unknown'));

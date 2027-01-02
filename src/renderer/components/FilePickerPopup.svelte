@@ -5,7 +5,21 @@
   // Module-level so the listing and the Fuse index survive the popup closing
   // (it is unmounted on every '@'). Shown at once on the next '@' while a
   // fresh listing loads, so new files appear without waiting on a timer.
+  // Tens of megabytes in a big project: only the threads that used it last
+  // keep theirs, and none once '@' hasn't been used for a while.
   const fileCache = new Map<string, { paths: string[]; files: FileEntry[]; fuse: Fuse<FileEntry> }>();
+  const CACHED_THREADS = 3;
+  const CACHE_MS = 10 * 60_000;
+  let emptyCacheTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function keepCached(id: string, listing: { paths: string[]; files: FileEntry[]; fuse: Fuse<FileEntry> }): void {
+    fileCache.delete(id);
+    fileCache.set(id, listing);
+    for (const oldest of fileCache.keys()) {
+      if (fileCache.size <= CACHED_THREADS) break;
+      fileCache.delete(oldest);
+    }
+  }
 
   const fuseOpts: IFuseOptions<FileEntry> = {
     keys: [
@@ -68,7 +82,9 @@
   $effect(() => {
     const id = sessionId;
     const cached = fileCache.get(id);
+    clearTimeout(emptyCacheTimer);
     if (cached) {
+      keepCached(id, cached);
       files = cached.files;
       fuse = cached.fuse;
       loading = false;
@@ -87,7 +103,7 @@
       }
       const entries = toEntries(paths);
       const index = new Fuse(entries, fuseOpts);
-      fileCache.set(id, { paths, files: entries, fuse: index });
+      keepCached(id, { paths, files: entries, fuse: index });
       if (stale) return;
       files = entries;
       fuse = index;
@@ -95,7 +111,11 @@
     }).catch(() => {
       if (!stale) loading = false;
     });
-    return () => { stale = true; };
+    return () => {
+      stale = true;
+      clearTimeout(emptyCacheTimer);
+      emptyCacheTimer = setTimeout(() => fileCache.clear(), CACHE_MS);
+    };
   });
 
   let changedPaths = $derived(

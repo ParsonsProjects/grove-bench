@@ -1,3 +1,4 @@
+import { draftStore } from '../stores/draft.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
 import { errorMessage } from '../../shared/error-message.js';
 import type { SessionInfo } from '../../shared/types.js';
@@ -17,7 +18,7 @@ async function listThreads(repo: string, open: ReadonlySet<string>, runningMap: 
       id: wt.id,
       branch: wt.branch,
       repoPath: repo,
-      status: runningSession?.status === 'sleeping' ? 'sleeping' : isRunning ? 'running' : 'stopped',
+      status: runningSession?.settingUp || runningSession?.status === 'sleeping' ? runningSession.status : isRunning ? 'running' : 'stopped',
       direct: wt.direct,
       ...(wt.noGit ? { noGit: true } : {}),
       // The manifest records each conversation's agent, so stopped ones
@@ -32,13 +33,41 @@ async function listThreads(repo: string, open: ReadonlySet<string>, runningMap: 
     }, false);
     added.push(wt.id);
 
-    if (isRunning) {
-      window.groveBench.resumeSession(wt.id, repo).catch((e: unknown) => {
-        store.setError(errorMessage(e));
-      });
-    }
+    if (runningSession) reattach(runningSession, repo);
+  }
+  // Their worktrees aren't there yet.
+  for (const info of runningMap.values()) {
+    if (!info.settingUp || info.repoPath !== repo || store.sessions.some((s) => s.id === info.id)) continue;
+    const { id, branch, status, agentType, createdAt, direct } = info;
+    store.addSession({
+      id, branch, repoPath: repo, status, agentType, createdAt,
+      ...(direct ? { direct, ...(store.isFolderProject(repo) ? { noGit: true } : {}) } : {}),
+    }, false);
+    added.push(id);
+    reattach(info, repo);
   }
   return { added, incomplete: worktrees.some((wt) => wt.unchecked) };
+}
+
+/** Have main send this window a thread's events again. For one still being
+ *  set up, main answers once its agent is there; one whose checks fail is
+ *  refused, and its row goes. */
+function reattach({ id, settingUp, direct }: SessionInfo, repo: string): void {
+  const refused = settingUp ? draftStore.refusedSinceReload(id) : Promise.resolve(false);
+  // Its status may have changed before its row was there to take it.
+  const settle = (status: 'running' | 'error') => {
+    const now = store.sessions.find((s) => s.id === id)?.status;
+    if (settingUp && (now === 'starting' || now === 'installing')) store.updateStatus(id, status);
+  };
+  window.groveBench.resumeSession(id, repo).then(({ branch }) => {
+    // Main reads the project folder's branch during the checks.
+    if (direct) store.updateBranch(id, branch);
+    settle('running');
+  }, async (e: unknown) => {
+    if (await refused) return;
+    settle('error');
+    store.setError(errorMessage(e));
+  });
 }
 
 /**
@@ -87,7 +116,7 @@ export async function restoreWorktrees(open: ReadonlySet<string> = new Set()): P
   // first prompt, and one shown stopped would keep running out of sight,
   // where idle sleep never reaches it.
   const runningMap = new Map(runningSessions
-    .filter((s) => s.status === 'running' || s.status === 'starting' || s.status === 'sleeping')
+    .filter((s) => s.settingUp || s.status === 'running' || s.status === 'starting' || s.status === 'sleeping')
     .map((s) => [s.id, s]));
 
   await Promise.all([...store.repos].map(async (repo) => {

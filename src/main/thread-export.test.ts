@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { Lexer, marked } from 'marked';
 import type { AgentEvent } from '../shared/types.js';
 import { THREAD_EXPORT_VERSION, exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import { buildContentBlock } from '../shared/prompt-text.js';
@@ -59,6 +60,70 @@ describe('threadMarkdown', () => {
     expect(md).toContain('## Claude Agent\n\nSeen.');
     expect(md).toContain('*Switched from Claude Agent to Gemini CLI.*');
     expect(md).toContain('## Gemini CLI\n\nOn it.');
+  });
+
+  describe('HTML in a message', () => {
+    /** A message as the export has it. */
+    const said = (text: string) => {
+      const md = threadMarkdown([{ type: 'user_message', text }, { type: 'assistant_text', text: 'An answer.', uuid: 'a1' }], info, when);
+      // Whatever it says, the next heading still is one.
+      expect(Lexer.lex(md).filter((t) => t.type === 'heading').map((t) => t.raw.trim())).toContain('## Claude Agent');
+      return md.slice(md.indexOf('## You\n\n') + 8, md.indexOf('\n\n## Claude Agent\n\nAn answer.'));
+    };
+
+    it('shows a tag, comment or instruction that is left open as text', () => {
+      expect(said('<script setup> in App.vue fails, why?')).toBe('&lt;script setup> in App.vue fails, why?');
+      expect(said('<style is not applied')).toBe('&lt;style is not applied');
+      expect(said('<!-- TODO in index.html, remove it?')).toBe('&lt;!-- TODO in index.html, remove it?');
+      expect(said('<?php echo 1;')).toBe('&lt;?php echo 1;');
+      expect(said('Why is <title> empty?')).toBe('Why is &lt;title> empty?');
+      expect(said('Why is <title/> empty?')).toBe('Why is &lt;title/> empty?');
+      expect(said('- a\n- a `<b>` in Array<string>\n\n> <details> too')).toBe('- a\n- a `<b>` in Array&lt;string>\n\n> &lt;details> too');
+    });
+
+    it('finds those an open tag had hidden, and leaves code after it alone', () => {
+      expect(said('<script setup> fails\n\n<style> too\n\n```html\n<script>\n```\n\nand `<title>`'))
+        .toBe('&lt;script setup> fails\n\n&lt;style> too\n\n```html\n<script>\n```\n\nand `<title>`');
+      expect(said('<div>\n\n```js\nlet a = "<script>";')).toBe('&lt;div>\n\n```js\nlet a = "<script>";\n```');
+    });
+
+    it('shows a tag left open in a block of HTML as text', () => {
+      expect(said('<details>\n<summary>How <script> loads</summary>\n\nBody\n\n</details>'))
+        .toBe('<details>\n<summary>How &lt;script> loads</summary>\n\nBody\n\n</details>');
+      expect(said('<p>Use a <textarea> here</p>')).toBe('<p>Use a &lt;textarea> here</p>');
+      expect(said('<style>a {}</style><script>')).toBe('<style>a {}</style>&lt;script>');
+      expect(said('<div>\n<!-- one\n</div>')).toBe('<div>\n&lt;!-- one\n</div>');
+      expect(said('- one\n\n  <p>a <title> b</p>\n\n> <p>a <svg> b</p>')).toBe('- one\n\n  <p>a &lt;title> b</p>\n\n> <p>a &lt;svg> b</p>');
+    });
+
+    it('leaves what rendered right as it is', () => {
+      for (const text of [
+        'a<br>b <kbd>Ctrl</kbd> <img src="x.png"> if a < b && c > d, <https://example.com>',
+        '<details>\n<summary>More</summary>\n\nSome **text**\n\n</details>',
+        '<!-- a note -->\n\nText',
+        '<script>if (a<b && c>d) go();</script>',
+        '<ul>\n<li>one\n<li>two\n</ul>',
+        '<a name="top"/>\n\n# Top',
+        '    <script> as indented code',
+        '```html\n<script>\n<!-- x\n```',
+        '| a | b |\n|---|---|\n| `<title>` | <b>x</b> |',
+        'a \\<script> and &lt;title> and [b](c "a <style> d")',
+        '<p>an &lt;script> too</p>',
+      ]) expect(said(text)).toBe(text);
+    });
+
+    it('shows nothing of the message as HTML it did not mean', () => {
+      expect(marked.parse(said('see [docs](<a b>) and <title>'), { async: false })).toContain('&lt;title&gt;');
+    });
+
+    it('stays fast on a long message full of open tags', () => {
+      const started = performance.now();
+      said('<script> and <!-- and <title>\n\n'.repeat(2000));
+      for (const open of ['<a ', '<a b="']) said('<script>' + open.repeat(30_000));
+      // Fewer: marked itself reads on to the end for each of these.
+      for (const open of ['<!-- ', '<?']) said('<script>' + open.repeat(5000));
+      expect(performance.now() - started).toBeLessThan(5000);
+    });
   });
 
   it('keeps an error on one quoted line', () => {

@@ -144,6 +144,13 @@ describe('AcpAdapter', () => {
     const handle = await adapter.start(config());
     await until(handle, 'system_init');
 
+    // Until the agent reports a cost, there is none to show.
+    handle.sendMessage({ text: 'hello' });
+    const unpriced = (await until(handle, 'result')).at(-1);
+    expect(unpriced).toMatchObject({ type: 'result', isError: false });
+    expect(unpriced).not.toHaveProperty('totalCostUsd');
+    expect(unpriced).not.toHaveProperty('sessionCostUsd');
+
     handle.sendMessage({ text: 'cost' });
     const first = await until(handle, 'result');
     handle.sendMessage({ text: 'cost' });
@@ -395,6 +402,10 @@ describe('AcpAdapter', () => {
     expect(onPermissionRequest).not.toHaveBeenCalled();
     expect(turn.find((e) => e.type === 'tool_result' && e.toolUseId === 't1')).toMatchObject({ isError: false });
     handle.close();
+  });
+
+  it("says that its no carries no message, so that the user's is sent after it", () => {
+    expect(new AcpAdapter(def()).capabilities.denyMessages).toBe(false);
   });
 
   it('turns down a call a deny rule names, and reports the failed tool', async () => {

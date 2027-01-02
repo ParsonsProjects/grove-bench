@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, nativeTheme } from 'electron';
@@ -7,7 +6,7 @@ import { z } from 'zod';
 import { CLOSE_WINDOW_ACTIONS, LOG_LEVELS, SUBMODULE_SETUPS, TERMINAL_SHELLS, type GroveBenchSettings, type SettingsLeftOut } from '../shared/types.js';
 import { effectiveCompactTimeoutSeconds } from '../shared/compact-timeout.js';
 import { isRecord, migrateRaw, stampSchemaVersion, type Migration, type RawRecord } from './persisted-state.js';
-import { readJsonFile, writeFileAtomicSync } from './json-file.js';
+import { keepFileCopy, readJsonFile, writeFileAtomicSync } from './json-file.js';
 import { logger, setLogLevel } from './logger.js';
 import { withAgentIds } from './adapters/acp/agent-ids.js';
 import { samePath } from '../shared/project-path.js';
@@ -510,13 +509,9 @@ const noticeSchema = z.object({
   copy: z.string().nullish().catch(null),
 }).transform(({ items, copies, copy }) => ({ items, copies: copy ? [copy, ...copies] : copies }));
 
-/** Copy settings.json beside itself, under a name its content gives: the same
- *  file read at several launches makes one copy. */
+/** Copy settings.json beside itself. */
 function keepCopy(): void {
-  const file = getSettingsPath();
-  const hash = crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex').slice(0, 8);
-  const copy = path.join(path.dirname(file), `settings-copy-${hash}.json`);
-  fs.copyFileSync(file, copy);
+  const copy = keepFileCopy(getSettingsPath());
   copyFirst = false;
   // Each holds what the ones before it no longer do.
   if (notice) notice = { ...notice, copies: [...new Set([...notice.copies, copy])] };

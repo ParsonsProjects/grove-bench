@@ -599,7 +599,7 @@ describe('multiple PRs per session', () => {
     ], more: false });
     expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
     expect(mockGroveBench.getPrReviewComments).toHaveBeenCalledWith(SID, 52);
-    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, expect.stringContaining('PR #52 for this branch (feat/x-part-2)'), undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenCalledWith(SID, expect.stringContaining('PR #52 for this branch (feat/x-part-2)'), undefined, undefined, { uuid: expect.any(String) });
   });
 
   it('has comments to send again when the agent never got them', async () => {
@@ -691,7 +691,7 @@ describe('a comment edited since it was sent or dismissed', () => {
     prStore.setDismissed(SID, ['c2'], true);
     mockGroveBench.getPrReviewComments.mockResolvedValue({ list: [said('c1', 'Fix this'), said('c2', 'Rename it too')], more: false });
     expect(await prStore.addressReviewsWithAgent(SID)).toBe('sent');
-    expect(mockGroveBench.sendMessage).toHaveBeenLastCalledWith(SID, expect.stringContaining('Rename it too'), undefined, undefined);
+    expect(mockGroveBench.sendMessage).toHaveBeenLastCalledWith(SID, expect.stringContaining('Rename it too'), undefined, undefined, { uuid: expect.any(String) });
   });
 
   it('is not every one marked by an earlier version of the app, which kept no text', async () => {

@@ -22,6 +22,9 @@ class UsageStore {
   loading = $state<Record<string, boolean>>({});
   private inflight: Record<string, Promise<void> | undefined> = {};
   private cachedAsked = new Set<string>();
+  /** When a provider last gave no figures, until it gives some: it isn't
+   *  asked again at each message. */
+  private noneAt: Record<string, number> = {};
 
   /** Forget everything, saved snapshots included (tests). */
   reset(): void {
@@ -29,6 +32,7 @@ class UsageStore {
     this.loading = {};
     this.inflight = {};
     this.cachedAsked.clear();
+    this.noneAt = {};
   }
 
   get(providerId: string): ProviderUsage | null {
@@ -43,7 +47,8 @@ class UsageStore {
 
   /**
    * Fetch usage through `sessionId` for its provider. Skipped while a fetch is
-   * in flight or when the snapshot is younger than `minAgeMs`.
+   * in flight or when the snapshot is younger than `minAgeMs`. Without one
+   * (nobody is waiting for the figures), a try that gave none counts too.
    */
   async refresh(sessionId: string, opts: { minAgeMs?: number; providerId?: string } = {}): Promise<void> {
     const providerId = opts.providerId ?? this.providerFor(sessionId);
@@ -51,7 +56,11 @@ class UsageStore {
     const minAge = opts.minAgeMs ?? USAGE_REFRESH_MIN_AGE_MS;
     const existing = this.byProvider[providerId];
     if (existing && Date.now() - existing.fetchedAt < minAge) return;
+    if (opts.minAgeMs === undefined && Date.now() - (this.noneAt[providerId] ?? 0) < minAge) return;
     if (this.inflight[providerId]) return this.inflight[providerId];
+    // Any other thread has no agent to ask, which says nothing of the next.
+    const connected = sessionStore.sessions.find((s) => s.id === sessionId)?.status === 'running';
+    let none = true;
 
     this.loading[providerId] = true;
     const run = (async () => {
@@ -60,10 +69,13 @@ class UsageStore {
         if (usage) {
           planAlertStore.check(providerId, sessionId, this.byProvider[providerId] ?? null, usage);
           this.byProvider[providerId] = usage;
+          none = false;
         }
       } catch (e) {
         console.warn('[usage] refresh failed:', e);
       } finally {
+        if (!none) delete this.noneAt[providerId];
+        else if (connected) this.noneAt[providerId] = Date.now();
         this.loading[providerId] = false;
         delete this.inflight[providerId];
       }

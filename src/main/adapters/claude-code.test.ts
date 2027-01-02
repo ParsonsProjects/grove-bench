@@ -198,7 +198,11 @@ describe('mapClaudeUsage()', () => {
   it('reports unavailable (with the plan) when the SDK has no plan limits', () => {
     expect(mapClaudeUsage({ subscription_type: null, rate_limits_available: false, rate_limits: null }, NOW))
       .toEqual({ available: false, plan: null, windows: [], fetchedAt: NOW });
-    expect(mapClaudeUsage(null, NOW).available).toBe(false);
+    expect(mapClaudeUsage(null, NOW)?.available).toBe(false);
+  });
+
+  it("gives nothing when a plan's figures can't be read, so the last ones stay", () => {
+    expect(mapClaudeUsage({ subscription_type: 'max', rate_limits_available: true, rate_limits: null }, NOW)).toBeNull();
   });
 
   it('maps percent utilization to a fraction and ISO resets to epoch seconds', () => {
@@ -212,7 +216,7 @@ describe('mapClaudeUsage()', () => {
     }, NOW);
 
     expect(usage).toMatchObject({ available: true, plan: 'max', fetchedAt: NOW });
-    expect(usage.windows).toEqual([
+    expect(usage!.windows).toEqual([
       { id: 'five_hour', label: '5-hour', utilization: 0.42, resetsAt: Math.round(Date.parse('2027-01-01T10:00:00Z') / 1000) },
       { id: 'seven_day', label: 'Weekly', utilization: 0.18 },
     ]);
@@ -229,9 +233,9 @@ describe('mapClaudeUsage()', () => {
       },
     }, NOW);
 
-    expect(usage.windows.map((w) => w.id)).toEqual(['seven_day_opus', 'model:Fable', 'extra_usage']);
-    expect(usage.windows[0]).toEqual({ id: 'seven_day_opus', label: 'Weekly · Opus', utilization: 1 });
-    expect(usage.windows[1].label).toBe('Weekly · Fable');
+    expect(usage!.windows.map((w) => w.id)).toEqual(['seven_day_opus', 'model:Fable', 'extra_usage']);
+    expect(usage!.windows[0]).toEqual({ id: 'seven_day_opus', label: 'Weekly · Opus', utilization: 1 });
+    expect(usage!.windows[1].label).toBe('Weekly · Fable');
   });
 
   it('omits extra usage when it is not enabled', () => {
@@ -239,7 +243,7 @@ describe('mapClaudeUsage()', () => {
       rate_limits_available: true,
       rate_limits: { extra_usage: { is_enabled: false, utilization: 12, resets_at: null } },
     }, NOW);
-    expect(usage.windows).toEqual([]);
+    expect(usage!.windows).toEqual([]);
   });
 });
 

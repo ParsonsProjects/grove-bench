@@ -10,13 +10,14 @@ import { NOT_ON_GITHUB } from '../shared/github-links.js';
 import { linkedProjectNotes } from './linked-projects.js';
 import { leftRunningNote, runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
 import { linkBase, linkHookFailed, linkProject, linkSubmodules, planLinks } from './link-project.js';
-import { linkChangeNote } from './session-config.js';
+import { linkChangeNote, setupNote } from './session-config.js';
 import { sessionManager } from './agent-session.js';
+import { whenReadable } from './session-event-store.js';
+import { threadPreview } from './session-previews.js';
 import { SETUP_QUIT } from './session-types.js';
 import { todaySpend } from './session-limits.js';
 import { deletePrBranch, isCommitSha, isMergeMethod, prActionOptions, prMerge, prSetAutoMerge, prSetDraft, prSetOpen, prReply, prSetResolved, prTarget, prUpdateBranch, isReviewThreadId, parseReply, type PrTarget } from './pr-actions.js';
-import { searchEvents, togetherFirst, findEventIndexByUuid, extractSessionPreview, firstUserPrompt, type EventSearchOptions } from './event-search.js';
-import { openCutOff } from '../shared/cut-off.js';
+import { searchEvents, togetherFirst, findEventIndexByUuid, firstUserPrompt, type EventSearchOptions } from './event-search.js';
 import { isFollowUpPriority } from '../shared/follow-ups.js';
 import { decideAutoName } from './session-auto-name.js';
 import { eventsAgentMaySee } from './agent-handoff.js';
@@ -48,7 +49,7 @@ import { JobAttempts } from './job-attempts.js';
 import { clearPlainModelKey, listPlainModels, parsePlainModelServer, plainModelFor, plainModelKeyState, savePlainModelKey, testPlainModel } from './plain-model.js';
 import { exportFileName, threadJson, threadMarkdown, type ThreadExportInfo } from './thread-export.js';
 import { threadReference } from './thread-reference.js';
-import { usageCsv, usageFileName } from './usage-csv.js';
+import { readCsvMarks, usageCsv, usageFileName } from './usage-csv.js';
 import type { MemoryCompactionOptions, PreviewBounds, PreviewCommand, PreviewPageKind, PtySpawnResult } from '../shared/types.js';
 import type { ProjectCopyFiles, ThreadDiskUsage, FreeSpaceResult, BranchCommitsResult, ChangedFileLocation, CheckpointDiffScope, FileDiffResult, GitOperation, GitOpResult, FileLinesResult, GitStatusOptions, GitStatusResult, GitStatusEntry, ChangedFile, FileDiffOptions, OpenWorktreeFileResult, KeptBranch, LinkedProjectStatus, PrCreateOpts, PrReviewComment, PrReviewSubmitResult, SyncPr } from '../shared/types.js';
 import { parsePrReviewSubmit, submitPrReview } from './pr-review.js';
@@ -75,7 +76,7 @@ import { linkSkills, setSkillReach, skillSharing } from './skill-sharing.js';
 import { skillMissing } from './skill-check.js';
 import { CLAUDE_SKILL_DIRS, markWorktreeOnly, readSkillFile, readsSharedSkills, saveSkillFile, type SkillDirs } from './skills.js';
 import { accountLinkDirs } from './session-skills.js';
-import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, removedProjects, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
+import { listProjects, loadSeenFollowUpsCopies, saveSeenFollowUpsCopies, lastAddedProject, rememberProject, forgetProject, forgetSkillSuggestions, removedProjects, loadOpenTabs, saveOpenTabs, loadSessionSort, saveSessionSort, loadBoardViews, saveBoardViews, loadSidebarViews, saveSidebarViews, loadSidebarViewFolds, saveSidebarViewFolds, loadSidebarWidth, saveSidebarWidth, loadCollapsedPanels, saveCollapsedPanels, loadCollapsedFollowUpProjects, saveCollapsedFollowUpProjects, loadConversationGroups, saveConversationGroups, saveUnreadSessionIds, loadUnreadSessionIds, saveTodoSessionIds, loadTodoSessionIds, savePinnedSessionIds, loadPinnedSessionIds, saveSnoozedSessions, loadSnoozedSessions, loadPrerequisiteCache, savePrerequisiteCache, loadUsageSnapshot, forgetAgentSignIn } from './app-state.js';
 import { logRendererError } from './crash-handling.js';
 import { freezeLog } from './freeze-log.js';
 import { isThreadId } from './session-event-store.js';
@@ -108,6 +109,11 @@ export const appEvents = new EventEmitter();
  *  These are sent live via IPC but not persisted — the AGENT_HISTORY handler
  *  prepends them so the renderer's history replay can show them. */
 const prelaunchEvents = new Map<string, import('../shared/types.js').AgentEvent[]>();
+/** The new threads behind them, for a window that lists the threads meanwhile
+ *  (a reload). */
+const settingUp = new Map<string, SessionInfo>();
+/** The ones before those: threads whose checks still run, and when they end. */
+const beingChecked = new Map<string, { info: SessionInfo; done: Promise<void> }>();
 
 /** Build the prelaunch-prefixed event array — the index space that all eventIndex
  *  values (search hits, bookmark anchors) refer to. Keep search and uuid lookups
@@ -485,7 +491,8 @@ export function registerHandlers() {
     await previewManager.forgetProject(repoPath).catch((e: unknown) => {
       logger.warn(`[preview] couldn't clear sign-ins for ${repoPath}:`, e);
     });
-    await worktreeManager.forgetDirectThreads(repoPath);
+    const labels = await worktreeManager.threadLabels();
+    for (const id of await worktreeManager.forgetDirectThreads(repoPath)) sessionManager.deleteConversation(id, labels.get(id));
     // Last, so a failed cleanup leaves the project both shown and remembered.
     // Threads with a copy of their own stay when its folder isn't there, as
     // they can hold work nobody could look at.
@@ -497,6 +504,8 @@ export function registerHandlers() {
     } catch (e) {
       logger.warn(`[settings] couldn't drop the settings of removed project ${repoPath}:`, e);
     }
+    // Made from what its threads said, which is gone with them.
+    if (!listedStill && !threadsStay) forgetSkillSuggestions(repoPath);
   });
 
   // ─── Sessions ───
@@ -513,10 +522,16 @@ export function registerHandlers() {
     const id = newSessionId(opts.id);
     const checksAbort = new AbortController();
     let checksDone!: () => void;
-    sessionManager.trackPendingSetup(id, new Promise<void>((resolve) => { checksDone = resolve; }), checksAbort);
+    const done = new Promise<void>((resolve) => { checksDone = resolve; });
+    sessionManager.trackPendingSetup(id, done, checksAbort);
     try {
+      const { repoPath, adapterType: agentType = adapterRegistry.getDefault().id } = opts;
+      const at = opts.direct ? { branch: '', direct: true as const } : { branch: opts.branchName.trim() || tempBranchName(id) };
+      beingChecked.set(id, { done, info: { id, ...at, worktreePath: '', repoPath, status: 'starting', agentType, createdAt: Date.now(), settingUp: true } });
       return await startNewSession(event, opts, id, startedAt, checksAbort.signal);
     } finally {
+      // Refused, it was never there.
+      beingChecked.delete(id);
       checksDone();
     }
   });
@@ -656,6 +671,13 @@ export function registerHandlers() {
     // Events are buffered so history replay can show them even if the
     // renderer subscribes after they were sent.
     prelaunchEvents.set(id, []);
+    const agentType = opts.adapterType ?? adapterRegistry.getDefault().id;
+    settingUp.set(id, { id, branch, worktreePath: '', repoPath: opts.repoPath, status: 'starting', agentType, createdAt: Date.now(), settingUp: true });
+    const installing = () => {
+      const info = settingUp.get(id);
+      if (info) info.status = 'installing';
+      if (!win.isDestroyed()) win.webContents.send(IPC.SESSION_STATUS, id, 'installing');
+    };
     const emitPrelaunch = (evt: import('../shared/types.js').AgentEvent) => {
       const events = prelaunchEvents.get(id);
       events?.push(evt);
@@ -674,7 +696,13 @@ export function registerHandlers() {
     /** A problem that doesn't stop the thread from starting. Not an error:
      *  before the agent is up, the window takes one for the end of the
      *  setup, and the thread would look idle while the rest of it runs. */
-    const warn = (message: string) => emitPrelaunch({ type: 'status', level: 'warning', message });
+    const warn = (message: string) => {
+      warnings.push(message);
+      emitPrelaunch({ type: 'status', level: 'warning', message });
+    };
+    const warnings: string[] = [];
+    /** What a crash would cut off, for the thread to say when it's opened. */
+    const toSetUp = ['', ...links.map((l) => path.basename(l.repoPath))];
     const setupPromise = (async () => {
       try {
         emitPrelaunch({ type: 'status', message: 'Creating worktree…' });
@@ -686,10 +714,11 @@ export function registerHandlers() {
           useExisting,
           id,
           adapterType: opts.adapterType,
+          settingUp: toSetUp,
         });
         perfSteps.step(id, 'worktree');
         signal.throwIfAborted();
-        if (worktree.notice) emitPrelaunch({ type: 'status', level: 'warning', message: worktree.notice });
+        if (worktree.notice) warn(worktree.notice);
         if (worktree.hookError) {
           warn(`The project's post-checkout hook failed, so this thread's worktree may not be fully set up:\n${worktree.hookError}`);
         }
@@ -712,11 +741,7 @@ export function registerHandlers() {
             perfSteps.step(id, 'submodules (failed)');
             logger.warn(`Submodule setup failed for worktree ${worktree.id}:`, e);
             const detail = (e as Error | null)?.message || String(e);
-            emitPrelaunch({
-              type: 'status',
-              level: 'warning',
-              message: `Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`,
-            });
+            warn(`Not all of the project's submodules could be set up, so some of their folders may be empty in this thread:\n${detail}\n\nOnce that's sorted, run this in the Terminal tab:\n${commandFor(commandLine(args), settings.getSettings().terminalShell)}`);
           }
           signal.throwIfAborted();
         }
@@ -738,9 +763,7 @@ export function registerHandlers() {
           const where = project ? ` in ${project}` : '';
           try {
             await fs.access(path.join(dir, 'package.json'));
-            if (!project && !win.isDestroyed()) {
-              win.webContents.send(IPC.SESSION_STATUS, worktree.id, 'installing');
-            }
+            if (!project) installing();
 
             manager = await detectPackageManager(dir);
             emitPrelaunch({ type: 'status', message: project ? `Installing ${project}'s dependencies…` : 'Installing dependencies…' });
@@ -772,7 +795,7 @@ export function registerHandlers() {
         const runSetup = async (dir: string, repoPath: string, project?: string) => {
           const command = setupCommand(repoPath);
           if (!command) return;
-          if (!project && !win.isDestroyed()) win.webContents.send(IPC.SESSION_STATUS, worktree.id, 'installing');
+          if (!project) installing();
           emitPrelaunch({ type: 'status', message: `Running ${project ? `${project}'s` : 'the'} setup command…` });
           try {
             const { leftRunning } = await runSetupCommand(command, dir, signal, setupClose.signal);
@@ -797,7 +820,7 @@ export function registerHandlers() {
             const { hookError, notice, ...link } = await worktreeManager.createLink(id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting });
             unlinked.delete(plan.repoPath);
             perfSteps.step(id, `link ${project}`);
-            if (notice) emitPrelaunch({ type: 'status', level: 'warning', message: `${project}: ${notice}` });
+            if (notice) warn(`${project}: ${notice}`);
             if (hookError) warn(linkHookFailed(project, hookError));
             const submoduleError = await linkSubmodules(link.path, project, signal,
               () => emitPrelaunch({ type: 'status', message: `Setting up ${project}'s submodules…` }));
@@ -819,6 +842,8 @@ export function registerHandlers() {
 
         // Start agent in the worktree
         signal.throwIfAborted();
+        // Ahead of its first message, as what the thread shows isn't sent to it.
+        if (warnings.length > 0) await sessionManager.tellWithFirstMessage(id, setupNote(warnings));
         emitPrelaunch({ type: 'status', message: 'Starting agent…' });
         await sessionManager.createSession({
           id: worktree.id,
@@ -834,6 +859,7 @@ export function registerHandlers() {
           adoptSetupEvents: () => {
             const events = prelaunchEvents.get(id) ?? [];
             prelaunchEvents.delete(id);
+            settingUp.delete(id);
             return events;
           },
         });
@@ -843,7 +869,7 @@ export function registerHandlers() {
         if (signal.reason === SETUP_QUIT) {
           perfSteps.fail(id, 'quit');
           logger.info(`Session setup stopped for ${id}: Grove Bench is closing`);
-          sessionManager.noteSetupCutOff(id, [...unlinked].map((p) => path.basename(p)));
+          await sessionManager.noteSetupCutOff(id, [...unlinked].map((p) => path.basename(p)));
           return;
         }
         if (signal.aborted) {
@@ -862,6 +888,8 @@ export function registerHandlers() {
         // Clean up prelaunch buffer — events are now in the session's
         // own eventHistory or no longer needed.
         prelaunchEvents.delete(id);
+        settingUp.delete(id);
+        await worktreeManager.saveSettingUp(id, toSetUp, false).catch((e: unknown) => logger.warn(`Couldn't note that ${id} is set up:`, e));
       }
     })();
 
@@ -874,7 +902,7 @@ export function registerHandlers() {
     // does. The session doesn't exist yet, and without this the renderer files
     // the conversation under the default agent (its models, controls, usage)
     // until the app restarts.
-    return { id, branch, agentType: opts.adapterType ?? adapterRegistry.getDefault().id };
+    return { id, branch, agentType };
   }
 
   /** Threads being deleted: none may start again meanwhile, its agent in a
@@ -889,6 +917,17 @@ export function registerHandlers() {
     const startedAt = performance.now();
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) throw new Error('No window found');
+
+    // Still being set up, or opened by a window that was reloaded since: the
+    // agent that starts is the thread's, and a second one would work in the
+    // same folder, so wait for it.
+    let waited = false;
+    for (let start = sessionManager.startUnderway(id); start; start = sessionManager.startUnderway(id)) {
+      await start;
+      waited = true;
+    }
+    refuseIfDeleting(id);
+    if (waited && sessionManager.waitingClose(id)) throw new Error('This thread was closed while it was starting.');
 
     // Closed while it was still starting, and opened again: what is there is
     // about to be closed, so this starts a new agent once it has gone.
@@ -911,7 +950,7 @@ export function registerHandlers() {
       // to start) but the session is still held: reattaching would leave the
       // tab looking live with nothing behind it. Close it and resume below,
       // as after an app restart.
-      if (existing) await sessionManager.closeSession(id);
+      if (existing) await sessionManager.closeSession(id, undefined, { restarting: true });
       // Deleted meanwhile: no agent for a thread that is going.
       refuseIfDeleting(id);
       perfSteps.begin(id, 'resume', startedAt);
@@ -1023,7 +1062,7 @@ export function registerHandlers() {
     const { link, links, warning } = await linkProject(worktree, repoPath as string);
     const adapter = sessionManager.getSessionAdapter(id);
     const [note] = linkedProjectNotes([link], adapter?.capabilities.additionalDirectoryInstructions === true);
-    await sessionManager.setLinked(id, links, linkChangeNote({ linked: note }));
+    await sessionManager.setLinked(id, links, linkChangeNote({ linked: note, warning }));
     return { link, ...(warning ? { warning } : {}) };
   });
 
@@ -1055,29 +1094,41 @@ export function registerHandlers() {
       await endPushes((p) => threadOf(p) === id);
       await terminalManager.killAllForSession(id);
       await sessionManager.destroySession(id); // includes its wait for Windows to release file handles (handleReleaseMs)
+      if (deleteConversation === true) sessionManager.beginConversationDelete(id, label);
       kept = await worktreeManager.remove(id, deleteBranch, ...(Array.isArray(mergedHeads) ? [mergedHeads.filter((sha) => typeof sha === 'string' && COMMIT_ID.test(sha))] : []));
+    } catch (err) {
+      if (deleteConversation === true) sessionManager.keepConversation(id);
+      throw err;
     } finally {
       deletingThreads.delete(id);
     }
-    // Cascade: no orphan bookmarks. The conversation is already gone, so a
-    // bookmarks file that can't be read right now doesn't fail the delete.
-    try { bookmarks.removeBookmarksForSession(id); } catch (err) { logger.warn(`Could not remove bookmarks for ${id}:`, err); }
-    if (deleteConversation === true) sessionManager.deleteConversation(id, label);
-    void removeAttachments(id); // images and files shown in its thread
+    if (deleteConversation === true) {
+      sessionManager.deleteConversation(id, label);
+    } else {
+      // Cascade: no orphan bookmarks. The conversation is already gone, so a
+      // bookmarks file that can't be read right now doesn't fail the delete.
+      try { bookmarks.removeBookmarksForSession(id); } catch (err) { logger.warn(`Could not remove bookmarks for ${id}:`, err); }
+      void removeAttachments(id); // images and files shown in its thread
+    }
     goalAutoAttempts.delete(id);
     logger.info(`Session destroyed: id=${id}`);
     return kept;
   });
 
   ipcMain.handle(IPC.SESSION_LIST, async (): Promise<SessionInfo[]> => {
-    return sessionManager.listSessions();
+    const made = [...sessionManager.listSessions(), ...settingUp.values()];
+    const checked = [...beingChecked.values()].map((c) => c.info).filter((info) => !made.some((s) => s.id === info.id));
+    return [...made, ...checked];
   });
 
   // Its setup is asked about first: the thread is in the manifest before that
   // ends, so one ending just now is found there. A manifest that can't be read
-  // rejects: that isn't a no.
-  ipcMain.handle(IPC.SESSION_EXISTS, async (_event, id: string): Promise<boolean> =>
-    !!sessionManager.getSession(id) || sessionManager.hasPendingSetup(id) || !!(await worktreeManager.getWorktreeOrManifest(id)));
+  // rejects: that isn't a no. Until its checks end, whether it will be there
+  // isn't known.
+  ipcMain.handle(IPC.SESSION_EXISTS, async (_event, id: string): Promise<boolean> => {
+    await beingChecked.get(id)?.done;
+    return !!sessionManager.getSession(id) || sessionManager.hasPendingSetup(id) || !!(await worktreeManager.getWorktreeOrManifest(id));
+  });
 
   // ─── Thread export ───
 
@@ -1119,7 +1170,7 @@ export function registerHandlers() {
     const picked = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
     if (picked.canceled || !picked.filePath) return null;
 
-    const events = sessionManager.getEventHistory(sessionId);
+    const events = await whenReadable(() => sessionManager.getEventHistory(sessionId));
     const now = new Date();
     const json = path.extname(picked.filePath).toLowerCase() === '.json';
     const text = freezeLog.timeWork(`thread export, ${events.length} events`,
@@ -1135,7 +1186,7 @@ export function registerHandlers() {
     const thread = isThreadId(sessionId) ? await threadInfo(sessionId) : null;
     if (!thread) throw new Error('That thread is gone.');
     const { info, folder } = thread;
-    const events = sessionManager.getEventHistory(info.id);
+    const events = await whenReadable(() => sessionManager.getEventHistory(info.id));
     const text = freezeLog.timeWork(`thread reference, ${events.length} events`, () => threadReference(events, info, folder));
     if (!text) throw new Error('That thread has no messages yet.');
     return { title: info.title, text };
@@ -1585,17 +1636,23 @@ export function registerHandlers() {
     const continued = typeof opts === 'object' && opts !== null && (opts as { continued?: unknown }).continued === true;
     const tries = typeof opts === 'object' && opts !== null ? (opts as { replaces?: unknown }).replaces : undefined;
     const replaces = Array.isArray(tries) ? tries.filter((uuid): uuid is string => typeof uuid === 'string') : [];
+    const given = typeof opts === 'object' && opts !== null ? (opts as { uuid?: unknown }).uuid : undefined;
+    const uuid = typeof given === 'string' ? given : undefined;
     // Tell the user the prompt was not delivered, then unlock the renderer
     // so it doesn't stay stuck in "Writing message".
     const notDelivered = (message: string) => {
       const channel = `${IPC.AGENT_EVENT}:${sessionId}`;
       if (event.sender.isDestroyed()) return;
-      event.sender.send(channel, { type: 'error', message, undelivered: true });
+      event.sender.send(channel, { type: 'error', message, undelivered: true, ...(uuid ? { uuid } : {}) });
       event.sender.send(channel, { type: 'process_exit' });
     };
-    sessionManager.sendMessage(sessionId, content, images, files, { continued, ...(replaces.length > 0 ? { replaces } : {}) }).then(
+    sessionManager.sendMessage(sessionId, content, images, files, { continued, ...(replaces.length > 0 ? { replaces } : {}), ...(uuid ? { uuid } : {}) }).then(
       (ok) => {
         if (ok === 'nothing-to-send') notDelivered('Message not sent: its attachments were left out and nothing was typed.');
+        else if (ok === 'sent-before') notDelivered('Message not sent again: the thread has it already.');
+        // The thread is closing, or Grove Bench is: nothing was refused, and
+        // the window keeps the message for when the thread is opened again.
+        else if (!ok && sessionManager.isClosing(sessionId)) return;
         // Session is dead or never connected
         else if (!ok) notDelivered('Message not delivered: the agent is not connected. Send it again once the thread shows as connected.');
       },
@@ -1885,8 +1942,8 @@ export function registerHandlers() {
     const picked = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
     if (picked.canceled || !picked.filePath) return null;
 
-    const { records, labels } = await sessionManager.usageRecords();
-    const { text, rows } = freezeLog.timeWork(`usage export, ${records.length} turns`, () => usageCsv(records, since, labels));
+    const [{ records, labels }, marks] = await Promise.all([sessionManager.usageRecords(), readCsvMarks()]);
+    const { text, rows } = freezeLog.timeWork(`usage export, ${records.length} turns`, () => usageCsv(records, since, labels, marks));
     await fs.writeFile(picked.filePath, text);
     logger.info(`Exported usage as CSV (${rows} rows)`);
     return picked.filePath;
@@ -1900,7 +1957,7 @@ export function registerHandlers() {
     return prelaunch.length > 0 ? [...prelaunch, ...history] : history;
   });
 
-  ipcMain.handle(IPC.AGENT_HISTORY_PAGE, (_event, sessionId: string, limit: number, beforeIndex?: number): EventHistoryPage => {
+  ipcMain.handle(IPC.AGENT_HISTORY_PAGE, (_event, sessionId: string, limit: number, beforeIndex?: number) => whenReadable((): EventHistoryPage => {
     const prelaunch = prelaunchEvents.get(sessionId) ?? [];
     if (prelaunch.length === 0) return sessionManager.getEventHistoryPage(sessionId, limit, beforeIndex);
     // Page over the prelaunch-prefixed index space the renderer, search and
@@ -1910,7 +1967,7 @@ export function registerHandlers() {
     const end = beforeIndex !== undefined ? Math.min(beforeIndex, all.length) : all.length;
     const start = Math.max(0, end - limit);
     return { events: all.slice(start, end), totalCount: all.length, startIndex: start, turn: sessionManager.turnState(sessionId) };
-  });
+  }));
 
   ipcMain.handle(IPC.AGENT_SYSTEM_INFO, (_event, sessionId: unknown) =>
     isThreadId(sessionId) ? sessionManager.getSystemInfo(sessionId) : null);
@@ -1980,23 +2037,17 @@ export function registerHandlers() {
 
   ipcMain.handle(IPC.SESSION_PREVIEWS, async (_event, sessionIds: string[]) => {
     const previews: Record<string, import('../shared/types.js').SessionPreview> = {};
-    // A stopped conversation's preview parses its whole event log, and the
-    // sidebar asks for all of them at startup. Yield now and then, as the
-    // cross-conversation search does, so terminals and agent output keep flowing.
-    let sliceStart = performance.now();
+    // The sidebar asks for every thread's at startup. A stopped one's is
+    // saved, or read from its log in slices, so terminals and agent output
+    // keep flowing. A running one's is in memory.
+    const inMemory = (id: string) => sessionManager.isLive(id) || prelaunchEvents.has(id);
     for (const id of sessionIds ?? []) {
       try {
-        const events = prelaunchPrefixedEvents(id);
-        const preview = extractSessionPreview(events);
-        // With no agent running, a turn left unfinished was cut off too.
-        const cutOff = openCutOff(events, !sessionManager.isLive(id));
-        previews[id] = cutOff ? { ...preview, cutOff: { reason: cutOff.reason, ...(cutOff.at !== undefined ? { at: cutOff.at } : {}) } } : preview;
+        const stored = inMemory(id) ? null : await sessionManager.storedPreview(id);
+        // It may have started meanwhile.
+        previews[id] = stored && !inMemory(id) ? stored : threadPreview(prelaunchPrefixedEvents(id), !sessionManager.isLive(id));
       } catch (e) {
         logger.warn(`[session-previews] preview failed for ${id}:`, e);
-      }
-      if (performance.now() - sliceStart > 16) {
-        await new Promise((resolve) => setImmediate(resolve));
-        sliceStart = performance.now();
       }
     }
     return previews;
@@ -3368,6 +3419,13 @@ export function registerHandlers() {
   worktreeManager.onThreadsTrashed = () => {
     for (const w of BrowserWindow.getAllWindows()) {
       if (!w.isDestroyed()) w.webContents.send(IPC.TRASHED_THREADS_CHANGED);
+    }
+  };
+
+  ipcMain.handle(IPC.SAVE_TROUBLE_GET, () => sessionManager.saveTrouble);
+  sessionManager.onSaveTroubleChanged = () => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send(IPC.SAVE_TROUBLE_CHANGED);
     }
   };
 

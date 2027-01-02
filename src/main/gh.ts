@@ -1219,6 +1219,18 @@ function ghHttpStatus(e: unknown): number | null {
   return m ? Number(m[1]) : null;
 }
 
+/** Whether a change asked of GitHub surely wasn't made: GitHub refused it, or
+ *  gh didn't get as far as asking. Any other failure may only have lost its
+ *  answer. */
+export function surelyNotMade(e: unknown): boolean {
+  const status = ghHttpStatus(e);
+  if (status !== null) return status >= 400 && status < 500 && status !== 408;
+  const err = e as { stderr?: unknown; code?: unknown; exitCode?: unknown } | null;
+  // gh isn't installed, or (its exit code 4) nobody is signed in to it.
+  if (err?.code === 'ENOENT' || err?.exitCode === 4) return true;
+  return isRateLimitError(e) || (typeof err?.stderr === 'string' && /error connecting to|dial tcp/i.test(err.stderr));
+}
+
 /**
  * The readable end of a failed Actions job's log. Through the jobs API,
  * which has it as soon as that job ends: `gh run view --log-failed` waits
