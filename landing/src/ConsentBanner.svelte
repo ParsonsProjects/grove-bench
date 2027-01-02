@@ -19,7 +19,7 @@
 {#if visible}
   <div class="consent" role="region" aria-label="Analytics consent">
     <div class="in">
-      <p>May we count visits and clicks with PostHog? It gets this page’s address, the page you came from, what you click here, and details such as your browser, language and screen size, and keeps a random ID in your browser. Change your mind any time under “analytics choices” at the foot of the page.</p>
+      <p>May we count visits and clicks with PostHog? It gets your IP address, this page’s address, the page you came from, what you click here, and details such as your browser, language and screen size, and keeps a random ID in your browser. Change your mind any time under “analytics choices” at the foot of the page.</p>
       <div class="btns">
         <button type="button" class="decline" onclick={handleDecline}>Decline</button>
         <button type="button" class="accept" onclick={handleAccept}>Accept</button>
