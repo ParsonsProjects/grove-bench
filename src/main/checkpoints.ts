@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { git, gitEnv, gitExit, gitPatch, dotGitDir, gitOperation, gitOperationStartedAt, inTheWay, blobLines, fileDiffArgs, detectBinaryDiff, imageExtFor, patchResult, patchOverLimit, imageAt, imageDiff, withGitEnv } from './git.js';
 import { changed, filesBrought, headMoves, withBrought, type BroughtIn, type HeadMove } from './brought-in.js';
+import { pathExists } from './fs-utils.js';
 import { copyIndex } from './index-copy.js';
 import { parseDiffRaw, parseNumstat as parseNumstatRows } from './git-status-parser.js';
 import { logger } from './logger.js';
@@ -79,6 +80,8 @@ interface SnapshotPaths {
   /** The exclude rules `git add` follows besides .gitignore files: in the
    *  main repository's git dir, which a linked worktree's `commondir` names. */
   exclude: string;
+  /** There once the worktree has been a sparse checkout. */
+  sparse: string;
 }
 
 /** Null when the worktree's git dir can't be found. */
@@ -98,6 +101,7 @@ async function snapshotPaths(cwd: string, sessionId: string): Promise<SnapshotPa
     viewIndex: path.join(dir, `grove-view-${sessionId}.index`),
     realIndex: path.join(dir, 'index'),
     exclude: path.join(common, 'info', 'exclude'),
+    sparse: path.join(dir, 'info', 'sparse-checkout'),
   };
 }
 
@@ -187,8 +191,10 @@ async function largeUntracked(cwd: string, env: Record<string, string>, changed:
 /** Stage every change into the index `env` names, but for what git can't
  *  take in or that is too large, rather than leave the thread with no
  *  snapshots. Returns git's list and what was left out. `kept`: the index
- *  is the thread's, from an earlier snapshot. */
-async function addAll(cwd: string, env: Record<string, string>, kept: boolean): Promise<{ output: string; leftOut: LeftOutPath[] }> {
+ *  is the thread's, from an earlier snapshot. `sparse`: with the files on disk
+ *  outside a sparse checkout too, which git otherwise refuses or passes over.
+ *  The index has to mark the others skip-worktree, or they'd be deleted. */
+async function addAll(cwd: string, env: Record<string, string>, kept: boolean, sparse = false): Promise<{ output: string; leftOut: LeftOutPath[] }> {
   const leftOut: LeftOutPath[] = [];
   const large = await largeUntracked(cwd, env, kept);
   if (large.length > 0) {
@@ -205,11 +211,16 @@ async function addAll(cwd: string, env: Record<string, string>, kept: boolean): 
     const paths = many ? ['--pathspec-from-file=-', '--pathspec-file-nul'] : but.length > 0 ? ['--', ...but] : [];
     try {
       // LC_ALL=C: git's own words, for the paths read from them.
-      output += await gitEnv([...ANY_LINE_ENDINGS, 'add', '-A', '--verbose', ...rest, ...paths], cwd, { ...env, LC_ALL: 'C' }, ...(many ? [but.join('\0')] : []));
+      output += await gitEnv([...ANY_LINE_ENDINGS, 'add', '-A', '--verbose', ...(sparse ? ['--sparse'] : []), ...rest, ...paths], cwd, { ...env, LC_ALL: 'C' }, ...(many ? [but.join('\0')] : []));
       return { output, leftOut };
     } catch (err) {
       const failed = err as { stderr?: unknown; stdout?: unknown } | null;
       const stderr = String(failed?.stderr ?? '');
+      // Git before 2.34, which takes them in without it.
+      if (sparse && /unknown option .sparse/.test(stderr)) {
+        sparse = false;
+        continue;
+      }
       const found: LeftOutPath[] = [
         ...[...stderr.matchAll(NO_COMMIT_REPO)].map((m) => ({ path: m[1], why: 'no-commits' as const })),
         ...unreadableFiles(stderr).map((file) => ({ path: file, why: 'unreadable' as const })),
@@ -778,10 +789,11 @@ export class CheckpointManager {
           fresh = false;
         }
         if (fresh) await startAfresh();
-        let added = await addAll(cwd, env, !fresh);
+        const sparse = await pathExists(paths.sparse);
+        let added = await addAll(cwd, env, !fresh, sparse);
         if (!fresh && IGNORE_FILE_CHANGED.test(added.output)) {
           await startAfresh();
-          added = await addAll(cwd, env, false);
+          added = await addAll(cwd, env, false, sparse);
         }
         for (const [, repo] of added.output.matchAll(REPO_ADDED)) s.repos[seeded].add(repo);
         return { tree: (await gitEnv(['write-tree'], cwd, env)).trim(), leftOut: added.leftOut };

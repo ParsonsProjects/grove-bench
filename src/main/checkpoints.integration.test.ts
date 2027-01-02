@@ -701,6 +701,33 @@ describe('checkpoints with real git', () => {
     expect(exists('lib/.git')).toBe(true);
   });
 
+  it('takes in files on disk outside a sparse checkout, and writes no others there', async () => {
+    write('in/x.ts', 'x\n');
+    for (const file of ['one', 'two']) write(`out/${file}.ts`, `${file}\n`);
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'folders'], wt);
+    run(['sparse-checkout', 'set', 'in'], wt);
+    expect(exists('out')).toBe(false);
+    const mgr = new CheckpointManager();
+    write('out/new.ts', 'before\n');
+    expect(await mgr.capture('s1', wt, 'u1')).toBe(true);
+    write('in/x.ts', 'after\n');
+    write('out/new.ts', 'after\n');
+    write('out/later.ts', 'later\n');
+    write('out/one.ts', 'put here by hand\n');
+    const index = run(['ls-files', '-v', '-s'], wt);
+
+    expect((await mgr.files('s1', wt, 'u1', 'since')).entries.map((e) => e.filePath)).toEqual(['in/x.ts', 'out/later.ts', 'out/new.ts', 'out/one.ts']);
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect([read('in/x.ts'), read('out/new.ts'), read('out/one.ts')]).toEqual(['x\n', 'before\n', 'one\n']);
+    expect([exists('out/later.ts'), exists('out/two.ts')]).toEqual([false, false]);
+    expect(run(['ls-files', '-v', '-s'], wt)).toBe(index);
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect([read('in/x.ts'), read('out/new.ts'), read('out/later.ts'), read('out/one.ts')]).toEqual(['after\n', 'after\n', 'later\n', 'put here by hand\n']);
+    expect(exists('out/two.ts')).toBe(false);
+  });
+
   it('takes in the files of a folder that is no longer a repository of its own', async () => {
     write("it's/demo/x.ts", 'one\n');
     const demo = path.join(wt, "it's", 'demo');
