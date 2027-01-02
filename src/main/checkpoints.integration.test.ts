@@ -282,7 +282,7 @@ describe('checkpoints with real git', () => {
   describe('reading By turn', () => {
     /** Every file in the project's object store. */
     const objects = () => (fs.readdirSync(path.join(tmp, 'repo', '.git', 'objects'), { recursive: true }) as string[]).sort();
-    const view = () => path.join(os.tmpdir(), `grove-view-s1-${createHash('sha1').update(wt).digest('hex').slice(0, 8)}`);
+    const view = () => path.join(os.tmpdir(), `grove-view-s1-${createHash('sha256').update(wt).digest('hex').slice(0, 8)}`);
     const all = async (mgr: CheckpointManager, uuid: string) => {
       await mgr.history('s1', wt);
       for (const scope of ['turn', 'since', 'full'] as const) {

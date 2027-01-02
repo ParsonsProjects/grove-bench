@@ -283,7 +283,7 @@ async function removeTemp(file: string): Promise<void> {
 
 /** Where git puts what it writes only to show By turn (viewing). */
 const viewObjects = (sessionId: string, cwd: string) =>
-  path.join(os.tmpdir(), `grove-view-${sessionId}-${createHash('sha1').update(path.resolve(cwd)).digest('hex').slice(0, 8)}`);
+  path.join(os.tmpdir(), `grove-view-${sessionId}-${createHash('sha256').update(path.resolve(cwd)).digest('hex').slice(0, 8)}`);
 
 /** How long By turn adds to that folder before it starts afresh, should no
  *  checkpoint be taken meanwhile. */
