@@ -41,7 +41,7 @@ The **■** at the end of a row stops it:
 - **A background subagent, shell or monitor:** stops just that one.
 - **A subagent the turn is waiting on:** can't be stopped on its own, so its **■** is greyed out. Interrupt the turn to stop it.
 
-If the list moved and put another **■** under a pointer you hadn't moved, a click on it does nothing. Move the pointer and click again.
+When the list moves as you go to press a **■**, a click or tap on one that has just come to that place does nothing for a moment (about half a second). One that came under a pointer you haven't moved waits until you move it. Then click again.
 
 ## Jumping to a thread
 

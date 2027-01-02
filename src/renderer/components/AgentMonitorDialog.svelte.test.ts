@@ -265,12 +265,13 @@ describe('AgentMonitorDialog', () => {
     document.elementFromPoint = vi.fn().mockReturnValueOnce(null).mockReturnValue(stop);
     try {
       await fireEvent.pointerMove(stop, { clientX: 10, clientY: 10 });
+      messageStore.setIsRunning('idle', true);
       agentMonitorStore.refresh();
       await tick();
       await fireEvent.click(stop, { detail: 1 });
       // The browser's own move, from the same place.
       await fireEvent.pointerMove(stop, { clientX: 10, clientY: 10 });
-      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+      vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000);
       await fireEvent.click(stop, { detail: 1 });
       expect(mockGroveBench.stopSession).not.toHaveBeenCalled();
       await fireEvent.pointerMove(stop, { clientX: 11, clientY: 10 });
@@ -279,6 +280,37 @@ describe('AgentMonitorDialog', () => {
     } finally {
       delete (document as Partial<Document>).elementFromPoint;
     }
+  });
+
+  it('holds back a click only on a Stop that has just moved there, and not for long', async () => {
+    store.sessions = [store.sessions[0], store.sessions[2], store.sessions[1]];
+    // Rows of 28px, one under another.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const at = [...document.querySelectorAll('[data-monitor-row]')].indexOf(this.closest('[data-monitor-row]')!);
+      return new DOMRect(0, at * 28, 20, 20);
+    });
+    const dialog = await openMonitor();
+    const stop = (name: string) => within(dialog).getByRole('button', { name: `Interrupt the turn in ${name}` });
+    const press = (el: HTMLElement, detail = 1) => fireEvent.click(el, { detail, clientX: 10, clientY: el.getBoundingClientRect().top + 10 });
+    const stopped = () => mockGroveBench.stopSession.mock.calls.map(([id]: unknown[]) => id);
+    const now = performance.now() + 10_000;
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(now);
+
+    // One listed above it starts, and takes its place.
+    messageStore.setIsRunning('idle', true);
+    agentMonitorStore.refresh();
+    await tick();
+    await press(stop('Fix OAuth refresh'));
+    await press(stop('Flaky e2e retries'));
+    expect(stopped()).toEqual([]);
+    // The one above both hasn't moved, and the keyboard is on the button itself.
+    await press(stop('Sidebar revamp'));
+    await press(stop('Flaky e2e retries'), 0);
+    expect(stopped()).toEqual(['work', 'idle']);
+
+    clock.mockReturnValue(now + 600);
+    await press(stop('Fix OAuth refresh'));
+    expect(stopped()).toEqual(['work', 'idle', 'wait']);
   });
 
   it('is one Tab stop with the arrow keys, the side pane following', async () => {

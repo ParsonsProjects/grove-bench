@@ -43,6 +43,7 @@
       pointerInList = false;
       drawn = { filter: '', rows: [] };
       navKey = null;
+      moves = [];
       onPointerLeave();
       monitor.refresh();
       // The side pane is on the first row from the start, and stays on it: its
@@ -58,6 +59,7 @@
 
   let q = $derived(monitor.query.trim().toLowerCase());
   let shown = $derived(monitor.threads.filter((t) => (monitor.show === 'all' || isActive(t)) && (!q || searchText(t).includes(q))));
+  let bodyEl = $state<HTMLDivElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
   let pointerInList = false;
   let drawn: { filter: string; rows: MonitorThread[] } = { filter: '', rows: [] };
@@ -120,35 +122,62 @@
   }
 
   // Rows still come and go, and the side pane's buttons with them, so a redraw
-  // can put another Stop under a pointer that lies still. It works once the
-  // pointer has moved and there was time to see it.
+  // can put another Stop where the pointer is, or is going. One pressed with
+  // the pointer works once it has been in its place for a moment, and under a
+  // pointer that lies still, once that has moved.
   const TIME_TO_SEE_MS = 600;
+  /** What the places of the Stops depend on. They are measured only when it
+   *  changes, not with each refresh. */
+  let places = $derived.by(() => {
+    const stops = (t: MonitorThread) => [t.id, t.turnRunning || !!t.finishedAt, ...t.subagents.map((a) => `${a.toolUseId} ${a.taskId} ${a.finishedAt}`), ...t.shells.map((sh) => `${sh.taskId} ${sh.finishedAt}`)];
+    const picked = monitor.threads.find((t) => t.id === selection?.threadId);
+    return JSON.stringify([projects.map((p) => [p[0].repoPath, ...p.map(stops)]), selectedKey, picked && stops(picked), monitor.error]);
+  });
+  type Spot = { stop: string | undefined; rect: DOMRect };
+  /** Where the Stops were before each of the last redraws that moved some. */
+  let moves: { at: number; before: Map<Element, Spot> }[] = [];
   let pointer: { x: number; y: number } | null = null;
-  let slid: { at: number; moved: boolean } | null = null;
+  /** A redraw put a Stop under the pointer, which hasn't moved since. */
+  let slid = false;
   let stopBefore: string | undefined;
   const stopUnderPointer = () => (pointer ? document.elementFromPoint?.(pointer.x, pointer.y)?.closest<HTMLElement>('[data-monitor-stop]')?.dataset.monitorStop : undefined);
   $effect.pre(() => {
-    void [projects, selection, monitor.error];
+    void places;
     stopBefore = stopUnderPointer();
+    if (!bodyEl) return;
+    const at = performance.now();
+    const stops = bodyEl.querySelectorAll<HTMLElement>('[data-monitor-stop]');
+    const before = new Map([...stops].map((el): [Element, Spot] => [el, { stop: el.dataset.monitorStop, rect: el.getBoundingClientRect() }]));
+    moves = [...moves.filter((m) => at - m.at < TIME_TO_SEE_MS), { at, before }];
   });
   $effect(() => {
-    void [projects, selection, monitor.error];
+    void places;
     const now = stopUnderPointer();
-    if (now && now !== stopBefore) slid = { at: Date.now(), moved: false };
+    if (now && now !== stopBefore) slid = true;
   });
   function onPointerMove(e: PointerEvent) {
     // The browser sends one after a redraw too, from where the pointer was.
-    if (pointer && slid && (pointer.x !== e.clientX || pointer.y !== e.clientY)) slid.moved = true;
+    if (pointer && (pointer.x !== e.clientX || pointer.y !== e.clientY)) slid = false;
     pointer = { x: e.clientX, y: e.clientY };
   }
   function onPointerLeave() {
     pointer = null;
-    slid = null;
+    slid = false;
+  }
+  /** Whether this Stop was where it is pressed before each of the last moves. */
+  function inPlace(el: HTMLElement, { clientX: x, clientY: y }: MouseEvent): boolean {
+    const now = performance.now();
+    return moves.every(({ at, before }) => {
+      if (now - at >= TIME_TO_SEE_MS) return true;
+      const was = before.get(el);
+      return !!was && was.stop === el.dataset.monitorStop
+        && x >= was.rect.left && x <= was.rect.right && y >= was.rect.top && y <= was.rect.bottom;
+    });
   }
   /** No detail: pressed with the keyboard, which stays on its own button. */
   function guardStop(e: MouseEvent) {
-    if (!slid || e.detail === 0 || !(e.target instanceof Element) || !e.target.closest('[data-monitor-stop]')) return;
-    if (slid.moved && Date.now() - slid.at >= TIME_TO_SEE_MS) return;
+    const stop = e.detail !== 0 && e.target instanceof Element ? e.target.closest<HTMLElement>('[data-monitor-stop]') : null;
+    if (!stop || (!slid && inPlace(stop, e))) return;
     e.preventDefault();
     e.stopPropagation();
   }
@@ -156,7 +185,6 @@
   // Stopping something takes its button, and often its row, away. The dialog's
   // focus trap would send the keyboard to its first control: it goes to the
   // row instead, or the next one, or the selected one from the side pane.
-  let bodyEl = $state<HTMLDivElement | null>(null);
   let held: HeldFocus | null = null;
   $effect.pre(() => {
     void [projects, selection];
