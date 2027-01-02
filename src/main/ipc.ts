@@ -246,12 +246,14 @@ async function ignoredWithWorktree(cwd: string, repoPath: string, timeout?: numb
 /** How many files these rows are of: one partly staged has two. */
 const filesIn = (entries: GitStatusEntry[]) => new Set(entries.map(e => e.filePath)).size;
 
-/** Attach per-file line counts since HEAD as a sidebar hint, and return the
- *  diff they came from, whose `--raw` records say what HEAD has.
+/** Attach each row's line counts as a sidebar hint, and return the diff since
+ *  HEAD most come from, whose `--raw` records say what HEAD has. A file with
+ *  some of its changes staged has two rows, each counted by its own diff.
  *  Scoped to the changed paths so this doesn't walk the whole tree after every
  *  agent edit; falls back to the full diff when the path list would be
  *  unreasonably long for a command line. Best-effort (e.g. no HEAD yet). */
 async function attachNumstat(cwd: string, entries: GitStatusEntry[], timeout?: number): Promise<string> {
+  let sinceHead = '';
   try {
     const paths = new Set<string>();
     for (const e of entries) {
@@ -260,12 +262,20 @@ async function attachNumstat(cwd: string, entries: GitStatusEntry[], timeout?: n
     }
     // -z: names as the -z status entries have them, a rename under its new
     // name rather than "a => b", and a name outside ASCII unquoted.
-    const numstatArgs = ['diff', ...DRAWN_DIFF, '--raw', '--no-abbrev', '--numstat', '-z', 'HEAD'];
-    if (paths.size <= 200) numstatArgs.push('--', ...[...paths].map(literal));
-    const diff = await git(numstatArgs, cwd, { timeout });
-    addLineCounts(entries, diff);
-    return diff;
-  } catch { return ''; /* numstat is best-effort */ }
+    const only = paths.size <= 200 ? ['--', ...[...paths].map(literal)] : [];
+    const counts = (...what: string[]) => git(['diff', ...DRAWN_DIFF, ...what, ...only], cwd, { timeout });
+    sinceHead = await counts('--raw', '--no-abbrev', '--numstat', '-z', 'HEAD');
+    const tracked = entries.filter(e => e.status !== 'untracked');
+    const staged = new Set(tracked.filter(e => e.staged).map(e => e.filePath));
+    const partly = new Set(tracked.filter(e => !e.staged && staged.has(e.filePath)).map(e => e.filePath));
+    addLineCounts(tracked.filter(e => !partly.has(e.filePath)), sinceHead);
+    if (partly.size > 0) {
+      const rows = tracked.filter(e => partly.has(e.filePath));
+      addLineCounts(rows.filter(e => e.staged), await counts('--numstat', '-z', '--cached'));
+      addLineCounts(rows.filter(e => !e.staged), await counts('--numstat', '-z'));
+    }
+  } catch { /* numstat is best-effort */ }
+  return sinceHead;
 }
 
 /** With more files than this to hash on every refresh, their size and time

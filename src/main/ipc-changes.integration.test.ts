@@ -219,6 +219,27 @@ describe('Uncommitted', () => {
     expect(restaged['both.txt']).not.toBe(edited['both.txt']);
   });
 
+  it("counts a partly staged file's lines for each row, as its diff shows them", async () => {
+    write('both.txt', 'both\nstaged\n');
+    write('new.ts', 'one\ntwo\n');
+    run('mv', 'base.txt', 'moved.txt');
+    write('moved.txt', `${lines(30)}staged\n`);
+    run('add', '-A');
+    write('both.txt', 'staged\nedited\nmore\n');
+    fs.rmSync(path.join(repo, 'new.ts'));
+    write('moved.txt', `${lines(29)}staged\n`);
+
+    const { entries } = await status();
+    expect(entries.map((e) => [e.filePath, e.staged, e.additions, e.deletions])).toEqual([
+      ['both.txt', true, 1, 0],
+      ['both.txt', false, 2, 1],
+      ['moved.txt', true, 1, 0],
+      ['moved.txt', false, 0, 1],
+      ['new.ts', true, 2, 0],
+      ['new.ts', false, 0, 2],
+    ]);
+  });
+
   it('tells when what a row is compared with changed, and only then', async () => {
     run('mv', 'base.txt', 'moved.txt');
     commit({ 'both.txt': 'one\n' }, 'one');

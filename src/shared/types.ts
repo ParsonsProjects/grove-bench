@@ -825,7 +825,7 @@ export interface GitStatusEntry {
   origPath?: string;
   /** A conflicted file's status code (see CONFLICT_KINDS). */
   conflict?: GitConflictCode;
-  /** Line counts from `git diff --numstat` (combined vs HEAD); absent for untracked files. */
+  /** Line counts of the row's diff, from `git diff --numstat`; absent for untracked files. */
   additions?: number;
   deletions?: number;
   /** What the row's diff goes from and to: the ids git has for both. Lets the
