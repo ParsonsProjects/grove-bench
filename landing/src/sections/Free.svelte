@@ -22,10 +22,10 @@
           Source-available under <span class="nowrap">FSL-1.1-MIT</span>, and each release becomes available under the MIT
           License two years after it comes out.
         </p>
-        <p class="lede">You bring the AI: a Claude plan (Pro, Max, Team or Enterprise) with Claude Code, or an Anthropic API key.</p>
+        <p class="lede">You bring the AI: a Claude plan (Pro, Max, Team or Enterprise) with Claude Code, an Anthropic API key, or another agent such as Gemini CLI or GitHub Copilot CLI.</p>
         <div class="btn">
           <a class="d-btn" href={links.releases} target="_blank" rel="noopener" onclick={() => trackLandingEvent('download_click', { location: 'trail-free' })}>{@html DownloadIcon} Download for Windows</a>
-          <p class="btn-note">Windows 10 or later</p>
+          <p class="btn-note">Windows 10 or later, 64-bit (x64)</p>
         </div>
       </div>
       <div class="gb diff rise" use:arrive>

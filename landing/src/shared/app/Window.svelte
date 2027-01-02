@@ -31,7 +31,7 @@
   const TABS = [
     { key: 'thread', label: 'Thread', key2: 'Alt+1' },
     { key: 'changes', label: 'Changes', key2: 'Alt+2' },
-    { key: 'checkpoints', label: 'Checkpoints', key2: 'Alt+3' },
+    { key: 'checkpoints', label: 'By turn', key2: 'Alt+3' },
     { key: 'terminal', label: 'Terminal', key2: 'Alt+4' },
     { key: 'preview', label: 'Preview', key2: 'Alt+5' },
   ];
@@ -55,9 +55,9 @@
 
   <div class="body">
     <aside class="side">
-      <div class="search t-faint"><span>⌕ Search threads...</span><span class="kbd">Ctrl+K</span></div>
+      <div class="search t-faint"><span>⌕ Search threads...</span><span class="kbd">Ctrl+R</span></div>
       <div class="chips"><Chips states={world.convs.map((x) => x.state)} /></div>
-      <div class="sec"><span>Threads</span><span class="t-faint sort">Name <b class="t-muted">Age ⌄</b></span></div>
+      <div class="sec"><span>Open <span class="t-faint">{world.convs.length}</span></span></div>
       <div class="rows">
         {#if world.draft}
           <div class="draftrow"><span class="t-primary">✎</span> New thread <span class="t-faint">draft</span></div>
@@ -70,8 +70,8 @@
       <div class="proj"><span class="t-faint">⌄</span><i style="background: {world.projectColor}"></i>{world.project} <span class="t-faint">{world.convs.length}</span></div>
       <div class="foot">
         <div class="fbtns">
-          <span class="gb-btn">+ Project</span>
-          <button type="button" class="gb-btn primary" data-target="new" onclick={onnew}>+ Thread</button>
+          <span class="gb-btn">Add a project</span>
+          <button type="button" class="gb-btn primary" data-target="new" onclick={onnew}>+ New</button>
         </div>
       </div>
     </aside>
@@ -83,11 +83,11 @@
           <GroveScene scale={4} />
           <p class="dt">New thread in {world.project}</p>
           <p class="t-muted dp">The agent will work on a new branch from main, in a separate copy. The branch is named from your message after the first reply.</p>
-          <p class="t-muted dp">Mode: <span class="t-green">Read-safe</span>. Auto-accept edits and read-only commands; everything else asks. Uses an OS sandbox where one can start.</p>
+          <p class="t-muted dp">Mode: <span class="t-blue">Ask</span>. Checks with you before each edit or command. Reading files and read-only commands run without asking.</p>
         </div>
-        <div class="bar2"><span class="agent2">Claude Agent <span class="t-faint">Opus 5.5 · <b class="t-green">Read-safe</b></span></span><span class="t-faint">{world.project} /</span><span class="pick">New branch ⌄</span></div>
+        <div class="bar2"><span class="agent2">Claude Agent <span class="t-faint">Opus 5.5 · <b class="t-blue">Ask</b></span></span><span class="t-faint">{world.project} /</span><span class="pick">New branch ⌄</span></div>
         <div class="input">
-          <div class="box" class:ph={!world.draft.text}>{world.draft.text || 'What should the agent work on? Include a ticket ID if there is one.'}{#if world.draft.text}<span class="caret"></span>{/if}</div>
+          <div class="box" class:ph={!world.draft.text}>{world.draft.text || 'What should the agent work on? (/ skills)'}{#if world.draft.text}<span class="caret"></span>{/if}</div>
           <button type="button" class="gb-btn startb" data-target="start" onclick={onstart}>Start</button>
         </div>
       {:else if c}
@@ -126,7 +126,7 @@
         </div>
         <StatusBar {c} {onpr} />
         <div class="input">
-          <div class="box ph">{working ? 'Message (Enter to queue, sent when the agent is free)' : 'Message (Enter to send, @ for files, / for commands, ! for shell)'}</div>
+          <div class="box ph">{working ? 'Message (Enter to queue, sent when free)' : 'Message (@ files and threads, # PRs, / commands, ! shell)'}</div>
           {#if working}
             <span class="gb-btn qb">Queue</span><span class="gb-btn deny">Stop</span>
           {:else}
@@ -204,9 +204,6 @@
     text-transform: uppercase;
     color: var(--muted-fg);
   }
-  .sort {
-    font-size: 10px;
-  }
   .rows {
     display: flex;
     flex-direction: column;
@@ -275,7 +272,7 @@
   .tab span {
     font-size: 11px;
   }
-  /* The Thread tab's status dot: working, or waiting for you. */
+  /* The thread's status dot: working, or waiting for you. */
   .busy {
     width: 7px;
     height: 7px;

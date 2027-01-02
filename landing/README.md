@@ -63,7 +63,7 @@ build, set `VITE_POSTHOG_API_KEY` (and optionally `VITE_POSTHOG_HOST`).
 Type, buttons and labels come from the app, not from a generic product page:
 
 - Headings are plain sentence case in JetBrains Mono. The opening and
-  closing lines are messages you send, with the Thread tab's prompt mark,
+  closing lines are messages you send, with the thread's prompt mark,
   brand green bar and a blinking caret.
 - Each section is labelled with a branch name (`Branch.svelte`): the trail is
   main and the sections branch off it.

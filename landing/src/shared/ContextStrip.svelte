@@ -5,7 +5,7 @@
   /**
    * The app's context grove: plants that fill in as a conversation uses its
    * context window, and thin out after /compact. Same layout and growth code
-   * as the status bar strip, clipped to `width` art pixels.
+   * as the strip along the message box, clipped to `width` art pixels.
    *
    * @type {{ seed: string, percent: number, width?: number, scale?: number, animate?: boolean }}
    */

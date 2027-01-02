@@ -5,7 +5,7 @@
 
   /**
    * The non-thread workspace tabs for one conversation: Changes (file list
-   * and diff), Checkpoints (one per message, with the two rewind buttons),
+   * and diff), By turn (one checkpoint per message, with the two rewind buttons),
    * Terminal and Preview. Empty ones show the app's grove scene and props.
    *
    * @type {{ c: any, tab: 'changes' | 'checkpoints' | 'terminal' | 'preview', file?: number, onfile?: (i: number) => void, checkpoint?: number, oncheckpoint?: (i: number) => void }}
@@ -59,7 +59,7 @@
                 <p class="t-muted">Since here: <span class="add">+{k.add}</span> <span class="del">-{k.del}</span> in {k.files} file{k.files === 1 ? '' : 's'}</p>
                 <div class="cpb">
                   <button type="button" class="gb-btn deny" data-target="rewind-all">Rewind all</button>
-                  <button type="button" class="gb-btn">Conv. only</button>
+                  <button type="button" class="gb-btn">Thread only</button>
                 </div>
                 <p class="t-faint small"><b class="t-muted">Rewind all</b> restores the files and the thread. <b class="t-muted">Thread only</b> resets the thread and leaves files as they are.</p>
               </div>

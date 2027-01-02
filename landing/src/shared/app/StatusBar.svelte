@@ -2,7 +2,7 @@
   import ContextStrip from '../ContextStrip.svelte';
 
   /**
-   * The status bar under a conversation: the context grove along its top
+   * The message box's foot under a conversation: the context grove along its top
    * edge, the agent settings control, the thread view, the branch and PR, and
    * the context meter.
    *
@@ -29,14 +29,13 @@
       {#if c.pr}
         <span><span class="t-green">●</span> <span class="t-blue">PR #{c.pr}</span></span>
       {:else}
-        <button type="button" class="pr" data-target="create-pr" onclick={onpr}><span class="t-amber">↑{c.ahead ?? 1}</span> <span class="t-blue">Create PR</span></button>
+        <button type="button" class="pr" data-target="create-pr" onclick={onpr}><span class="t-amber">↑{c.ahead ?? 1}</span> <span class="t-blue">Create PR with agent</span></button>
       {/if}
     </span>
     <span class="ctx">
       <span class="t-green">Context {c.context}%</span>
       <span class="meter"><span style="width: {c.context}%"></span></span>
     </span>
-    <span class="keys t-muted">Keys</span>
   </div>
 </div>
 

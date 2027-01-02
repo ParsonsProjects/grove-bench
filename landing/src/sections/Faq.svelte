@@ -6,7 +6,7 @@
   import '../shared/app/app.css';
 
   /**
-   * The FAQ as a conversation in the app's Thread tab: each question is a
+   * The FAQ as a thread in the app: each question is a
    * message you sent, and opening it shows the reply. The character in the
    * header asks while nothing is open and holds a speech bubble once you've
    * opened an answer (the app's question poses).

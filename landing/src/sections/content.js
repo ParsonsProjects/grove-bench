@@ -42,7 +42,7 @@ export const FEATURES = [
   },
   {
     key: 'permissions',
-    where: 'Thread tab',
+    where: 'In the thread',
     title: 'It asks before it acts',
     text: 'Pick a mode per thread: Ask, Plan, Edit, Auto or Read-\u2060safe. Anything outside it waits for you.',
   },
@@ -54,7 +54,7 @@ export const FEATURES = [
   },
   {
     key: 'checkpoints',
-    where: 'Checkpoints tab',
+    where: 'Changes → By turn',
     title: 'Every message is a checkpoint',
     text: 'Went the wrong way? Rewind the files and the thread to before any message you sent.',
   },
@@ -66,21 +66,21 @@ export const FEATURES = [
   },
   {
     key: 'context',
-    where: 'Status bar',
+    where: 'Message box',
     title: 'Watch the context fill',
-    text: 'A strip of grove grows along the status bar as the context window fills, and thins out after /compact.',
+    text: 'A strip of grove grows along the message box as the context window fills, and thins out after /compact.',
   },
 ];
 
 export const STEPS = [
-  { ui: '+ Project', title: 'Add a project', text: 'Pick a folder on your computer, ideally a git repository.' },
+  { ui: 'Add a project', title: 'Add a project', text: 'Pick a folder on your computer, ideally a git repository.' },
   {
-    ui: '+ Thread',
+    ui: '+ New',
     title: 'Hand out tasks',
     text: 'Describe what you want. It starts on a new branch in its own worktree. Start another whenever you like.',
   },
   {
-    ui: 'Create PR',
+    ui: 'Create PR with agent',
     title: 'Review and ship',
     text: 'Read the diff in the Changes tab, then open a pull request, or merge the branch your usual way.',
   },
@@ -92,26 +92,26 @@ export const INCLUDED = [
   'permission modes, checkpoints and rewind',
   'project memory shared across threads',
   'cost, tokens and time across every thread and model',
-  'updates that download in the background',
+  'updates that download in the background and install when you quit',
 ];
 
 export const FAQ = [
   {
     q: 'Is it really free?',
-    a: 'Yes. Grove Bench is free and source-available under FSL-1.1-MIT. You only pay for the AI: your Claude plan, or API usage billed by Anthropic.',
+    a: 'Yes. Grove Bench is free and source-available under FSL-1.1-MIT. You only pay for the AI: your plan with the agent’s provider, or API usage it bills you for.',
   },
   {
     q: 'What do I need?',
-    a: 'Windows 10 or later, and either a Claude plan (Pro, Max, Team or Enterprise) with Claude Code installed and signed in, or an Anthropic API key. Git 2.23 or later is recommended: older versions can’t rewind a thread’s edits, and without git, threads edit your folder in place.',
+    a: '64-bit (x64) Windows 10 or later, and an agent. For Claude, that’s a Claude plan (Pro, Max, Team or Enterprise) with Claude Code installed and signed in, or an Anthropic API key. Other agents you install and sign in to yourself. Git 2.23 or later is recommended: older versions can’t rewind a thread’s edits, and without git, threads edit your folder in place.',
   },
   {
     q: 'Which agents does it work with?',
-    a: 'Claude Code for now. The app is built so more agents can be added.',
+    a: 'Claude Code, Gemini CLI and GitHub Copilot CLI. OpenCode, Kiro CLI and Antigravity CLI are in alpha: turn them on in Settings. You can also add another agent that speaks the Agent Client Protocol.',
   },
   { q: 'Does it run on Mac or Linux?', a: 'No. Grove Bench is a Windows app.' },
   {
     q: 'Will the agents overwrite each other’s work?',
-    a: 'No. In a git project each thread works in its own worktree, on its own branch. Branches that change the same lines can still conflict when you merge them, as with any branches.',
+    a: 'Not by default. In a git project each thread works in its own worktree, on its own branch, unless you pick Project folder, where threads edit your files in place. Branches that change the same lines can still conflict when you merge them, as with any branches.',
   },
   {
     q: 'Do I have to name the branches?',
@@ -119,7 +119,7 @@ export const FAQ = [
   },
   {
     q: 'Can an agent run commands without asking?',
-    a: 'Only if you let it. In Ask mode it checks before each edit or command. Edit lets file edits through, Auto lets Claude’s classifier decide, and Read-safe lets edits and read-only commands through.',
+    a: 'Only if you let it. In Ask mode Claude checks before each edit, and each command that isn’t read-only. Other agents have to ask first for that to hold. Edit lets file edits through, Auto lets Claude’s classifier decide, and Read-safe lets edits and read-only commands through.',
   },
   {
     q: 'Where is my API key kept?',
@@ -127,7 +127,7 @@ export const FAQ = [
   },
   {
     q: 'Does it send my code anywhere?',
-    a: 'Grove Bench doesn’t. Anonymous usage data is off unless you agree to it and never includes code, and crash reports are cut down first, to keep prompts, code and project folders out of them. Your agent talks to Anthropic as it always does.',
+    a: 'Only to the AI you choose. Your agent sends what it reads to its provider, as it always does, and if you set up a model API for small jobs, what they need goes to that one. Anonymous usage data is off unless you agree to it and never includes code, and crash reports are cut down first, to keep prompts, code and project folders out of them.',
   },
   {
     q: 'Why does Windows warn me when I install it?',

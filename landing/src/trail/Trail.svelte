@@ -51,7 +51,7 @@
   <div class="page" bind:this={page}>
     <Rail {page} stops={STOPS} {k} />
     <main id="main">
-      <Hero title={['Plant a task.', 'Grow a branch.']} lede="Grove Bench is a free Windows app for running several AI coding agents on one project at once, starting with Claude Code. Every task gets its own git worktree, branch and terminal, so the agents never trip over each other." />
+      <Hero title={['Plant a task.', 'Grow a branch.']} lede="Grove Bench is a free Windows app for running several AI coding agents on one project at once: Claude Code, Gemini CLI, GitHub Copilot CLI and more. Every task gets its own git worktree, branch and terminal, so the agents never trip over each other." />
       <Founder />
       <Honest />
       <Features />
