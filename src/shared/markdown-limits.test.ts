@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Marked } from 'marked';
 import { markdownLimits } from './markdown-limits.js';
-import { topics } from '../help/index.js';
+import { topics } from '../renderer/help/index.js';
 
 const options = { gfm: true, breaks: true };
 const plain = new Marked(options);

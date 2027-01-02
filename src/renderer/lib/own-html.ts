@@ -1,6 +1,6 @@
 import DOMPurify, { type Config } from 'dompurify';
 import { webAddress } from './link-address.js';
-import { refuseDepths } from './markdown-limits.js';
+import { refuseDepths } from '../../shared/markdown-limits.js';
 
 /** Goes on each element MarkdownBlock's renderers write, next to the classes
  *  and marks the app finds it by. Text can hold HTML of its own, which would

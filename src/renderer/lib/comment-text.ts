@@ -1,6 +1,6 @@
 import { Marked, type Token, type Tokens } from 'marked';
 import hljs from './hljs.js';
-import { lexBounded, markdownLimits, refuseDepths } from './markdown-limits.js';
+import { lexBounded, markdownLimits, refuseDepths } from '../../shared/markdown-limits.js';
 import { markOwn, OWN_MARK, sanitizeRendered } from './own-html.js';
 import { fenceFor } from '../../shared/code-fence.js';
 import { withoutHidden } from '../../shared/drawn-text.js';
