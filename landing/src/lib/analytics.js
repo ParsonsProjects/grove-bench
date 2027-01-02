@@ -9,6 +9,11 @@ const CONFIG = {
   persistence: 'localStorage',
   // Skips the high-entropy client hint for the phone's hardware model.
   disableDeviceModel: true,
+  // Declining deletes what PostHog stored, not just stops the sending.
+  opt_out_persistence_by_default: true,
+  // The page uses no feature flags, and reset() would ask PostHog for the new
+  // ID's flags just as the visitor declines.
+  advanced_disable_feature_flags: true,
 };
 
 /**
@@ -21,6 +26,11 @@ let loading;
 function load() {
   loading ??= import('posthog-js')
     .then(({ default: posthog }) => {
+      // Declined again while it was loading: init would send a pageview.
+      if (localStorage.getItem(CONSENT_KEY) !== 'accepted') {
+        loading = undefined;
+        return null;
+      }
       posthog.init(API_KEY, CONFIG);
       return posthog;
     })
@@ -48,9 +58,29 @@ export function acceptAnalytics() {
   load().then((posthog) => posthog?.opt_in_capturing());
 }
 
+/** Also for someone who accepted earlier (analytics choices in the footer). */
 export function declineAnalytics() {
   localStorage.setItem(CONSENT_KEY, 'declined');
-  loading?.then((posthog) => posthog?.opt_out_capturing());
+  if (!API_KEY) return;
+  if (!loading) return forget();
+  loading.then((posthog) => {
+    // Accepted again meanwhile.
+    if (localStorage.getItem(CONSENT_KEY) !== 'declined') return;
+    // reset() goes first: it also clears the stored opt-out.
+    posthog?.reset(true);
+    posthog?.opt_out_capturing();
+    forget();
+  });
+}
+
+/** Delete what PostHog stored here, also when it failed to load this time.
+ *  Only this page's: other sites may share the address. */
+function forget() {
+  for (const storage of [localStorage, sessionStorage]) {
+    for (const key of Object.keys(storage)) {
+      if (key.startsWith(`ph_${API_KEY}`)) storage.removeItem(key);
+    }
+  }
 }
 
 export function trackLandingEvent(event, properties) {

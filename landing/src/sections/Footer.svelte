@@ -3,6 +3,9 @@
   import { PIXEL_TREE } from '../shared/app-art.js';
   import { DownloadIcon } from '../lib/icons.js';
   import { FOOTER, links } from './content.js';
+
+  /** @type {{ onanalytics: () => void }} */
+  let { onanalytics } = $props();
 </script>
 
 <footer class="band b-foot">
@@ -17,6 +20,7 @@
         {#each FOOTER as l}
           <li><a href={l.href} target="_blank" rel="noopener" onclick={() => trackLandingEvent('footer_click', { location: 'trail-footer', link: l.label })}>{l.label}</a></li>
         {/each}
+        <li><button type="button" onclick={onanalytics}>analytics choices</button></li>
       </ul>
     </div>
     <div class="right">
@@ -55,13 +59,19 @@
     margin-top: 10px;
     font-size: 13px;
   }
-  .links a {
+  .links a,
+  .links button {
     display: inline-block;
-    padding-block: 6px;
+    padding: 6px 0;
+    font: inherit;
+    cursor: pointer;
+    background: none;
+    border: 0;
     color: var(--soft);
     text-decoration: none;
   }
-  .links a:hover {
+  .links a:hover,
+  .links button:hover {
     color: var(--ink);
     text-decoration: underline;
   }

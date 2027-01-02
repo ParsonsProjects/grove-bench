@@ -15,6 +15,9 @@
   import Rail from './Rail.svelte';
   import { trackScroll } from '../sections/scroll.svelte.js';
 
+  /** @type {{ onanalytics: () => void }} `onanalytics` asks about analytics again. */
+  let { onanalytics } = $props();
+
   let page = $state();
   let k = $state(3);
   onMount(() => {
@@ -62,7 +65,7 @@
       <Closing />
     </main>
   </div>
-  <Footer />
+  <Footer {onanalytics} />
 </div>
 
 <style>
