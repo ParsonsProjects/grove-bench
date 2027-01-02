@@ -275,13 +275,14 @@
         </div>
         {#if jsonParsed && !jsonParsed.ok}
           <p class="text-xs text-destructive">{jsonParsed.error}</p>
-          {#if jsonParsed.needsName}
-            <div class="flex flex-col gap-1.5">
-              <Label for="mcp-json-name">Name</Label>
-              <Input id="mcp-json-name" type="text" spellcheck={false} placeholder="e.g. my-server" bind:value={name} />
-            </div>
-          {/if}
-        {:else if jsonParsed?.ok}
+        {/if}
+        {#if jsonParsed?.needsName}
+          <div class="flex flex-col gap-1.5">
+            <Label for="mcp-json-name">Name</Label>
+            <Input id="mcp-json-name" type="text" spellcheck={false} placeholder="e.g. my-server" bind:value={name} />
+          </div>
+        {/if}
+        {#if jsonParsed?.ok}
           <ul class="flex flex-col gap-1" aria-label="Servers found">
             {#each jsonParsed.servers as server (server.name)}
               <li class="text-xs border border-border px-2.5 py-1.5 min-w-0 text-muted-foreground">

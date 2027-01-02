@@ -22,6 +22,22 @@ describe('McpAddDialog', () => {
     await waitFor(() => expect(add).toHaveBeenCalledWith(expect.objectContaining({ commandOrUrl: 'npx', args: ['-y', 'server-files', 'C:\\My Files'] })));
   });
 
+  it('keeps the box for a name while one is typed for a config without', async () => {
+    const addMany = vi.spyOn(mcpConfigStore, 'addMany').mockResolvedValue(['my-server']);
+    render(McpAddDialog, { projectItems: createRawSnippet(() => ({ render: () => '<div></div>' })), onclose: () => {}, onadded: () => {} });
+    await fireEvent.click(screen.getByRole('radio', { name: 'Paste JSON' }));
+    await fireEvent.input(await screen.findByLabelText('JSON config'), { target: { value: '{"command":"npx"}' } });
+    const box = await screen.findByLabelText('Name');
+    box.focus();
+    await fireEvent.input(box, { target: { value: 'm' } });
+    expect(screen.getByRole('list', { name: 'Servers found' })).toHaveTextContent('m · stdio');
+    expect(box).toBeInTheDocument();
+    expect(box).toHaveFocus();
+    await fireEvent.input(box, { target: { value: 'my-server' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
+    await waitFor(() => expect(addMany).toHaveBeenCalledWith([expect.objectContaining({ name: 'my-server', commandOrUrl: 'npx' })]), { timeout: 5000 });
+  });
+
   it('asks before Escape drops what was typed; a second Escape keeps it', async () => {
     const onclose = vi.fn();
     render(McpAddDialog, { projectItems: createRawSnippet(() => ({ render: () => '<div></div>' })), onclose, onadded: () => {} });

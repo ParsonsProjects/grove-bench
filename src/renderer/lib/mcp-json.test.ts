@@ -32,8 +32,11 @@ describe('parseMcpJson()', () => {
     expect(parseMcpJson('{"url":"https://x.example/mcp"}', 'x')).toEqual({
       ok: true,
       servers: [{ name: 'x', transport: 'http', commandOrUrl: 'https://x.example/mcp' }],
+      // Still, so the box being typed in stays.
+      needsName: true,
     });
     expect(parseMcpJson('{"url":"https://x.example/mcp"}')).toMatchObject({ ok: false, needsName: true });
+    expect(parseMcpJson('{"url":"https://x.example/mcp"}', 'my server', CLAUDE_NAMES)).toMatchObject({ ok: false, needsName: true });
   });
 
   it('maps streamable-http to http', () => {
