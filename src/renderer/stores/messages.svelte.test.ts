@@ -1218,6 +1218,46 @@ describe('ingestEvent — background tasks', () => {
     expect(notes()).toEqual(both);
   });
 
+  it('says nothing of a subagent the turn waits on when another task starts, its start is not loaded, or its end comes late', () => {
+    const notes = () => messageStore.getMessages(SID).flatMap((m) => (m.kind === 'system' ? [m.text] : []));
+    const agent = { taskId: 'a1', toolUseId: 'tu-agent' };
+    const call: AgentEvent = { type: 'assistant_tool_use', toolName: 'Agent', toolInput: { description: 'Explore' }, toolUseId: 'tu-agent', uuid: 'a' };
+    const start: AgentEvent = { type: 'task_started', ...agent, description: 'Explore', taskType: 'local_agent', foreground: true };
+    const shell: AgentEvent = { type: 'background_tasks_changed', tasks: [{ taskId: 'b1', taskType: 'local_bash', description: 'npm run dev' }] };
+    const at: AgentEvent = { type: 'task_progress', ...agent, description: 'Reading api.ts', totalTokens: 1, toolUses: 1, durationMs: 1 };
+    const end: AgentEvent = { type: 'task_notification', ...agent, taskStatus: 'completed', summary: '', outputFile: '' };
+    const result = { type: 'result', subtype: 'success', isError: false } as AgentEvent;
+    const listed = () => backgroundTaskStore.listed(SID).map((t) => t.taskId);
+
+    for (const e of [call, start, shell, at]) messageStore.ingestEvent(SID, e);
+    expect(listed()).toEqual(['b1']);
+    messageStore.ingestEvent(SID, end);
+    expect(notes()).toEqual([]);
+
+    // The turn ends with no word of it, which comes after.
+    for (const e of [start, result]) messageStore.ingestEvent(SID, e);
+    expect(backgroundTaskStore.isRunningFor(SID, 'tu-agent')).toBe(false);
+    for (const e of [at, end]) messageStore.ingestEvent(SID, e);
+    expect(listed()).toEqual(['b1']);
+    expect(notes()).toEqual([]);
+
+    // Reloaded, with its start and its call in an older page.
+    messageStore.clearSession(SID);
+    messageStore.replayEvents(SID, [at]);
+    messageStore.applyTurnState(SID, { midTurn: true, pendingPromptIds: [], agentLive: true }, false);
+    messageStore.ingestEvent(SID, at);
+    expect(listed()).toEqual([]);
+    messageStore.ingestEvent(SID, end);
+    expect(notes()).toEqual([]);
+  });
+
+  it('names a background task by its call when nothing else does, and never by its id', () => {
+    const notes = () => messageStore.getMessages(SID).flatMap((m) => (m.kind === 'system' ? [m.text] : []));
+    const end: AgentEvent = { type: 'task_notification', taskId: 'a1', toolUseId: 'tu-agent', taskStatus: 'completed', summary: '', outputFile: '' };
+    messageStore.replayEvents(SID, [end, { type: 'assistant_tool_use', toolName: 'Agent', toolInput: { description: 'Explore' }, toolUseId: 'tu-agent', uuid: 'a' }, end]);
+    expect(notes()).toEqual(['Background task completed', 'Background task completed: Explore']);
+  });
+
   it('keeps running tasks across a turn result (they outlive the turn and survive an interrupt)', () => {
     messageStore.setIsRunning(SID, true);
     messageStore.ingestEvent(SID, { type: 'task_started', taskId: 'bg-1', description: 'Long job' });

@@ -315,11 +315,11 @@
                     class="group/open flex items-center gap-1 min-w-0 flex-1 text-left"
                     title="Open this subagent's thread"
                   >
-                    <span class="text-foreground font-medium truncate group-hover/open:underline">{task.description || task.taskId}</span>
+                    <span class="text-foreground font-medium truncate group-hover/open:underline">{task.description || 'Background task'}</span>
                     <span class="text-muted-foreground shrink-0">&rsaquo;</span>
                   </button>
                 {:else}
-                  <span class="text-foreground font-medium truncate flex-1">{task.description || task.taskId}</span>
+                  <span class="text-foreground font-medium truncate flex-1">{task.description || 'Background task'}</span>
                 {/if}
                 <span class="text-muted-foreground shrink-0 capitalize">{task.status}</span>
                 <!-- One button: it keeps the keyboard as the task stops. -->

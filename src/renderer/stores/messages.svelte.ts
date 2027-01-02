@@ -3094,6 +3094,24 @@ class MessageStore {
     if (updated !== msgs) {
       this.messagesBySession[sessionId] = updated;
     }
+    this.endTurnWork(sessionId, agents);
+  }
+
+  /** The turn ended, and the subagents and commands it waited on with it.
+   *  Background subagents work on, with what they wait for (`agents`: their
+   *  Agent calls). */
+  private endTurnWork(sessionId: string, agents?: ReadonlySet<string>) {
+    // Looked up only when needed: this runs for every turn replayed.
+    const goesOn = (toolUseId: string) => {
+      agents ??= this.backgroundCalls(sessionId, this.getMessagesForMutation(sessionId));
+      return this.isCallUnder(sessionId, toolUseId, agents);
+    };
+    this.toolProgressBySession[sessionId] = {};
+    if (!this.sideEffects) return;
+    // Replayed, one with no start in the page may be in the background: the
+    // agent's list says once the page is in (applyTurnState).
+    backgroundTaskStore.endForeground(sessionId, (t) =>
+      (this._replayBuffer !== null && !t.description) || (!!t.toolUseId && goesOn(t.toolUseId)));
   }
 
   /** Whether main's saying the agent has gone ('stopped') cut work off: a
@@ -3111,7 +3129,10 @@ class MessageStore {
     const calls = msgs.filter((m) => m.kind === 'tool_call');
     const pending = new Set(calls.flatMap((c) => (c.pending ? [c.toolUseId] : [])));
     const ids = new Set(calls.flatMap((c) => (c.parentToolUseId ? [c.toolUseId, c.parentToolUseId] : [c.toolUseId])));
-    return new Set([...ids].filter((id) => !pending.has(id) && backgroundTaskStore.isRunningFor(sessionId, id)));
+    // One the turn waits on can have a call that isn't loaded. Replayed, which
+    // those are is only known once the page is in (applyTurnState).
+    const turns = new Set(this._replayBuffer ? [] : backgroundTaskStore.get(sessionId).flatMap((t) => (t.foreground ? [t.toolUseId] : [])));
+    return new Set([...ids].filter((id) => !pending.has(id) && !turns.has(id) && backgroundTaskStore.isRunningFor(sessionId, id)));
   }
 
   /** Whether a call belongs to one of these subagents (their Agent calls),
@@ -4136,7 +4157,7 @@ class MessageStore {
     if (this._replayBuffer === null) delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
     this.activityBySession[sessionId] = { activity: 'idle' };
-    this.toolProgressBySession[sessionId] = {};
+    this.endTurnWork(sessionId);
     if (event.contextWindow) {
       this.contextWindowBySession[sessionId] = event.contextWindow;
       this.windowModelBySession[sessionId] = this.modelBySession[sessionId];
@@ -4255,17 +4276,22 @@ class MessageStore {
   }
 
   private onTaskNotification(sessionId: string, event: Extract<AgentEvent, { type: 'task_notification' }>) {
+    // Live only: a replayed page may not reach back to what said it runs in
+    // the background.
+    const foreground = this.sideEffects && this._replayBuffer === null && backgroundTaskStore.isForeground(sessionId, event.taskId);
     // The scratch store for an older page only needs the wording, not to
     // mark a long-finished task done again.
     const { label, text } = this.sideEffects
       ? backgroundTaskStore.notify(sessionId, event)
-      : { label: event.taskStatus === 'completed' ? 'completed' : event.taskStatus === 'failed' ? 'failed' : 'stopped', text: event.summary || event.taskId };
+      : { label: event.taskStatus === 'completed' ? 'completed' : event.taskStatus === 'failed' ? 'failed' : 'stopped', text: event.summary };
     // Its tool call's line says how one the turn waited on went.
-    if (this.foregroundTasks[sessionId]?.delete(event.taskId)) return;
+    if (this.foregroundTasks[sessionId]?.delete(event.taskId) || foreground) return;
+    const call = event.toolUseId ? this.findToolCall(sessionId, event.toolUseId) : undefined;
+    const name = text || (call && toolViewOf(call).summary);
     this.pushMessage(sessionId, {
       kind: 'system',
       id: nextId(),
-      text: `Background task ${label}: ${text}`,
+      text: `Background task ${label}${name ? `: ${name}` : ''}`,
     });
   }
 
@@ -4969,7 +4995,16 @@ class MessageStore {
     this.setIsRunning(sessionId, running);
     // Replayed results and exits clear it, but they are older than its turn.
     if (promptSent) this.awaitingResponse[sessionId] = true;
-    if (!running) this.activityBySession[sessionId] = { activity: 'idle' };
+    // Background tasks (a dev server) run on between turns while the agent's
+    // process is up, so they go only once it is gone. While it is up, main's
+    // copy of its live list says which are running: the page may not reach
+    // back to the event that listed a long-running one.
+    backgroundTaskStore.resolveStale(sessionId, turn.agentLive);
+    if (turn.agentLive) backgroundTaskStore.setLive(sessionId, turn.backgroundTasks ?? []);
+    if (!running) {
+      this.activityBySession[sessionId] = { activity: 'idle' };
+      this.endTurnWork(sessionId);
+    }
     this.resolveStaleToolCalls(sessionId);
     this.resolveReplayedPermissions(sessionId, new Set(turn.pendingPromptIds));
   }

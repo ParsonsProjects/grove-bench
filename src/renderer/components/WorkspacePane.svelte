@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
-  import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { checkpointStore } from '../stores/checkpoints.svelte.js';
@@ -347,18 +346,13 @@
       // avoiding O(n²) array copies and hundreds of intermediate re-renders.
       messageStore.replayEvents(sessionId, page.events, skipDuringReplay, page.startIndex);
       replayedPage = page.events;
-      // Whether a turn is running, and which prompts still wait on the user,
-      // come from main, read with the page: a history cut off mid-turn (the
-      // app quit or was killed) ends just like a turn still running. Tool
-      // calls and prompts nothing answered are settled accordingly. Live
-      // events held meanwhile go on from here when released below.
+      // Whether a turn is running, which prompts still wait on the user, and
+      // which background tasks run come from main, read with the page: a
+      // history cut off mid-turn (the app quit or was killed) ends just like
+      // a turn still running. Tool calls and prompts nothing answered are
+      // settled accordingly. Live events held meanwhile go on from here when
+      // released below.
       messageStore.applyTurnState(sessionId, page.turn, promptSent);
-      // Background tasks (a dev server) run on between turns while the
-      // agent's process is up, so they go only once it is gone. While it is
-      // up, main's copy of its live list says which are running: the page
-      // may not reach back to the event that listed a long-running one.
-      backgroundTaskStore.resolveStale(sessionId, page.turn.agentLive);
-      if (page.turn.agentLive) backgroundTaskStore.setLive(sessionId, page.turn.backgroundTasks ?? []);
       timing.step('replay');
 
       // If the session is already running but system_init was missed during
