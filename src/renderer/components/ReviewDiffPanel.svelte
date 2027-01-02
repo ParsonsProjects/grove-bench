@@ -19,6 +19,7 @@
   import type { GitStatusEntry, FileDiffResult, FileLinesResult, GitOperation } from '../../shared/types.js';
   import CopyButton from './CopyButton.svelte';
   import { isMarkdownFile } from '../../shared/attachments.js';
+  import { isOwnRepository, ownRepositoryReason } from '../../shared/own-repository.js';
   import { CONFLICT_KINDS, isConflictMarker } from '../../shared/git-conflicts.js';
   import { openFileInEditor, openWorktreeFile } from '$lib/worktree-files.js';
   import { formatFileSize } from '$lib/file-attachments.js';
@@ -622,7 +623,7 @@
     else if (matchesKey(e, 'v')) { e.preventDefault(); sideBySide = !sideBySide; }
     else if (matchesKey(e, 'x')) { e.preventDefault(); toggleViewed(selectedEntry); }
     else if (matchesKey(e, 's')) {
-      if (!hasStaging || resolveBlocked) return;
+      if (!hasStaging || resolveBlocked || isOwnRepository(selectedEntry)) return;
       e.preventDefault();
       if (selectedEntry.staged) unstageEntry(selectedEntry);
       else stageEntry(selectedEntry);
@@ -971,13 +972,15 @@
     openFileInEditor(sessionId, filePath, linkedRepo ? { linkedRepo } : undefined);
   }
 
+  // A repository inside the project is a folder, with a slash at its end.
+  const pathParts = (filePath: string) => filePath.replace(/\\/g, '/').replace(/\/$/, '').split('/');
   function fileName(filePath: string): string {
-    const parts = filePath.replace(/\\/g, '/').split('/');
+    const parts = pathParts(filePath);
     return visibleCode(parts[parts.length - 1]);
   }
 
   function dirPath(filePath: string): string {
-    const parts = filePath.replace(/\\/g, '/').split('/');
+    const parts = pathParts(filePath);
     if (parts.length <= 1) return '';
     return visibleCode(parts.slice(0, -1).join('/') + '/');
   }
@@ -1454,8 +1457,9 @@
                 <span class="text-micro text-amber-500">· changed since</span>
               {/if}
             </label>
-            {#if !hasStaging}
-              <!-- No staging for this source (branch scope / checkpoints): the diff doesn't map onto the index. -->
+            {#if !hasStaging || isOwnRepository(selectedEntry)}
+              <!-- No staging for this source (branch scope / checkpoints): the diff doesn't map onto the index.
+                   Nor for a repository inside the project, which main refuses. -->
             {:else if selectedEntry.staged}
               <Button size="xs" variant="subtle" onclick={() => unstageEntry(selectedEntry)} title="Unstage this file (S)" aria-keyshortcuts="s">
                 Unstage
@@ -1520,7 +1524,9 @@
         {#each looseNotes as { comment, draft, place } (comment?.id ?? draft?.id)}
           <ReviewCommentCard {comment} {draft} {place} actions={commentActions} />
         {/each}
-        {#if diffResult?.kind === 'image'}
+        {#if isOwnRepository(selectedEntry)}
+          <Notice tone="neutral"><p>{ownRepositoryReason(selectedEntry.filePath)}</p></Notice>
+        {:else if diffResult?.kind === 'image'}
           <ImageDiffView before={diffResult.before} after={diffResult.after} />
         {:else if diffResult?.kind === 'binary'}
           <Notice tone="neutral"><p>Binary file — no text diff to display.</p></Notice>

@@ -597,6 +597,42 @@ describe('discarding a new file in a new folder', () => {
   });
 });
 
+describe('a repository inside the project that git tracks nothing of', () => {
+  /** What is in it, its commits and a file in none of them. */
+  const inside = (dir: string) => [fs.existsSync(path.join(repo, dir, '.git')), fs.readFileSync(path.join(repo, dir, 'work.txt'), 'utf8')];
+  const nested = (dir: string, how: 'clone' | 'worktree') => {
+    if (how === 'clone') run('clone', '-q', '.', dir);
+    else run('worktree', 'add', '-q', '-b', 'side', dir);
+    fs.writeFileSync(path.join(repo, dir, 'work.txt'), 'nowhere else\n');
+  };
+
+  it.each(['clone', 'worktree'] as const)('is never deleted or staged: a %s', async (how) => {
+    nested('vendor/x', how);
+    expect(parseGitStatusPorcelain(run('status', '--porcelain=v1', '-z', '--untracked-files=all')).entries)
+      .toEqual([{ filePath: 'vendor/x/', status: 'untracked', staged: false }]);
+
+    for (const name of ['vendor/x/', 'vendor/x', path.join('vendor', 'x')]) {
+      await expect(revertFile(repo, name, false)).rejects.toThrow('vendor/x is a git repository of its own');
+      await expect(stageFile(repo, name)).rejects.toThrow('vendor/x is a git repository of its own');
+    }
+
+    expect(inside('vendor/x')).toEqual([true, 'nowhere else\n']);
+    expect(run('diff', '--cached', '--name-only')).toBe('');
+  });
+
+  it('is left alone where a file git tracks was', async () => {
+    fs.rmSync(path.join(repo, 'base.txt'));
+    nested('base.txt', 'clone');
+
+    // Git lists it as the file, with its type changed.
+    await expect(stageFile(repo, 'base.txt')).rejects.toThrow('a git repository of its own');
+    await expect(revertFile(repo, 'base.txt', false)).rejects.toThrow('a git repository of its own');
+
+    expect(inside('base.txt')).toEqual([true, 'nowhere else\n']);
+    expect(run('diff', '--cached', '--name-only')).toBe('');
+  });
+});
+
 describe('unstaging a rename', () => {
   const lines = (from: number) => Array.from({ length: 30 }, (_, i) => `line ${from + i}\n`).join('');
   const status = () => execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' }).split('\n').filter(Boolean);

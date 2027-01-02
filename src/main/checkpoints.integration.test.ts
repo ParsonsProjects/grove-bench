@@ -756,6 +756,29 @@ describe('checkpoints with real git', () => {
     expect(read('later.ts')).toBe('later\n');
   });
 
+  it.each([['thing', 'no commits'], ['thing/old.ts', 'no commits'], ['thing', 'a commit'], ['thing/old.ts', 'a commit']])('leaves a repository alone where %s would come back (%s)', async (file, has) => {
+    write(file, 'old\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.rmSync(path.join(wt, 'thing'), { recursive: true });
+    fs.mkdirSync(path.join(wt, 'thing'));
+    initRepo(path.join(wt, 'thing'));
+    write('thing/work.ts', 'nowhere else\n');
+    if (has === 'a commit') {
+      run(['add', '.'], path.join(wt, 'thing'));
+      run(['commit', '-qm', 'work'], path.join(wt, 'thing'));
+    }
+
+    write('a.ts', 'two\n');
+
+    await mgr.restore('s1', wt, 'u1');
+
+    expect(read('a.ts')).toBe('one\n');
+    expect(fs.readdirSync(path.join(wt, 'thing')).sort()).toEqual(['.git', 'work.ts']);
+    expect(read('thing/work.ts')).toBe('nowhere else\n');
+    expect(exists('thing/.git')).toBe(true);
+  });
+
   // A project can be a folder inside a repository: git names files from the
   // top of the repository unless asked not to.
   it('rewinds a thread that runs in a folder of the repository', async () => {

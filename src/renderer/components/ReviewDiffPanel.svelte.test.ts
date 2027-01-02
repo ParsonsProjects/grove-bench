@@ -108,6 +108,24 @@ describe('Viewed', () => {
   });
 });
 
+describe('A repository inside the project', () => {
+  it("is listed by its folder's name, and can't be staged", async () => {
+    const onStage = vi.fn();
+    const { container, row, shows, queryByRole } = open([entry('vendor/x/', { status: 'untracked' }), entry('new.ts', { status: 'untracked' })],
+      { 'vendor/x/:false': { kind: 'text', patch: '' } }, { onStage, onUnstage: vi.fn() });
+    expect(row('vendor/x/:false')).toHaveTextContent(/^\?\s*Untracked\s*x\s*vendor\/$/);
+    await shows('vendor/x is a git repository of its own');
+    expect(container).not.toHaveTextContent('No diff available');
+    expect(queryByRole('button', { name: 'Stage' })).toBeNull();
+    row('vendor/x/:false').focus();
+    await fireEvent.keyDown(row('vendor/x/:false'), { key: 's' });
+    expect(onStage).not.toHaveBeenCalled();
+
+    await fireEvent.click(row('new.ts:false'));
+    expect(queryByRole('button', { name: 'Stage' })).toBeInTheDocument();
+  });
+});
+
 describe('A diff with no content hash to check it by', () => {
   const plain = (path: string) => entry(path, { contentHash: undefined, additions: 1, deletions: 1 });
   const amount = (n: string) => patchOf('@@ -1 +1 @@', '-amount = 1', `+amount = ${n}`);

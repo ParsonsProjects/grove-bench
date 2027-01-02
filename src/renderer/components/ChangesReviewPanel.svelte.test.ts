@@ -456,6 +456,24 @@ describe('ChangesReviewPanel — revert warnings', () => {
   });
 });
 
+describe('ChangesReviewPanel: staging', () => {
+  function show(entries: GitStatusEntry[]) {
+    mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'text', patch: patch('x') });
+    gitStatusStore.statusBySession = { [SID]: { entries } };
+    return render(ChangesReviewPanel, { sessionId: SID });
+  }
+
+  it('offers no Discard for a repository inside the project, and stages all but it, saying so', async () => {
+    const view = show([entry('vendor/x/', { status: 'untracked' }), entry('new.ts', { status: 'untracked' })]);
+    await waitFor(() => expect(view.container).toHaveTextContent('vendor/x is a git repository of its own'));
+    expect(view.queryByRole('button', { name: 'Discard' })).toBeNull();
+
+    await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
+    expect(await view.findByText('Left out vendor/x: a git repository of its own.')).toBeInTheDocument();
+    expect(mockGroveBench.stageFile.mock.calls).toEqual([[SID, 'new.ts']]);
+  });
+});
+
 describe('ChangesReviewPanel — merge conflicts', () => {
   /** A conflicted file's diff against HEAD, as main sends it. */
   const withMarkers = '--- a/both.txt\n+++ b/both.txt\n@@ -1 +1,5 @@\n+<<<<<<< HEAD\n ours\n+=======\n+theirs\n+>>>>>>> main\n';

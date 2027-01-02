@@ -11,6 +11,7 @@ import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js'
 import { copyIndex } from './index-copy.js';
 import { pathExists, withLockRetry } from './fs-utils.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
+import { ownRepositoryReason } from '../shared/own-repository.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
 
 const extraEnv = new AsyncLocalStorage<Record<string, string>>();
@@ -844,6 +845,29 @@ const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\
  *  one file, never others it would match as a pattern. */
 export const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
 
+const changedSinceListed = (relPath: string) => `${relPath} has changed since the list was read. Check it and try again.`;
+
+/** The same for a folder, which may come with a slash at its end. */
+const plainPath = (relPath: string) => gitPath(relPath).replace(/\/+$/, '');
+
+const SUBMODULE_MODE = '160000';
+
+/** The mode the index has for exactly this path, or undefined for none. */
+async function stagedMode(cwd: string, relPath: string): Promise<string | undefined> {
+  const name = plainPath(relPath);
+  const records = (await git(['ls-files', '--stage', '-z', '--', literal(name)], cwd)).split('\0');
+  return records.find((r) => r.slice(r.indexOf('\t') + 1) === name)?.split(' ')[0];
+}
+
+const isFolder = (cwd: string, relPath: string): Promise<boolean> =>
+  fs.lstat(path.join(cwd, relPath)).then((stat) => stat.isDirectory(), () => false);
+
+/** Throw when the folder is a repository git has no submodule for. */
+async function refuseOwnRepository(cwd: string, relPath: string): Promise<void> {
+  if (!(await pathExists(path.join(cwd, relPath, '.git'))) || await stagedMode(cwd, relPath) === SUBMODULE_MODE) return;
+  throw new Error(ownRepositoryReason(plainPath(relPath)));
+}
+
 /** What is on disk where git would write `rel` (with forward slashes): `rel`
  *  itself, or a file or link that is where one of its folders goes. Null
  *  when nothing is. */
@@ -878,6 +902,9 @@ export async function inTheWay(cwd: string, rel: string): Promise<{ path: string
  * a new file there, a folder the file was moved into, or on Windows the file
  * itself, when only the letter case changed.
  *
+ * A repository inside the project is refused too: it may have commits that
+ * are nowhere else.
+ *
  * A deleted file comes back under the same rule: not while anything is at
  * its path. `shownDeleted` says the caller showed it as deleted, so one
  * written again since isn't reset as if it were an edit.
@@ -895,8 +922,9 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
   const code = record?.xy[staged ? 0 : 1];
   const renamedNow = code === 'R' ? record?.origPath : undefined;
   if (renamedNow !== (renamedFrom && gitPath(renamedFrom)) || (shownDeleted && code !== 'D')) {
-    throw new Error(`${relPath} has changed since the list was read. Check it and try again.`);
+    throw new Error(changedSinceListed(relPath));
   }
+  if (code !== 'D' && await isFolder(cwd, relPath)) await refuseOwnRepository(cwd, relPath);
   if (renamedNow) {
     const taken = await inTheWay(cwd, renamedNow);
     if (taken) {
@@ -907,7 +935,8 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
     await git(staged ? ['checkout', 'HEAD', '--', literal(renamedNow)] : ['checkout', '--', literal(renamedNow)], cwd);
     await git(['rm', '-f', '-q', '--', literal(relPath)], cwd);
   } else if (record?.xy === '??') {
-    await fs.rm(path.join(cwd, relPath), { force: true, recursive: true });
+    // Not recursive: git names each new file, so a folder came there since.
+    await fs.rm(path.join(cwd, relPath), { force: true });
   } else if (code === 'A' || code === 'C') {
     // `git checkout HEAD -- <path>` fails here: the path isn't in HEAD. And
     // an add in the worktree column is a file added with `git add -N`
@@ -930,8 +959,14 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
   }
 }
 
-/** Stage a single path (git add). */
+/** Stage a single path (git add). A repository inside the project that git
+ *  doesn't track is refused: git would stage it as a submodule no clone could
+ *  get. */
 export async function stageFile(cwd: string, relPath: string): Promise<void> {
+  if (await isFolder(cwd, relPath)) {
+    await refuseOwnRepository(cwd, relPath);
+    if (!(await stagedMode(cwd, relPath))) throw new Error(changedSinceListed(relPath));
+  }
   // Staging a file in conflict is how git marks it resolved.
   if (await hasLeftoverConflictMarkers(cwd, relPath)) {
     throw new Error(`${relPath} still has conflict markers. Edit them out, then mark it resolved.`);

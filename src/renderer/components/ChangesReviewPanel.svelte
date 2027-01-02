@@ -32,6 +32,8 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
   import { errorMessage } from '../../shared/error-message.js';
+  import { isOwnRepository } from '../../shared/own-repository.js';
+  import { nameList } from '../lib/name-list.js';
   import { keepFocus, moveFocus } from '../lib/return-focus.js';
   import { COMMIT_MESSAGE, forgetTyped, loadTyped, saveTyped } from '../lib/typed-text.js';
 
@@ -241,8 +243,12 @@
   function unstageEntry(entry: GitStatusEntry) {
     gitStatusStore.unstageFile(sessionId, entry.filePath).catch(e => console.error('Failed to unstage:', e));
   }
+  /** What Stage all left out, which isn't staged one by one either. */
+  let stageAllNote = $state('');
   async function stageAll(entries: GitStatusEntry[]) {
-    const paths = [...new Set(entries.map(e => e.filePath))];
+    const left = entries.filter(isOwnRepository).map(e => e.filePath.replace(/\/$/, ''));
+    stageAllNote = left.length === 0 ? '' : `Left out ${nameList(left)}: ${left.length === 1 ? 'a git repository of its own' : 'git repositories of their own'}.`;
+    const paths = [...new Set(entries.filter(e => !isOwnRepository(e)).map(e => e.filePath))];
     for (const p of paths) {
       try { await gitStatusStore.stageFile(sessionId, p); } catch (e) { console.error('Failed to stage:', e); }
     }
@@ -515,6 +521,7 @@
 
 {#snippet sidebarFooter()}
   {#if unpushed > 0}<UnpushedNote count={unpushed} />{/if}
+  {#if stageAllNote && !isBranchScope}<Notice tone="warning" class="shrink-0"><p class="break-words">{stageAllNote}</p></Notice>{/if}
   {@render commitBox()}
   {@render prReviewBox()}
 {/snippet}
@@ -529,8 +536,9 @@
 
 {#snippet headerActions(entry: GitStatusEntry)}
   <!-- A conflict can't be reverted (revertFile refuses it): it is resolved,
-       then marked resolved, or the merge is aborted in the terminal. -->
-  {#if !isBranchScope && entry.status !== 'conflicted'}
+       then marked resolved, or the merge is aborted in the terminal. Nor is
+       a repository inside the project deleted. -->
+  {#if !isBranchScope && entry.status !== 'conflicted' && !isOwnRepository(entry)}
     {@const isUntracked = entry.status === 'untracked'}
     {@const reverting = revertingFiles.has(`${entry.filePath}:${entry.staged}`)}
     <Button

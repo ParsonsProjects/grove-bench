@@ -36,7 +36,7 @@ Files are organized into these groups:
 - **Conflicts**: Files a merge, rebase or cherry-pick left in conflict (only when there are some). They come first, marked **U** in amber
 - **Staged**: Files added to the git staging area, ready to be committed. Unstaging a renamed file unstages both names, so it then shows as the old file deleted and a new one
 - **Changes**: Modified files that haven't been staged yet
-- **Untracked**: New files that git isn't tracking yet
+- **Untracked**: New files that git isn't tracking yet. A git repository inside the project, such as a clone or another worktree, is listed here by its folder's name. It can't be staged or discarded: its commits may be nowhere else, so delete it, or add it as a submodule, yourself
 
 ## Viewing Diffs
 
