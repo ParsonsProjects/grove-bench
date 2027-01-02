@@ -2343,6 +2343,25 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
     expect(pending()).toEqual([]);
   });
 
+  it("counts on a background subagent's running call as the turn ends, and no longer the turn's own", () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const e of [
+        ev({ type: 'assistant_tool_use', toolName: 'Agent', toolInput: {}, toolUseId: 'bg', uuid: 'bg' }),
+        ev({ type: 'task_started', taskId: 'task-bg', toolUseId: 'bg', description: 'Check', taskType: 'local_agent' }),
+        ev({ type: 'tool_result', toolUseId: 'bg', content: 'Started', isError: false }),
+        ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId: 'bg-child', uuid: 'c', parentToolUseId: 'bg' }),
+        ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId: 'own', uuid: 'o' }),
+      ]) messageStore.ingestEvent(SID, e);
+      vi.advanceTimersByTime(20_000);
+      messageStore.ingestEvent(SID, ev({ type: 'result', subtype: 'success', isError: false }));
+      expect(messageStore.getToolSeconds(SID, 'bg-child')).toBe(20);
+      expect(messageStore.getToolSeconds(SID, 'own')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("settles a background subagent's calls too when the agent itself stopped", () => {
     seedSubagents();
     messageStore.markSessionStopped(SID);

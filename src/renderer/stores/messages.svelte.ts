@@ -3106,7 +3106,7 @@ class MessageStore {
       agents ??= this.backgroundCalls(sessionId, this.getMessagesForMutation(sessionId));
       return this.isCallUnder(sessionId, toolUseId, agents);
     };
-    this.toolProgressBySession[sessionId] = {};
+    this.toolProgressBySession[sessionId] = Object.fromEntries(Object.entries(this.toolProgressBySession[sessionId] ?? {}).filter(([id]) => goesOn(id)));
     if (!this.sideEffects) return;
     // Replayed, one with no start in the page may be in the background: the
     // agent's list says once the page is in (applyTurnState).
