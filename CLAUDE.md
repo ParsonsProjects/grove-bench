@@ -111,7 +111,6 @@ src/
     types.ts           # Shared types between main/renderer
     shell-command.ts   # Commands to copy into a terminal (installs, sign-ins), a line for each shell
     drawn-text.ts      # Titles, names and paths others may have written, on one line of what an agent reads
-    project-name.ts    # A project's name beside others: its parent folder's with it when two have the same
     project-settings.ts # One project's own settings over the ones for all: base branch, naming rule, permission mode, files to copy
     grove-prompts.ts   # Which messages Grove wrote (its buttons, skill runs), so skill suggestions leave them out
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
