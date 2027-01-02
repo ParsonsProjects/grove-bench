@@ -36,19 +36,20 @@ function sizeOnDisk(dir: string): number {
 
 /**
  * Why the update can't be installed, for the user, or null when it can, or
- * when that can't be told. The installer unpacks the app in the temp folder
- * and copies it to the app's own. What the old version frees isn't counted,
- * and the new one is taken to be a tenth larger.
+ * when that can't be told. The installer takes the old version away first,
+ * then unpacks the new one in the temp folder and copies it to the app's own.
+ * The new one is taken to be a tenth larger.
  */
 export function noRoomToInstall(
   { tempDir, installDir, installer }: { tempDir: string; installDir: string; installer: string },
   space: (dir: string) => DriveSpace = driveSpace,
 ): string | null {
   try {
-    const app = sizeOnDisk(installDir) * 1.1;
-    if (app === 0) return null;
+    const old = sizeOnDisk(installDir);
+    if (old === 0) return null;
+    const app = old * 1.1;
     const temp = { ...space(tempDir), needed: fs.statSync(installer).size + app };
-    const install = { ...space(installDir), needed: app };
+    const install = { ...space(installDir), needed: app - old };
     const drives = temp.id === install.id ? [{ ...temp, needed: temp.needed + install.needed }] : [temp, install];
     const short = drives.find((drive) => drive.free < drive.needed);
     return short

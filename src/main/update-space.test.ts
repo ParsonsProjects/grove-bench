@@ -35,17 +35,17 @@ const drives = (temp: number, install: number, installDrive = 'D:\\') => (folder
   folder === where.tempDir ? { id: 'C:\\', name: 'C:\\', free: temp * MB } : { id: installDrive, name: installDrive, free: install * MB };
 
 describe('noRoomToInstall', () => {
-  it('asks for the installer and two copies of the app when both folders are on one drive', () => {
-    // 100 MB and twice 500 MB, each a tenth larger than the one installed.
-    expect(noRoomToInstall(where, drives(1210, 1210, 'C:\\'))).toBeNull();
-    expect(noRoomToInstall(where, drives(600, 600, 'C:\\')))
-      .toBe('There isn\'t enough free space on C:\\ to install it: that takes about 1.2 GB, and 600 MB is free.');
+  it('asks for the installer and two copies of the app, less the old one, when both folders are on one drive', () => {
+    // 100 MB and twice 550 MB, a tenth larger than the 500 MB installed.
+    expect(noRoomToInstall(where, drives(710, 710, 'C:\\'))).toBeNull();
+    expect(noRoomToInstall(where, drives(690, 690, 'C:\\')))
+      .toBe('There isn\'t enough free space on C:\\ to install it: that takes about 700 MB, and 690 MB is free.');
   });
 
   it('asks each drive for its own part', () => {
-    expect(noRoomToInstall(where, drives(660, 560))).toBeNull();
+    expect(noRoomToInstall(where, drives(660, 60))).toBeNull();
     expect(noRoomToInstall(where, drives(640, 5000))).toContain('on C:\\ to install it: that takes about 650 MB, and 640 MB is free');
-    expect(noRoomToInstall(where, drives(5000, 100))).toContain('on D:\\ to install it: that takes about 550 MB, and 100 MB is free');
+    expect(noRoomToInstall(where, drives(5000, 40))).toContain('on D:\\ to install it: that takes about 50 MB, and 40 MB is free');
   });
 
   it('lets the install go on when the sizes or the free space can\'t be read', () => {
