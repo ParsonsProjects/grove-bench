@@ -798,7 +798,7 @@ describe('supportsLargeContext()', () => {
 
 // ─── transformMessage ───
 
-function makeCtx() {
+function makeCtx(): Parameters<typeof transformMessage>[1] {
   return { toolUseMap: new Map<string, string>() };
 }
 
