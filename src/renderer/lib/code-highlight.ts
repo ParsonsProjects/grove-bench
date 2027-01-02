@@ -11,7 +11,7 @@
  * does the same for the edits in a thread (`whenOnScreen`), a slice of lines
  * at a time, since one write can be thousands of lines.
  */
-import DOMPurify from 'dompurify';
+import { colourCode } from './colour-code.js';
 import hljs from './hljs.js';
 
 /** Marks the code blocks MarkdownBlock left to highlight. Chat content can
@@ -50,7 +50,7 @@ export function highlightBlock(code: HTMLElement): void {
   delete code.dataset.hl;
   const language = languageOf(code);
   if (!language || !hljs.getLanguage(language)) return;
-  code.innerHTML = DOMPurify.sanitize(hljs.highlight(code.textContent ?? '', { language }).value);
+  code.innerHTML = colourCode(code.textContent ?? '', language);
 }
 
 function drain(deadline?: IdleDeadline): void {
