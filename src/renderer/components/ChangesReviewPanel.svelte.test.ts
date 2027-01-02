@@ -257,7 +257,7 @@ describe('ChangesReviewPanel — review features', () => {
     const { container, getByText, getByPlaceholderText } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(diffText(container)).toContain('bar'));
 
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 11"]')!);
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="11"]')!);
     await tick();
     const box = getByPlaceholderText('What should the agent change here?') as HTMLTextAreaElement;
     await fireEvent.input(box, { target: { value: 'Use baz instead' } });
@@ -281,7 +281,7 @@ describe('ChangesReviewPanel — review features', () => {
   it('closes an open comment box when another file is selected', async () => {
     const { container, getByPlaceholderText, queryByPlaceholderText, getByRole } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(diffText(container)).toContain('bar'));
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 11"]')!);
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="11"]')!);
     await tick();
     await fireEvent.input(getByPlaceholderText('What should the agent change here?'), { target: { value: 'meant for a.ts' } });
 
@@ -319,11 +319,11 @@ describe('ChangesReviewPanel — review features', () => {
   it('keeps the typed comment when Shift+click widens its range', async () => {
     const { container, getByPlaceholderText } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(diffText(container)).toContain('bar'));
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 10"]')!);
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="10"]')!);
     await tick();
     await fireEvent.input(getByPlaceholderText('What should the agent change here?'), { target: { value: 'both lines' } });
 
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 11"]')!, { shiftKey: true });
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="11"]')!, { shiftKey: true });
     await tick();
 
     expect(container.textContent).toContain('Comment on line 10–11');

@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, cleanup, fireEvent } from '@testing-library/svelte';
+import { render, cleanup, fireEvent, screen } from '@testing-library/svelte';
 
 // The default export is a factory in this environment; build a real
 // sanitizer on jsdom's window so highlight.js spans survive it.
@@ -209,6 +209,34 @@ describe('DiffView from the keyboard', () => {
       expect(at(document.activeElement)).toBe('new 50');
     });
   }
+
+  it('names each line by its side and its code, and says how to pick several once', () => {
+    const names = (container: HTMLElement) => [...container.querySelectorAll('.diff-add-comment')].map((b) => b.getAttribute('aria-label'));
+    const { container } = render(DiffView, { lines: two, onAddComment: vi.fn() });
+    expect(names(container)).toEqual([
+      'Comment on line 5: keep();', 'Comment on removed line 6: oldCall();', 'Comment on added line 6: newCall();',
+      'Comment on line 7: last();', 'Comment on line 50: other();',
+    ]);
+    expect(screen.getByRole('group', { name: 'Lines of the diff' })).toHaveAttribute('aria-description', expect.stringContaining('hold Shift'));
+    // A title on the button itself would be read out after every line's name.
+    expect(container.querySelector('.diff-add-comment[title]')).toBeNull();
+    expect(container.querySelector('.diff-add-comment')!.closest('[title]')).toHaveAttribute('title', expect.stringContaining('hold Shift'));
+    cleanup();
+
+    // Side by side a replaced line has one button, for both of them.
+    expect(names(render(DiffView, { lines: two, sideBySide: true, onAddComment: vi.fn() }).container)[1])
+      .toBe('Comment on added line 6: newCall();, was: oldCall();');
+    cleanup();
+
+    const long = parseDiffLines(['@@ -1,0 +1,2 @@', `+\t${'x'.repeat(200)}`, '+', ''].join('\n'));
+    expect(names(render(DiffView, { lines: long, onAddComment: vi.fn() }).container))
+      .toEqual([`Comment on added line 1: ${'x'.repeat(80)}…`, 'Comment on added line 2: blank']);
+  });
+
+  it('has no such group where lines take no comments', () => {
+    render(DiffView, { lines: two });
+    expect(screen.queryByRole('group')).toBeNull();
+  });
 
   it('leaves Page Down to scroll the diff', () => {
     const { container } = render(DiffView, { lines: two, onAddComment: vi.fn() });

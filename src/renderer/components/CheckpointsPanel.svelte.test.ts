@@ -186,7 +186,7 @@ describe('CheckpointsPanel on the shared review panel', () => {
     await fireEvent.click(getByText('Add polling'));
     await waitFor(() => expect(container.textContent).toContain('new line'));
 
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 1"]')!);
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="1"]')!);
     await fireEvent.input(getByPlaceholderText('What should the agent change here?'), { target: { value: 'Why this?' } });
     await fireEvent.click(getByText('Add comment'));
 
