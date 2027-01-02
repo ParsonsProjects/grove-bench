@@ -3635,8 +3635,9 @@ export type UpdateStatus =
   | { state: 'not-available'; manual: boolean }
   | { state: 'downloading'; info: UpdateInfo; percent: number; manual: boolean }
   /** Ready: installs on the next quit, or now via restartToUpdate().
-   *  `checkError`, here and above: why the user's last check failed. */
-  | { state: 'downloaded'; info: UpdateInfo; checkError?: string }
+   *  `checkError`, here and above: why the user's last check failed.
+   *  `cantInstall`: why neither will install it now (no free space). */
+  | { state: 'downloaded'; info: UpdateInfo; checkError?: string; cantInstall?: string }
   | { state: 'error'; message: string; during: 'check' | 'download'; manual: boolean };
 
 export interface UpdateState {

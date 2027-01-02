@@ -1,13 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import path from 'node:path';
 import { app, type BrowserWindow } from 'electron';
 import type { UpdateStatus } from '../shared/types.js';
 
 type Handler = (...args: unknown[]) => void;
 
-const { updater, settings } = vi.hoisted(() => {
+const { updater, settings, noRoom } = vi.hoisted(() => {
   const handlers = new Map<string, Handler[]>();
   return {
     settings: { autoDownloadUpdates: true },
+    noRoom: vi.fn<(where: { tempDir: string; installDir: string; installer: string }) => string | null>(),
     updater: {
       autoDownload: false,
       autoInstallOnAppQuit: false,
@@ -29,6 +31,7 @@ const { updater, settings } = vi.hoisted(() => {
 
 vi.mock('electron-updater', () => ({ autoUpdater: updater }));
 vi.mock('./settings.js', () => ({ getSettings: () => settings }));
+vi.mock('./update-space.js', () => ({ noRoomToInstall: noRoom }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 type Updater = typeof import('./auto-updater.js');
@@ -78,6 +81,7 @@ beforeEach(() => {
   updater.checkForUpdates.mockReset();
   updater.downloadUpdate.mockReset().mockResolvedValue([]);
   updater.quitAndInstall.mockReset();
+  noRoom.mockReset().mockReturnValue(null);
   win = { webContents: { send: vi.fn() }, isDestroyed: () => false, on: vi.fn() };
   shutdown = vi.fn(async () => {});
 });
@@ -346,6 +350,41 @@ describe('auto-updater', () => {
     await mod.checkForUpdate();
     expect(mod.reopenWithUpdate()).toBe(false);
     expect(updater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it('keeps a ready update for later while there is no room to install it, and says so', async () => {
+    await init();
+    noRoom.mockReturnValue('No room.');
+    updater.emit('update-available', RELEASE);
+    updater.emit('update-downloaded', { ...RELEASE, downloadedFile: process.execPath });
+    const waiting = { state: 'downloaded', info: INFO, cantInstall: 'No room.' };
+    expect(mod.getUpdateState().status).toEqual(waiting);
+    expect(noRoom).toHaveBeenCalledWith({ tempDir: app.getPath('temp'), installDir: path.dirname(process.execPath), installer: process.execPath });
+
+    await mod.restartToUpdate();
+    expect(shutdown).not.toHaveBeenCalled();
+    expect(mod.reopenWithUpdate()).toBe(false);
+    mod.installOnQuit();
+    expect(updater.autoInstallOnAppQuit).toBe(false);
+    expect(updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(mod.getUpdateState().status).toEqual(waiting);
+
+    // Room was made.
+    noRoom.mockReturnValue(null);
+    mod.installOnQuit();
+    expect(updater.autoInstallOnAppQuit).toBe(true);
+    await mod.restartToUpdate();
+    expect(updater.quitAndInstall).toHaveBeenCalledExactlyOnceWith(true, true);
+  });
+
+  it('looks for room again at the restart, as it may have gone since the download', async () => {
+    await init();
+    updater.emit('update-available', RELEASE);
+    updater.emit('update-downloaded', { ...RELEASE, downloadedFile: process.execPath });
+    noRoom.mockReturnValue('No room.');
+    await mod.restartToUpdate();
+    expect(shutdown).not.toHaveBeenCalled();
+    expect(mod.getUpdateState().status).toMatchObject({ state: 'downloaded', cantInstall: 'No room.' });
   });
 
   it('does not restart before an update is downloaded', async () => {

@@ -14,7 +14,7 @@ import { terminalManager } from './terminal.js';
 import { previewManager } from './preview.js';
 import { IPC, type CutOffReason } from '../shared/types.js';
 import { followDefaultAgent, initAdapters, refreshAgentModels } from './adapters/index.js';
-import { initAutoUpdater, reopenWithUpdate } from './auto-updater.js';
+import { initAutoUpdater, installOnQuit, reopenWithUpdate } from './auto-updater.js';
 import { installProcessErrorHandlers, reloadWhenPageCrashes, tellOfDamagedFiles } from './crash-handling.js';
 import { removeOldTempFiles, takeDamagedFiles } from './json-file.js';
 import { appMenuTemplate } from './app-menu.js';
@@ -331,6 +331,7 @@ app.on('window-all-closed', () => {
 // still had the host; stopping it first means its exit isn't taken for a crash.
 app.on('will-quit', () => {
   stopProcessHost();
+  installOnQuit();
   if (openAgain && !reopenWithUpdate()) app.relaunch();
   // A stall seen at the last tick waits for the next one, which won't come.
   freezeLog.flush();

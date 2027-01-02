@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import { BrowserWindow, app } from 'electron';
 import { IPC } from '../shared/types.js';
 import type { GroveBenchSettings, UpdateInfo, UpdateState, UpdateStatus } from '../shared/types.js';
 import { getSettings } from './settings.js';
 import { logger } from './logger.js';
+import { noRoomToInstall } from './update-space.js';
 
 /** Wait until session restore has settled before touching the network. */
 const FIRST_CHECK_DELAY_MS = 60_000;
@@ -42,7 +44,14 @@ let downloadByItself = true;
 /** Downloaded, but something (antivirus, a clean-up) has deleted it since. */
 const installerGone = () => !!installer && !fs.existsSync(installer);
 
+/** Why the downloaded update can't be installed now, if so. */
+function whyNotInstall(): string | undefined {
+  if (!installer) return undefined;
+  return noRoomToInstall({ tempDir: app.getPath('temp'), installDir: path.dirname(process.execPath), installer }) ?? undefined;
+}
+
 function setStatus(next: UpdateStatus) {
+  if (next.state === 'downloaded') next = { ...next, cantInstall: whyNotInstall() };
   status = next;
   if (next.state === 'available' || next.state === 'downloaded') standing = { state: next.state, info: next.info };
   else if (next.state === 'downloading' || next.state === 'not-available') standing = null;
@@ -217,9 +226,19 @@ export function applyUpdateSettings(settings: Pick<GroveBenchSettings, 'autoDown
  *  installer runs now and would stop a copy opened beside it: it opens the
  *  app itself when it's done. False without one, when the caller does. */
 export function reopenWithUpdate(): boolean {
-  if (!app.isPackaged || standing?.state !== 'downloaded' || installerGone()) return false;
+  if (!app.isPackaged || standing?.state !== 'downloaded' || installerGone() || whyNotInstall()) return false;
   autoUpdater.quitAndInstall(true, true);
   return true;
+}
+
+/** The app is closing: electron-updater installs a downloaded update once it
+ *  has, unless there is no room to. The update is then kept, and the next
+ *  run finds it, downloaded, and says what it needs. */
+export function installOnQuit(): void {
+  if (!app.isPackaged || standing?.state !== 'downloaded') return;
+  const cantInstall = whyNotInstall();
+  if (cantInstall) logger.warn(`Not installing ${standing.info.version}: ${cantInstall}`);
+  autoUpdater.autoInstallOnAppQuit = !cantInstall;
 }
 
 export function getUpdateState(): UpdateState {
@@ -240,6 +259,12 @@ export async function restartToUpdate(): Promise<void> {
     // Restarting would close the app and open nothing.
     logger.warn(`The downloaded update is gone (${installer}); downloading it again`);
     await startDownload(true);
+    return;
+  }
+  // Free space changes, so it is read again.
+  setStatus({ state: 'downloaded', info: status.info });
+  if (status.cantInstall) {
+    logger.warn(`Not installing ${status.info.version}: ${status.cantInstall}`);
     return;
   }
   restarting = true;

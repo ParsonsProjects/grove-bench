@@ -125,6 +125,16 @@ describe('UpdateNotification', () => {
     expect(groveBench().openExternal).toHaveBeenCalledWith('https://github.com/ParsonsProjects/grove-bench/releases/tag/v1.2.0');
   });
 
+  it('says an update has no room to install, and tries again on a click', async () => {
+    render(UpdateNotification);
+    emit({ state: 'downloaded', info: INFO, cantInstall: 'There is no room.' });
+    const retry = await screen.findByRole('button', { name: 'No room to update, retry' });
+    expect(retry).toHaveAttribute('title', "Version 1.2.0 is ready, but it can't be installed. There is no room.");
+    expect(screen.queryByRole('button', { name: 'Restart to update' })).toBeNull();
+    await fireEvent.click(retry);
+    expect(groveBench().restartToUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a failed download with a retry', async () => {
     render(UpdateNotification);
     emit({ state: 'error', message: 'disk full', during: 'download', manual: false });
