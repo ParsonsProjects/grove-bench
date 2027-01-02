@@ -120,6 +120,9 @@ export interface ManagedSession {
   cavemanMode: CavemanMode;
   /** Nothing was sent since a /clear: the next message starts the conversation. */
   justCleared?: boolean;
+  /** The last message that waits for an agent to go to, and whether it got
+   *  one: the next waits for it, so they keep their order. */
+  awaitingHandle?: Promise<boolean> | null;
   /** Which conventions (memory.conventionsDigest) appendSystemPrompt holds,
    *  and which the agent was last told in its conversation, which it follows
    *  over those: '' for none. Null: not read from the manifest yet. */

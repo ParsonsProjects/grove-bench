@@ -1871,6 +1871,7 @@ describe('AgentSessionManager: the system prompt append and response style chang
     await vi.waitFor(() => expect(session.backgroundTasks?.size).toBe(1), { timeout: 5000 });
     await sessionManager.sendMessage(session.id, 'hi');
     expect(mockAdapter.startCallCount).toBe(1);
+    expect(session.eventHistory).toContainEqual(expect.objectContaining({ type: 'status', message: expect.stringContaining('wait for a later /clear') }));
     await sessionManager.destroySession(session.id);
 
     now.defaultSystemPromptAppend = 'Be kind.';
@@ -1884,6 +1885,40 @@ describe('AgentSessionManager: the system prompt append and response style chang
     expect(mockAdapter.startCallCount).toBe(2);
     expect(other.providerSessionId).toBe('after-clear');
     await sessionManager.destroySession(other.id);
+  });
+
+  it('goes on in a conversation that holds a message the agent read, without a reply', async () => {
+    const session = await open('test-append-steered');
+    now.defaultSystemPromptAppend = 'Be brief.';
+    await clear(session);
+    session.emit!({ type: 'user_message', text: 'Look at the tests first', uuid: 'u1' });
+    await sessionManager.sendMessage(session.id, 'hi');
+    expect(mockAdapter.startCallCount).toBe(1);
+    expect(session.providerSessionId).toBe('after-clear');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('gives them to the agent that starts in the place of one that ended since the /clear', async () => {
+    const session = await open('test-append-ended');
+    now.defaultSystemPromptAppend = 'Be brief.';
+    await clear(session);
+    mockAdapter.control!.finish();
+    await vi.waitFor(() => expect(session.agentEnded).toBe(true), { timeout: 5000 });
+    await sessionManager.sendMessage(session.id, 'hi');
+    expect(mockAdapter.startCallCount).toBe(2);
+    expect(mockAdapter.lastConfig!.resumeSessionId).toBeNull();
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).toContain('Be brief.');
+    await sessionManager.destroySession(session.id);
+  });
+
+  it('keeps the order of messages sent while the agent starts again for them', async () => {
+    const session = await open('test-append-order');
+    now.defaultSystemPromptAppend = 'Be brief.';
+    await clear(session);
+    await Promise.all(['one', 'two', 'three'].map((text) => sessionManager.sendMessage(session.id, text)));
+    expect(mockAdapter.startCallCount).toBe(2);
+    expect(vi.mocked(mockAdapter.lastHandle!.sendMessage).mock.calls.map(([m]) => m.text)).toEqual(['one', 'two', 'three']);
+    await sessionManager.destroySession(session.id);
   });
 
   it("leaves a thread's own addition as it is", async () => {

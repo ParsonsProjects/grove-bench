@@ -1884,18 +1884,17 @@ class AgentSessionManager {
     return this.pendingSetups.get(id);
   }
 
-  /**
-   * Resolve once the session has a live query handle. If none is installed
-   * but a new query is being initialized (e.g. right after stop), waits for it
-   * to become ready. An agent that is asleep, has ended or didn't start is
-   * started again first. Returns false when there is nothing to send to.
-   */
-  private async awaitQueryHandle(session: ManagedSession): Promise<boolean> {
-    const id = session.id;
-    const QUERY_READY_TIMEOUT_MS = 30_000;
-    // A Stop is under way. If the agent doesn't stop it is ended, and would
-    // take this prompt with it.
-    if (session.interruptSettled) await within(session.interruptSettled, QUERY_READY_TIMEOUT_MS);
+  /** Its agent ended by itself, or none started and none is starting. Not
+   *  read from the status: one restarted by a rewind says 'stopped' until its
+   *  first prompt. */
+  private hasNoAgent(session: ManagedSession): boolean {
+    return session.status !== 'sleeping' && (session.queryHandle ? !!session.agentEnded : !session.resolveQueryReady);
+  }
+
+  /** Stop an agent that a message should find started again, with what
+   *  changed in Settings since. */
+  private async startAfresh(session: ManagedSession): Promise<void> {
+    const { id } = session;
     // Its API key was changed in Settings since its agent started, which got
     // the old one: this message goes with the one saved now.
     if (session.keyVersion !== undefined && session.keyVersion !== apiKeyVersion(session.adapter.id) && !sleepRefusal(session)) {
@@ -1908,21 +1907,54 @@ class AgentSessionManager {
     const cleared = session.justCleared;
     session.justCleared = false;
     if (cleared && !session.adapter.capabilities.instructionsByMessage && this.promptSettingsChanged(session)
-      && !session.eventHistory.some((e) => e.type === 'assistant_text' || e.type === 'assistant_tool_use' || e.type === 'thinking')
-      && (session.status === 'sleeping' || !sleepRefusal(session))) {
-      logger.info(`[sendMessage] session=${id} starts its agent again with the changed instructions`);
-      // There is nothing in it to go on with, and its prompt is the old one.
-      session.providerSessionId = null;
-      worktreeManager.saveProviderSessionId(id, '').catch(() => { /* non-fatal */ });
-      await this.sleepSession(id);
+      // Nor while there is something in it: a steer the agent read counts.
+      && !session.eventHistory.some((e) => e.type === 'user_message' || e.type === 'assistant_text' || e.type === 'assistant_tool_use' || e.type === 'thinking')) {
+      const refusal = session.status === 'sleeping' || this.hasNoAgent(session) ? null : sleepRefusal(session);
+      if (refusal) {
+        logger.info(`[sendMessage] session=${id} keeps its instructions: ${refusal}`);
+        session.emit?.({ type: 'status', message: 'The instructions changed in Settings wait for a later /clear, so the work this agent still has under way isn\'t cut off.' });
+      } else {
+        logger.info(`[sendMessage] session=${id} starts its agent again with the changed instructions`);
+        // There is nothing in it to go on with, and its prompt is the old one.
+        session.providerSessionId = null;
+        worktreeManager.saveProviderSessionId(id, '').catch(() => { /* non-fatal */ });
+        if (!this.hasNoAgent(session)) await this.sleepSession(id);
+      }
     }
+  }
+
+  /**
+   * Resolve once the session has a live query handle. If none is installed
+   * but a new query is being initialized (e.g. right after stop), waits for it
+   * to become ready. An agent that is asleep, has ended or didn't start is
+   * started again first. Returns false when there is nothing to send to.
+   * One message at a time, so they reach the agent in the order they came.
+   */
+  private async awaitQueryHandle(session: ManagedSession): Promise<boolean> {
+    const before = session.awaitingHandle;
+    const mine = (async () => {
+      await before?.catch(() => false);
+      return this.findQueryHandle(session);
+    })();
+    session.awaitingHandle = mine;
+    try {
+      return await mine;
+    } finally {
+      if (session.awaitingHandle === mine) session.awaitingHandle = null;
+    }
+  }
+
+  private async findQueryHandle(session: ManagedSession): Promise<boolean> {
+    const id = session.id;
+    const QUERY_READY_TIMEOUT_MS = 30_000;
+    // A Stop is under way. If the agent doesn't stop it is ended, and would
+    // take this prompt with it.
+    if (session.interruptSettled) await within(session.interruptSettled, QUERY_READY_TIMEOUT_MS);
+    await this.startAfresh(session);
     // A message for a sleeping conversation wakes it; the send then waits for
     // the restarted agent like a send right after a stop does.
     if (session.status === 'sleeping') this.wake(session);
-    // Its agent ended by itself, or none started and none is starting. Not
-    // read from the status: one restarted by a rewind says 'stopped' until its
-    // first prompt.
-    else if (!session.destroying && (session.queryHandle ? session.agentEnded : !session.resolveQueryReady)) this.restartEnded(session);
+    else if (!session.destroying && this.hasNoAgent(session)) this.restartEnded(session);
     if (!session.queryHandle && session.queryReady) {
       logger.debug(`[sendMessage] session=${id} waiting for queryHandle after stop`);
       let timer: ReturnType<typeof setTimeout> | undefined;
