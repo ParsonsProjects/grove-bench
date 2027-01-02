@@ -414,9 +414,10 @@
               </span>
             {/if}
           </div>
-          <div class="h-1.5 w-full bg-border overflow-hidden">
+          <div class="h-1.5 w-full bg-border overflow-hidden" data-block="empty">
             <div
               class="h-full transition-all {budgetPct >= 100 ? 'bg-destructive' : budgetWarn ? 'bg-amber-500' : 'bg-primary'}"
+              data-block="full"
               style="width: {budgetPct}%"
             ></div>
           </div>
