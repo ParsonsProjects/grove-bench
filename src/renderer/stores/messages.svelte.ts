@@ -753,8 +753,9 @@ class MessageStore {
   /** Set after markSessionStopped — suppresses late permission_request events
    *  from the dying query until the next system_init re-initializes the session.
    *  Holds the Agent calls of the background subagents that outlive the stop
-   *  (an interrupt): theirs still show. */
-  private stoppingSession: Record<string, ReadonlySet<string>> = {};
+   *  (an interrupt): theirs still show. `agentsWorkOn`: there are any, whether
+   *  or not their calls are loaded. */
+  private stoppingSession: Record<string, { agents: ReadonlySet<string>; agentsWorkOn: boolean }> = {};
   /** Messages gone to main that the thread's history doesn't have yet: main
    *  waits for the agent first, which can take a while. Saved with the queue
    *  until then (saveWaiting). */
@@ -3075,16 +3076,17 @@ class MessageStore {
     // The subagents that work on, by their Agent calls. None when the agent
     // itself goes.
     const agents = opts?.keepBackground ? this.backgroundCalls(sessionId, msgs) : new Set<string>();
+    // Whether any does: the start of one, and so its call, may not be loaded.
+    const agentsWorkOn = agents.size > 0 || (!!opts?.keepBackground && backgroundTaskStore.hasRunningAgent(sessionId));
 
     // Suppress late permission_request events from the dying query.
     // Cleared on the next system_init when the new query connects.
     if (opts?.agentGone) delete this.stoppingSession[sessionId];
-    else this.stoppingSession[sessionId] = agents;
+    else this.stoppingSession[sessionId] = { agents, agentsWorkOn };
 
     // What one of them asked stays open. So does what may be theirs, until
     // main says it went with the turn: MCP and limit questions don't say who
     // asks, and a workflow's calls aren't shown.
-    const agentsWorkOn = !!opts?.keepBackground && backgroundTaskStore.runningAgents(sessionId).length > 0;
     const open = new Set(msgs.flatMap((m) => {
       if (!agentsWorkOn || !('requestId' in m)) return [];
       const turns = (m.kind === 'permission' || m.kind === 'question') && !this.isCallUnder(sessionId, m.toolUseId, agents, { orUnknown: true });
@@ -3153,11 +3155,12 @@ class MessageStore {
 
   /** Whether to leave out a question that came during a stop and doesn't say
    *  who asks: the stopped turn's goes, and one that may be a background
-   *  subagent's waits for the stop's end. */
+   *  subagent's waits for the stop's end. Main says of each one that went
+   *  with the turn (dropHeldQuestion). */
   private holdWhileStopping(sessionId: string, event: AgentEvent): boolean {
-    const outliving = this.stoppingSession[sessionId];
-    if (!outliving) return false;
-    if (outliving.size > 0) (this.askedWhileStopping[sessionId] ??= []).push({ event, index: this._currentEventIndex });
+    const stopping = this.stoppingSession[sessionId];
+    if (!stopping) return false;
+    if (stopping.agentsWorkOn) (this.askedWhileStopping[sessionId] ??= []).push({ event, index: this._currentEventIndex });
     return true;
   }
 
@@ -3922,7 +3925,7 @@ class MessageStore {
     // Drop stale permission requests from a dying query after the user
     // clicked Stop. The new query will re-request if needed. A background
     // subagent works on through the stop, and waits for its answer.
-    const outliving = this.stoppingSession[sessionId];
+    const outliving = this.stoppingSession[sessionId]?.agents;
     if (outliving && !this.isCallUnder(sessionId, event.toolUseId, outliving)) {
       if (this.isCallUnder(sessionId, event.toolUseId, outliving, { orUnknown: true })) this.holdWhileStopping(sessionId, event);
       return;

@@ -2444,6 +2444,29 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
       expect(waiting()).toEqual(['open', 'limit']);
     });
 
+    it("holds what a background subagent asks when its start isn't in the loaded history", () => {
+      messageStore.replayEvents(SID, [ev({ type: 'user_message', text: 'Go', uuid: 'u1' })]);
+      messageStore.applyTurnState(SID, { midTurn: true, pendingPromptIds: [], agentLive: true, backgroundTasks: [{ taskId: 'task-bg', taskType: 'local_agent', description: 'Check' }] }, false);
+      messageStore.ingestEvent(SID, ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId: 'bg-child', uuid: 'c', parentToolUseId: 'bg' }));
+      messageStore.ingestEvent(SID, ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId: 'own', uuid: 'o' }));
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      for (const id of ['bg-child', 'own', 'ended']) messageStore.ingestEvent(SID, ask(id));
+      messageStore.ingestEvent(SID, ev({ type: 'elicitation_request', requestId: 'mcp', request: { serverName: 'jira', message: 'Which one?' } }));
+      // Main says which went with the turn.
+      messageStore.ingestEvent(SID, ev({ type: 'permission_resolved', requestId: 'perm-ended', toolUseId: 'ended', decision: 'deny' }));
+
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual(['perm-bg-child', 'mcp']);
+    });
+
+    it('drops what came while the agent itself was stopping, though it had a background subagent', () => {
+      seedSubagents();
+      messageStore.markSessionStopped(SID);
+      messageStore.ingestEvent(SID, ask('flow'));
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual([]);
+    });
+
     it('drops them when no background subagent could be asking', () => {
       messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
       messageStore.ingestEvent(SID, ev({ type: 'elicitation_request', requestId: 'late', request: { serverName: 'jira', message: 'Which one?' } }));
