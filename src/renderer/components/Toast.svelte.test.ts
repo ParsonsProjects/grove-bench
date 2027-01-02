@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
 import { store } from '../stores/sessions.svelte.js';
 
 import Toast from './Toast.svelte';
@@ -53,6 +54,22 @@ describe('ErrorToast', () => {
     await screen.findByRole('alert');
     await vi.waitFor(() => expect(props.height).toBe(50));
     height.mockRestore();
+  });
+
+  it('gives the same error its full time when it comes again', async () => {
+    vi.useFakeTimers();
+    render(ErrorToast);
+    store.setError('Push failed');
+    flushSync();
+    vi.advanceTimersByTime(4900);
+    store.setError('Push failed');
+    flushSync();
+    vi.advanceTimersByTime(4900);
+    flushSync();
+    expect(screen.getByRole('alert')).toHaveTextContent('Push failed');
+    vi.advanceTimersByTime(100);
+    flushSync();
+    expect(store.error).toBeNull();
   });
 
   it('shows the app error as an alert, and clears it', async () => {
