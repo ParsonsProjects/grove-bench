@@ -12,6 +12,7 @@ import { Lexer } from 'marked';
 import { tick } from 'svelte';
 
 import MarkdownBlock from './MarkdownBlock.svelte';
+import TextEditorDialog from './TextEditorDialog.svelte';
 
 const writeText = vi.fn(async () => {});
 
@@ -294,6 +295,19 @@ describe('MarkdownBlock links', () => {
     expect(await fireEvent(opens, new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }))).toBe(true);
     expect(await fireEvent(asks, new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true }))).toBe(false);
     expect(screen.getByRole('alert')).toBeInTheDocument();
+  });
+
+  it('gives a link in a dialog the keyboard back once it is answered', async () => {
+    render(TextEditorDialog, { open: true, title: 'Message', markdown: true, view: 'preview', value: '[https://github.com/login](https://x.example/login)' });
+    const link = await screen.findByRole('link', undefined, { timeout: 5000 });
+    for (const answer of ['Cancel', 'Open']) {
+      await fireEvent.click(link);
+      await fireEvent.click(screen.getByRole('button', { name: answer }));
+      await waitFor(() => expect(link).toHaveFocus(), { timeout: 5000 });
+    }
+    await fireEvent.click(link);
+    await fireEvent.keyDown(screen.getByRole('button', { name: 'Cancel' }), { key: 'Escape' });
+    await waitFor(() => expect(link).toHaveFocus(), { timeout: 5000 });
   });
 
   it('does not follow links that would navigate the app window', async () => {

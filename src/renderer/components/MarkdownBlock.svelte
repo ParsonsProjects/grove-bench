@@ -3,9 +3,7 @@
   import hljs from '../lib/hljs.js';
   import { sanitizeComment } from '$lib/comment-text.js';
   import { OWN_MARK, sanitizeRendered } from '$lib/own-html.js';
-  import { linkQuestion, saysAnotherAddress, webAddress } from '$lib/link-address.js';
-  import { keepFocus } from '$lib/return-focus.js';
-  import { Confirm } from '$lib/components/ui/confirm/index.js';
+  import { saysAnotherAddress, webAddress, type AskedLink } from '$lib/link-address.js';
   import { openLink } from '$lib/preview-links.js';
   import { splitStreamingMarkdown } from '$lib/markdown-stream.js';
   import { tagRules, type TagRules } from '$lib/markdown-tags.js';
@@ -149,6 +147,8 @@
 </script>
 
 <script lang="ts">
+  import LinkQuestion from './LinkQuestion.svelte';
+
   /** `streaming`: the content is a live preview that re-renders on every
    *  flush, so skip syntax highlighting; the finalized message gets it. It
    *  is also rendered a block at a time: blocks that are done keep their
@@ -160,9 +160,11 @@
    *  `media` off: pictures and video become links, so showing it loads
    *  nothing (a PR comment, which anyone may write).
    *  `onanchor`: opens a link within the text (`#x`), which does nothing without.
+   *  `onask`: asks about a link whose words say another address, in place of
+   *  the text: for text that goes before the answer may come.
    *  `tags`: which HTML tags in it work (lib/markdown-tags): a few useful ones
    *  unless set, `none` for the user's own words, `file` for a Markdown file. */
-  let { content, streaming = false, sessionId, baseDir = '', media = true, onanchor, tags }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean; onanchor?: (href: string) => void; tags?: TagRules['tags'] } = $props();
+  let { content, streaming = false, sessionId, baseDir = '', media = true, onanchor, onask, tags }: { content: string; streaming?: boolean; sessionId?: string; baseDir?: string; media?: boolean; onanchor?: (href: string) => void; onask?: (link: AskedLink) => void; tags?: TagRules['tags'] } = $props();
 
   let html = $derived(streaming ? '' : renderMarkdown(content, { media, tags }));
   let streamParts = $derived(streaming ? splitStreamingMarkdown(content) : null);
@@ -200,24 +202,16 @@
     } catch { /* ignore */ }
   }
 
-  /** A link whose words say another address, waiting for you to see where it
-   *  goes. As the terminal asks. */
-  let asked = $state.raw<{ address: string; anchor: HTMLAnchorElement; ctrlKey: boolean; metaKey: boolean } | null>(null);
+  let asked = $state.raw<AskedLink | null>(null);
 
   /** Ask about a link, if its words say another address. */
   function ask(anchor: HTMLAnchorElement, { ctrlKey, metaKey }: { ctrlKey: boolean; metaKey: boolean }): boolean {
     const address = webAddress(anchor.getAttribute('href') ?? '');
     if (!address || !saysAnotherAddress(anchor.textContent ?? '', address)) return false;
-    asked = { address, anchor, ctrlKey, metaKey };
+    const link = { address, anchor, ctrlKey, metaKey };
+    if (onask) onask(link);
+    else asked = link;
     return true;
-  }
-
-  function answer(open: boolean) {
-    const link = asked;
-    asked = null;
-    if (!link) return;
-    if (open) openLink(link.address, link);
-    void keepFocus(() => link.anchor);
   }
 
   // One listener for the whole block, so content that re-renders (or grows
@@ -322,16 +316,7 @@
   {/if}
 </div>
 {#if asked}
-  <!-- In view wherever the link is in a long message. -->
-  <Confirm
-    class="sticky bottom-0 z-10 border border-border bg-background px-3 py-2 wrap-anywhere"
-    message={linkQuestion(asked.address)}
-    confirm="Open"
-    variant="subtle-primary"
-    onkeydown={(e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); answer(false); } }}
-    oncancel={() => answer(false)}
-    onconfirm={() => answer(true)}
-  />
+  <LinkQuestion link={asked} onanswer={() => { asked = null; }} />
 {/if}
 
 <style>

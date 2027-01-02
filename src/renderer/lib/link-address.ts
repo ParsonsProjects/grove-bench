@@ -11,6 +11,9 @@ export function webAddress(href: string): string | null {
 /** The question before a link opens whose words don't say where it goes. */
 export const linkQuestion = (address: string) => `This link goes to ${address}`;
 
+/** A link that waits for its answer, with how it was clicked. */
+export interface AskedLink { address: string; anchor: HTMLAnchorElement; ctrlKey: boolean; metaKey: boolean }
+
 /** An address with what makes it one, anywhere in the words, and what goes on
  *  from it: one in its path or query isn't where it goes. */
 const WEB = /((?:https?:\/\/|\bwww\.)[^\s/?#\\]+)\S*/gi;
