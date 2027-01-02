@@ -98,8 +98,33 @@ describe('auto-updater', () => {
     expect(await mod.checkForUpdate()).toEqual({ state: 'downloaded', info: INFO, checkError: 'offline' });
     nextCheck([['checking-for-update'], ['update-available', RELEASE]]);
     expect(await mod.checkForUpdate()).toEqual({ state: 'downloaded', info: INFO });
+  });
+
+  it('keeps a ready update when a check finds a newer one, rather than start a download that clears it', async () => {
+    await init();
+    updater.emit('update-available', RELEASE);
+    updater.emit('update-downloaded', { ...RELEASE, downloadedFile: process.execPath });
+    const NEWER = { ...RELEASE, version: '1.3.0' };
+
+    nextCheck([['checking-for-update'], ['update-available', NEWER]]);
+    expect(await mod.checkForUpdate()).toEqual({ state: 'downloaded', info: INFO });
+    // electron-updater reads this right after the event.
+    expect(updater.autoDownload).toBe(false);
+    // Changing the setting meanwhile doesn't start it either.
+    mod.applyUpdateSettings({ autoDownloadUpdates: true });
+    nextCheck([['checking-for-update'], ['update-available', NEWER]]);
+    expect(await mod.checkForUpdate()).toEqual({ state: 'downloaded', info: INFO });
+    expect(updater.autoDownload).toBe(false);
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it('downloads what a check finds when the ready installer has gone', async () => {
+    await init();
+    updater.emit('update-available', RELEASE);
+    updater.emit('update-downloaded', { ...RELEASE, downloadedFile: '/gone/installer.exe' });
     nextCheck([['checking-for-update'], ['update-available', { ...RELEASE, version: '1.3.0' }]]);
-    expect(await mod.checkForUpdate()).toMatchObject({ state: 'available', info: { version: '1.3.0' } });
+    expect(await mod.checkForUpdate()).toMatchObject({ state: 'downloading', info: { version: '1.3.0' } });
+    expect(updater.autoDownload).toBe(true);
   });
 
   it('downloads the update again when its installer has gone, and leaves the app open', async () => {

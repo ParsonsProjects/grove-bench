@@ -35,6 +35,11 @@ let phase: 'check' | 'download' = 'check';
 let manualCheck = false;
 let manualDownload = false;
 let restarting = false;
+/** The "Download updates automatically" setting. */
+let downloadByItself = true;
+
+/** Downloaded, but something (antivirus, a clean-up) has deleted it since. */
+const installerGone = () => !!installer && !fs.existsSync(installer);
 
 function setStatus(next: UpdateStatus) {
   status = next;
@@ -74,8 +79,14 @@ function listen() {
 
   autoUpdater.on('update-available', (info) => {
     found = extractInfo(info);
-    if (standing?.state === 'downloaded' && standing.info.version === found.version) {
-      setStatus(standing);
+    // An update that's ready stays, even with a newer one out: a download
+    // clears it first, and would leave nothing to install if it failed or the
+    // app quit before its end. The newer one comes after the restart.
+    const ready = standing?.state === 'downloaded' && !installerGone() ? standing : null;
+    // electron-updater reads this after the event.
+    autoUpdater.autoDownload = downloadByItself && !ready;
+    if (ready) {
+      setStatus(ready);
     } else if (autoUpdater.autoDownload) {
       // electron-updater starts the download itself.
       phase = 'download';
@@ -123,7 +134,8 @@ function stopSchedule() {
 export function initAutoUpdater(win: BrowserWindow, options: { shutdown: () => Promise<void> }) {
   mainWindow = win;
   shutdown = options.shutdown;
-  autoUpdater.autoDownload = getSettings().autoDownloadUpdates;
+  downloadByItself = getSettings().autoDownloadUpdates;
+  autoUpdater.autoDownload = downloadByItself;
   // An update that's downloaded but not installed goes in when the app quits.
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.requestHeaders = SAME_ID_FOR_ALL;
@@ -192,7 +204,8 @@ export function downloadUpdate(): Promise<void> {
  *  an app version that isn't semver), which failed every settings save. */
 export function applyUpdateSettings(settings: Pick<GroveBenchSettings, 'autoDownloadUpdates'>) {
   if (!app.isPackaged) return;
-  autoUpdater.autoDownload = settings.autoDownloadUpdates;
+  downloadByItself = settings.autoDownloadUpdates;
+  autoUpdater.autoDownload = downloadByItself;
   if (settings.autoDownloadUpdates && status?.state === 'available') void startDownload(false);
 }
 
@@ -200,7 +213,7 @@ export function applyUpdateSettings(settings: Pick<GroveBenchSettings, 'autoDown
  *  installer runs now and would stop a copy opened beside it: it opens the
  *  app itself when it's done. False without one, when the caller does. */
 export function reopenWithUpdate(): boolean {
-  if (!app.isPackaged || standing?.state !== 'downloaded' || (installer && !fs.existsSync(installer))) return false;
+  if (!app.isPackaged || standing?.state !== 'downloaded' || installerGone()) return false;
   autoUpdater.quitAndInstall(true, true);
   return true;
 }
@@ -219,7 +232,7 @@ export async function restartToUpdate(): Promise<void> {
   // A second quitAndInstall() call clears electron-updater's record of the
   // first, and its quit hook would then start the installer again.
   if (!app.isPackaged || status?.state !== 'downloaded' || restarting) return;
-  if (installer && !fs.existsSync(installer)) {
+  if (installerGone()) {
     // Restarting would close the app and open nothing.
     logger.warn(`The downloaded update is gone (${installer}); downloading it again`);
     await startDownload(true);
