@@ -74,6 +74,15 @@ describe('matchesKey', () => {
     expect(matchesKey({ key: 'к', code: 'KeyR' }, 'b')).toBe(false);
   });
 
+  it('finds the comma by its key there too, and by what it types elsewhere', () => {
+    expect(matchesKey({ key: ',', code: 'Comma' }, ',')).toBe(true);
+    expect(matchesKey({ key: 'б', code: 'Comma' }, ',')).toBe(true);
+    expect(matchesKey({ key: ',', code: 'KeyW' }, ',')).toBe(true);
+    expect(matchesKey({ key: 'w', code: 'Comma' }, ',')).toBe(false);
+    expect(matchesKey({ key: ';', code: 'Comma' }, ',')).toBe(false);
+    expect(matchesKey({ key: 'к', code: 'KeyR' }, ',')).toBe(false);
+  });
+
   it('does not take a named key or punctuation for a letter', () => {
     expect(matchesKey({ key: 'Process', code: 'KeyR' }, 'r')).toBe(false);
     expect(matchesKey({ key: ';', code: 'KeyR' }, 'r')).toBe(false);
@@ -114,6 +123,7 @@ describe('thread shortcuts inside the Preview page', () => {
 describe('Settings shortcut inside the Preview page', () => {
   it('is handed back to Grove', () => {
     expect(isGroveWindowShortcut({ key: ',', ctrl: true, shift: false, alt: false })).toBe(true);
+    expect(isGroveWindowShortcut({ key: 'б', code: 'Comma', ctrl: true, shift: false, alt: false })).toBe(true);
   });
 });
 

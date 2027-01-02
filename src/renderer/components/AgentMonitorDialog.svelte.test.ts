@@ -112,6 +112,13 @@ describe('AgentMonitorDialog', () => {
     expect(mockGroveBench.stopSession).toHaveBeenCalledWith('work');
   });
 
+  it("shows the command a shell runs under the agent's words for it", async () => {
+    backgroundTaskStore.setLive('work', [{ taskId: 'sh1', taskType: 'local_bash', description: 'Start the server', command: 'npm run dev' }]);
+    const dialog = await openMonitor();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Show Start the server' }));
+    expect(within(dialog).getByText('npm run dev')).toBeInTheDocument();
+  });
+
   it('keeps the keyboard by a row whose Stop button goes', async () => {
     const dialog = await openMonitor();
     const stop = within(dialog).getByRole('button', { name: 'Interrupt the turn in Fix OAuth refresh' });
@@ -125,6 +132,7 @@ describe('AgentMonitorDialog', () => {
   it("shows a subagent's ask, and opens the thread it is in", async () => {
     const dialog = await openMonitor();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Show Find the callers' }));
+    expect(within(dialog).getByRole('button', { name: 'Show Find the callers' })).toHaveAttribute('aria-current', 'true');
     const details = within(dialog).getByRole('complementary', { name: 'Details' });
     expect(within(details).getByText('Find every caller of setActiveTab.')).toBeInTheDocument();
     expect(within(details).getByText('in the turn')).toBeInTheDocument();

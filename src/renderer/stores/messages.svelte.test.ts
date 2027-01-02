@@ -6,8 +6,10 @@ import { messageStore, settlePrompts, TAKE_BACK_MS, type ChatUserMessage } from 
 import { userMessageLabel } from '../lib/message-label.js';
 import { loadQueues, saveFirstMessage } from '../lib/queue-storage.js';
 import { formatResetTime } from '../lib/reset-time.js';
+import { sayError } from '../lib/os-notify.js';
 import { MAX_TOTAL_SIZE } from '../lib/file-attachments.js';
 import { store as sessionStore } from './sessions.svelte.js';
+import { announcer } from './announcer.svelte.js';
 import { checkpointStore } from './checkpoints.svelte.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
 import { backgroundTaskStore } from './backgroundTask.svelte.js';
@@ -701,6 +703,44 @@ describe('OS notification triggers', () => {
     );
   });
 
+  it("doesn't read out that a turn failed right after its error was, but does when more came in between", async () => {
+    const settle = () => new Promise((r) => setTimeout(r));
+    const fail = (message: string) => {
+      messageStore.ingestEvent(SID, { type: 'error', message });
+      sayError(SID, message);
+    };
+    const end = (isError: boolean) => messageStore.ingestEvent(SID, { type: 'result', subtype: 'success', isError });
+    mockGroveBench.notify.mockClear();
+    mockGroveBench.notify.mockResolvedValue(true);
+    sessionStore.activeSessionId = SID;
+    announcer.lines = [];
+    try {
+      fail('Sign in again');
+      end(true);
+      await settle();
+      expect(announcer.lines.map((l) => l.text)).toEqual(['Sign in again']);
+      // The notification, for when the window isn't in front, comes all the same.
+      expect(mockGroveBench.notify).toHaveBeenCalledTimes(1);
+
+      announcer.lines = [];
+      fail('No checkpoint');
+      messageStore.ingestEvent(SID, { type: 'assistant_text', text: 'On it', uuid: 'u1' });
+      end(true);
+      await settle();
+      expect(announcer.lines.map((l) => l.text)).toEqual(['No checkpoint', 'Agent turn ended with an error']);
+
+      announcer.lines = [];
+      fail('No checkpoint');
+      end(false);
+      await settle();
+      expect(announcer.lines.map((l) => l.text)).toEqual(['No checkpoint', 'Agent finished a turn']);
+    } finally {
+      mockGroveBench.notify.mockReset().mockResolvedValue(false);
+      sessionStore.activeSessionId = null;
+      announcer.lines = [];
+    }
+  });
+
   it('notifies permission requests with the tool name', () => {
     messageStore.ingestEvent(SID, {
       type: 'permission_request', toolName: 'Bash', toolInput: {}, toolUseId: 't1', requestId: 'r1',
@@ -1031,7 +1071,60 @@ describe('ingestEvent — tool_progress', () => {
     const activity = messageStore.getActivity(SID);
     expect(activity.activity).toBe('tool_starting');
     expect(activity.toolName).toBe('Bash');
-    expect(activity.elapsedSeconds).toBe(5);
+    expect(messageStore.getToolSeconds(SID, 'tu-p')).toBe(5);
+  });
+
+  describe('how long a tool has run', () => {
+    const call = (toolUseId: string, parentToolUseId?: string): AgentEvent =>
+      ({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: { command: 'npm test' }, toolUseId, uuid: toolUseId, ...(parentToolUseId ? { parentToolUseId } : {}) });
+    const seconds = (...ids: string[]) => ids.map((id) => messageStore.getToolSeconds(SID, id));
+    beforeEach(() => { vi.useFakeTimers({ now: 1_000_000 }); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('counts from when it started, and goes by what the agent says', () => {
+      messageStore.ingestEvent(SID, call('a'));
+      vi.advanceTimersByTime(12_000);
+      expect(seconds('a')).toEqual([12]);
+      messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'a', elapsedSeconds: 30 });
+      vi.advanceTimersByTime(5_000);
+      expect(seconds('a')).toEqual([35]);
+      messageStore.ingestEvent(SID, { type: 'tool_result', toolUseId: 'a', content: 'ok', isError: false });
+      expect(seconds('a')).toEqual([0]);
+    });
+
+    it('leaves out the wait for a permission', () => {
+      messageStore.ingestEvent(SID, call('a'));
+      messageStore.ingestEvent(SID, { type: 'permission_request', requestId: 'r', toolUseId: 'a', toolName: 'Bash', toolInput: {} });
+      vi.advanceTimersByTime(60_000);
+      expect(seconds('a')).toEqual([0]);
+      messageStore.ingestEvent(SID, { type: 'permission_resolved', requestId: 'r', toolUseId: 'a', decision: 'allow' });
+      vi.advanceTimersByTime(4_000);
+      expect(seconds('a')).toEqual([4]);
+    });
+
+    it('waits for word of a call that may be behind another', () => {
+      messageStore.ingestEvent(SID, call('a'));
+      messageStore.ingestEvent(SID, call('b'));
+      vi.advanceTimersByTime(20_000);
+      expect(seconds('a', 'b')).toEqual([20, 0]);
+      messageStore.ingestEvent(SID, { type: 'task_started', taskId: 't', toolUseId: 'b', description: 'Run the tests', taskType: 'local_bash' });
+      vi.advanceTimersByTime(3_000);
+      expect(seconds('b')).toEqual([3]);
+    });
+
+    it("doesn't count from a replay, which doesn't say when it started", () => {
+      messageStore.replayEvents(SID, [call('a')]);
+      vi.advanceTimersByTime(3_000);
+      expect(seconds('a')).toEqual([0]);
+    });
+
+    it("counts a subagent's call without naming it as what the thread is at", () => {
+      messageStore.ingestEvent(SID, { type: 'activity', activity: 'generating' });
+      messageStore.ingestEvent(SID, call('sub', 'agent'));
+      messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'sub', elapsedSeconds: 30 });
+      expect(seconds('sub')).toEqual([30]);
+      expect(messageStore.getActivity(SID)).toMatchObject({ activity: 'generating' });
+    });
   });
 });
 
@@ -1100,6 +1193,69 @@ describe('ingestEvent — background tasks', () => {
     tasks = backgroundTaskStore.get(SID);
     expect(tasks[0].status).toBe('completed');
     expect(tasks[0].summary).toBe('Found 3 endpoints');
+  });
+
+  it('says nothing of a task the turn waits on, unless it moves to the background', async () => {
+    const start: AgentEvent = { type: 'task_started', taskId: 'fg', toolUseId: 'tu', description: 'Run the tests', taskType: 'local_bash', foreground: true };
+    const end: AgentEvent = { type: 'task_notification', taskId: 'fg', taskStatus: 'completed', summary: 'Run the tests', outputFile: '' };
+    const moved: AgentEvent = { type: 'background_tasks_changed', tasks: [{ taskId: 'fg', taskType: 'local_bash', description: 'Run the tests' }] };
+    const notes = () => messageStore.getMessages(SID).flatMap((m) => (m.kind === 'system' ? [m.text] : []));
+    for (const e of [start, end]) messageStore.ingestEvent(SID, e);
+    expect(notes()).toEqual([]);
+    expect(backgroundTaskStore.listed(SID)).toEqual([]);
+
+    const both = ['Background task started: Run the tests (local_bash)', 'Background task completed: Run the tests'];
+    for (const e of [start, moved, end]) messageStore.ingestEvent(SID, e);
+    expect(notes()).toEqual(both);
+    expect(backgroundTaskStore.listed(SID)).toMatchObject([{ taskId: 'fg', status: 'completed' }]);
+    messageStore.destroySession(SID);
+
+    // An older page reads the same.
+    messageStore.replayEvents(SID, [{ type: 'user_message', text: 'Next', uuid: 'u9' }], undefined, 200);
+    messageStore.setPagination(SID, 206, 200);
+    mockGroveBench.getEventHistoryPage.mockResolvedValueOnce({ events: [start, end, start, moved, end], totalCount: 206, startIndex: 0, turn: IDLE_TURN });
+    await messageStore.loadOlderEvents(SID);
+    expect(notes()).toEqual(both);
+  });
+
+  it('says nothing of a subagent the turn waits on when another task starts, its start is not loaded, or its end comes late', () => {
+    const notes = () => messageStore.getMessages(SID).flatMap((m) => (m.kind === 'system' ? [m.text] : []));
+    const agent = { taskId: 'a1', toolUseId: 'tu-agent' };
+    const call: AgentEvent = { type: 'assistant_tool_use', toolName: 'Agent', toolInput: { description: 'Explore' }, toolUseId: 'tu-agent', uuid: 'a' };
+    const start: AgentEvent = { type: 'task_started', ...agent, description: 'Explore', taskType: 'local_agent', foreground: true };
+    const shell: AgentEvent = { type: 'background_tasks_changed', tasks: [{ taskId: 'b1', taskType: 'local_bash', description: 'npm run dev' }] };
+    const at: AgentEvent = { type: 'task_progress', ...agent, description: 'Reading api.ts', totalTokens: 1, toolUses: 1, durationMs: 1 };
+    const end: AgentEvent = { type: 'task_notification', ...agent, taskStatus: 'completed', summary: '', outputFile: '' };
+    const result = { type: 'result', subtype: 'success', isError: false } as AgentEvent;
+    const listed = () => backgroundTaskStore.listed(SID).map((t) => t.taskId);
+
+    for (const e of [call, start, shell, at]) messageStore.ingestEvent(SID, e);
+    expect(listed()).toEqual(['b1']);
+    messageStore.ingestEvent(SID, end);
+    expect(notes()).toEqual([]);
+
+    // The turn ends with no word of it, which comes after.
+    for (const e of [start, result]) messageStore.ingestEvent(SID, e);
+    expect(backgroundTaskStore.isRunningFor(SID, 'tu-agent')).toBe(false);
+    for (const e of [at, end]) messageStore.ingestEvent(SID, e);
+    expect(listed()).toEqual(['b1']);
+    expect(notes()).toEqual([]);
+
+    // Reloaded, with its start and its call in an older page.
+    messageStore.clearSession(SID);
+    messageStore.replayEvents(SID, [at]);
+    messageStore.applyTurnState(SID, { midTurn: true, pendingPromptIds: [], agentLive: true }, false);
+    messageStore.ingestEvent(SID, at);
+    expect(listed()).toEqual([]);
+    messageStore.ingestEvent(SID, end);
+    expect(notes()).toEqual([]);
+  });
+
+  it('names a background task by its call when nothing else does, and never by its id', () => {
+    const notes = () => messageStore.getMessages(SID).flatMap((m) => (m.kind === 'system' ? [m.text] : []));
+    const end: AgentEvent = { type: 'task_notification', taskId: 'a1', toolUseId: 'tu-agent', taskStatus: 'completed', summary: '', outputFile: '' };
+    messageStore.replayEvents(SID, [end, { type: 'assistant_tool_use', toolName: 'Agent', toolInput: { description: 'Explore' }, toolUseId: 'tu-agent', uuid: 'a' }, end]);
+    expect(notes()).toEqual(['Background task completed', 'Background task completed: Explore']);
   });
 
   it('keeps running tasks across a turn result (they outlive the turn and survive an interrupt)', () => {
@@ -2155,10 +2311,79 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
     expect(pendingById()).toEqual({ own: false, fg: false, 'fg-child': false, bg: false, 'bg-child': true });
   });
 
+  it("leaves running what a subagent under a background one is at, after an interrupt and a reload", () => {
+    const call = (toolUseId: string, toolName: string, parentToolUseId?: string) => ev({ type: 'assistant_tool_use', toolName, toolInput: {}, toolUseId, uuid: toolUseId, ...(parentToolUseId ? { parentToolUseId } : {}) });
+    const events = [
+      ev({ type: 'user_message', text: 'Go', uuid: 'u1' }),
+      call('bg', 'Agent'),
+      ev({ type: 'task_started', taskId: 'task-bg', toolUseId: 'bg', description: 'Check', taskType: 'local_agent' }),
+      ev({ type: 'background_tasks_changed', tasks: [{ taskId: 'task-bg', description: 'Check', taskType: 'local_agent' }] }),
+      ev({ type: 'tool_result', toolUseId: 'bg', content: 'Started', isError: false }),
+      call('nested', 'Agent', 'bg'),
+      ev({ type: 'task_started', taskId: 'task-nested', toolUseId: 'nested', description: 'Look', taskType: 'local_agent' }),
+      call('nested-child', 'Bash', 'nested'),
+      // A subagent the background one waits on isn't in the agent's list.
+      ev({ type: 'background_tasks_changed', tasks: [{ taskId: 'task-bg', description: 'Check', taskType: 'local_agent' }] }),
+      call('own', 'Bash'),
+    ];
+    const pending = () => messageStore.getMessages(SID).flatMap((m) => (m.kind === 'tool_call' && m.pending ? [m.toolUseId] : []));
+    for (const e of events) messageStore.ingestEvent(SID, e);
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+    expect(pending()).toEqual(['nested', 'nested-child']);
+
+    messageStore.destroySession(SID);
+    messageStore.replayEvents(SID, [...events, ev({ type: 'result', subtype: 'success', isError: false })]);
+    expect(pending()).toEqual(['nested', 'nested-child']);
+    // As a pane does once the page is in.
+    messageStore.applyTurnState(SID, { midTurn: false, pendingPromptIds: [], agentLive: true, backgroundTasks: [{ taskId: 'task-bg', description: 'Check', taskType: 'local_agent' }] }, false);
+    expect(pending()).toEqual(['nested', 'nested-child']);
+
+    // With its agent gone, none of them runs.
+    messageStore.applyTurnState(SID, IDLE_TURN, false);
+    expect(pending()).toEqual([]);
+  });
+
+  it("counts on a background subagent's running call as the turn ends, and no longer the turn's own", () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const e of [
+        ev({ type: 'assistant_tool_use', toolName: 'Agent', toolInput: {}, toolUseId: 'bg', uuid: 'bg' }),
+        ev({ type: 'task_started', taskId: 'task-bg', toolUseId: 'bg', description: 'Check', taskType: 'local_agent' }),
+        ev({ type: 'tool_result', toolUseId: 'bg', content: 'Started', isError: false }),
+        ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId: 'bg-child', uuid: 'c', parentToolUseId: 'bg' }),
+        ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId: 'own', uuid: 'o' }),
+      ]) messageStore.ingestEvent(SID, e);
+      vi.advanceTimersByTime(20_000);
+      messageStore.ingestEvent(SID, ev({ type: 'result', subtype: 'success', isError: false }));
+      expect(messageStore.getToolSeconds(SID, 'bg-child')).toBe(20);
+      expect(messageStore.getToolSeconds(SID, 'own')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("settles a background subagent's calls too when the agent itself stopped", () => {
     seedSubagents();
     messageStore.markSessionStopped(SID);
     expect(pendingById()['bg-child']).toBe(false);
+  });
+
+  it("an interrupt leaves a background subagent's prompts open, and closes the stopped turn's", () => {
+    seedSubagents();
+    const ask = (toolUseId: string) => ev({ type: 'permission_request', requestId: `perm-${toolUseId}`, toolUseId, toolName: 'Bash', toolInput: { command: 'npm test' } });
+    // 'flow': a workflow's agent, whose call the thread never shows.
+    for (const id of ['own', 'fg-child', 'bg-child', 'flow']) messageStore.ingestEvent(SID, ask(id));
+    messageStore.ingestEvent(SID, ev({ type: 'elicitation_request', requestId: 'mcp', request: { serverName: 'jira', message: 'Which one?' } }));
+    messageStore.ingestEvent(SID, ev({ type: 'limit_request', requestId: 'limit', limit: 'dailySpend', used: 5, reachedAt: 5, nextAllowance: 10 }));
+    const waiting = () => messageStore.getMessages(SID).flatMap((m) => ('requestId' in m && !m.resolved ? [m.requestId] : []));
+
+    messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+    expect(waiting()).toEqual(['perm-bg-child', 'perm-flow', 'mcp', 'limit']);
+    expect(messageStore.getMessages(SID).find((m) => m.kind === 'tool_call' && m.toolUseId === 'bg-child')).toMatchObject({ pending: true, awaitingPermission: true });
+
+    // Main says which of the rest went with the turn.
+    messageStore.ingestEvent(SID, ev({ type: 'elicitation_resolved', requestId: 'mcp', action: 'cancel' }));
+    expect(waiting()).toEqual(['perm-bg-child', 'perm-flow', 'limit']);
   });
 
   describe('what asks while a stop is under way', () => {
@@ -2186,6 +2411,18 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
       expect(waiting()).toEqual(['perm-bg-child', 'perm-nested-child']);
     });
 
+    it("holds a prompt whose call the thread doesn't show until the stop is over", () => {
+      seedSubagents();
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      messageStore.ingestEvent(SID, ask('ended'));
+      messageStore.ingestEvent(SID, ask('flow'));
+      messageStore.ingestEvent(SID, ev({ type: 'permission_resolved', requestId: 'perm-ended', toolUseId: 'ended', decision: 'deny' }));
+      expect(waiting()).toEqual([]);
+
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual(['perm-flow']);
+    });
+
     it("drops a background subagent's too when the agent itself is stopping", () => {
       seedSubagents();
       messageStore.markSessionStopped(SID);
@@ -2205,6 +2442,29 @@ describe('settlePrompts (one way to settle unanswered prompts, for every caller)
 
       messageStore.ingestEvent(SID, modeSync);
       expect(waiting()).toEqual(['open', 'limit']);
+    });
+
+    it("holds what a background subagent asks when its start isn't in the loaded history", () => {
+      messageStore.replayEvents(SID, [ev({ type: 'user_message', text: 'Go', uuid: 'u1' })]);
+      messageStore.applyTurnState(SID, { midTurn: true, pendingPromptIds: [], agentLive: true, backgroundTasks: [{ taskId: 'task-bg', taskType: 'local_agent', description: 'Check' }] }, false);
+      messageStore.ingestEvent(SID, ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId: 'bg-child', uuid: 'c', parentToolUseId: 'bg' }));
+      messageStore.ingestEvent(SID, ev({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId: 'own', uuid: 'o' }));
+      messageStore.markSessionStopped(SID, { byUser: true, keepBackground: true });
+      for (const id of ['bg-child', 'own', 'ended']) messageStore.ingestEvent(SID, ask(id));
+      messageStore.ingestEvent(SID, ev({ type: 'elicitation_request', requestId: 'mcp', request: { serverName: 'jira', message: 'Which one?' } }));
+      // Main says which went with the turn.
+      messageStore.ingestEvent(SID, ev({ type: 'permission_resolved', requestId: 'perm-ended', toolUseId: 'ended', decision: 'deny' }));
+
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual(['perm-bg-child', 'mcp']);
+    });
+
+    it('drops what came while the agent itself was stopping, though it had a background subagent', () => {
+      seedSubagents();
+      messageStore.markSessionStopped(SID);
+      messageStore.ingestEvent(SID, ask('flow'));
+      messageStore.ingestEvent(SID, modeSync);
+      expect(waiting()).toEqual([]);
     });
 
     it('drops them when no background subagent could be asking', () => {
@@ -6564,7 +6824,8 @@ describe('ingestEvent — tool_progress summary', () => {
 
     messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'p1', elapsedSeconds: 3 });
 
-    expect(messageStore.getActivity(SID)).toMatchObject({ toolName: 'Bash', toolSummary: 'npm test', toolUseId: 'p1', elapsedSeconds: 3 });
+    expect(messageStore.getActivity(SID)).toMatchObject({ toolName: 'Bash', toolSummary: 'npm test', toolUseId: 'p1' });
+    expect(messageStore.getToolSeconds(SID, 'p1')).toBe(3);
   });
 
   it('keeps the summary across progress for the same call', () => {
@@ -6574,7 +6835,8 @@ describe('ingestEvent — tool_progress summary', () => {
     messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'p3', elapsedSeconds: 1 });
     messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'p3', elapsedSeconds: 2 });
 
-    expect(messageStore.getActivity(SID)).toMatchObject({ toolSummary: 'npm run build', elapsedSeconds: 2 });
+    expect(messageStore.getActivity(SID)).toMatchObject({ toolSummary: 'npm run build' });
+    expect(messageStore.getToolSeconds(SID, 'p3')).toBe(2);
   });
 });
 

@@ -67,6 +67,8 @@ export interface MonitorShell {
   /** The Monitor tool's watch, or a background shell (a dev server, a watcher). */
   kind: 'shell' | 'monitor';
   description: string;
+  /** What it runs, when the agent said and the description isn't it. */
+  command?: string;
   stopping: boolean;
 }
 
@@ -103,8 +105,8 @@ export interface MonitorSource {
   /** What it waits for you on (the sidebar's line), when it does. */
   waiting: string | null;
   messages: readonly ChatMessage[];
-  /** Running tools' elapsed seconds, by toolUseId. */
-  progress: Readonly<Record<string, { elapsedSeconds: number }>>;
+  /** How long a tool call has run, in seconds (0: not known). */
+  toolSeconds: (toolUseId: string) => number;
   tasks: readonly BackgroundTask[];
   /** The agent's live shells and monitors (backgroundTaskStore.runningShells). */
   shells: readonly LiveBackgroundTask[];
@@ -166,7 +168,7 @@ function subagentOf(src: MonitorSource, calls: readonly ChatToolCallMessage[], c
   if (!call.pending && !taskRunning) return null;
   const own = calls.filter((c) => c.parentToolUseId === call.toolUseId);
   const current = own.findLast((c) => c.pending);
-  const seconds = current ? src.progress[current.toolUseId]?.elapsedSeconds : undefined;
+  const seconds = current ? src.toolSeconds(current.toolUseId) : 0;
   const { agentType, prompt } = agentCallInput(call);
   const background = !call.pending && taskRunning;
   return {
@@ -247,6 +249,7 @@ export function monitorThread(src: MonitorSource): MonitorThread {
       taskId: sh.taskId,
       kind: sh.shellKind === 'monitor' || (!!sh.taskType && MONITOR_TASK_TYPES.has(sh.taskType)) ? 'monitor' : 'shell',
       description: sh.description,
+      ...(sh.command && sh.command !== sh.description ? { command: sh.command } : {}),
       stopping: !!src.tasks.find((t) => t.taskId === sh.taskId)?.stopping,
     })),
   };
@@ -268,6 +271,6 @@ export function searchText(t: MonitorThread): string {
   return [
     t.title, t.project, t.branch, t.agent, doing(t.doing),
     ...t.subagents.flatMap((a) => [a.type, a.description, doing(a.doing)]),
-    ...t.shells.map((sh) => sh.description),
+    ...t.shells.map((sh) => `${sh.description} ${sh.command ?? ''}`),
   ].join('\n').toLowerCase();
 }

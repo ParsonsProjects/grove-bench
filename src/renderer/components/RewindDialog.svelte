@@ -7,8 +7,9 @@
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { canRewindThread } from '../lib/agent-commands.js';
-  import { FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
+  import { AGENTS_STOP, FILES_REPLACED, linkedStay, othersGoToo, startsAfresh } from '../lib/rewind-text.js';
   import { otherThreadsHere } from '../lib/folder-sharers.js';
+  import { agentsInBackground } from '../lib/thread-working.js';
   import ReopenFollowUps from './ReopenFollowUps.svelte';
   import { endedSince, reopenFollowUps } from '../lib/rewind-follow-ups.js';
   import { errorMessage } from '../../shared/error-message.js';
@@ -27,6 +28,7 @@
 
   /** Files don't go back unseen: with no preview, only the thread can. */
   let filesUnseen = $derived(previewError !== null && !conversationOnly);
+  let previewPending = $derived(loadingDiff && !conversationOnly);
 
   let rewindPoints = $derived(messageStore.getRewindPoints(sessionId));
   let target = $derived(messageStore.getRewindDialogTarget(sessionId));
@@ -34,7 +36,7 @@
    *  conversation can be rewound; its files stay as they are. */
   let noGit = $derived(!!store.sessions.find((s) => s.id === sessionId)?.noGit);
   /** Linked projects' worktrees aren't checkpointed: their files stay. */
-  let linkedNames = $derived((store.sessions.find((s) => s.id === sessionId)?.linkedRepos ?? []).map((r) => store.repoDisplayName(r)));
+  let linkedNames = $derived((store.sessions.find((s) => s.id === sessionId)?.linkedRepos ?? []).map((r) => store.nameInThread(sessionId, r)));
   /** An agent that can't forget part of a thread starts afresh after a rewind. */
   let canForget = $derived(canRewindThread(sessionId));
   let agentName = $derived(agentsStore.get(store.sessions.find((s) => s.id === sessionId)?.agentType)?.displayName ?? 'The agent');
@@ -156,6 +158,11 @@
             {othersGoToo(others)}
           </span>
         {/if}
+        {#if agentsInBackground(sessionId)}
+          <span class="text-foreground text-xs block mt-1" data-testid="rewind-stops-agents">
+            {AGENTS_STOP}
+          </span>
+        {/if}
         {#if !canForget}
           <span class="text-muted-foreground text-xs block mt-1" data-testid="rewind-starts-afresh">
             {startsAfresh(agentName)}
@@ -228,7 +235,7 @@
       <Button
         variant="destructive"
         busy={rewinding}
-        disabled={!selectedId || filesUnseen}
+        disabled={!selectedId || filesUnseen || previewPending}
         onclick={handleRewind}
       >
         {rewinding ? 'Rewinding…' : 'Rewind'}

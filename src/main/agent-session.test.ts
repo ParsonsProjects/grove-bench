@@ -74,6 +74,7 @@ vi.mock('./worktree-manager.js', () => ({
   worktreeManager: {
     isInWorktreeFolder: vi.fn(async (dir: string) => dir.includes('grove-worktrees')),
     saveProviderSessionId: vi.fn().mockResolvedValue(undefined),
+    saveRewoundSession: vi.fn().mockResolvedValue(undefined),
     updateLastActive: vi.fn().mockResolvedValue(undefined),
     getProviderSessionId: vi.fn().mockResolvedValue(undefined),
     saveModel: vi.fn().mockResolvedValue(undefined),
@@ -90,6 +91,8 @@ vi.mock('./worktree-manager.js', () => ({
     getToldConventions: vi.fn().mockResolvedValue(undefined),
     saveLinkNote: vi.fn().mockResolvedValue(undefined),
     getLinkNote: vi.fn().mockResolvedValue(undefined),
+    saveRefusedProjects: vi.fn().mockResolvedValue(undefined),
+    getRefusedProjects: vi.fn().mockResolvedValue([]),
     saveSettingUp: vi.fn().mockResolvedValue(undefined),
     getSettingUp: vi.fn().mockResolvedValue([]),
     writeAgentSettings: vi.fn().mockResolvedValue(undefined),
@@ -148,6 +151,7 @@ vi.mock('./checkpoints.js', () => {
     capture = vi.fn().mockResolvedValue(true);
     captureBaseline = vi.fn().mockResolvedValue(true);
     restore = vi.fn().mockResolvedValue('kept-copy');
+    checkRestore = vi.fn().mockResolvedValue(undefined);
     restoreKept = vi.fn().mockResolvedValue('kept-copy-2');
     restoreNoted = vi.fn().mockResolvedValue(undefined);
     unfinishedRestore = vi.fn(async () => leftRestore.value);
@@ -158,7 +162,7 @@ vi.mock('./checkpoints.js', () => {
     list = vi.fn().mockResolvedValue([]);
     diff = vi.fn().mockResolvedValue('');
   }
-  return { CheckpointManager: MockCheckpointManager };
+  return { CheckpointManager: MockCheckpointManager, someOf: (files: readonly string[]) => files.join(', ') };
 });
 
 // Mock the adapter registry with a controllable mock adapter
@@ -264,7 +268,7 @@ interface MockQueryControl {
   emitEvent: (event: AdapterEvent) => void;
   finish: () => void;
   error: (err: Error) => void;
-  permissionHandler: ((req: any) => Promise<PermissionResponse>) | null;
+  permissionHandler: ((req: any, signal?: AbortSignal) => Promise<PermissionResponse>) | null;
 }
 
 class MockAdapter implements AgentAdapter {
@@ -1993,6 +1997,20 @@ describe('AgentSessionManager: a project change the agent has not heard of yet',
   });
 });
 
+describe('AgentSessionManager: two projects whose folders have the same name', () => {
+  it('tells them apart to the agent, and when a crash cut the setup of one off', async () => {
+    const [work, play] = [path.resolve('/work/api'), path.resolve('/play/api')];
+    vi.mocked(worktreeManager.getSettingUp).mockResolvedValueOnce(['', work, play]);
+    const linked = [{ repoPath: work, path: path.resolve('/wt/w1'), branch: 'feat' }];
+    await sessionManager.createSession({ id: 'test-same-name', branch: 'feat', cwd: '/wt/a1', repoPath: path.resolve('/mine/api'), linked, window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession('test-same-name')?.queryHandle).toBeTruthy());
+    expect(mockAdapter.lastConfig!.appendSystemPrompt).toContain(`- work/api: ${linked[0].path} (the project's own folder, ${work},`);
+    expect(mockAdapter.lastConfig!.folderNames).toEqual({ [linked[0].path]: 'work/api' });
+    expect(JSON.stringify(sessionManager.getEventHistory('test-same-name'))).toContain("It doesn't work in play/api yet");
+    await sessionManager.destroySession('test-same-name');
+  });
+});
+
 describe('AgentSessionManager: a quit while a project is added', () => {
   const web = { repoPath: path.resolve('/code/web'), path: path.resolve('/wt/web1'), branch: 'feat' };
   afterEach(() => {
@@ -2103,7 +2121,11 @@ describe('AgentSessionManager: the agent asks to work in another project', () =>
     await answer('test-ask-no', 'Not in this thread');
     await refused;
     expect(linkProject.make).not.toHaveBeenCalled();
+    expect(worktreeManager.saveRefusedProjects).toHaveBeenCalledWith('test-ask-no', [b.repoPath]);
     await sessionManager.destroySession('test-ask-no');
+    vi.mocked(worktreeManager.getRefusedProjects).mockResolvedValueOnce([b.repoPath]);
+    await expect((await working('test-ask-no-later')).config.projectOperations!.link('b')).rejects.toThrow("doesn't want");
+    await sessionManager.destroySession('test-ask-no-later');
 
     linkProject.make.mockRejectedValue(new Error('feat is checked out in b.'));
     const second = await working('test-ask-fail');
@@ -3810,6 +3832,89 @@ describe('AgentSessionManager.interruptQuery()', () => {
     expect(mockAdapter.startCallCount).toBe(1); // no respawn
 
     await sessionManager.destroySession('test-interrupt-perm');
+  });
+
+  describe('with a background subagent at work', () => {
+    const id = 'test-interrupt-agents';
+    const baseSettings = () => ({ defaultSystemPromptAppend: null, toolAllowRules: [], toolDenyRules: [], workingDirectories: [], cavemanMode: 'off' });
+    const ask = (toolUseId: string, signal?: AbortSignal) => mockAdapter.control!.permissionHandler!({
+      requestId: '', toolName: 'Bash', toolUseId, toolInput: { command: 'npm test' }, toolCategory: 'execute',
+    }, signal);
+    const call = (toolUseId: string, parentToolUseId?: string): AdapterEvent => ({
+      type: 'assistant_tool_use', toolName: 'Bash', toolInput: {}, toolUseId, uuid: `u-${toolUseId}`, ...(parentToolUseId ? { parentToolUseId } : {}),
+    });
+    const running = (taskType: string): AdapterEvent => ({ type: 'background_tasks_changed', tasks: [{ taskId: 't1', taskType, description: 'Explore' }] });
+    const waiting = () => sessionManager.turnState(id).pendingPromptIds.length;
+
+    beforeEach(async () => {
+      settingsMock.getSettings.mockImplementation(() => ({ ...baseSettings(), turnToolCallLimit: 1 }));
+      await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+      await vi.waitFor(() => expect(mockAdapter.lastConfig?.beforeToolUse).toBeDefined());
+      await sessionManager.sendMessage(id, 'go');
+    });
+    afterEach(async () => {
+      await sessionManager.destroySession(id);
+      settingsMock.getSettings.mockImplementation(baseSettings);
+    });
+
+    it("denies the turn's own request, and leaves the subagent's for the user to answer", async () => {
+      mockAdapter.control!.emitEvent(running('local_agent'));
+      mockAdapter.control!.emitEvent(call('own'));
+      mockAdapter.control!.emitEvent(call('sub', 'agent'));
+      const own = ask('own');
+      const sub = ask('sub');
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.eventHistory.filter((e) => e.type === 'assistant_tool_use')).toHaveLength(2));
+
+      await sessionManager.interruptQuery(id);
+      expect(await own).toMatchObject({ behavior: 'deny', message: 'Query stopped by user' });
+      const [requestId] = sessionManager.turnState(id).pendingPromptIds;
+      expect(waiting()).toBe(1);
+      expect(sessionManager.respondToPermission(id, { requestId, behavior: 'allow' })).toBe(true);
+      expect(await sub).toMatchObject({ behavior: 'allow' });
+    });
+
+    it('leaves one that nothing says who asked until the agent takes it back', async () => {
+      mockAdapter.control!.emitEvent(running('local_workflow'));
+      await vi.waitFor(() => expect(sessionManager.isWorking(id)).toBe(true));
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.liveBackgroundTasks).toHaveLength(1));
+      const stopped = new AbortController();
+      const unknown = ask('unknown', stopped.signal);
+      await sessionManager.interruptQuery(id);
+      expect(waiting()).toBe(1);
+      stopped.abort();
+      expect(await unknown).toMatchObject({ behavior: 'deny' });
+      expect(waiting()).toBe(0);
+    });
+
+    it('leaves an MCP question and a limit question, which the agent takes back if the stopped turn asked', async () => {
+      mockAdapter.control!.emitEvent(running('local_agent'));
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.liveBackgroundTasks).toHaveLength(1));
+      const before = mockAdapter.lastConfig!.beforeToolUse!;
+      await before({ toolName: 'Bash', toolUseId: 'tu_1' });
+      const held = before({ toolName: 'Bash', toolUseId: 'tu_2' });
+      const turn = new AbortController();
+      const asked = mockAdapter.lastConfig!.onElicitation!({ serverName: 'jira', message: 'Which one?' } as never, new AbortController().signal);
+      const ownAsked = mockAdapter.lastConfig!.onElicitation!({ serverName: 'jira', message: 'And this?' } as never, turn.signal);
+      await sessionManager.interruptQuery(id);
+      turn.abort();
+      expect(await ownAsked).toEqual({ action: 'cancel' });
+
+      const [mcpId, limitId] = sessionManager.turnState(id).pendingPromptIds;
+      expect(waiting()).toBe(2);
+      expect(sessionManager.respondToElicitation(id, mcpId, { action: 'decline' })).toBe(true);
+      expect(await asked).toEqual({ action: 'decline' });
+      sessionManager.respondToLimit(id, limitId, 'continue');
+      expect(await held).toBe('continue');
+    });
+
+    it('denies all of them when only a shell runs on', async () => {
+      mockAdapter.control!.emitEvent(running('local_bash'));
+      await vi.waitFor(() => expect(sessionManager.getSession(id)!.liveBackgroundTasks).toHaveLength(1));
+      const own = ask('not-read-yet');
+      await sessionManager.interruptQuery(id);
+      expect(await own).toMatchObject({ behavior: 'deny' });
+      expect(waiting()).toBe(0);
+    });
   });
 
   it('falls back to stopQuery (respawn) when interrupt throws', async () => {
@@ -6515,7 +6620,7 @@ describe('AgentSessionManager.sendMessage()', () => {
     });
     // The checkpoint is labelled as the chat shows the message.
     const session = sessionManager.getSession('test-send-files')!;
-    expect(session.checkpoints.capture).toHaveBeenLastCalledWith('test-send-files', expect.any(String), expect.any(String), '[spec.pdf] Summarise');
+    expect(session.checkpoints.capture).toHaveBeenLastCalledWith('test-send-files', expect.any(String), expect.any(String), '[spec.pdf] Summarise', expect.any(Function));
 
     await sessionManager.destroySession('test-send-files');
   });
@@ -6863,6 +6968,44 @@ describe('AgentSessionManager.steerMessage()', () => {
     expect(sessionManager.getEventHistory('test-steer-read').some((e) => e.type === ('steer_read' as string))).toBe(false);
 
     await sessionManager.destroySession('test-steer-read');
+  });
+
+  it('says in the thread what went with the agent when a Stop has to end it for an unread steer', async () => {
+    const id = 'test-steer-stop-ends';
+    steerOn();
+    await running(id);
+    await sessionManager.sendMessage(id, 'go');
+    const warnings = () => sessionManager.getEventHistory(id).flatMap((e) => (e.type === 'status' && e.level === 'warning' ? [e.message] : []));
+    const stop = async () => {
+      const starts = mockAdapter.startCallCount;
+      expect(sessionManager.steerMessage(id, 'also this', crypto.randomUUID())).toBe('steered');
+      await sessionManager.interruptQuery(id);
+      await vi.waitFor(() => expect(mockAdapter.startCallCount).toBe(starts + 1));
+    };
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [
+      { taskId: 'a1', taskType: 'local_agent', description: 'Check the\nlight theme' },
+      { taskId: 'b1', taskType: 'local_bash', description: 'npm run dev' },
+      { taskId: 'm1', taskType: 'local_bash', shellKind: 'monitor', description: 'Watch CI' },
+      { taskId: 'o1', taskType: 'local_bash', description: 'observer watch', observerOwned: true },
+    ] });
+    mockAdapter.control!.emitEvent({ type: 'scheduled_prompts', prompts: [
+      { id: 'wakeup', dueAt: Date.now() + 600_000, untilExit: true },
+      // Comes back with the conversation.
+      { id: 'cron', recurring: true },
+    ] });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)!.scheduledPrompts).toHaveLength(2));
+
+    await stop();
+    expect(warnings()).toEqual([
+      'To stop the turn, Mock Agent had to be restarted. That also ended what it had in the background: subagent "Check the light theme", shell "npm run dev", monitor "Watch CI", 1 prompt it had scheduled.',
+    ]);
+
+    // Nothing to tell when nothing else went.
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    await sessionManager.sendMessage(id, 'again');
+    await stop();
+    expect(warnings()).toHaveLength(1);
+    await sessionManager.destroySession(id);
   });
 
   it('gives a dropped steer back to the window, unread', async () => {
@@ -7256,6 +7399,67 @@ describe('AgentSessionManager.rewindFiles()', () => {
     await sessionManager.destroySession('test-rewind-midturn');
   });
 
+  /** A thread between turns, with a subagent still at work. */
+  async function withBackgroundAgent(id: string) {
+    await sessionManager.createSession({ id, branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock' });
+    await vi.waitFor(() => expect(sessionManager.getSession(id)?.queryHandle).toBeTruthy());
+    const session = sessionManager.getSession(id)!;
+    await sessionManager.sendMessage(id, 'Explore');
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [{ taskId: 'a1', taskType: 'local_agent', description: 'Explore' }] });
+    mockAdapter.control!.emitEvent({ type: 'result', subtype: 'success', isError: false });
+    await vi.waitFor(() => expect(sessionManager.isMidTurn(id)).toBe(false));
+    const { uuid } = session.eventHistory.find((e) => e.type === 'user_message') as { uuid: string };
+    return { session, uuid, handle: session.queryHandle! };
+  }
+
+  it('puts no files back on their own while a background agent of the thread works', async () => {
+    const { session, uuid, handle } = await withBackgroundAgent('test-rewind-agents');
+    const why = /background agents are still working/;
+    await expect(sessionManager.rewindFiles('test-rewind-agents', uuid, { filesOnly: true })).rejects.toThrow(why);
+    await expect(sessionManager.rewindFiles('test-rewind-agents', 'long-gone')).rejects.toThrow(why);
+    await expect(sessionManager.bringBackFiles('test-rewind-agents', 'kept-copy')).rejects.toThrow(why);
+    expect(session.checkpoints.restore).not.toHaveBeenCalled();
+    expect(session.checkpoints.restoreKept).not.toHaveBeenCalled();
+    expect(session.queryHandle).toBe(handle);
+
+    mockAdapter.control!.emitEvent({ type: 'background_tasks_changed', tasks: [] });
+    await vi.waitFor(() => expect(sessionManager.isWorking('test-rewind-agents')).toBe(false));
+    await sessionManager.bringBackFiles('test-rewind-agents', 'kept-copy');
+    expect(session.checkpoints.restoreKept).toHaveBeenCalled();
+    await sessionManager.destroySession('test-rewind-agents');
+  });
+
+  it('ends the background agents before a rewind restores files, and says they are gone', async () => {
+    const { session, uuid, handle } = await withBackgroundAgent('test-rewind-ends-agents');
+    const close = vi.spyOn(handle, 'close');
+    await sessionManager.rewindFiles('test-rewind-ends-agents', uuid);
+    expect(close.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(session.checkpoints.restore).mock.invocationCallOrder[0]);
+    const sent = vi.mocked(session.window.webContents.send).mock.calls.map((c) => c[1] as unknown);
+    expect(sent).toContainEqual({ type: 'background_tasks_changed', tasks: [], restarted: true });
+    await vi.waitFor(() => expect(session.queryHandle).toBeTruthy());
+    expect(session.queryHandle).not.toBe(handle);
+    await sessionManager.destroySession('test-rewind-ends-agents');
+  });
+
+  it('leaves the background agents running when the files can\'t be restored', async () => {
+    const { session, uuid, handle } = await withBackgroundAgent('test-rewind-refused');
+    vi.mocked(session.checkpoints.checkRestore).mockRejectedValueOnce(new Error("A merge started since then isn't finished."));
+    await expect(sessionManager.rewindFiles('test-rewind-refused', uuid)).rejects.toThrow("isn't finished");
+    expect(session.queryHandle).toBe(handle);
+    expect(session.checkpoints.restore).not.toHaveBeenCalled();
+    expect(session.eventHistory.some((e) => e.type === 'user_message' && e.uuid === uuid)).toBe(true);
+    await sessionManager.destroySession('test-rewind-refused');
+  });
+
+  it('says what a rewind ended when it fails after that', async () => {
+    const { session, uuid } = await withBackgroundAgent('test-rewind-fails-late');
+    vi.mocked(session.checkpoints.restore).mockRejectedValueOnce(new Error('disk full'));
+    await expect(sessionManager.rewindFiles('test-rewind-fails-late', uuid)).rejects.toThrow('disk full');
+    const said = session.eventHistory.flatMap((e) => (e.type === 'status' && e.message.includes('in the background') ? [e.message] : []));
+    expect(said).toEqual([expect.stringMatching(/^The rewind didn't finish, but it ended what .+ had in the background: subagent/)]);
+    await sessionManager.destroySession('test-rewind-fails-late');
+  });
+
   it('leaves an idle agent alone when restoring files only', async () => {
     await sessionManager.createSession({
       id: 'test-rewind-idle', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
@@ -7585,12 +7789,23 @@ describe('AgentSessionManager.rewindFiles()', () => {
     // Started, but not forked yet: that comes with the first prompt.
     expect(session?.pendingResumeAt).toBe('sdk-uuid-1');
 
-    // The persisted id is blanked so a crash before the forked session's
-    // system_init degrades to a fresh conversation, never the old one.
+    // Saved with the point to cut it at, for a thread closed before the
+    // forked session's system_init.
     const { worktreeManager } = await import('./worktree-manager.js');
-    expect(vi.mocked(worktreeManager.saveProviderSessionId)).toHaveBeenCalledWith('test-rewind-fork', '');
+    expect(vi.mocked(worktreeManager.saveRewoundSession)).toHaveBeenCalledWith('test-rewind-fork', { sessionId: 'mock-session-id', at: 'sdk-uuid-1' });
+    expect(vi.mocked(worktreeManager.saveProviderSessionId)).toHaveBeenLastCalledWith('test-rewind-fork', 'mock-session-id');
 
     await sessionManager.destroySession('test-rewind-fork');
+  });
+
+  it('goes back to the same point in a thread closed right after a rewind', async () => {
+    await sessionManager.createSession({
+      id: 'test-rewind-reopened', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+      resumeSessionId: 'old-session', resumeAt: 'sdk-uuid-1',
+    });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    expect(mockAdapter.lastConfig).toMatchObject({ resumeSessionId: 'old-session', resumeAtUuid: 'sdk-uuid-1' });
+    await sessionManager.destroySession('test-rewind-reopened');
   });
 
   it('cancels any pending memory auto-save on rewind', async () => {
@@ -7807,7 +8022,7 @@ describe('AgentSessionManager checkpoint capture', () => {
     finishCapture(true);
     expect(await pending).toBe(true);
     expect(session.queryHandle!.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'Edit the files' }));
-    expect(session.checkpoints.capture).toHaveBeenCalledWith('test-cp-order', expect.any(String), expect.any(String), 'Edit the files');
+    expect(session.checkpoints.capture).toHaveBeenCalledWith('test-cp-order', expect.any(String), expect.any(String), 'Edit the files', expect.any(Function));
 
     await sessionManager.destroySession('test-cp-order');
   });
@@ -7860,6 +8075,31 @@ describe('AgentSessionManager checkpoint capture', () => {
     expect(errorCount()).toBe(2);
 
     await sessionManager.destroySession('test-cp-repeat');
+  });
+
+  it('names each file the checkpoint could not read once, until it can be read again', async () => {
+    await sessionManager.createSession({
+      id: 'test-cp-unread', branch: 'main', cwd: '/repo', repoPath: '/repo', window: makeMockWindow(), adapterType: 'mock',
+    });
+    await vi.waitFor(() => expect(mockAdapter.control).not.toBeNull());
+    mockAdapter.control!.emitEvent({ type: 'system_init', sessionId: 's', model: 'm', tools: [] });
+    await new Promise((r) => setTimeout(r, 50));
+    const session = sessionManager.getSession('test-cp-unread')!;
+    const unread = [['app.mdf'], ['app.mdf', 'app.ldf'], [], ['app.mdf']];
+    for (const files of unread) {
+      vi.mocked(session.checkpoints.capture).mockImplementationOnce(async (_id, _cwd, _uuid, _text, onLeftOut) => {
+        onLeftOut?.([...files.map((file) => ({ path: file, why: 'unreadable' as const })), { path: 'big.iso', why: 'too-large' }]);
+        return true;
+      });
+      await sessionManager.sendMessage('test-cp-unread', 'hello');
+    }
+    expect(session.eventHistory.flatMap((e) => (e.type === 'status' && e.message.startsWith("Couldn't read") ? [e.message] : []))).toEqual([
+      "Couldn't read app.mdf for this message's checkpoint, as another program may have it open. A rewind to here leaves it as it is.",
+      "Couldn't read app.ldf for this message's checkpoint, as another program may have it open. A rewind to here leaves it as it is.",
+      "Couldn't read app.mdf for this message's checkpoint, as another program may have it open. A rewind to here leaves it as it is.",
+    ]);
+
+    await sessionManager.destroySession('test-cp-unread');
   });
 });
 

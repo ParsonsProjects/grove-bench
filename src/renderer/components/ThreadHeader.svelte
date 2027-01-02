@@ -3,7 +3,10 @@
    * The line above a thread: its name and its projects (ThreadProjects), then Done, what opens beside it
    * (Changes, Branch, Terminal, Preview, and Files once it has some) and the menu with everything else about it.
    * While one of those is open its panel has them all as tabs, so the buttons here go and leave the name their room.
+   * With no room for a button, it is a line of the menu instead, which always stays, as does the way back to a chat
+   * under the work.
    */
+  import { untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
   import { store } from '../stores/sessions.svelte.js';
   import { goalStore } from '../stores/goals.svelte.js';
@@ -11,6 +14,7 @@
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { terminalStore } from '../stores/terminal.svelte.js';
+  import { prStore } from '../stores/pr.svelte.js';
   import { previewStore } from '../stores/preview.svelte.js';
   import { threadItemsStore } from '../stores/threadItems.svelte.js';
   import { threadActionsStore, type ThreadAction } from '../stores/threadActions.svelte.js';
@@ -24,6 +28,7 @@
   import StatusBarMcp from './StatusBarMcp.svelte';
   import StatusBarSkills from './StatusBarSkills.svelte';
   import StatusBarPopover from './StatusBarPopover.svelte';
+  import ArrowLeftIcon from '@lucide/svelte/icons/arrow-left';
   import CheckIcon from '@lucide/svelte/icons/check';
   import FileDiffIcon from '@lucide/svelte/icons/file-diff';
   import SquareTerminalIcon from '@lucide/svelte/icons/square-terminal';
@@ -35,13 +40,14 @@
   import { Pulse } from '$lib/components/ui/pulse/index.js';
   import { menuItem, menuSeparator } from '$lib/components/ui/menu/index.js';
 
-  let { sessionId, workOpen, covered = false, onopen }: {
+  let { sessionId, workOpen, covered = false, onopen, class: className = '' }: {
     sessionId: string;
     /** Its work is on show beside or over the thread, with tabs of its own. */
     workOpen: boolean;
     /** The chat is under that work, so the header offers the way back. */
     covered?: boolean;
     onopen: (tab: WorkspaceTab) => void;
+    class?: string;
   } = $props();
 
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
@@ -89,6 +95,81 @@
 
   let menuEl = $state<HTMLElement | null>(null);
 
+  // ── Buttons with no room ──
+  let headerEl = $state<HTMLElement | null>(null);
+  let buttonsEl = $state<HTMLElement | null>(null);
+  /** The buttons (data-fold) that are lines of the menu for now. */
+  let folded = $state.raw<string[]>([]);
+  /** As little of a cut-off name as says which thread this is (px). */
+  const NAME_MIN = 32;
+  /** In the corner of the way back once that is an icon, as on the others. */
+  const backPulse = 'group-data-narrow/header:absolute group-data-narrow/header:top-1 group-data-narrow/header:right-1';
+
+  /** Hides the last button, then the one before, until the rest fit. What the
+   *  menu can't have shrinks after that (data-narrow): `compact` leaves the way
+   *  back its icon and the projects their arrow, `bare` leaves only the way
+   *  back and the menu. All in one go, so nothing is drawn in between. */
+  function foldButtons() {
+    const header = headerEl;
+    const buttons = buttonsEl;
+    // Hidden with its thread: as it was, until that shows.
+    if (!header?.clientWidth || !buttons) return;
+    const all = [...buttons.querySelectorAll<HTMLElement>('[data-fold]')];
+    for (const el of all) el.hidden = false;
+    delete header.dataset.narrow;
+    const name = header.querySelector('h1')!;
+    const edge = header.getBoundingClientRect().right - (parseFloat(getComputedStyle(header).paddingRight) || 0) + 0.5;
+    const crowded = () => buttons.getBoundingClientRect().right > edge || (name.clientWidth < NAME_MIN && name.scrollWidth > name.clientWidth);
+    const gone: string[] = [];
+    /** The keyboard goes on to the menu from what is about to go. */
+    const handOn = (el: Element | null) => {
+      if (el?.contains(document.activeElement)) menuEl?.querySelector<HTMLElement>('[data-popover-trigger]')?.focus();
+    };
+    while (all.length > 0 && crowded()) {
+      const el = all.pop()!;
+      handOn(el);
+      el.hidden = true;
+      gone.unshift(el.dataset.fold!);
+    }
+    if (crowded()) header.dataset.narrow = 'compact';
+    if (crowded()) {
+      handOn(header.querySelector('[data-thread-projects]'));
+      header.dataset.narrow = 'bare';
+    }
+    if (gone.join() !== folded.join()) folded = gone;
+  }
+  $effect(() => {
+    if (!headerEl || !buttonsEl || typeof ResizeObserver === 'undefined') return;
+    // The buttons too: a count or a warning makes them wider.
+    const observer = new ResizeObserver(foldButtons);
+    observer.observe(headerEl);
+    observer.observe(buttonsEl);
+    return () => observer.disconnect();
+  });
+  // A hidden button that goes for good changes no width.
+  $effect(() => {
+    void mcpHealth;
+    untrack(foldButtons);
+  });
+
+  /** Those buttons' lines in the menu: the work's own have tabs while it's open. */
+  let foldedRows = $derived(([
+    { name: 'done', label: 'Done', note: '', run: () => run(() => threadActionsStore.finish(sessionId)) },
+    ...(workOpen ? [] : [
+      { name: 'changes', label: 'Changes', note: changed ? `${changed} file${changed === 1 ? '' : 's'}` : '', run: () => openWork('changes') },
+      { name: 'pr', label: 'Branch', note: session?.noGit ? '' : prStore.branchShip(sessionId).summary ?? '', run: () => openWork('pr') },
+      { name: 'terminal', label: 'Terminal', note: terminalRunning ? 'running' : '', run: () => openWork('terminal') },
+      { name: 'preview', label: 'Preview', note: previewUnseen ? 'the agent used the browser' : '', run: () => openWork('preview') },
+      { name: 'files', label: 'Files', note: `${fileCount}`, run: () => openWork('files') },
+    ]),
+  ]).filter((row) => folded.includes(row.name)));
+
+  /** The line goes with the menu, and the keyboard to the panel's tab. */
+  function openWork(tab: WorkspaceTab) {
+    menuOpen = false;
+    onopen(tab);
+  }
+
   /** The row that was pressed goes with the menu, so the keyboard goes back
    *  to the menu's button first: a dialog the action opens returns it there. */
   function run(action: () => void) {
@@ -123,84 +204,99 @@
 <StatusBarMcp {sessionId} bind:count={mcpCount} bind:health={mcpHealth} bind:connected={mcpConnected} bind:drawerOpen={mcpDrawerOpen} />
 <StatusBarSkills {sessionId} bind:count={skillCount} bind:enabled={skillsOn} bind:suggestions={skillSuggestions} bind:listed={skillsListed} />
 
-<header class="flex items-center gap-3 h-11 pl-4 pr-2 border-b border-border shrink-0 min-w-0" data-thread-header>
-  <h1 dir="auto" class="text-sm font-medium text-foreground truncate min-w-0" {title}>{title}</h1>
-  <ThreadProjects {sessionId} {onopen} />
-  <div class="ml-auto flex items-center gap-0.5 shrink-0">
+<header bind:this={headerEl} class="group/header flex items-center gap-3 h-11 pl-4 pr-2 data-[narrow=bare]:px-1 border-b border-border shrink-0 min-w-0 {className}" data-thread-header>
+  <h1 dir="auto" class="text-sm font-medium text-foreground truncate min-w-0 group-data-[narrow=bare]/header:sr-only" {title}>{title}</h1>
+  <div class="contents group-data-[narrow=bare]/header:hidden" data-thread-projects><ThreadProjects {sessionId} {onopen} /></div>
+  <div bind:this={buttonsEl} class="ml-auto flex items-center gap-0.5 shrink-0">
     {#if covered}
       <!-- What the chat is up to, while it can't be seen. -->
-      <Button variant="quiet" size="sm" class="px-2 gap-1.5" onclick={() => messageStore.setActiveTab(sessionId, 'activity')} title="Back to the thread (Alt+1)">
-        Thread
-        {#if needsInput}<Pulse tone="attention" size="sm" />{:else if isRunning}<Pulse size="sm" />{/if}
+      <Button variant="quiet" size="sm" class="relative px-2 gap-1.5" onclick={() => messageStore.setActiveTab(sessionId, 'activity')} title="Back to the thread (Alt+1)">
+        <ArrowLeftIcon class="hidden group-data-narrow/header:block" />
+        <span class="group-data-narrow/header:sr-only">Thread</span>
+        {#if needsInput}<Pulse tone="attention" size="sm" class={backPulse} />{:else if isRunning}<Pulse size="sm" class={backPulse} />{/if}
       </Button>
     {/if}
     {#if mcpCount > 0 && mcpHealth !== 'ok'}
       <!-- Only when something is wrong: the agent is missing tools you gave it. -->
-      <Button variant="quiet" size="sm" class="px-2 gap-1.5 {HEALTH_TEXT[mcpHealth]}" onclick={() => (mcpDrawerOpen = true)} title="MCP servers: {mcpStatus}. Click to sign in or reconnect" data-testid="mcp-down">
-        <span class="size-1.5 shrink-0 {HEALTH_DOT[mcpHealth]}"></span>MCP {mcpConnected}/{mcpCount}
-      </Button>
+      <div class="contents" data-fold="mcp">
+        <Button variant="quiet" size="sm" class="px-2 gap-1.5 {HEALTH_TEXT[mcpHealth]}" onclick={() => (mcpDrawerOpen = true)} title="MCP servers: {mcpStatus}. Click to sign in or reconnect" data-testid="mcp-down">
+          <span class="size-1.5 shrink-0 {HEALTH_DOT[mcpHealth]}"></span>MCP {mcpConnected}/{mcpCount}
+        </Button>
+      </div>
     {/if}
-    <Button
-      variant="quiet"
-      size="sm"
-      class="px-2 gap-1.5"
-      onclick={() => threadActionsStore.finish(sessionId)}
-      title="Close this thread and go to the next one that needs you. Open it again any time."
-    >
-      <CheckIcon />Done
-    </Button>
-    <!-- Hidden, not gone: PrButton keeps the thread's PRs read. -->
-    <div class="{workOpen ? 'hidden' : 'flex'} items-center gap-0.5" data-open-work>
+    <div class="contents" data-fold="done">
       <Button
         variant="quiet"
         size="sm"
         class="px-2 gap-1.5"
-        onclick={() => onopen('changes')}
-        aria-label={changed ? `Changes, ${changed} file${changed === 1 ? '' : 's'}` : 'Changes'}
-        title="Changes (Alt+2). By turn: Alt+3{changedLinked ? `. ${changedLinked} of the files ${changedLinked === 1 ? 'is' : 'are'} in linked projects, not committed` : ''}"
+        onclick={() => threadActionsStore.finish(sessionId)}
+        title="Close this thread and go to the next one that needs you. Open it again any time."
       >
-        <FileDiffIcon />
-        {#if changed}<Badge tone="muted" count>{changed}</Badge>{/if}
+        <CheckIcon />Done
       </Button>
-      <PrButton {sessionId} onopen={() => onopen('pr')} />
-      <Button
-        variant="quiet"
-        size="sm"
-        class="relative px-2"
-        onclick={() => onopen('terminal')}
-        aria-label={terminalRunning ? 'Terminal, running' : 'Terminal'}
-        title="Terminal (Alt+4)"
-      >
-        <SquareTerminalIcon />
-        {#if terminalRunning}<span class="absolute top-1 right-1 size-1.5 bg-status-working" aria-hidden="true"></span>{/if}
-      </Button>
-      <Button
-        variant="quiet"
-        size="sm"
-        class="relative px-2"
-        onclick={() => onopen('preview')}
-        aria-label={previewUnseen ? 'Preview, the agent used the browser' : 'Preview'}
-        title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
-      >
-        <GlobeIcon />
-        {#if previewUnseen}
-          <span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>
-        {:else if previewLoading}
-          <Pulse size="xs" class="absolute top-1 right-1" />
-        {/if}
-      </Button>
-      {#if fileCount}
-        <!-- Only once the thread has some: many never do. -->
+    </div>
+    <!-- Hidden, not gone: PrButton keeps the thread's PRs read. -->
+    <div class="{workOpen ? 'hidden' : 'flex'} items-center gap-0.5" data-open-work>
+      <div class="contents" data-fold="changes">
         <Button
           variant="quiet"
           size="sm"
-          class="px-2"
-          onclick={() => onopen('files')}
-          aria-label="Files, {fileCount}"
-          title="Files (Alt+7): what you attached, what the agent made, and images from its tools"
+          class="px-2 gap-1.5"
+          onclick={() => onopen('changes')}
+          aria-label={changed ? `Changes, ${changed} file${changed === 1 ? '' : 's'}` : 'Changes'}
+          title="Changes (Alt+2). By turn: Alt+3{changedLinked ? `. ${changedLinked} of the files ${changedLinked === 1 ? 'is' : 'are'} in linked projects, not committed` : ''}"
         >
-          <FolderIcon />
+          <FileDiffIcon />
+          {#if changed}<Badge tone="muted" count>{changed}</Badge>{/if}
         </Button>
+      </div>
+      <div class="contents" data-fold="pr">
+        <PrButton {sessionId} onopen={() => onopen('pr')} />
+      </div>
+      <div class="contents" data-fold="terminal">
+        <Button
+          variant="quiet"
+          size="sm"
+          class="relative px-2"
+          onclick={() => onopen('terminal')}
+          aria-label={terminalRunning ? 'Terminal, running' : 'Terminal'}
+          title="Terminal (Alt+4)"
+        >
+          <SquareTerminalIcon />
+          {#if terminalRunning}<span class="absolute top-1 right-1 size-1.5 bg-status-working" aria-hidden="true"></span>{/if}
+        </Button>
+      </div>
+      <div class="contents" data-fold="preview">
+        <Button
+          variant="quiet"
+          size="sm"
+          class="relative px-2"
+          onclick={() => onopen('preview')}
+          aria-label={previewUnseen ? 'Preview, the agent used the browser' : 'Preview'}
+          title="Preview (Alt+5): browse your app, and watch the agent's page when it checks its work"
+        >
+          <GlobeIcon />
+          {#if previewUnseen}
+            <span class="absolute top-1 right-1 size-1.5 bg-primary" aria-hidden="true"></span>
+          {:else if previewLoading}
+            <Pulse size="xs" class="absolute top-1 right-1" />
+          {/if}
+        </Button>
+      </div>
+      {#if fileCount}
+        <!-- Only once the thread has some: many never do. -->
+        <div class="contents" data-fold="files">
+          <Button
+            variant="quiet"
+            size="sm"
+            class="px-2"
+            onclick={() => onopen('files')}
+            aria-label="Files, {fileCount}"
+            title="Files (Alt+7): what you attached, what the agent made, and images from its tools"
+          >
+            <FolderIcon />
+          </Button>
+        </div>
       {/if}
     </div>
     <div class="contents" bind:this={menuEl} onfocusout={menuFocusOut}>
@@ -209,7 +305,7 @@
         <Button
           variant="quiet"
           size="sm"
-          class="px-2 {menuOpen ? 'bg-accent text-foreground' : ''}"
+          class="relative px-2 {menuOpen ? 'bg-accent text-foreground' : ''}"
           onclick={toggleMenu}
           aria-expanded={menuOpen}
           aria-haspopup="dialog"
@@ -218,8 +314,15 @@
           data-popover-trigger
         >
           <EllipsisIcon />
+          {#if folded.includes('mcp') && mcpHealth !== 'ok'}<span class="absolute top-1 right-1 size-1.5 {HEALTH_DOT[mcpHealth]}" aria-hidden="true"></span>{/if}
         </Button>
       {/snippet}
+      {#if foldedRows.length > 0}
+        {#each foldedRows as row (row.name)}
+          <button type="button" class={menuItem({ class: 'justify-between' })} onclick={row.run}>{row.label}{#if row.note}<span class="truncate text-muted-foreground">{row.note}</span>{/if}</button>
+        {/each}
+        <div class={menuSeparator}></div>
+      {/if}
       <dl class="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 px-2 py-1.5 text-xs">
         <dt class="text-muted-foreground">Project</dt>
         <dd dir="auto" class="truncate" title={session?.repoPath}>{project}</dd>

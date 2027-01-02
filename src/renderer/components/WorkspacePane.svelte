@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { messageStore } from '../stores/messages.svelte.js';
-  import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
   import { gitStatusStore } from '../stores/gitStatus.svelte.js';
   import { linkedStore } from '../stores/linked.svelte.js';
   import { checkpointStore } from '../stores/checkpoints.svelte.js';
@@ -15,13 +14,14 @@
   import { lazyComponent } from '../lib/lazy-component.js';
   import { focusMarked, letGoOfHidden } from '../lib/regions.js';
   import { focusMessageBox } from '../lib/return-focus.js';
+  import { sayError } from '../lib/os-notify.js';
   import { isWaiting, waitingText } from '../lib/waiting-request.js';
   import GitNotice from './GitNotice.svelte';
   import LazyTab from './LazyTab.svelte';
   import SideDock from './SideDock.svelte';
   import WhatNext from './WhatNext.svelte';
   import ThreadHeader from './ThreadHeader.svelte';
-  import { dockStore, WORK_BESIDE_MIN_WIDTH, type DockPanel } from '../stores/dock.svelte.js';
+  import { dockStore, DOCK_MIN_WIDTH, DOCK_THREAD_MIN_WIDTH, WORK_BESIDE_MIN_WIDTH, type DockPanel } from '../stores/dock.svelte.js';
   import GroveEmptyState from './GroveEmptyState.svelte';
   import { settingsStore } from '../stores/settings.svelte.js';
   import { conversationAgent } from '$lib/session-sprite-state.js';
@@ -72,6 +72,10 @@
   /** What the dock shows: the work, or another panel opened after it. */
   let dockShowing = $state<DockPanel | null>(null);
   let covered = $derived(!beside && dockShowing === 'work');
+  /** Another panel, in a pane too narrow for a message box beside it: it
+   *  stands beside the chat alone, and the header and the message box keep
+   *  the pane's whole width. */
+  let squeezed = $derived(!covered && dockShowing !== null && paneWidth > 0 && paneWidth < DOCK_THREAD_MIN_WIDTH + DOCK_MIN_WIDTH);
   let waiting = $derived(messageStore.needsInput(sessionId) ? messageStore.getMessages(sessionId).filter(isWaiting) : []);
   const clock = steerClock(() => sessionId);
   let waitingToSend = $derived(queueSummary(sessionId, clock.now));
@@ -299,6 +303,11 @@
       // after the replay unless the page already has them: a new
       // conversation's first events land in that window, and were shown
       // twice.
+      // The pane's own listener reads out an error as it happens, which one
+      // replayed from the history isn't.
+      stopListening = window.groveBench.onAgentEvent(sessionId, (event) => {
+        if (event.type === 'error') sayError(sessionId, event.message);
+      });
       messageStore.subscribe(sessionId);
       messageStore.holdLiveEvents(sessionId);
       // What its agent has (MCP servers, skills, commands), from main: the
@@ -337,18 +346,13 @@
       // avoiding O(n²) array copies and hundreds of intermediate re-renders.
       messageStore.replayEvents(sessionId, page.events, skipDuringReplay, page.startIndex);
       replayedPage = page.events;
-      // Whether a turn is running, and which prompts still wait on the user,
-      // come from main, read with the page: a history cut off mid-turn (the
-      // app quit or was killed) ends just like a turn still running. Tool
-      // calls and prompts nothing answered are settled accordingly. Live
-      // events held meanwhile go on from here when released below.
+      // Whether a turn is running, which prompts still wait on the user, and
+      // which background tasks run come from main, read with the page: a
+      // history cut off mid-turn (the app quit or was killed) ends just like
+      // a turn still running. Tool calls and prompts nothing answered are
+      // settled accordingly. Live events held meanwhile go on from here when
+      // released below.
       messageStore.applyTurnState(sessionId, page.turn, promptSent);
-      // Background tasks (a dev server) run on between turns while the
-      // agent's process is up, so they go only once it is gone. While it is
-      // up, main's copy of its live list says which are running: the page
-      // may not reach back to the event that listed a long-running one.
-      backgroundTaskStore.resolveStale(sessionId, page.turn.agentLive);
-      if (page.turn.agentLive) backgroundTaskStore.setLive(sessionId, page.turn.backgroundTasks ?? []);
       timing.step('replay');
 
       // If the session is already running but system_init was missed during
@@ -380,10 +384,9 @@
       if (destroyed) return;
       historyFailed = true;
       console.error(`[WorkspacePane] history replay failed for ${sessionId}:`, e);
-      messageStore.ingestEvent(sessionId, {
-        type: 'error',
-        message: `Failed to load thread history: ${errorMessage(e)}`,
-      });
+      const message = `Failed to load thread history: ${errorMessage(e)}`;
+      messageStore.ingestEvent(sessionId, { type: 'error', message });
+      sayError(sessionId, message);
     } finally {
       gitStatusStore.unsuppressRefresh(sessionId);
       if (!destroyed) {
@@ -410,8 +413,10 @@
   });
 
   let destroyed = false;
+  let stopListening: (() => void) | undefined;
   onDestroy(() => {
     destroyed = true;
+    stopListening?.();
     if (prStore.creatingPrFor && threadOf(prStore.creatingPrFor) === sessionId) prStore.creatingPrFor = null;
     if (prStore.publishingFor && threadOf(prStore.publishingFor) === sessionId) prStore.publishingFor = null;
     window.removeEventListener('keydown', handleKeydown);
@@ -585,19 +590,20 @@
 
 <!-- The thread's header, chat and message box in one column; the dock beside
      it, the pane's full height. With no room for both, the work goes over the
-     chat, in its cell: only its place in the grid changes, so a terminal or
-     a page stays mounted as the window is resized. -->
+     chat, in its cell, and another panel beside the chat alone: only its
+     place in the grid changes, so a terminal or a page stays mounted as the
+     window is resized. -->
 <div class="grid h-full bg-background grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_minmax(0,1fr)_auto]" bind:this={paneEl}>
   <!-- Only its text changes, so it is said when the waiting starts and when
        how much waits changes, not on every message. Outside the chat, which
        is hidden while the work covers it: hidden text is never read. -->
   <div role="status" class="sr-only">{waitingText(waiting)}</div>
-  <ThreadHeader {sessionId} workOpen={dockShowing === 'work'} {covered} onopen={openFromHeader} />
+  <ThreadHeader {sessionId} workOpen={dockShowing === 'work'} {covered} onopen={openFromHeader} class={squeezed ? 'col-span-2' : ''} />
   <div class="col-start-1 row-start-2 min-h-0 min-w-0 overflow-hidden flex flex-col {covered ? 'hidden' : ''}" role="region" aria-label="Thread" data-region data-thread>
     <ConversationGoal {sessionId} column={readingColumn} />
     <OutputPanel {sessionId} />
   </div>
-  <div class="col-start-1 row-start-3 min-w-0" role="region" aria-label="Message box" data-region>
+  <div class="col-start-1 row-start-3 min-w-0 {squeezed ? 'col-span-2' : ''}" role="region" aria-label="Message box" data-region>
     <!-- Stays while Changes, PR, Terminal or Preview covers the chat: sending
          from there brings the chat back (PromptEditor), so the reply shows. -->
     <PromptEditor {sessionId} column={readingColumn && !covered}>
@@ -621,7 +627,7 @@
     workOpening={messageStore.getTabOpening(sessionId)}
     cover={!beside}
     room={paneWidth}
-    class={covered ? 'col-start-1 row-start-2' : 'col-start-2 row-start-1 row-span-3'}
+    class={covered ? 'col-start-1 row-start-2' : squeezed ? 'col-start-2 row-start-2' : 'col-start-2 row-start-1 row-span-3'}
     bind:showing={dockShowing}
   />
   {#if creatingPrFor}

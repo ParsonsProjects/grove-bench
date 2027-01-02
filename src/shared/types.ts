@@ -579,7 +579,9 @@ export type AgentEvent =
    *  billed as extra usage (overage). Present only when true. */
   | { type: 'rate_limit'; status: 'allowed' | 'allowed_warning' | 'rejected'; resetsAt?: number; utilization?: number; rateLimitType?: string; extraUsage?: boolean }
   // Background tasks (Agent tool sub-tasks)
-  | { type: 'task_started'; taskId: string; toolUseId?: string; description: string; taskType?: string }
+  /** `foreground`: the turn waits on it, a command that takes a while say. One
+   *  moved to the background later turns up in background_tasks_changed. */
+  | { type: 'task_started'; taskId: string; toolUseId?: string; description: string; taskType?: string; foreground?: true }
   | { type: 'task_progress'; taskId: string; toolUseId?: string; description: string; summary?: string; lastToolName?: string; totalTokens: number; toolUses: number; durationMs: number }
   | { type: 'task_notification'; taskId: string; toolUseId?: string; taskStatus: 'completed' | 'failed' | 'stopped'; summary: string; outputFile: string; totalTokens?: number; toolUses?: number; durationMs?: number }
   /** Authoritative list of every live background task (replace semantics).
@@ -700,6 +702,8 @@ export interface ThreadTurnState {
 /** One task in the agent's own list of its live background tasks
  *  (background_tasks_changed). `shellKind` is a local_bash task's kind when
  *  the agent gives one: 'monitor' for the Monitor tool's watch command.
+ *  `command`: what a shell or monitor runs, when its call is known (the
+ *  description is the agent's own words for it).
  *  `observerOwned`: a shell or monitor started by one of the agent's
  *  observers rather than by the agent or its subagents. */
 export interface LiveBackgroundTask {
@@ -707,6 +711,7 @@ export interface LiveBackgroundTask {
   taskType?: string;
   description: string;
   shellKind?: string;
+  command?: string;
   observerOwned?: boolean;
 }
 
@@ -820,13 +825,16 @@ export interface GitStatusEntry {
   origPath?: string;
   /** A conflicted file's status code (see CONFLICT_KINDS). */
   conflict?: GitConflictCode;
-  /** Line counts from `git diff --numstat` (combined vs HEAD); absent for untracked files. */
+  /** Line counts of the row's diff, from `git diff --numstat`; absent for untracked files. */
   additions?: number;
   deletions?: number;
   /** What the row's diff goes from and to: the ids git has for both. Lets the
    *  UI tell when the diff changed since the user last viewed it. Only for
    *  comparing. */
   contentHash?: string;
+  /** A checkpoint comparison: still on disk, but ignored by git since, so
+   *  the later snapshot doesn't have it. No line counts. */
+  nowIgnored?: true;
 }
 
 /** What the Changes tab shows. `working`: Uncommitted, the working tree
@@ -1033,9 +1041,18 @@ export interface DiffHistoryEntry extends DiffStats {
 export interface DiffHistoryResult {
   entries: DiffHistoryEntry[];
   total: DiffStats;
-  /** Folders snapshots leave out: git repositories with no commit yet, which
-   *  git can't take in. Absent when there are none. */
-  leftOut?: string[];
+  /** What the thread's snapshots leave out that is still there. Absent when
+   *  there is nothing. */
+  leftOut?: LeftOutPath[];
+}
+
+/** A file or folder snapshots leave out, which a rewind doesn't touch: a
+ *  git repository with no commit yet, which git can't take in, a file that
+ *  couldn't be read, or an untracked one too large to copy. */
+export interface LeftOutPath {
+  /** From the top of the worktree. */
+  path: string;
+  why: 'no-commits' | 'unreadable' | 'too-large';
 }
 
 // ─── PR Info ───
@@ -2029,7 +2046,9 @@ export interface InstalledPlugin {
   id: string;
   version: string;
   scope: McpConfigScope;
-  enabled: boolean;
+  /** Not there when Claude Code couldn't say: a project's plugin whose folder
+   *  has gone, or wasn't read in time. */
+  enabled?: boolean;
   installPath: string;
   installedAt: string;
   lastUpdated: string;
@@ -2582,8 +2601,9 @@ export interface GroveBenchAPI {
 
   // File revert (for changes review). `renamedFrom`: a rename's old path,
   // which comes back (not a copy's: its source was never removed).
-  // `shownDeleted`: the list showed the file as deleted.
-  revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void>;
+  // `shownDeleted`: the list showed the file as deleted. `shown`: the content
+  // hash of each row it takes changes from, which must still be the same.
+  revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean, shown?: (string | undefined)[]): Promise<void>;
   getFileDiff(sessionId: string, filePath: string, staged?: boolean, opts?: FileDiffOptions): Promise<FileDiffResult>;
   getFileLines(sessionId: string, filePath: string, staged?: boolean, opts?: Pick<FileDiffOptions, 'base' | 'commit' | 'linkedRepo'>): Promise<FileLinesResult>;
   stageFile(sessionId: string, filePath: string): Promise<void>;

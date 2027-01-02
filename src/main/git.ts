@@ -1,4 +1,5 @@
-import { isSkipped, runProcess } from './process-host.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { isSkipped, runProcess as launch } from './process-host.js';
 import { logger } from './logger.js';
 import { runInAgentHost, type AgentHostRunOptions } from './process-host-run.js';
 import { runUnattendedGit, unattendedEnv } from './unattended-git.js';
@@ -6,11 +7,25 @@ import type { ProcessResult } from './process-host-protocol.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { MAX_LISTED_COMMITS, type BranchCommit, type CommitEntry, type FileDiffResult, type GitOperation, type GitOpResult, type GitSyncStatus, type SyncPr } from '../shared/types.js';
-import { parseHashObjectOutput, porcelainRecords } from './git-status-parser.js';
+import { parseHashObjectOutput, porcelainRecords, type PorcelainRecord } from './git-status-parser.js';
 import { copyIndex } from './index-copy.js';
 import { pathExists, withLockRetry } from './fs-utils.js';
 import { isConflictCode } from '../shared/git-conflicts.js';
+import { ownRepositoryReason } from '../shared/own-repository.js';
 import { withoutUrlSignIns } from '../shared/url-sign-in.js';
+
+const extraEnv = new AsyncLocalStorage<Record<string, string>>();
+
+/** Run `work` with `env` added to the environment of every git command it
+ *  starts here, however deep. */
+export function withGitEnv<T>(env: Record<string, string>, work: () => Promise<T>): Promise<T> {
+  return extraEnv.run(env, work);
+}
+
+const runProcess = ((file: string, args: string[], options?: Parameters<typeof launch>[2]) => {
+  const env = extraEnv.getStore();
+  return launch(file, args, env ? { ...options, env: { ...process.env, ...options?.env, ...env } } : options);
+}) as typeof launch;
 
 /** What a failed git command throws (runProcess) carries: its stderr, and the
  *  error's message. */
@@ -32,6 +47,9 @@ export interface GitOptions {
   optionalLocks?: false;
   /** Written to git's standard input (`update-ref --stdin`). */
   input?: string;
+  /** false: with the newline it ends in, and a carriage return before that,
+   *  which execa takes off. */
+  stripFinalNewline?: false;
 }
 
 /** The parts of a failed command's error that hold what it wrote. The log
@@ -59,6 +77,7 @@ export async function git(args: string[], cwd: string, opts?: GitOptions): Promi
     ...(opts?.maxBuffer ? { maxBuffer: opts.maxBuffer } : {}),
     ...(opts?.optionalLocks === false ? { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } } : {}),
     ...(opts?.input !== undefined ? { input: opts.input } : {}),
+    ...(opts?.stripFinalNewline === false ? { stripFinalNewline: false } : {}),
   }).catch(throwWithoutSignIns);
   return result.stdout;
 }
@@ -70,10 +89,15 @@ const noAnswer = (e: unknown): boolean => isSkipped(e) || (e as { timedOut?: unk
 /** `git <args>`'s exit code and error output, without throwing on a non-zero
  *  exit: for commands whose exit code is the answer (merge-base --is-ancestor).
  *  One stopped at its time limit has none, so that throws. */
-export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOptions, 'timeout'>): Promise<{ exitCode: number; stderr: string }> {
+export async function gitExit(args: string[], cwd: string, opts?: Pick<GitOptions, 'timeout' | 'input'> & { env?: Record<string, string> }): Promise<{ exitCode: number; stderr: string }> {
   let result: ProcessResult;
   try {
-    result = await runProcess('git', args, { cwd, reject: false, ...(opts?.timeout ? { timeout: opts.timeout } : {}) });
+    result = await runProcess('git', args, {
+      cwd, reject: false,
+      ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+      ...(opts?.input !== undefined ? { input: opts.input } : {}),
+      ...(opts?.env ? { env: { ...process.env, ...opts.env } } : {}),
+    });
   } catch (e) {
     // On Windows a missing git throws all the same (findOnPathOnly). Threads
     // run without one.
@@ -519,8 +543,53 @@ export async function branchHasRemote(cwd: string, branch: string): Promise<bool
   }
 }
 
-export async function renameBranch(cwd: string, oldName: string, newName: string): Promise<void> {
-  await git(['branch', '-m', oldName, newName], cwd);
+/**
+ * Rename a branch to a name nothing has. Git renames the branch first and
+ * then tells the worktree on it, so one whose HEAD is locked or held open can
+ * stay on a name that is gone, and show no commits. That is put right before
+ * this throws (mendRename). `at`: that worktree, and its project.
+ */
+export async function renameBranch(cwd: string, oldName: string, newName: string, at = { path: cwd, repoPath: cwd }): Promise<void> {
+  try {
+    await git(['branch', '-m', oldName, newName], cwd);
+  } catch (e) {
+    const name = await mendRename(at, oldName, newName).catch(() => oldName);
+    if (name === null) throw new HalfRenamedError(newName, e);
+    if (name === oldName) throw e;
+  }
+}
+
+/** A rename that stopped half way and couldn't be put right yet: the commits
+ *  are on `branch`, and the worktree is on the old name. */
+export class HalfRenamedError extends Error {
+  constructor(readonly branch: string, cause: unknown) {
+    super(`Git renamed the branch to ${branch}, but couldn't tell its worktree`, { cause });
+  }
+}
+
+/** Put right a rename from `oldName` to `newName` that stopped half way: back
+ *  to the old name, or else the worktree onto the new one. The name both have
+ *  by then, or null when neither could be done. */
+export async function mendRename({ path: wtPath, repoPath }: { path: string; repoPath: string }, oldName: string, newName: string): Promise<string | null> {
+  const there = async () => (await git(['for-each-ref', '--format=%(refname)', localRef(oldName), localRef(newName)], repoPath)).split(/\r?\n/);
+  let refs = await there();
+  const stopped = !refs.includes(localRef(oldName)) && refs.includes(localRef(newName));
+  if (stopped) {
+    // From the project folder, where the worktree's locked HEAD doesn't stop it.
+    await git(['branch', '-m', newName, oldName], repoPath).catch(() => { /* looked at next */ });
+    refs = await there();
+  }
+  const [name, other] = refs.includes(localRef(oldName)) || !stopped ? [oldName, newName] : [newName, oldName];
+  if (await currentBranch(wtPath).catch(() => null) !== other || refs.includes(localRef(other))) return name;
+  return git(['symbolic-ref', 'HEAD', localRef(name)], wtPath).then(() => name, () => null);
+}
+
+/** The name git's logs say `branch`, which is gone, was renamed to. Null when
+ *  there is none, or more than one. */
+export async function renamedTo(repoPath: string, branch: string): Promise<string | null> {
+  const out = await git(['log', '-g', '--branches', '--fixed-strings', `--grep-reflog=renamed ${localRef(branch)} to `, '--format=%gD'], repoPath);
+  const names = new Set(out.split(/\r?\n/).filter(Boolean).map((line) => line.replace(/@\{.*$/, '').replace(/^refs\/heads\//, '')));
+  return names.size === 1 ? [...names][0] : null;
 }
 
 /** True when `refs/heads/<branch>` exists. Unlike branchExists, a tag or SHA
@@ -601,7 +670,12 @@ export const DRAWN_DIFF = ['--no-color', '--no-ext-diff', '--no-textconv', '--fi
  *  the brackets in `[id].tsx` as a pattern. `renamedFrom`: its old path,
  *  without which git shows a renamed file as entirely new. */
 export function fileDiffArgs(refs: string[], relPath: string, renamedFrom?: string): string[] {
-  return ['diff', ...DRAWN_DIFF, ...refs, '--', ...(renamedFrom ? [literal(renamedFrom)] : []), literal(relPath)];
+  // A file moved into a folder of its own name, or out of one: what else is
+  // in the folder is no rename.
+  if (renamedFrom && (isInside(relPath, renamedFrom) || isInside(renamedFrom, relPath))) {
+    return ['diff', ...DRAWN_DIFF, '--diff-filter=R', ...refs, '--', literal(renamedFrom), literal(relPath)];
+  }
+  return ['diff', ...DRAWN_DIFF, ...refs, '--', ...(renamedFrom ? justThis(renamedFrom) : []), ...justThis(relPath)];
 }
 
 /**
@@ -626,9 +700,7 @@ export async function fileDiff(
 /** Whether git tracks a path (it is in the index), unlike a new or ignored
  *  file. Throws when git can't say. */
 export async function isTracked(cwd: string, relPath: string): Promise<boolean> {
-  const { exitCode, stderr } = await gitExit(['ls-files', '--error-unmatch', '--', literal(relPath)], cwd);
-  if (exitCode === 0 || exitCode === 1) return exitCode === 0;
-  throw new Error(stderr.trim() || 'git ls-files failed');
+  return (await git(['ls-files', '-z', '--', ...justThis(relPath)], cwd)) !== '';
 }
 
 /** Diff a single file from one commit or tree to another, or null when it's
@@ -769,7 +841,8 @@ export function patchResult(patch: string): FileDiffResult {
 /**
  * `git <args>` for a patch to show in a diff, or null when it's too large.
  * Git is stopped once it has written more than `maxChars` characters, plus
- * the final newline execa counts before taking it off. By default that's
+ * the final newline, which is taken off here: execa would take the carriage
+ * return of a CRLF file's last line with it. By default that's
  * MAX_TEXT_FILE_BYTES: a character is at least one byte, so the patch is
  * then over the limit and patchResult would turn it away. Reading on (execa
  * reads up to 100 MB, then fails, which showed as "No diff available")
@@ -777,7 +850,7 @@ export function patchResult(patch: string): FileDiffResult {
  */
 export async function gitPatch(args: string[], cwd: string, maxChars = MAX_TEXT_FILE_BYTES): Promise<string | null> {
   try {
-    return await git(args, cwd, { maxBuffer: maxChars + 1 });
+    return (await git(args, cwd, { maxBuffer: maxChars + 1, stripFinalNewline: false })).replace(/\n$/, '');
   } catch (e) {
     if ((e as { isMaxBuffer?: unknown } | null)?.isMaxBuffer === true) return null;
     throw e;
@@ -824,11 +897,82 @@ export async function listProjectFiles(cwd: string): Promise<string[]> {
 
 /** A relative path as git writes it: on Windows, path.relative gives
  *  backslashes. */
-const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\', '/') : relPath);
+export const gitPath = (relPath: string) => (path.sep === '\\' ? relPath.replaceAll('\\', '/') : relPath);
 
 /** A path for a pathspec, read as it is: `[id].tsx` or `*.ts` names that
  *  one file, never others it would match as a pattern. */
 export const literal = (relPath: string) => `:(literal)${gitPath(relPath)}`;
+
+export const changedSinceListed = (relPath: string) => `${relPath} has changed since the list was read. Check it and try again.`;
+
+/** The same for a folder, which may come with a slash at its end. */
+const plainPath = (relPath: string) => gitPath(relPath).replace(/\/+$/, '');
+
+const SUBMODULE_MODE = '160000';
+
+/** The mode the index has for exactly this path, or undefined for none. */
+async function stagedMode(cwd: string, relPath: string): Promise<string | undefined> {
+  const name = plainPath(relPath);
+  const records = (await git(['ls-files', '--stage', '-z', '--', literal(name)], cwd)).split('\0');
+  return records.find((r) => r.slice(r.indexOf('\t') + 1) === name)?.split(' ')[0];
+}
+
+const isFolder = (cwd: string, relPath: string): Promise<boolean> =>
+  fs.lstat(path.join(cwd, relPath)).then((stat) => stat.isDirectory(), () => false);
+
+/** Throw when the folder is a repository git has no submodule for. */
+async function refuseOwnRepository(cwd: string, relPath: string): Promise<void> {
+  if (!(await pathExists(path.join(cwd, relPath, '.git'))) || await stagedMode(cwd, relPath) === SUBMODULE_MODE) return;
+  throw new Error(ownRepositoryReason(plainPath(relPath)));
+}
+
+/** `literal` takes the files in a folder of that name too, one that is now
+ *  where the file was or the other way round: this is the file alone. */
+const justThis = (relPath: string) => [literal(relPath), `:(exclude,glob)${gitPath(relPath).replace(/[[*?]/g, '[$&]')}/**`];
+
+/** The folders a path is in, outermost first. */
+const foldersOf = (relPath: string) => gitPath(relPath).split('/').slice(0, -1).map((_, i, names) => names.slice(0, i + 1).join('/'));
+
+const isInside = (relPath: string, folder: string) => gitPath(relPath).startsWith(`${gitPath(folder)}/`);
+
+/** Throw when files in a folder where `relPath` was are staged. Git can't have
+ *  both staged, so it would drop those, and what is staged of them may be
+ *  nowhere else. `but`: one that goes anyway. */
+function refuseOverStaged(records: PorcelainRecord[], relPath: string, but?: string): void {
+  const inside = records.find((r) => !' ?D'.includes(r.xy[0]) && isInside(r.path, relPath) && r.path !== (but && gitPath(but)));
+  if (inside) throw new Error(`Git can't have both ${relPath} and ${inside.path} staged. Unstage ${inside.path} first, then try again.`);
+}
+
+/** The same for staging `relPath`, with a file staged where one of its folders
+ *  goes as well. */
+async function refuseToDropStaged(cwd: string, relPath: string): Promise<void> {
+  const near = [...foldersOf(relPath), relPath].map(literal);
+  const staged = (await git(['diff', '--cached', '--name-only', '--no-renames', '--diff-filter=du', '-z', '--', ...near], cwd)).split('\0');
+  const other = staged.find((file) => file && (isInside(file, relPath) || isInside(relPath, file)));
+  if (other) throw new Error(`Git can't have both ${relPath} and ${other} staged. Unstage ${other} first, then try again.`);
+}
+
+/** Waits between tries at the index while another git has it locked. */
+const INDEX_BUSY_DELAYS_MS = [100, 200, 400, 800, 1500];
+
+/** git, for a command that stages or unstages: while another git has the index
+ *  locked, as the agent's often do for a moment, this waits for it. Not for
+ *  one that writes over files, which may be edited meanwhile. */
+async function gitWrite(args: string[], cwd: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await git(args, cwd);
+      return;
+    } catch (e) {
+      // The file's name: git's words around it can be translated.
+      if (!/\bindex\.lock\b/.test(String((e as { stderr?: unknown } | null)?.stderr ?? ''))) throw e;
+      if (attempt === INDEX_BUSY_DELAYS_MS.length) {
+        throw new Error("Another git command is using this folder. Try again once it's done. If none is running, one was cut off and left the file index.lock in git's folder: delete it.", { cause: e });
+      }
+      await new Promise((r) => setTimeout(r, INDEX_BUSY_DELAYS_MS[attempt]));
+    }
+  }
+}
 
 /** What is on disk where git would write `rel` (with forward slashes): `rel`
  *  itself, or a file or link that is where one of its folders goes. Null
@@ -864,15 +1008,22 @@ export async function inTheWay(cwd: string, rel: string): Promise<{ path: string
  * a new file there, a folder the file was moved into, or on Windows the file
  * itself, when only the letter case changed.
  *
+ * A repository inside the project is refused too: it may have commits that
+ * are nowhere else.
+ *
  * A deleted file comes back under the same rule: not while anything is at
  * its path. `shownDeleted` says the caller showed it as deleted, so one
- * written again since isn't reset as if it were an edit.
+ * written again since isn't reset as if it were an edit. So do staged changes
+ * to a file that is gone from its place.
  */
 export async function revertFile(cwd: string, relPath: string, staged: boolean, renamedFrom?: string, shownDeleted = false): Promise<void> {
   // The whole tree: a rename only reads as one with both its paths in view.
   // And every untracked file, as the list shows them: git's default gives a
   // new folder as one entry, its files unnamed.
-  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd)).find((r) => r.path === gitPath(relPath));
+  const records = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd));
+  const own = records.filter((r) => r.path === gitPath(relPath));
+  // One taken out of git but kept has two: staged as deleted, and new.
+  const record = (!staged && own.find((r) => r.xy === '??')) || own[0];
   if (record && isConflictCode(record.xy)) {
     // Neither side is safe: checkout refuses an unmerged path, and rm would
     // delete a file both branches added, HEAD's copy included.
@@ -881,7 +1032,22 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
   const code = record?.xy[staged ? 0 : 1];
   const renamedNow = code === 'R' ? record?.origPath : undefined;
   if (renamedNow !== (renamedFrom && gitPath(renamedFrom)) || (shownDeleted && code !== 'D')) {
-    throw new Error(`${relPath} has changed since the list was read. Check it and try again.`);
+    throw new Error(changedSinceListed(relPath));
+  }
+  if (code !== 'D' && await isFolder(cwd, relPath)) {
+    await refuseOwnRepository(cwd, relPath);
+    // Git would say it's done and change nothing, or fail on one just added.
+    if (await stagedMode(cwd, relPath) === SUBMODULE_MODE) {
+      throw new Error(`${plainPath(relPath)} is a submodule, a git repository of its own, so Revert leaves it alone. ${staged ? 'Unstage it instead, or undo' : 'Undo'} its changes in its own folder.`);
+    }
+  }
+  if (staged && code !== 'D' && record?.xy[1] === 'D') {
+    // Gone from its place. What is there now is no part of it, and git would
+    // delete it to write the file, new and ignored files in a folder too.
+    const taken = await inTheWay(cwd, gitPath(relPath));
+    if (taken) {
+      throw new Error(`Can't revert ${relPath} while a ${taken.folder ? 'folder' : 'file or link'} is at ${taken.path}. Move it, then try again, or unstage ${relPath} to keep what's there.`);
+    }
   }
   if (renamedNow) {
     const taken = await inTheWay(cwd, renamedNow);
@@ -890,10 +1056,12 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
         ? `Can't undo a rename that only changes letter case here. Use git mv in the terminal.`
         : `Can't undo the rename while something is at ${taken.path}. Move it, then try again.`);
     }
+    if (staged) refuseOverStaged(records, renamedNow, relPath);
     await git(staged ? ['checkout', 'HEAD', '--', literal(renamedNow)] : ['checkout', '--', literal(renamedNow)], cwd);
     await git(['rm', '-f', '-q', '--', literal(relPath)], cwd);
   } else if (record?.xy === '??') {
-    await fs.rm(path.join(cwd, relPath), { force: true, recursive: true });
+    // Not recursive: git names each new file, so a folder came there since.
+    await fs.rm(path.join(cwd, relPath), { force: true });
   } else if (code === 'A' || code === 'C') {
     // `git checkout HEAD -- <path>` fails here: the path isn't in HEAD. And
     // an add in the worktree column is a file added with `git add -N`
@@ -908,6 +1076,7 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
     if (taken) {
       throw new Error(`Can't bring ${relPath} back while something is at ${taken.path}. Move it, then try again${staged ? `, or unstage the deletion to keep what's there` : ''}.`);
     }
+    if (staged) refuseOverStaged(records, relPath);
     await git(['checkout', ...(staged ? ['HEAD'] : []), '--', literal(relPath)], cwd);
   } else if (staged) {
     await git(['checkout', 'HEAD', '--', literal(relPath)], cwd);
@@ -916,32 +1085,83 @@ export async function revertFile(cwd: string, relPath: string, staged: boolean, 
   }
 }
 
-/** Stage a single path (git add). */
+/** Stage a single path (git add). A repository inside the project that git
+ *  doesn't track is refused: git would stage it as a submodule no clone could
+ *  get. */
 export async function stageFile(cwd: string, relPath: string): Promise<void> {
+  if (await isFolder(cwd, relPath)) {
+    await refuseOwnRepository(cwd, relPath);
+    const mode = await stagedMode(cwd, relPath);
+    if (!mode) throw new Error(changedSinceListed(relPath));
+    // Git stages the commit it is at, so nothing when that is the same.
+    if (mode === SUBMODULE_MODE && (await gitExit(['diff', '--quiet', '--ignore-submodules=dirty', '--', literal(relPath)], cwd)).exitCode === 0) {
+      throw new Error(`${plainPath(relPath)} is a submodule, and only files in it changed. Commit them in its own folder first, then stage it here.`);
+    }
+    // A new folder where the file was, whose files `git add` would take too.
+    if (mode !== SUBMODULE_MODE) {
+      await gitWrite(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
+      return;
+    }
+  }
   // Staging a file in conflict is how git marks it resolved.
-  if (await hasLeftoverConflictMarkers(cwd, relPath)) {
+  // Checked at the same time: with many files to stage, each git counts.
+  const [marked] = await Promise.all([hasLeftoverConflictMarkers(cwd, relPath), refuseToDropStaged(cwd, relPath)]);
+  if (marked) {
     throw new Error(`${relPath} still has conflict markers. Edit them out, then mark it resolved.`);
   }
-  await git(['add', '--', literal(relPath)], cwd);
+  if (await isBehindLink(cwd, relPath)) {
+    await gitWrite(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
+    return;
+  }
+  await gitWrite(['add', '--', literal(relPath)], cwd);
+}
+
+/** Whether a link, or a file, is where one of a deleted file's folders was.
+ *  `git add` refuses a path past a link, even to stage that it's gone. Git is
+ *  asked whether it is: it can read a Windows junction as a folder, with the
+ *  file still there. */
+async function isBehindLink(cwd: string, relPath: string): Promise<boolean> {
+  const taken = await inTheWay(cwd, gitPath(relPath));
+  if (!taken || taken.path === gitPath(relPath)) return false;
+  return (await git(['diff', '--name-only', '--diff-filter=D', '-z', '--', ...justThis(relPath)], cwd)) !== '';
 }
 
 /** Whether a file in conflict still has the markers git wrote into it.
  *  `git diff --check` knows a .gitattributes conflict-marker-size too. A
  *  file not in conflict is never refused: its lines are its own. */
 async function hasLeftoverConflictMarkers(cwd: string, relPath: string): Promise<boolean> {
-  if (!(await git(['ls-files', '--unmerged', '-z', '--', literal(relPath)], cwd))) return false;
+  if (!(await git(['ls-files', '--unmerged', '-z', '--', ...justThis(relPath)], cwd))) return false;
   // It exits 2 for whitespace errors as well, so the lines are read.
   const { stdout } = await runProcess('git', ['diff', '--check', '--', literal(relPath)], { cwd, reject: false });
-  return /: leftover conflict marker$/m.test(stdout);
+  if (/: leftover conflict marker$/m.test(stdout)) return true;
+  // It says nothing of a file .gitattributes gives no diff (`*.lock -diff`),
+  // which git still merges as text.
+  if (!/^-\t-\t/m.test(await git(['diff', '--numstat', '--', literal(relPath)], cwd))) return false;
+  const set = Number((await git(['check-attr', '-z', 'conflict-marker-size', '--', gitPath(relPath)], cwd)).split('\0')[2]);
+  const size = Number.isInteger(set) && set > 0 ? set : 7;
+  const isMarker = (line: string) => ['<', '>'].some((c) => line.startsWith(c.repeat(size)) && /^(\s|$)/.test(line.slice(size)));
+  const lines = textLines(await fs.readFile(path.join(cwd, relPath)).catch(() => Buffer.alloc(0)));
+  return !!lines?.some(isMarker);
 }
 
 /** Unstage a single path, leaving working-tree changes intact (git reset
  *  HEAD). A staged rename is unstaged whole: resetting only the new path
  *  would leave the old one's deletion staged, for the next commit to take. */
 export async function unstageFile(cwd: string, relPath: string): Promise<void> {
-  const record = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=no'], cwd)).find((r) => r.path === gitPath(relPath));
+  const records = porcelainRecords(await git(['status', '--porcelain=v1', '-z', '--untracked-files=no'], cwd));
+  const record = records.find((r) => r.path === gitPath(relPath));
+  if (record?.xy[0] === 'A' || record?.xy[0] === 'C') {
+    // Not reset: where its name was a folder's, that unstages the files
+    // deleted in it too.
+    await gitWrite(['update-index', '--force-remove', '--', gitPath(relPath)], cwd);
+    return;
+  }
   const renamedFrom = record?.xy[0] === 'R' ? record.origPath : undefined;
-  await git(['reset', '-q', 'HEAD', '--', literal(relPath), ...(renamedFrom ? [literal(renamedFrom)] : [])], cwd);
+  refuseOverStaged(records, renamedFrom ?? relPath, relPath);
+  // Of two names where one is the other's folder, the old one back is enough:
+  // the new one can't stay beside it.
+  const paths = renamedFrom && (isInside(relPath, renamedFrom) || isInside(renamedFrom, relPath)) ? [renamedFrom] : [relPath, ...(renamedFrom ? [renamedFrom] : [])];
+  await gitWrite(['reset', '-q', 'HEAD', '--', ...paths.map(literal)], cwd);
 }
 
 /** What is staged: a record per file with its old and new content's ids, to
@@ -1035,9 +1255,6 @@ export async function commit(cwd: string, message: string, shown: string): Promi
     for (const file of [copy, `${copy}.lock`]) await withLockRetry(() => fs.rm(file, { force: true })).catch(() => {});
   }
 }
-
-/** Waits between tries at the index while another git has it locked. */
-const INDEX_BUSY_DELAYS_MS = [100, 200, 400, 800, 1500];
 
 /** Stage in the real index what hooks staged or unstaged in the copy a commit
  *  was made from (`env`), as they would have without one. Without it, a

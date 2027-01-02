@@ -219,6 +219,48 @@ describe('Uncommitted', () => {
     expect(restaged['both.txt']).not.toBe(edited['both.txt']);
   });
 
+  it("counts a partly staged file's lines for each row, as its diff shows them", async () => {
+    write('both.txt', 'both\nstaged\n');
+    write('new.ts', 'one\ntwo\n');
+    run('mv', 'base.txt', 'moved.txt');
+    write('moved.txt', `${lines(30)}staged\n`);
+    run('add', '-A');
+    write('both.txt', 'staged\nedited\nmore\n');
+    fs.rmSync(path.join(repo, 'new.ts'));
+    write('moved.txt', `${lines(29)}staged\n`);
+
+    const { entries } = await status();
+    expect(entries.map((e) => [e.filePath, e.staged, e.additions, e.deletions])).toEqual([
+      ['both.txt', true, 1, 0],
+      ['both.txt', false, 2, 1],
+      ['moved.txt', true, 1, 0],
+      ['moved.txt', false, 0, 1],
+      ['new.ts', true, 2, 0],
+      ['new.ts', false, 0, 2],
+    ]);
+  });
+
+  it('shows where a link leads, never the file there', async ({ skip }) => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-outside-'));
+    try {
+      const secret = path.join(outside, 'secret.txt');
+      fs.writeFileSync(secret, 'secret\n');
+      try {
+        for (const link of ['new.txt', 'new.png']) fs.symlinkSync(secret, path.join(repo, link), 'file');
+      } catch (e) {
+        // Windows lets only some users make links to files.
+        if ((e as NodeJS.ErrnoException).code === 'EPERM') skip();
+        throw e;
+      }
+      for (const link of ['new.txt', 'new.png']) {
+        expect(await changes(link)).toEqual([`+${fs.readlinkSync(path.join(repo, link))}`]);
+        expect(await invoke(IPC.FILE_LINES, link, false)).toEqual({ lines: [fs.readlinkSync(path.join(repo, link))] });
+      }
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('tells when what a row is compared with changed, and only then', async () => {
     run('mv', 'base.txt', 'moved.txt');
     commit({ 'both.txt': 'one\n' }, 'one');
@@ -270,6 +312,76 @@ describe('Uncommitted', () => {
     const { entries } = await status();
     expect(entries).toMatchObject([{ status: 'deleted', staged: true, deletions: 1 }, { status: 'untracked', staged: false }]);
     expect(entries[1].deletions).toBeUndefined();
+  });
+});
+
+describe('reverting', () => {
+  /** Revert a row as it was shown in `entries`. */
+  const revert = (entries: GitStatusResult['entries'], file: string, staged = false) => {
+    const rows = entries.filter((e) => e.filePath === file && (staged || !e.staged));
+    return invoke(IPC.FILE_REVERT, file, staged, undefined, false, rows.map((e) => e.contentHash)) as Promise<void>;
+  };
+  const read = (file: string) => fs.readFileSync(path.join(repo, file), 'utf8');
+
+  it('goes ahead on what was shown', async () => {
+    write('both.txt', 'staged\n');
+    run('add', '.');
+    write('both.txt', 'edited\n');
+    write('new.txt', 'new\n');
+    await revert((await status()).entries, 'both.txt');
+    expect(read('both.txt')).toBe('staged\n');
+    write('both.txt', 'edited\n');
+    await revert((await status()).entries, 'both.txt', true);
+    expect(read('both.txt')).toBe('both\n');
+    await revert((await status()).entries, 'new.txt');
+    expect((await status()).entries).toEqual([]);
+  });
+
+  it('keeps what was written since', async () => {
+    write('both.txt', 'staged\n');
+    run('add', '.');
+    write('base.txt', 'edited\n');
+    write('new.txt', 'new\n');
+    const { entries } = await status();
+    for (const file of ['both.txt', 'base.txt', 'new.txt']) write(file, 'more work\n');
+    for (const [file, staged] of [['both.txt', true], ['base.txt', false], ['new.txt', false]] as const) {
+      await expect(revert(entries, file, staged)).rejects.toThrow(`${file} has changed since the list was read. Check it and try again.`);
+      expect(read(file)).toBe('more work\n');
+    }
+    expect(run('show', ':both.txt')).toBe('staged');
+  });
+
+  it('does not put back another staged version than the one there was', async () => {
+    write('both.txt', 'staged\n');
+    run('add', '.');
+    write('both.txt', 'edited\n');
+    const { entries } = await status();
+    run('reset', '-q');
+    await expect(revert(entries, 'both.txt')).rejects.toThrow('has changed since');
+    expect(read('both.txt')).toBe('edited\n');
+  });
+
+  it('knows a file by its size and time where there were too many to read', async () => {
+    write('both.txt', 'edited\n');
+    const { entries } = await status();
+    const { size, mtimeMs } = fs.lstatSync(path.join(repo, 'both.txt'));
+    const shown = entries.map((e) => ({ ...e, contentHash: `${e.contentHash!.split('-')[0]}-${size}-${mtimeMs}` }));
+    await revert(shown, 'both.txt');
+    expect(read('both.txt')).toBe('both\n');
+  });
+
+  it('compares the other row when one came without a hash', async () => {
+    write('both.txt', 'staged\n');
+    run('add', '.');
+    write('both.txt', 'edited\n');
+    const entries = (await status()).entries.map((e) => (e.staged ? e : { ...e, contentHash: undefined }));
+    write('both.txt', 'staged again\n');
+    run('add', '.');
+    write('both.txt', 'edited again\n');
+    await expect(revert(entries, 'both.txt', true)).rejects.toThrow('has changed since');
+    expect(read('both.txt')).toBe('edited again\n');
+    await revert((await status()).entries.map((e) => (e.staged ? e : { ...e, contentHash: undefined })), 'both.txt', true);
+    expect(read('both.txt')).toBe('both\n');
   });
 });
 

@@ -34,6 +34,21 @@ describe('backgroundTaskStore', () => {
     expect(t.status).toBe('running');
   });
 
+  it('progress keeps the name it started with, and its step apart', () => {
+    const at = (description: string) => backgroundTaskStore.progress(SID, { type: 'task_progress', taskId: 't1', description, totalTokens: 1, toolUses: 1, durationMs: 1 });
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 't1', description: 'Research', taskType: 'local_agent' });
+    at('Running npm test');
+    expect(backgroundTaskStore.get(SID)[0]).toMatchObject({ description: 'Research', step: 'Running npm test' });
+    expect(backgroundTaskStore.notify(SID, { type: 'task_notification', taskId: 't1', taskStatus: 'failed', summary: '', outputFile: '' }).text).toBe('Research');
+
+    // Its start isn't in the loaded history: the agent's list has its name.
+    backgroundTaskStore.clear(SID);
+    at('Reading api.ts');
+    expect(backgroundTaskStore.get(SID)[0]).toMatchObject({ description: '', step: 'Reading api.ts' });
+    backgroundTaskStore.setLive(SID, [{ taskId: 't1', taskType: 'local_agent', description: 'Research' }]);
+    expect(backgroundTaskStore.runningAgents(SID)[0]).toMatchObject({ description: 'Research', step: 'Reading api.ts' });
+  });
+
   it('notify sets terminal status and returns the message label/text', () => {
     backgroundTaskStore.start(SID, { type: 'task_started', taskId: 't1', description: 'Research' });
     const info = backgroundTaskStore.notify(SID, { type: 'task_notification', taskId: 't1', taskStatus: 'completed', summary: 'Found 3 endpoints', outputFile: '' });
@@ -151,6 +166,21 @@ describe('backgroundTaskStore', () => {
     expect(backgroundTaskStore.get(SID).find((t) => t.taskId === 't2')).toMatchObject({ taskType: 'local_agent', totalTokens: 7 });
   });
 
+  it('setLive adds the tasks the loaded history never started, and keeps one the turn waits on', () => {
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'fg', description: 'npm test', taskType: 'local_bash' });
+    backgroundTaskStore.progress(SID, { type: 'task_progress', taskId: 'a1', toolUseId: 'tu1', description: 'Explore', totalTokens: 7, toolUses: 1, durationMs: 1 });
+    backgroundTaskStore.setLive(SID, [
+      { taskId: 'a1', taskType: 'local_agent', description: 'Explore' },
+      { taskId: 'a2', taskType: 'local_agent', description: 'Review' },
+    ]);
+    expect(backgroundTaskStore.runningAgents(SID)).toEqual([
+      expect.objectContaining({ taskId: 'a1', toolUseId: 'tu1', totalTokens: 7 }),
+      expect.objectContaining({ taskId: 'a2', description: 'Review', status: 'running' }),
+    ]);
+    expect(backgroundTaskStore.hasRunningAgent(SID)).toBe(true);
+    expect(backgroundTaskStore.get(SID).find((t) => t.taskId === 'fg')?.status).toBe('running');
+  });
+
   it('reconcile with an empty list clears every running task', () => {
     backgroundTaskStore.start(SID, { type: 'task_started', taskId: 't1', description: 'a' });
     backgroundTaskStore.reconcile(SID, { type: 'background_tasks_changed', tasks: [] });
@@ -196,6 +226,64 @@ describe('backgroundTaskStore', () => {
     backgroundTaskStore.clear(SID);
     expect(backgroundTaskStore.shellsBySession).toBe(record);
     backgroundTaskStore.clear('other');
+  });
+
+  it("listed leaves out a subagent the turn waits on until the agent's list holds it", () => {
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'a1', toolUseId: 'tu1', description: 'Explore', taskType: 'local_agent', foreground: true });
+    expect(backgroundTaskStore.listed(SID)).toEqual([]);
+    expect(backgroundTaskStore.isRunningFor(SID, 'tu1')).toBe(true);
+    backgroundTaskStore.reconcile(SID, { type: 'background_tasks_changed', tasks: [{ taskId: 'a1', taskType: 'local_agent', description: 'Explore' }] });
+    expect(backgroundTaskStore.listed(SID).map((t) => t.taskId)).toEqual(['a1']);
+  });
+
+  describe('a subagent the turn waits on', () => {
+    const start = (taskId = 'a1', toolUseId = 'tu1') =>
+      backgroundTaskStore.start(SID, { type: 'task_started', taskId, toolUseId, description: 'Explore', taskType: 'local_agent', foreground: true });
+    const at = (description: string, taskId = 'a1') =>
+      backgroundTaskStore.progress(SID, { type: 'task_progress', taskId, toolUseId: 'tu1', description, totalTokens: 1, toolUses: 1, durationMs: 1 });
+    const shell = { taskId: 'b1', taskType: 'local_bash', description: 'npm run dev' };
+
+    it('keeps its name, and out of the background tasks, as another task starts and ends', () => {
+      start();
+      for (const tasks of [[shell], []]) {
+        backgroundTaskStore.reconcile(SID, { type: 'background_tasks_changed', tasks });
+        at('Reading api.ts');
+        expect(backgroundTaskStore.get(SID).find((t) => t.taskId === 'a1')).toMatchObject({ description: 'Explore', step: 'Reading api.ts', foreground: true });
+        expect(backgroundTaskStore.listed(SID).map((t) => t.taskId)).toEqual(tasks.map((t) => t.taskId));
+      }
+      // A new agent process has none of the last one's.
+      backgroundTaskStore.reconcile(SID, { type: 'background_tasks_changed', tasks: [], restarted: true });
+      expect(backgroundTaskStore.get(SID)).toEqual([]);
+    });
+
+    it('is no background agent', () => {
+      start();
+      expect(backgroundTaskStore.runningAgents(SID)).toEqual([]);
+      expect(backgroundTaskStore.hasRunningAgent(SID)).toBe(false);
+      backgroundTaskStore.setLive(SID, [{ taskId: 'a1', taskType: 'local_agent', description: 'Explore' }]);
+      expect(backgroundTaskStore.hasRunningAgent(SID)).toBe(true);
+    });
+
+    it('ends with the turn without a word of its own, and what comes late brings it back nowhere', () => {
+      start();
+      start('a2', 'tu2');
+      backgroundTaskStore.endForeground(SID, (t) => t.toolUseId === 'tu2');
+      expect(backgroundTaskStore.get(SID).map((t) => t.taskId)).toEqual(['a2']);
+      expect(backgroundTaskStore.isRunningFor(SID, 'tu1')).toBe(false);
+      at('Reading api.ts');
+      backgroundTaskStore.notify(SID, { type: 'task_notification', taskId: 'a1', toolUseId: 'tu1', taskStatus: 'stopped', summary: '', outputFile: '' });
+      expect(backgroundTaskStore.get(SID).map((t) => t.taskId)).toEqual(['a2']);
+      // Resumed, it runs again.
+      start();
+      expect(backgroundTaskStore.isRunningFor(SID, 'tu1')).toBe(true);
+    });
+
+    it("is what reports progress with neither a start nor a place in the agent's list", () => {
+      at('Reading api.ts');
+      expect(backgroundTaskStore.listed(SID)).toEqual([]);
+      backgroundTaskStore.setLive(SID, [{ taskId: 'a1', taskType: 'local_agent', description: 'Explore' }]);
+      expect(backgroundTaskStore.listed(SID)).toMatchObject([{ taskId: 'a1', description: 'Explore' }]);
+    });
   });
 
   it('listed leaves out a running shell the live list doesn\'t hold, as the sidebar does', () => {

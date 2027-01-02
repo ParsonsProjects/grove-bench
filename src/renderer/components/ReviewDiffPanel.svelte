@@ -11,7 +11,7 @@
   import type { CommentActions, CommentAnchor, CommentPlace, ContextGap, DiffLine, Placed, ReviewComment, ReviewDraft } from '../lib/diff-types.js';
   import { diffSize, editSize, hunkLineIndices, isLargeDiff } from '../lib/diff-highlight.js';
   import { withExpandableContext, reveal, expansionFor, type RevealedRanges } from '../lib/diff-context.js';
-  import { buildReviewPrompt } from '../lib/review-prompt.js';
+  import { buildReviewPrompt, type SentComment } from '../lib/review-prompt.js';
   import { diffNotes } from '../lib/diff-notes.js';
   import { visibleCode } from '../lib/visible-text.js';
   import { commentLines, placer } from '../lib/comment-lines.js';
@@ -19,6 +19,7 @@
   import type { GitStatusEntry, FileDiffResult, FileLinesResult, GitOperation } from '../../shared/types.js';
   import CopyButton from './CopyButton.svelte';
   import { isMarkdownFile } from '../../shared/attachments.js';
+  import { isOwnRepository, ownRepositoryReason } from '../../shared/own-repository.js';
   import { CONFLICT_KINDS, isConflictMarker } from '../../shared/git-conflicts.js';
   import { openFileInEditor, openWorktreeFile } from '$lib/worktree-files.js';
   import { formatFileSize } from '$lib/file-attachments.js';
@@ -622,7 +623,7 @@
     else if (matchesKey(e, 'v')) { e.preventDefault(); sideBySide = !sideBySide; }
     else if (matchesKey(e, 'x')) { e.preventDefault(); toggleViewed(selectedEntry); }
     else if (matchesKey(e, 's')) {
-      if (!hasStaging || resolveBlocked) return;
+      if (!hasStaging || resolveBlocked || isOwnRepository(selectedEntry)) return;
       e.preventDefault();
       if (selectedEntry.staged) unstageEntry(selectedEntry);
       else stageEntry(selectedEntry);
@@ -655,7 +656,9 @@
     return lines;
   });
   /** What changed in the selected file that its lines don't show. */
-  let selectedNotes = $derived(diffNotes(selectedPatch, selectedDiffLines));
+  let selectedNotes = $derived(selectedEntry?.nowIgnored
+    ? [{ tone: 'neutral' as const, text: "Git ignores this file now, so later checkpoints don't have it. It is still on disk." }]
+    : diffNotes(selectedPatch, selectedDiffLines));
   let selectedHunkCount = $derived(hunkLineIndices(selectedDiffLines).length);
   /** A conflicted file can't be marked resolved (staged) while its diff
    *  against HEAD shows conflict markers, or until that diff is in: one
@@ -730,19 +733,25 @@
     return withExpandableContext(selectedDiffLines, fileLinesByKey[key] ?? null, revealedByKey[key] ?? []);
   });
 
+  /** The lines of an entry's new side, or null when they can't be read. */
+  const readFileLines = (entry: GitStatusEntry) => fetchFileLines(entry).then((res) => res?.lines ?? null, () => null);
+  /** Read the selected file's lines into fileLinesByKey. */
+  async function loadFileLines(entry: GitStatusEntry) {
+    const key = fileKey(entry);
+    const gen = diffGen;
+    const patch = selectedPatch;
+    const lines = await readFileLines(entry);
+    // Now for another comparison's diff, or for the file as it was.
+    const diff = fileDiffs[key];
+    if (gen !== diffGen || diff?.kind !== 'text' || diff.patch !== patch) return;
+    fileLinesByKey = { ...fileLinesByKey, [key]: lines };
+  }
+
   async function expandContext(gap: ContextGap, dir: 'up' | 'down' | 'all') {
     const entry = selectedEntry;
     if (!entry) return;
     const key = fileKey(entry);
-    if (fileLinesByKey[key] === undefined) {
-      const gen = diffGen;
-      const patch = selectedPatch;
-      const lines = await fetchFileLines(entry).then((res) => res?.lines ?? null, () => null);
-      // Now for another comparison's diff, or for the file as it was.
-      const diff = fileDiffs[key];
-      if (gen !== diffGen || diff?.kind !== 'text' || diff.patch !== patch) return;
-      fileLinesByKey = { ...fileLinesByKey, [key]: lines };
-    }
+    if (fileLinesByKey[key] === undefined) await loadFileLines(entry);
     const lines = fileLinesByKey[key];
     if (!lines) return;
     // Clamp the gap to the real file length now that we know it.
@@ -755,7 +764,7 @@
   // ── Review comments in the selected file ──
   /** Whether the file's lines are drawn, for comments to go under. */
   let linesDrawn = $derived(selectedDiffLines.length > 0 && !diffHeldBack);
-  let placeOf = $derived(placer(displayLines));
+  let placeOf = $derived(placer(displayLines, selectedKey === null ? null : fileLinesByKey[selectedKey]));
   const placeHere = (c: ReviewComment | ReviewDraft): CommentPlace =>
     (linesDrawn && selectedEntry && isOn(c, selectedEntry) ? placeOf(c) : { at: 'hidden' });
   function placed<T extends ReviewComment | ReviewDraft>(items: T[]): Placed<T>[] {
@@ -765,6 +774,22 @@
   }
   let placedComments = $derived(placed(comments));
   let placedDrafts = $derived(placed(drafts));
+  /** Whether the file has to say if this comment's lines are still there. */
+  const asksFile = (c: ReviewComment | ReviewDraft, place: CommentPlace) => c.side === 'new' && place.at !== 'here';
+  /** The diff the file's lines were last asked for, to ask once for each. */
+  let linesAskedFor = '';
+  $effect(() => {
+    if (!active || !linesDrawn || ![...placedComments, ...placedDrafts].some(({ item, place }) => asksFile(item, place))) return;
+    const patch = selectedPatch;
+    untrack(() => {
+      const entry = selectedEntry;
+      if (!entry || fileLinesByKey[fileKey(entry)] !== undefined) return;
+      const asked = `${diffGen}\n${fileKey(entry)}\n${patch}`;
+      if (linesAskedFor === asked) return;
+      linesAskedFor = asked;
+      void loadFileLines(entry);
+    });
+  });
   /** Those whose lines aren't drawn, or not as they were: shown over the diff. */
   let looseNotes = $derived.by(() => {
     const changing = new Map(drafts.map((d) => [d.commentId, d]));
@@ -912,40 +937,97 @@
     },
   };
 
-  /** The prompt for the comments, each with its lines as they're numbered
-   *  now. A file whose diff hasn't been read since is as it was, as far as
-   *  the comment knows. */
-  function reviewPrompt(): string {
-    return buildReviewPrompt(comments.map((c) => {
-      const entry = entries.find((e) => isOn(c, e));
-      const key = entry && fileKey(entry);
-      const diff = key === undefined ? undefined : fileDiffs[key];
-      if (diff?.kind !== 'text' || !diff.patch) return c;
-      const place = key === selectedKey ? placeOf(c) : placer(parseDiffLines(diff.patch))(c);
-      if (place.at === 'here') return { ...c, startLine: place.startLine, endLine: place.endLine };
-      return place.at === 'changed' ? { ...c, outdated: true } : c;
-    }));
+  /** A comment with its lines as they're numbered in this diff. */
+  function asNumberedIn(c: ReviewComment, diff: FileDiffResult | null, place: typeof placeOf): SentComment {
+    if (diff?.kind !== 'text' || !diff.patch) return { ...c, unchecked: "the file's changes can't be read now" };
+    const now = place(c);
+    if (now.at === 'here') return { ...c, startLine: now.startLine, endLine: now.endLine };
+    return now.at === 'changed' ? { ...c, outdated: true } : { ...c, unchecked: "the diff doesn't show them now" };
   }
 
+  /** How long a comment waits for its file's diff before it's sent. */
+  const DIFF_WAIT_MS = 10_000;
   let sendingReview = $state(false);
-  function sendReview() {
-    if (comments.length === 0 || sendingReview) return;
+  /** Hand over the prompt for the comments, each with its lines as they're
+   *  numbered now, and take them out of the bar. Waits only when a file was
+   *  edited since its diff was read, as those not selected often were, or
+   *  when its diff doesn't show a comment's lines and the file has to say
+   *  whether they have gone. */
+  async function takeReview(hand: (prompt: string) => void) {
+    const key = reviewKey;
+    const taken = comments;
+    const context = commentContext ?? '';
+    if (taken.length === 0 || sendingReview) return;
     sendingReview = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const prompt = reviewPrompt();
-      messageStore.submitMessage(sessionId, { displayText: prompt, outgoing: prompt });
-      reviewStore.clearComments(reviewKey);
-      messageStore.showThread(sessionId);
-      keepInPanel();
+      const on = new Map<string, GitStatusEntry>();
+      for (const c of taken) {
+        const entry = entries.find((e) => isOn(c, e));
+        if (entry) on.set(c.id, entry);
+      }
+      const diffs = new Map<string, FileDiffResult | null>();
+      const unread: GitStatusEntry[] = [];
+      for (const entry of new Set(on.values())) {
+        const file = fileKey(entry);
+        const isCurrent = !(file in diffErrors) && !diffInFlight.has(file) && diffSigByKey.get(file) === entrySig(entry);
+        if (isCurrent && fileDiffs[file]) diffs.set(file, fileDiffs[file]);
+        else unread.push(entry);
+      }
+      const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), DIFF_WAIT_MS); });
+      if (unread.length > 0) {
+        await Promise.all(unread.map(async (entry) => {
+          diffs.set(fileKey(entry), await Promise.race([fetchDiff(entry).catch(() => null), late]));
+        }));
+      }
+      const placers = new Map<string, typeof placeOf>();
+      const unsure = new Map<string, { entry: GitStatusEntry; lines: DiffLine[] }>();
+      for (const [id, entry] of on) {
+        const file = fileKey(entry);
+        const diff = diffs.get(file) ?? null;
+        // The lines shown, opened ones too, for the file on screen.
+        const shown = file === selectedKey && diff === fileDiffs[file];
+        const lines = shown ? displayLines : diff?.kind === 'text' ? parseDiffLines(diff.patch) : [];
+        const place = placers.get(file) ?? (shown ? placeOf : placer(lines));
+        placers.set(file, place);
+        const comment = taken.find((c) => c.id === id);
+        if (lines.length > 0 && !(shown && fileLinesByKey[file] !== undefined) && comment && asksFile(comment, place(comment))) unsure.set(file, { entry, lines });
+      }
+      if (unsure.size > 0) {
+        await Promise.all([...unsure].map(async ([file, { entry, lines }]) => {
+          placers.set(file, placer(lines, await Promise.race([readFileLines(entry), late])));
+        }));
+      }
+      // Without those deleted meanwhile.
+      const sent = reviewStore.getComments(key).filter((c) => taken.some((t) => t.id === c.id));
+      if (sent.length === 0) return;
+      const prompt = buildReviewPrompt(sent.map((c) => {
+        const entry = on.get(c.id);
+        if (!entry) return { ...c, unchecked: (c.context ?? '') === context ? "the file isn't in the list now" : 'on other changes than the ones listed now' };
+        const file = fileKey(entry);
+        return asNumberedIn(c, diffs.get(file) ?? null, placers.get(file) ?? placeOf);
+      }));
+      hand(prompt);
+      reviewStore.removeComments(key, sent.map((c) => c.id));
     } finally {
+      clearTimeout(timer);
       sendingReview = false;
     }
   }
+  function sendReview() {
+    const id = sessionId;
+    return takeReview((prompt) => {
+      messageStore.submitMessage(id, { displayText: prompt, outgoing: prompt });
+      messageStore.showThread(id);
+      keepInPanel();
+    });
+  }
   function reviewToPrompt() {
-    if (comments.length === 0) return;
-    messageStore.appendToPrompt(sessionId, reviewPrompt());
-    reviewStore.clearComments(reviewKey);
-    focusMessageBox(sessionId);
+    const id = sessionId;
+    return takeReview((prompt) => {
+      messageStore.appendToPrompt(id, prompt);
+      focusMessageBox(id);
+    });
   }
   function discardReview() {
     if (!confirm('Discard all review comments?')) return;
@@ -969,19 +1051,22 @@
     openFileInEditor(sessionId, filePath, linkedRepo ? { linkedRepo } : undefined);
   }
 
+  // A repository inside the project is a folder, with a slash at its end.
+  const pathParts = (filePath: string) => filePath.replace(/\\/g, '/').replace(/\/$/, '').split('/');
   function fileName(filePath: string): string {
-    const parts = filePath.replace(/\\/g, '/').split('/');
+    const parts = pathParts(filePath);
     return visibleCode(parts[parts.length - 1]);
   }
 
   function dirPath(filePath: string): string {
-    const parts = filePath.replace(/\\/g, '/').split('/');
+    const parts = pathParts(filePath);
     if (parts.length <= 1) return '';
     return visibleCode(parts.slice(0, -1).join('/') + '/');
   }
 
   /** `name` is the status in words, for a screen reader. */
-  function statusBadge(status: string): { label: string; name: string; color: string } {
+  function statusBadge(status: string, nowIgnored?: true): { label: string; name: string; color: string } {
+    if (nowIgnored) return { label: 'I', name: 'Now ignored', color: 'text-muted-foreground' };
     switch (status) {
       case 'modified': return { label: 'M', name: 'Modified', color: 'text-yellow-400' };
       case 'added': return { label: 'A', name: 'Added', color: 'text-green-400' };
@@ -1020,6 +1105,18 @@
     }
   }
 
+  /** What is over and under the rows in the file list, which doesn't shrink. */
+  let aboveRowsEl = $state<HTMLElement | null>(null);
+  let belowRowsEl = $state<HTMLElement | null>(null);
+  let aroundRows = $state(0);
+  $effect(() => {
+    const around = [aboveRowsEl, belowRowsEl].filter((el) => el !== null);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => { aroundRows = around.reduce((sum, el) => sum + el.offsetHeight, 0); });
+    for (const el of around) observer.observe(el);
+    return () => observer.disconnect();
+  });
+
   /** A file's row in this panel's list: a hidden panel (another conversation,
    *  or Changes beside Checkpoints) can show the same file. */
   function sidebarItem(key: string): HTMLElement | null {
@@ -1046,7 +1143,7 @@
 
 {#snippet sidebarFileItem(entry: GitStatusEntry)}
   {@const key = fileKey(entry)}
-  {@const badge = statusBadge(entry.status)}
+  {@const badge = statusBadge(entry.status, entry.nowIgnored)}
   {@const isSelected = key === selectedFileKey}
   {@const viewed = isViewed(entry)}
   {@const changed = changedSinceViewed(entry)}
@@ -1161,16 +1258,19 @@
 {/snippet}
 
 <!-- Beside a thread the panel can be 350px wide: the file list then sits over
-     the diff instead of taking half its width. -->
+     the diff instead of taking half its width. In a short window the list
+     keeps room for a heading and three rows (9.25rem) and the diff for a few
+     lines, and the two scroll together. -->
 <div bind:this={panelEl} tabindex="-1" data-find={active && selectedEntry ? '' : undefined} class="@container flex-1 flex overflow-hidden outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset">
-<div class="flex-1 min-w-0 flex overflow-hidden {collapsed ? '' : 'flex-col @2xl:flex-row'}">
+<div class="flex-1 min-w-0 flex overflow-hidden {collapsed ? '' : 'flex-col overflow-y-auto @2xl:flex-row @2xl:overflow-hidden'}">
   <!-- Left: File sidebar -->
   <!-- Rows are buttons, each read out as it gets focus. The arrow keys work
        from anywhere in the list, and after a click on its empty space. -->
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     bind:this={fileListEl}
-    class="{collapsed ? 'w-9 border-r' : 'w-full max-h-2/5 border-b @2xl:w-56 @2xl:max-h-none @2xl:border-b-0 @2xl:border-r'} flex flex-col border-border bg-sidebar shrink-0 overflow-hidden focus:outline-none focus-visible:ring-1 focus-visible:ring-primary focus-visible:ring-inset"
+    class="{collapsed ? 'w-9 border-r' : 'w-full max-h-[max(40%,calc(var(--around-rows)+9.25rem))] border-b @2xl:w-56 @2xl:max-h-none @2xl:border-b-0 @2xl:border-r'} flex flex-col border-border bg-sidebar shrink-0 overflow-hidden focus:outline-none focus-visible:ring-1 focus-visible:ring-primary focus-visible:ring-inset"
+    style:--around-rows="{aroundRows}px"
     role="group"
     aria-label="Changed files"
     tabindex="-1"
@@ -1185,7 +1285,7 @@
       <div class="flex-1 overflow-y-auto">
         {#each railEntries as entry (fileKey(entry))}
           {@const key = fileKey(entry)}
-          {@const badge = statusBadge(entry.status)}
+          {@const badge = statusBadge(entry.status, entry.nowIgnored)}
           {@const isSelected = key === selectedFileKey}
           {@const viewed = isViewed(entry)}
           <button
@@ -1206,7 +1306,7 @@
       </div>
     {:else}
       <!-- Sidebar header: search + summary -->
-      <div class="border-b border-border px-3 py-2 shrink-0">
+      <div bind:this={aboveRowsEl} class="border-b border-border px-3 py-2 shrink-0">
         <div class="flex items-center gap-1">
           <div class="relative flex-1 min-w-0">
             <svg class="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-muted-foreground pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1247,7 +1347,7 @@
             {#if showDropdown}
               <div id="{uid}-matches" role="listbox" aria-label="Matching files" class="{menuPanel({ padding: 'list' })} absolute left-0 right-0 top-full mt-1 max-h-56 overflow-y-auto z-50">
                 {#each dropdownEntries as entry, i (entry.filePath + ':' + entry.staged)}
-                  {@const badge = statusBadge(entry.status)}
+                  {@const badge = statusBadge(entry.status, entry.nowIgnored)}
                   <button
                     id={optionId(i)}
                     role="option"
@@ -1348,22 +1448,22 @@
         {/if}
       </div>
 
-      {#if sidebarFooter}{@render sidebarFooter()}{/if}
+      {#if sidebarFooter}<div bind:this={belowRowsEl} class="shrink-0">{@render sidebarFooter()}</div>{/if}
     {/if}
   </div>
 
   <!-- Right: Diff viewer -->
-  <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+  <div class="flex-1 {collapsed ? 'min-h-0' : 'min-h-48 @2xl:min-h-0'} flex flex-col overflow-hidden">
     {#if selectedEntry}
       {@const key = fileKey(selectedEntry)}
       {@const diffResult = fileDiffs[key]}
       {@const diffLines = selectedDiffLines}
-      {@const badge = statusBadge(selectedEntry.status)}
+      {@const badge = statusBadge(selectedEntry.status, selectedEntry.nowIgnored)}
       {@const history = editHistoryByFile.get(selectedEntry.filePath)}
       {@const historyExpanded = editHistoryExpanded.has(key)}
 
       <!-- Diff header -->
-      <PanelHeader class="group/diff-hdr">
+      <PanelHeader class="group/diff-hdr @max-sm:flex-wrap @max-sm:gap-y-1 @max-sm:[&>:first-child]:basis-full @max-sm:[&>:last-child]:shrink">
         <span class="text-xs font-bold {badge.color}">{badge.label}</span>
 
         <button
@@ -1415,7 +1515,7 @@
         {/if}
 
         {#snippet actions()}
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 @max-sm:flex-wrap @max-sm:gap-y-1">
             {#if selectedHunkCount > 1 && !diffHeldBack}
               <div class="flex items-center">
                 <Button size="icon-xs" variant="quiet" onclick={() => gotoHunk(-1)} title="Previous hunk (P)" aria-label="Previous hunk" aria-keyshortcuts="p">
@@ -1436,8 +1536,9 @@
                 <span class="text-micro text-amber-500">· changed since</span>
               {/if}
             </label>
-            {#if !hasStaging}
-              <!-- No staging for this source (branch scope / checkpoints): the diff doesn't map onto the index. -->
+            {#if !hasStaging || isOwnRepository(selectedEntry)}
+              <!-- No staging for this source (branch scope / checkpoints): the diff doesn't map onto the index.
+                   Nor for a repository inside the project, which main refuses. -->
             {:else if selectedEntry.staged}
               <Button size="xs" variant="subtle" onclick={() => unstageEntry(selectedEntry)} title="Unstage this file (S)" aria-keyshortcuts="s">
                 Unstage
@@ -1502,7 +1603,9 @@
         {#each looseNotes as { comment, draft, place } (comment?.id ?? draft?.id)}
           <ReviewCommentCard {comment} {draft} {place} actions={commentActions} />
         {/each}
-        {#if diffResult?.kind === 'image'}
+        {#if isOwnRepository(selectedEntry)}
+          <Notice tone="neutral"><p>{ownRepositoryReason(selectedEntry.filePath)}</p></Notice>
+        {:else if diffResult?.kind === 'image'}
           <ImageDiffView before={diffResult.before} after={diffResult.after} />
         {:else if diffResult?.kind === 'binary'}
           <Notice tone="neutral"><p>Binary file — no text diff to display.</p></Notice>
@@ -1536,6 +1639,9 @@
         {:else if diffResult === undefined}
           <!-- Its first read: a reload keeps the last diff on screen instead. -->
           <div class="text-xs text-muted-foreground py-2">Loading diff…</div>
+        {:else if hasStaging && diffResult.kind === 'text' && !diffResult.patch && selectedEntry.status === 'modified' && !selectedEntry.staged}
+          <!-- Git lists a file by its size, without reading it, until it's staged. -->
+          <Notice tone="neutral"><p>Git finds no changes to show here. If the file stays in the list, only its line endings differ, or something else git evens out when it stores a file. Staging it takes it off the list.</p></Notice>
         {:else if selectedNotes.length === 0}
           <div class="text-xs text-muted-foreground py-2">No diff available</div>
         {/if}
@@ -1600,7 +1706,7 @@
           <div class="ml-auto flex flex-wrap items-center gap-1.5">
             {#if reviewBarActions}{@render reviewBarActions()}{/if}
             <Button size="2xs" variant="outline-destructive" onclick={discardReview}>Discard</Button>
-            <Button size="2xs" variant="subtle" onclick={reviewToPrompt} title="Put the batched comments into the prompt so you can edit before sending">To prompt</Button>
+            <Button size="2xs" variant="subtle" onclick={reviewToPrompt} disabled={sendingReview} title="Put the batched comments into the prompt so you can edit before sending">To prompt</Button>
             <Button size="2xs" onclick={sendReview} disabled={sendingReview} title="Send all comments to the agent as one prompt (queued if it is busy)">
               Send to agent
             </Button>

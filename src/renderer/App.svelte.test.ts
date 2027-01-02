@@ -20,7 +20,7 @@ import { previewStore } from './stores/preview.svelte.js';
 import { sessionPreviewStore } from './stores/sessionPreviews.svelte.js';
 import { snoozeStore } from './stores/snooze.svelte.js';
 import { TURN_SETTLE_MS } from './lib/turn-end.js';
-import { AGENTS_ENDED_MS, notifyOs } from './lib/os-notify.js';
+import { AGENTS_ENDED_MS, notifyOs, sayError } from './lib/os-notify.js';
 import { sessionSpriteState } from './lib/session-sprite-state.js';
 import { mockGroveBench } from './__mocks__/setup.js';
 import { threadActionsStore } from './stores/threadActions.svelte.js';
@@ -510,6 +510,12 @@ describe('App shortcuts', () => {
     expect(settingsStore.panelOpen).toBe(true);
     await fireEvent.keyDown(window, { key: ',', ctrlKey: true });
     expect(settingsStore.panelOpen).toBe(false);
+
+    // A Russian layout types another letter on that key.
+    await fireEvent.keyDown(window, { key: 'б', code: 'Comma', ctrlKey: true });
+    expect(settingsStore.panelOpen).toBe(true);
+    await fireEvent.keyDown(window, { key: 'б', code: 'Comma', ctrlKey: true });
+    expect(settingsStore.panelOpen).toBe(false);
   });
 
   it('starts a new thread with Ctrl+N in the project picked in the tiles, else the open thread\'s', async () => {
@@ -763,6 +769,26 @@ describe('App unread flag', () => {
     vi.advanceTimersByTime(TURN_SETTLE_MS);
 
     expect(store.needsAttention.w).toBe(true);
+  });
+
+  it("has main name a linked project's branch after a turn, also once the thread's own has its name", async () => {
+    await renderWithWorkingConversation();
+    const autoName = mockGroveBench.autoNameBranch.mockClear();
+    const turnEnds = async () => {
+      messageStore.setIsRunning('w', false);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(TURN_SETTLE_MS);
+    };
+    await turnEnds();
+    expect(autoName).not.toHaveBeenCalled();
+
+    mockGroveBench.getLinkedStatus.mockResolvedValue([{ repoPath: '/api', path: '/wt/api', branch: 'grove/w', uncommitted: 0, sync: null, base: 'main', unmerged: 0, loose: 0 }]);
+    store.setLinkedRepos('w', ['/api']);
+    messageStore.setIsRunning('w', true);
+    flushSync();
+    await turnEnds();
+    await vi.waitFor(() => expect(autoName).toHaveBeenCalledExactlyOnceWith('w'), { timeout: 5000 });
+    mockGroveBench.getLinkedStatus.mockResolvedValue([]);
   });
 
   it('keeps the open thread unread when it is marked so, until it is opened again', async () => {
@@ -1207,6 +1233,24 @@ describe('App: an agent that ends by itself', () => {
     expect(messageStore.isQueuePaused('nostart')).toBe(true);
     expect(messageStore.submitMessage('nostart', { displayText: 'Again', outgoing: 'Again' })).toBe('sent');
   });
+
+  it("doesn't read out that the open thread's agent couldn't start right after why", async () => {
+    const onStatus = await renderThreads(['whynot', 'other']);
+    mockGroveBench.notify.mockResolvedValue(true);
+    announcer.lines = [];
+    try {
+      store.activeSessionId = 'whynot';
+      flushSync();
+      sayError('whynot', 'spawn failed');
+      onStatus('whynot', 'error');
+      onStatus('other', 'error');
+      await vi.waitFor(() => expect(announcer.lines.map((l) => l.text)).toEqual(['spawn failed', "feat-other: The agent couldn't start"]), { timeout: 5000 });
+      expect(mockGroveBench.notify).toHaveBeenCalledTimes(2);
+    } finally {
+      mockGroveBench.notify.mockResolvedValue(false);
+      announcer.lines = [];
+    }
+  });
 });
 
 describe('App: back in the window', () => {
@@ -1419,6 +1463,70 @@ describe('App New follow-up dialog', () => {
     followUpsStore.openAdd();
     expect(await screen.findByRole('dialog', { name: 'New follow-up' }, { timeout: 5000 })).toBeInTheDocument();
     followUpsStore.closeAdd();
+  });
+});
+
+describe('App: Follow-ups with no thread open', () => {
+  it("takes its width from the room beside the sidebar, not from the sidebar's too", async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    // jsdom has no layout: an 800px window with a 320px sidebar.
+    const observer = globalThis.ResizeObserver;
+    const rect = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect')!;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private cb: () => void) {}
+      observe(el: Element) { if (el.tagName === 'MAIN') this.cb(); }
+      unobserve() {}
+      disconnect() {}
+    });
+    Object.defineProperty(Element.prototype, 'getBoundingClientRect', { ...rect, value: () => ({ left: 320, right: 800, top: 0, bottom: 0, width: 480, height: 0 }) });
+    try {
+      render(App);
+      followUpsStore.toggleDrawer(true);
+      await vi.waitFor(() => expect(document.querySelector<HTMLElement>('[data-dock="followups"]')?.style.width).toBe('256px'), { timeout: 5000 });
+    } finally {
+      followUpsStore.toggleDrawer(false);
+      Object.defineProperty(Element.prototype, 'getBoundingClientRect', rect);
+      vi.stubGlobal('ResizeObserver', observer);
+    }
+  });
+
+  it('goes on following the window, and the sidebar, once the room is all its own', async () => {
+    mockGroveBench.getSettings.mockResolvedValue(JSON.parse(JSON.stringify(settingsStore.current)));
+    // jsdom has no layout: the sidebar, then the dock up to the window's edge,
+    // and nothing left for the page between them.
+    let sidebar = 320;
+    let edge = 560;
+    const observer = globalThis.ResizeObserver;
+    const rect = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect')!;
+    const observed: { el: Element; cb: () => void }[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private cb: () => void) {}
+      observe(el: Element) { observed.push({ el, cb: this.cb }); }
+      unobserve() {}
+      disconnect() {}
+    });
+    Object.defineProperty(Element.prototype, 'getBoundingClientRect', { ...rect, value: () => ({ left: sidebar, right: edge, top: 0, bottom: 0, width: 0, height: 0 }) });
+    const resized = (el: Element | null) => { for (const o of observed) if (o.el === el) o.cb(); };
+    const width = () => document.querySelector<HTMLElement>('[data-dock="followups"]')?.style.width;
+    try {
+      render(App);
+      followUpsStore.toggleDrawer(true);
+      const main = document.querySelector('main')!;
+      await vi.waitFor(() => expect(document.querySelector('[data-dock="followups"]')).not.toBeNull(), { timeout: 5000 });
+      resized(main);
+      await vi.waitFor(() => expect(width()).toBe('240px'), { timeout: 5000 });
+      // The page has no width to lose, so only what is around it changes size.
+      edge = 512;
+      resized(main.parentElement);
+      await vi.waitFor(() => expect(width()).toBe('192px'), { timeout: 5000 });
+      sidebar = 360;
+      resized(main.previousElementSibling);
+      await vi.waitFor(() => expect(width()).toBe('152px'), { timeout: 5000 });
+    } finally {
+      followUpsStore.toggleDrawer(false);
+      Object.defineProperty(Element.prototype, 'getBoundingClientRect', rect);
+      vi.stubGlobal('ResizeObserver', observer);
+    }
   });
 });
 

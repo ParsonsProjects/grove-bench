@@ -32,13 +32,68 @@ describe('parseMcpJson()', () => {
     expect(parseMcpJson('{"url":"https://x.example/mcp"}', 'x')).toEqual({
       ok: true,
       servers: [{ name: 'x', transport: 'http', commandOrUrl: 'https://x.example/mcp' }],
+      // Still, so the box being typed in stays.
+      needsName: true,
     });
     expect(parseMcpJson('{"url":"https://x.example/mcp"}')).toMatchObject({ ok: false, needsName: true });
+    expect(parseMcpJson('{"url":"https://x.example/mcp"}', 'my server', CLAUDE_NAMES)).toMatchObject({ ok: false, needsName: true });
   });
 
   it('maps streamable-http to http', () => {
     const r = parseMcpJson('{"mcpServers":{"s":{"type":"streamable-http","url":"https://s.example/mcp"}}}');
     expect(r).toMatchObject({ ok: true, servers: [{ transport: 'http' }] });
+  });
+
+  it('takes the transport from "transport" too, as some clients write it', () => {
+    expect(parseMcpJson('{"mcpServers":{"s":{"transport":"sse","url":"https://s.example/sse"}}}')).toEqual({
+      ok: true, servers: [{ name: 's', transport: 'sse', commandOrUrl: 'https://s.example/sse' }],
+    });
+    expect(parseMcpJson('{"mcpServers":{"s":{"transport":"ws","url":"wss://s"}}}')).toMatchObject({ ok: false, error: expect.stringMatching(/"ws" is not supported/) });
+  });
+
+  it("names what it leaves out and a server that is off, beside the servers, which are sent as they are", () => {
+    const text = JSON.stringify({
+      mcpServers: {
+        files: { command: 'npx', cwd: 'C:\\work', disabled: true },
+        docs: { url: 'https://d.example/mcp', oauth: { clientId: 'x' }, headersHelper: 'get.cmd', disabled: false },
+        plain: { type: 'stdio', command: 'x', args: [], env: {} },
+      },
+    });
+    expect(parseMcpJson(text)).toEqual({
+      ok: true,
+      servers: [
+        { name: 'files', transport: 'stdio', commandOrUrl: 'npx' },
+        { name: 'docs', transport: 'http', commandOrUrl: 'https://d.example/mcp' },
+        { name: 'plain', transport: 'stdio', commandOrUrl: 'x' },
+      ],
+      leftOut: new Map([['files', ['cwd']], ['docs', ['oauth', 'headersHelper']]]),
+      turnedOff: ['files'],
+    });
+    expect(parseMcpJson('{"mcpServers":{"a":{"command":"x","enabled":false}}}')).toMatchObject({ turnedOff: ['a'] });
+  });
+
+  it("names a VS Code config's inputs, which go with the file, and what still asks for one", () => {
+    const text = JSON.stringify({
+      inputs: [{ type: 'promptString', id: 'key', password: true }],
+      servers: {
+        gh: { type: 'http', url: 'https://g.example/mcp?t=${input:team}', headers: { Authorization: 'Bearer ${input:key}', 'X-Again': '${input:key}' } },
+        files: { command: 'npx', args: ['--root', '${input:root}'], env: { KEY: '${input:key}' } },
+        plain: { command: 'x', env: { HOME: '${HOME}' } },
+      },
+    });
+    const parsed = parseMcpJson(text);
+    expect(parsed).toMatchObject({
+      ok: true,
+      inputsLost: true,
+      asksFor: new Map([['gh', ['${input:team}', '${input:key}']], ['files', ['${input:root}', '${input:key}']]]),
+    });
+    expect(parsed.ok && parsed.servers[0].headers).toContain('Authorization: Bearer ${input:key}');
+
+    const without = parseMcpJson('{"inputs":[],"servers":{"a":{"command":"x"}}}');
+    expect(without).not.toHaveProperty('inputsLost');
+    expect(without).not.toHaveProperty('asksFor');
+    // A server may be called that.
+    expect(parseMcpJson('{"inputs":{"command":"x"}}')).toEqual({ ok: true, servers: [{ name: 'inputs', transport: 'stdio', commandOrUrl: 'x' }] });
   });
 
   it('rejects what the CLI would reject', () => {

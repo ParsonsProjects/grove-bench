@@ -33,7 +33,7 @@
   } = $props();
 
   let session = $derived(store.sessions.find((s) => s.id === sessionId));
-  let project = $derived(session ? store.repoDisplayName(session.repoPath) : '');
+  let project = $derived(session ? store.nameInThread(sessionId, session.repoPath) : '');
   let linked = $derived(session?.linkedRepos ?? []);
   let statuses = $derived(linkedStore.get(sessionId));
   let canAdd = $derived(linkedStore.canLink(sessionId));
@@ -116,7 +116,7 @@
   <span dir="auto" class="text-xs text-muted-foreground truncate shrink-[3] min-w-0" title={whyNotAdd ? `${session?.repoPath ?? ''}. ${whyNotAdd}` : session?.repoPath}>{project}</span>
 {:else}
   <div class="contents" bind:this={rootEl} {onfocusout}>
-  <StatusBarPopover bind:open side="below" align="left" surface="list" panelClass="w-md max-h-[70vh] overflow-y-auto" class="-ml-1.5 min-w-20 shrink-[2]" label="Projects in this thread" testid="thread-projects">
+  <StatusBarPopover bind:open side="below" align="left" surface="list" panelClass="w-md max-h-[70vh] overflow-y-auto" class="-ml-1.5 min-w-20 shrink-[2] group-data-narrow/header:min-w-7" label="Projects in this thread" testid="thread-projects">
     {#snippet trigger()}
       <Button
         variant="quiet"
@@ -125,17 +125,17 @@
         onclick={() => (open = !open)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title={linked.length > 0 ? `This thread works in ${[project, ...linked.map((r) => store.repoDisplayName(r))].join(' and ')}` : `${session?.repoPath ?? ''}. Click to have this thread work in another project too`}
+        title={linked.length > 0 ? `This thread works in ${[project, ...linked.map((r) => store.nameInThread(sessionId, r))].join(' and ')}` : `${session?.repoPath ?? ''}. Click to have this thread work in another project too`}
         data-popover-trigger
         data-testid="thread-project-button"
       >
-        <span dir="auto" class="truncate">{project}</span>{#if linked.length > 0}<span class="shrink-0">+</span><span dir="auto" class="truncate">{store.repoDisplayName(linked[0])}</span>{/if}{#if linked.length > 1}<span class="shrink-0">+{linked.length - 1}</span>{/if}<ChevronDownIcon class="shrink-0" />
+        <span dir="auto" class="truncate">{project}</span>{#if linked.length > 0}<span class="shrink-0 group-data-narrow/header:sr-only">+</span><span dir="auto" class="truncate">{store.nameInThread(sessionId, linked[0])}</span>{/if}{#if linked.length > 1}<span class="shrink-0 group-data-narrow/header:sr-only">+{linked.length - 1}</span>{/if}<ChevronDownIcon class="shrink-0" />
       </Button>
     {/snippet}
     <div class="px-2 pt-1.5 pb-1"><SectionLabel as="h2">Projects in this thread</SectionLabel></div>
     <ul>
       {#each rows as row (row.repo)}
-        {@const name = store.repoDisplayName(row.repo)}
+        {@const name = store.nameInThread(sessionId, row.repo)}
         <li class="flex items-center gap-2 px-2 py-1.5 text-xs" data-testid="thread-project">
           <div class="flex min-w-0 flex-1 flex-col gap-0.5">
             <div class="flex min-w-0 items-center gap-2">

@@ -1334,7 +1334,7 @@ class PrStore {
   private ask(id: string, prompt: string, asks: AgentAsk[]): 'sent' | 'queued' | false {
     if (!this.canAsk(id)) return false;
     const { threadId, linkedRepo } = parseCheckoutId(id);
-    const text = linkedRepo === null ? prompt : inLinkedProject(prompt, sessionStore.repoDisplayName(linkedRepo), this.linkedStatus(id)?.path);
+    const text = linkedRepo === null ? prompt : inLinkedProject(prompt, sessionStore.nameInThread(threadId, linkedRepo), this.linkedStatus(id)?.path);
     return messageStore.submitAbout(threadId, text, asks.map((a) => aboutTag(id, a)));
   }
 
@@ -1885,7 +1885,7 @@ class PrStore {
     if (sessionStore.activeSessionId !== threadId) {
       sessionStore.markNeedsAttention(threadId);
     }
-    notifyOs('pr_alert', threadId, `${linkedRepo === null ? '' : `${sessionStore.repoDisplayName(linkedRepo)}: `}${prAlertBody(alert)}`);
+    notifyOs('pr_alert', threadId, `${linkedRepo === null ? '' : `${sessionStore.nameInThread(threadId, linkedRepo)}: `}${prAlertBody(alert)}`);
   }
 
   /** Drop alerts of one kind on the primary PR (the one just acted on). */

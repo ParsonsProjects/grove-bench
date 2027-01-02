@@ -54,10 +54,10 @@ export function readMonitorThreads(): MonitorThread[] {
       agent: agentsStore.get(session.agentType)?.displayName ?? session.agentType ?? '',
       state,
       isRunning,
-      activity,
+      activity: { ...activity, elapsedSeconds: messageStore.getToolSeconds(session.id, activity.toolUseId) },
       waiting,
       messages,
-      progress: messageStore.toolProgressBySession[session.id] ?? {},
+      toolSeconds: (toolUseId) => messageStore.getToolSeconds(session.id, toolUseId),
       tasks: backgroundTaskStore.get(session.id),
       shells: backgroundTaskStore.runningShells(session.id),
     }));

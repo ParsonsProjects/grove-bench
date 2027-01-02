@@ -23,8 +23,8 @@
     /** Select items for the projects to pick from. */
     projectItems: Snippet;
     onclose: () => void;
-    /** Names of the servers just added. */
-    onadded: (names: string) => void;
+    /** Names of the servers just added, and where they went. */
+    onadded: (names: string, scope: McpConfigScope) => void;
   } = $props();
 
   let open = $state(true);
@@ -50,7 +50,7 @@
   /** Scopes for an agent that doesn't describe its own. */
   const DEFAULT_SCOPES: { value: McpConfigScope; label: string; description: string }[] = [
     { value: 'user', label: 'User', description: 'Available in all projects on this machine' },
-    { value: 'project', label: 'Project', description: 'Shared with the team in the project repository' },
+    { value: 'project', label: 'Project', description: 'Shared with the team in the project folder. Threads in a worktree get it once it is committed and on their branch, new ones in the project folder itself at once' },
     { value: 'local', label: 'Local', description: 'Only this machine, only the chosen project' },
   ];
 
@@ -121,7 +121,7 @@
       scope,
       cwd: scope !== 'user' ? repo : undefined,
     })));
-    if (done.length > 0) onadded(done.join(', '));
+    if (done.length > 0) onadded(done.join(', '), scope);
     // Some failed: stay open with the error, and the config to fix.
     if (done.length === servers.length) close();
   }
@@ -155,7 +155,7 @@
       cwd: scope !== 'user' ? repo : undefined,
     });
     if (ok) {
-      onadded(serverName);
+      onadded(serverName, scope);
       close();
     }
   }
@@ -177,7 +177,7 @@
     <Dialog.Header>
       <Dialog.Title>Add MCP server</Dialog.Title>
       <Dialog.Description>
-        Adds it to {mcpAgent ? `${mcpAgent.displayName}'s` : "the agent's"} configuration. New and restarted threads pick it up.
+        Adds it to {mcpAgent ? `${mcpAgent.displayName}'s` : "the agent's"} configuration.{scope === 'project' ? '' : ' New and restarted threads pick it up.'}
       </Dialog.Description>
     </Dialog.Header>
 
@@ -275,13 +275,14 @@
         </div>
         {#if jsonParsed && !jsonParsed.ok}
           <p class="text-xs text-destructive">{jsonParsed.error}</p>
-          {#if jsonParsed.needsName}
-            <div class="flex flex-col gap-1.5">
-              <Label for="mcp-json-name">Name</Label>
-              <Input id="mcp-json-name" type="text" spellcheck={false} placeholder="e.g. my-server" bind:value={name} />
-            </div>
-          {/if}
-        {:else if jsonParsed?.ok}
+        {/if}
+        {#if jsonParsed?.needsName}
+          <div class="flex flex-col gap-1.5">
+            <Label for="mcp-json-name">Name</Label>
+            <Input id="mcp-json-name" type="text" spellcheck={false} placeholder="e.g. my-server" bind:value={name} />
+          </div>
+        {/if}
+        {#if jsonParsed?.ok}
           <ul class="flex flex-col gap-1" aria-label="Servers found">
             {#each jsonParsed.servers as server (server.name)}
               <li class="text-xs border border-border px-2.5 py-1.5 min-w-0 text-muted-foreground">
@@ -290,9 +291,21 @@
                 <span class="font-mono truncate" title={[server.commandOrUrl, ...(server.args ?? [])].join(' ')}>{[server.commandOrUrl, ...(server.args ?? [])].join(' ')}</span>
                 {#if server.env} · {Object.keys(server.env).length} env{/if}
                 {#if server.headers} · {server.headers.length} header{server.headers.length === 1 ? '' : 's'}{/if}
+                {#if jsonParsed.leftOut?.has(server.name)}
+                  <p class="text-amber-400">Left out: <span class="font-mono">{jsonParsed.leftOut.get(server.name)?.join(', ')}</span>. Grove Bench can't add these, and the server may not work without them.</p>
+                {/if}
+                {#if jsonParsed.asksFor?.has(server.name)}
+                  <p class="text-amber-400">Put the value itself in place of <span class="font-mono">{jsonParsed.asksFor.get(server.name)?.join(', ')}</span>. The server gets it as it is written here otherwise.</p>
+                {/if}
+                {#if jsonParsed.turnedOff?.includes(server.name)}
+                  <p class="text-amber-400">Turned off in this config. Adding it here turns it on.</p>
+                {/if}
               </li>
             {/each}
           </ul>
+          {#if jsonParsed.inputsLost}
+            <p class="text-xs text-amber-400">Left out: <span class="font-mono">inputs</span>. Grove Bench can't ask for this config's inputs, as VS Code does.</p>
+          {/if}
         {/if}
       {/if}
 

@@ -15,6 +15,7 @@
   import * as Dialog from '$lib/components/ui/dialog/index.js';
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { nameList } from '../lib/name-list.js';
+  import { withoutMerged } from '../lib/unmerged-commits.js';
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
   import { errorMessage } from '../../shared/error-message.js';
 
@@ -33,12 +34,13 @@
   let removing = $state(false);
   let error = $state('');
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
-  let name = $derived(store.repoDisplayName(s.repoPath));
+  let name = $derived(store.nameInThread(sessionId, s.repoPath));
 
   onMount(() => {
     const { repoPath } = status;
     void window.groveBench.getLinkedStatus(sessionId, { timeout: CHECK_TIMEOUT_MS, loose: true })
-      .then((all) => { checked = all.find((l) => l.repoPath === repoPath) ?? null; })
+      .then((all) => withoutMerged(sessionId, all.filter((l) => l.repoPath === repoPath), { timeout: CHECK_TIMEOUT_MS }))
+      .then((all) => { checked = all[0] ?? null; })
       .catch(() => { checked = { ...status, uncommitted: null, unmerged: status.unmerged || null }; })
       .finally(() => { checking = false; });
   });

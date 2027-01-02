@@ -14,7 +14,7 @@ At the top of the list, **All turns** shows the cumulative diff of everything th
 
 While it is open, the tab keeps up as the agent works, when a turn ends, and when you come back to the window or the thread. The turn you picked stays picked.
 
-If git couldn't take the snapshot for a message, its row says **No snapshot** and can't be picked. What its turn changed is shown with the checkpoint before it, which says so. A git repository inside your project that has no commits yet (a new `git init`) is left out of checkpoints, as git can't take it in: the tab names it, and a rewind leaves it as it is.
+If git couldn't take the snapshot for a message, its row says **No snapshot** and can't be picked. What its turn changed is shown with the checkpoint before it, which says so. A git repository inside your project that has no commits yet (a new `git init`) is left out of checkpoints, as git can't take it in. So is a file git can't read, usually as another program has it open, and a file over 100 MB that git doesn't track. The tab names them, and a rewind leaves them as they are.
 
 If the list or its counts can't be read, the tab says why and offers **Try again**.
 
@@ -26,6 +26,8 @@ When you select a checkpoint, the right panel shows a diff with two modes:
 
 - **This turn** — What that specific turn changed: the difference between this checkpoint and the next one (or the current files, for the latest turn), without what git brought in (see below).
 - **Since here** — Everything that changed since this checkpoint, which is exactly what a rewind to this point would undo.
+
+A file still on disk that git ignores by now (the turn added `build/` to `.gitignore`, say) is marked **I**, now ignored, and isn't in the counts.
 
 ### Merges, pulls and rebases
 
@@ -42,18 +44,20 @@ Some of what came in can still show:
 
 When you're ready to rewind, you have two choices. Each asks first, says what it will discard, and switches the diff to **Since here** when files would change. That list is read as you ask, so it is what the rewind would undo now; if it can't be read, the tab says so and the files can't be put back until it can:
 
-- **Rewind all** — Restores both the files and the thread to the checkpoint state. Every change made since is replaced, your own edits included, and files created since are deleted; a copy of them is kept (see below). Ignored files are left alone, except one that was not yet ignored at the checkpoint: it goes back to what it was, and the copy keeps the newer content.
+- **Rewind all** — Restores both the files and the thread to the checkpoint state. Every change made since is replaced, your own edits included, and files created since are deleted; a copy of them is kept (see below). Ignored files are left alone, and so is one that was ignored at the checkpoint and has been committed since. The exception is a file that was not yet ignored at the checkpoint: it goes back to what it was, and the copy keeps the newer content. Files you marked with `git update-index --skip-worktree` are left alone too, as checkpoints don't have your edits to them.
 - **Thread only** — Resets only the thread to the checkpoint. Files on disk are left as-is.
 
 Either way, this turn and the ones after it leave the thread, and the checkpoints after this one are deleted. That part can't be undone.
 
-The files can be. Before restoring them, Rewind all and Restore files keep a copy of the files as they are, and the thread shows a line saying so, with **Bring them back**. Each line brings back its own copy, and bringing one back keeps a copy of the files it replaces in turn, so you can always swap back. Only files come back: a follow-up the rewind opened again stays open, so mark it done again yourself if its work is back. What was staged comes back staged, unless the branch has a new commit since the copy was made: then those changes come back unstaged. The lines stay in the thread when a later rewind goes further back, and after a `/clear`, each with the time its copy was made. Copies are kept for as long as the thread. Bring them back waits while the agent is working. If the copy can't be made, nothing is restored; if restoring fails partway, the thread says so and offers the copy from just before. If Grove Bench quits partway, that copy is offered when you next open the thread.
+The files can be. Before restoring them, Rewind all and Restore files keep a copy of the files as they are, and the thread shows a line saying so, with **Bring them back**. Each line brings back its own copy, and bringing one back keeps a copy of the files it replaces in turn, so you can always swap back. Only files come back: a follow-up the rewind opened again stays open, so mark it done again yourself if its work is back. What was staged comes back staged, unless the branch has a new commit since the copy was made: then those changes come back unstaged. The lines stay in the thread when a later rewind goes further back, and after a `/clear`, each with the time its copy was made. Copies are kept for as long as the thread. Bring them back waits while the agent, or a background agent of the thread, is working. If the copy can't be made, nothing is restored; if restoring fails partway, the thread says so and offers the copy from just before. If Grove Bench quits partway, that copy is offered when you next open the thread.
 
 Other threads that work in the same folder share its files, so what they changed goes back too: the question names them. While one of them is working, nothing is restored: wait for it to finish, then try again. **Thread only** still works.
 
+Background agents the thread itself still has running would go on changing the files. **Rewind all** and **Thread only** stop them, and the question says so; **Restore files** waits until they are done.
+
 If the thread's agent marked follow-ups done or closed since then, their work goes back with the files. **Rewind all** and **Restore files** name them and offer to reopen them, ticked; they are reopened once the rewind is done. **Thread only** doesn't, as that work is still in the files. Nor do follow-ups you marked yourself or ones in a linked project show there.
 
-Files inside a submodule are left as they are, whichever commit the project goes back to.
+Files inside a submodule, or another git repository in your project, are left as they are, whichever commit the project goes back to. So are the files in a folder that was one at the checkpoint and isn't any more. By turn doesn't show edits in there that aren't committed, and lists its new commits as one change to its folder, under **Since here** too, though a rewind doesn't undo them.
 
 A commit doesn't stop a rewind: Rewind all still takes the files on disk back, so they then show as changes that undo the commit. The commit itself stays in the branch's history.
 

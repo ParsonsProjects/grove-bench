@@ -6,6 +6,7 @@ import { mockGroveBench } from '../__mocks__/setup.js';
 import RewindDialog from './RewindDialog.svelte';
 import { messageStore } from '../stores/messages.svelte.js';
 import { store } from '../stores/sessions.svelte.js';
+import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { followUpsStore } from '../stores/followUps.svelte.js';
 import { agentsStore } from '../stores/agents.svelte.js';
 import type { GroveBenchAPI } from '../../shared/types.js';
@@ -42,10 +43,25 @@ describe('RewindDialog', () => {
     const selected = document.querySelector('button[aria-pressed="true"]');
     expect(selected).not.toBeNull();
     expect(selected!.textContent).toContain('first prompt');
-    // The confirm button is enabled straight away
-    const rewindBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Rewind');
-    expect(rewindBtn).toBeDefined();
-    expect(rewindBtn!).not.toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rewind' })).toBeEnabled());
+  });
+
+  it('puts no files back before the preview shows what that changes', async () => {
+    let finish!: (preview: string) => void;
+    groveBench().getCheckpointDiff.mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve; }));
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+    await screen.findByText('Loading diff preview…');
+    const rewind = screen.getByRole('button', { name: 'Rewind' });
+    expect(rewind).toBeDisabled();
+    // The thread alone needs no preview.
+    await fireEvent.click(screen.getByLabelText(/Thread only/));
+    expect(rewind).toBeEnabled();
+    await fireEvent.click(screen.getByLabelText(/Thread only/));
+    expect(rewind).toBeDisabled();
+    finish('what it changes');
+    await screen.findByText('what it changes');
+    expect(rewind).toBeEnabled();
   });
 
   it("names the other threads in the folder, whose changes go back too, unless files stay", async () => {
@@ -63,6 +79,20 @@ describe('RewindDialog', () => {
     await fireEvent.click(screen.getByLabelText(/Thread only/));
     expect(screen.queryByTestId('rewind-others')).toBeNull();
     mockGroveBench.getCheckoutSharers.mockImplementation((id: string) => Promise.resolve([id]));
+  });
+
+  it('says it stops the background agents, if any are working', async () => {
+    store.sessions = [{ id: SID, branch: 'main', repoPath: '/repo', status: 'running', displayName: 'Mine' }];
+    render(RewindDialog, { sessionId: SID });
+    messageStore.openRewindDialog(SID, 'uuid-1');
+    await screen.findByText('first prompt');
+    expect(screen.queryByTestId('rewind-stops-agents')).toBeNull();
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+    try {
+      expect(await screen.findByTestId('rewind-stops-agents')).toHaveTextContent('the rewind stops them');
+    } finally {
+      backgroundTaskStore.destroy(SID);
+    }
   });
 
   it('keeps the preview of the message picked last when an earlier one arrives after it', async () => {

@@ -36,7 +36,7 @@ Files are organized into these groups:
 - **Conflicts**: Files a merge, rebase or cherry-pick left in conflict (only when there are some). They come first, marked **U** in amber
 - **Staged**: Files added to the git staging area, ready to be committed. Unstaging a renamed file unstages both names, so it then shows as the old file deleted and a new one
 - **Changes**: Modified files that haven't been staged yet
-- **Untracked**: New files that git isn't tracking yet
+- **Untracked**: New files that git isn't tracking yet. A git repository inside the project, such as a clone or another worktree, is listed here by its folder's name. It can't be staged or discarded: its commits may be nowhere else, so delete it, or add it as a submodule, yourself
 
 ## Viewing Diffs
 
@@ -77,7 +77,7 @@ Point at a line and click the **+** beside its number to comment on it. For seve
 - **To prompt**: they go in the message box, to edit before you send
 - **Discard**: they're deleted
 
-The agent can go on editing meanwhile. A comment stays with the code it was written on, also when that code moves up or down. If the code itself changes, or Grove Bench can't tell where it went, the comment is marked **outdated** and shown over the diff with the code as it was, and the agent is told so. The bar stays while there are comments in it, even when no changed files are left.
+The agent can go on editing meanwhile. A comment stays with the code it was written on, also when that code moves up or down. If the code itself changes, or Grove Bench can't tell where it went, the comment is marked **outdated** and shown over the diff with the code as it was, and the agent is told so. If its lines only left the diff, because they were committed or staged since, it's shown over the diff but not marked, and the agent is told the line numbers are from when you wrote it. The bar stays while there are comments in it, even when no changed files are left.
 
 A comment you started and didn't add isn't lost when you go to another file, tab or thread, or when its file leaves the list: click **1 unfinished comment** in the bar to go back to it. **Cancel** drops it. Comments you did add on a file that isn't in the list, because it was committed since or you're on the other tab, are behind **1 not in this list** in the bar: click it to read, edit or delete them.
 
@@ -125,11 +125,13 @@ What a commit hook stages itself, such as a formatter's fixes, goes into the com
 
 ## Reverting Changes
 
-Each modified file has a **Revert** button that resets it to its last committed state. Use this if the agent made an unwanted change to a specific file. New (untracked) files show **Discard** instead, which deletes the file. Both ask you to confirm first. Reverting a file that is new to git (staged as new, or added with `git add -N`) deletes it too, and the confirmation says so.
+Each modified file has a **Revert** button that resets it to its last committed state, or to its staged version when it has staged changes and you revert the unstaged ones. Use this if the agent made an unwanted change to a specific file. If the file changes while you're being asked, nothing is reverted and Grove Bench says so. New (untracked) files show **Discard** instead, which deletes the file. Both ask you to confirm first. Reverting a file that is new to git (staged as new, or added with `git add -N`) deletes it too, and the confirmation says so.
 
-Reverting a renamed file undoes the rename: the old name comes back and the new one is deleted. If something else is at the old name by then, such as a new file or a folder, Revert stops and says so rather than overwrite it. Move it, then try again. Reverting a deleted file, which brings it back, works the same way.
+Reverting a renamed file undoes the rename: the old name comes back and the new one is deleted. If something else is at the old name by then, such as a new file or a folder, Revert stops and says so rather than overwrite it. Move it, then try again. Reverting a deleted file, which brings it back, works the same way. So does reverting the staged changes of a file that is gone from its place.
 
 A file with a merge conflict has no **Revert**: resolve the conflict, or abort what stopped on it (see below).
+
+A submodule isn't reverted either: undo its changes in its own folder. Files changed in it can't be staged here until they're committed there.
 
 ## Resolving conflicts
 

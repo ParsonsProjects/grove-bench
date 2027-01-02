@@ -7,6 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 vi.mock('./logger.js', () => ({
@@ -48,6 +49,8 @@ const exists = (rel: string) => fs.existsSync(path.join(wt, rel));
 beforeEach(() => {
   vi.clearAllMocks();
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-ckpt-'));
+  // Where By turn writes what it shows, so that goes with the rest.
+  for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, tmp);
   const repo = path.join(tmp, 'repo');
   fs.mkdirSync(repo);
   initRepo(repo);
@@ -60,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   // Retried: on Windows a git process that just exited can still hold the folder.
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 });
@@ -242,7 +246,7 @@ describe('checkpoints with real git', () => {
     expect(await mgr.capture('s1', wt, 'u2')).toBe(true);
     expect(await new CheckpointManager().capture('s2', path.join(wt, 'sub'), 'u1')).toBe(true);
     expect((await mgr.files('s1', wt, 'u1', 'turn')).entries.map((e) => e.filePath)).toEqual(['sub/b.ts']);
-    expect((await mgr.history('s1', wt)).leftOut).toEqual(['demo [1]', 'sub/other']);
+    expect((await mgr.history('s1', wt)).leftOut).toEqual(['demo [1]', 'sub/other'].map((dir) => ({ path: dir, why: 'no-commits' })));
 
     await mgr.restore('s1', wt, 'u1');
     expect(exists('sub/b.ts')).toBe(false);
@@ -251,6 +255,191 @@ describe('checkpoints with real git', () => {
     fs.rmSync(path.join(wt, 'demo [1]'), { recursive: true });
     fs.rmSync(path.join(wt, 'sub/other'), { recursive: true });
     expect(await mgr.history('s1', wt)).not.toHaveProperty('leftOut');
+  });
+
+  it('says a file is ignored now, rather than deleted, and leaves it out of the counts', async () => {
+    write('build/big.js', 'x\n'.repeat(50));
+    write('gone.ts', 'x\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('.gitignore', '*.log\nbuild/\n');
+    fs.rmSync(path.join(wt, 'gone.ts'));
+
+    const shown = (await mgr.files('s1', wt, 'u1', 'turn')).entries.map(({ filePath, status, nowIgnored, deletions }) => ({ filePath, status, nowIgnored, deletions }));
+    expect(shown).toEqual([
+      { filePath: '.gitignore', status: 'modified', nowIgnored: undefined, deletions: 0 },
+      { filePath: 'build/big.js', status: 'deleted', nowIgnored: true, deletions: undefined },
+      { filePath: 'gone.ts', status: 'deleted', nowIgnored: undefined, deletions: 1 },
+    ]);
+    const counts = { filesChanged: 2, additions: 1, deletions: 1 };
+    expect(await mgr.history('s1', wt)).toMatchObject({ entries: [counts], total: counts });
+
+    // Deleted for good, it counts.
+    fs.rmSync(path.join(wt, 'build'), { recursive: true });
+    expect((await mgr.history('s1', wt)).total).toEqual({ filesChanged: 3, additions: 1, deletions: 51 });
+  });
+
+  describe('reading By turn', () => {
+    /** Every file in the project's object store. */
+    const objects = () => (fs.readdirSync(path.join(tmp, 'repo', '.git', 'objects'), { recursive: true }) as string[]).sort();
+    const view = () => path.join(os.tmpdir(), `grove-view-s1-${createHash('sha256').update(wt).digest('hex').slice(0, 8)}`);
+    const all = async (mgr: CheckpointManager, uuid: string) => {
+      await mgr.history('s1', wt);
+      for (const scope of ['turn', 'since', 'full'] as const) {
+        const { entries } = await mgr.files('s1', wt, uuid, scope);
+        expect(entries.map((e) => e.filePath)).toContain('a.ts');
+        expect(await mgr.fileDiff('s1', wt, uuid, scope, 'a.ts')).toMatchObject({ kind: 'text', patch: expect.stringContaining('+two') });
+        expect(await mgr.fileLines('s1', wt, uuid, scope, 'a.ts')).toEqual({ lines: ['two'] });
+      }
+      expect(await mgr.diff('s1', wt, uuid)).toContain('+two');
+    };
+
+    it("writes nothing in the project's .git, and checkpoints taken after still have all", async () => {
+      // Brought in, for the tree that leaves it out.
+      const repo = path.join(tmp, 'repo');
+      fs.writeFileSync(path.join(repo, 'main.ts'), 'main\n');
+      run(['add', '.'], repo);
+      run(['commit', '-qm', 'main'], repo);
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      await new Promise((r) => setTimeout(r, 1100));
+      run(['merge', '-q', '--no-edit', 'main'], wt);
+      write('a.ts', 'two\n');
+      write('src/new.ts', 'new\n');
+      const before = objects();
+
+      await all(mgr, 'u1');
+      expect(objects()).toEqual(before);
+
+      await mgr.capture('s1', wt, 'u2');
+      write('b.ts', 'later\n');
+      await mgr.capture('s1', wt, 'u3');
+      const captured = objects();
+      await all(mgr, 'u1');
+      expect(objects()).toEqual(captured);
+
+      // What the checkpoints have, without the folder By turn wrote in.
+      fs.rmSync(view(), { recursive: true });
+      expect(run(['show', 'refs/grove/checkpoints/s1/turn/2:src/new.ts'], wt)).toBe('new');
+      expect(run(['fsck', '--connectivity-only', '--no-dangling', '--no-progress'], repo)).toBe('');
+      await mgr.restore('s1', wt, 'u1');
+      expect(read('a.ts')).toBe('one\n');
+      await mgr.cleanup('s1', wt);
+    });
+
+    it('goes on when its folder is deleted', async () => {
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      write('a.ts', 'two\n');
+      await all(mgr, 'u1');
+      fs.rmSync(view(), { recursive: true });
+      await all(mgr, 'u1');
+      fs.rmSync(view(), { recursive: true });
+      await Promise.all([all(mgr, 'u1'), mgr.diff('s1', wt, 'u1')]);
+      await mgr.cleanup('s1', wt);
+    });
+
+    it('takes up again with a folder from before, and deletes it with the thread', async () => {
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      write('a.ts', 'two\n');
+      await all(mgr, 'u1');
+      const index = run(['rev-parse', '--path-format=absolute', '--git-path', 'grove-view-s1.index'], wt);
+      expect([fs.existsSync(view()), fs.existsSync(index)]).toEqual([true, true]);
+
+      const reopened = new CheckpointManager();
+      await reopened.resume('s1', wt);
+      await Promise.all([all(reopened, 'u1'), all(reopened, 'u1'), reopened.capture('s1', wt, 'u2')]);
+      await reopened.cleanup('s1', wt);
+      expect([fs.existsSync(view()), fs.existsSync(index)]).toEqual([false, false]);
+    });
+  });
+
+  describe('a file too large to copy', () => {
+    /** Takes no room where the disk can leave the rest of a file empty. */
+    const writeLarge = (rel: string) => {
+      write(rel, 'large\n');
+      fs.truncateSync(path.join(wt, rel), 100 * 1024 * 1024 + 1);
+    };
+    const size = (rel: string) => fs.statSync(path.join(wt, rel)).size;
+    const stored = () => run(['ls-tree', '-r', '--name-only', 'refs/grove/checkpoints/s1/kept'], wt).split('\n');
+
+    it('is left out, named, and not touched by a rewind', async () => {
+      write('data/grows.bin', 'small\n');
+      writeLarge('before.bin');
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      writeLarge('data/grows.bin');
+      writeLarge('data/new [1].bin');
+      write('a.ts', 'two\n');
+
+      const leftOut = ['before.bin', 'data/grows.bin', 'data/new [1].bin'].map((file) => ({ path: file, why: 'too-large' }));
+      expect((await mgr.history('s1', wt)).leftOut).toHaveLength(3);
+      expect((await mgr.history('s1', wt)).leftOut).toEqual(expect.arrayContaining(leftOut));
+      for (const scope of ['turn', 'since'] as const) {
+        expect((await mgr.files('s1', wt, 'u1', scope)).entries.map((e) => e.filePath)).toEqual(['a.ts']);
+      }
+      expect((await mgr.history('s1', wt)).total).toEqual({ filesChanged: 1, additions: 1, deletions: 1 });
+      const [note, , ...patch] = (await mgr.diff('s1', wt, 'u1')).split('\n');
+      expect(note).toMatch(/^A rewind leaves these as they are, as checkpoints leave them out: .*data\/grows\.bin \(over 100 MB\)/);
+      expect(patch.join('\n')).not.toContain('.bin');
+
+      const copy = await mgr.restore('s1', wt, 'u1');
+      expect(read('a.ts')).toBe('one\n');
+      expect(stored()).toEqual(['.gitignore', 'a.ts']);
+      for (const { path: file } of leftOut) expect(size(file)).toBeGreaterThan(100 * 1024 * 1024);
+
+      // By then small enough to be in the copy made of these files, which
+      // still isn't the file the earlier one left out.
+      write('before.bin', 'small by now\n');
+      await mgr.restoreKept('s1', wt, copy);
+      expect(read('a.ts')).toBe('two\n');
+      expect(read('before.bin')).toBe('small by now\n');
+    });
+
+    it('stops a rewind that would delete it, and goes in when git tracks it', async () => {
+      write('data', 'a file\n');
+      writeLarge('tracked.bin');
+      run(['add', 'tracked.bin'], wt);
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', wt, 'u1');
+      expect(run(['ls-tree', '--name-only', 'refs/grove/checkpoints/s1/turn/1'], wt)).toContain('tracked.bin');
+      fs.rmSync(path.join(wt, 'data'));
+      writeLarge('data/new.bin');
+
+      await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow('data/new.bin is in no copy, as checkpoints leave it out, and restoring data would delete it');
+      expect(size('data/new.bin')).toBeGreaterThan(100 * 1024 * 1024);
+    });
+
+    it('is left out of a thread that runs in a folder of the repository', async () => {
+      writeLarge('sub/in.bin');
+      writeLarge('outside.bin');
+      const mgr = new CheckpointManager();
+      await mgr.capture('s1', path.join(wt, 'sub'), 'u1');
+      write('sub/a.ts', 'new\n');
+
+      expect((await mgr.history('s1', path.join(wt, 'sub'))).leftOut?.map((l) => l.path).sort()).toEqual(['outside.bin', 'sub/in.bin']);
+      await mgr.restore('s1', path.join(wt, 'sub'), 'u1');
+      expect(exists('sub/a.ts')).toBe(false);
+      expect(size('sub/in.bin')).toBeGreaterThan(100 * 1024 * 1024);
+    });
+  });
+
+  it('captures and rewinds where git refuses files whose line endings it would change', async () => {
+    run(['config', 'core.autocrlf', 'true'], wt);
+    run(['config', 'core.safecrlf', 'true'], wt);
+    write('unix.txt', 'one\n');
+    write('late.env', 'one\n');
+    const mgr = new CheckpointManager();
+    expect(await mgr.capture('s1', wt, 'u1')).toBe(true);
+    write('a.ts', 'two\n');
+    write('.gitignore', '*.log\n*.env\n');
+    write('late.env', 'two\n');
+
+    await mgr.restore('s1', wt, 'u1');
+    expect(read('a.ts')).toBe('one\r\n');
+    expect(read('unix.txt')).toBe('one\n');
+    expect(read('late.env')).toBe('one\r\n');
   });
 
   it('previews a rewind too long to show as the files it changes', async () => {
@@ -402,6 +591,23 @@ describe('checkpoints with real git', () => {
     expect(read('.env.local')).toBe('SECRET=1\n');
   });
 
+  it('leaves a file alone that was ignored at the checkpoint and committed since', async () => {
+    write('.gitignore', '*.log\n.env\n');
+    run(['commit', '-qam', 'ignore .env'], wt);
+    write('.env', 'SECRET=1\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('.gitignore', '*.log\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'config in git'], wt);
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('.gitignore')).toBe('*.log\n.env\n');
+    expect(read('.env')).toBe('SECRET=1\n');
+    await mgr.restoreKept('s1', wt, copy);
+    expect(run(['status', '--porcelain'], wt)).toBe('');
+  });
+
   // The checkpoint has the file, so the rewind writes over it.
   it('keeps the newer content of a file ignored since the checkpoint', async () => {
     write('.env', 'OLD\n');
@@ -481,6 +687,194 @@ describe('checkpoints with real git', () => {
     expect(exists('new dir')).toBe(false);
     expect(exists('staged.ts')).toBe(false);
     expect(read('nested/n.ts')).toBe('n\n');
+  });
+
+  it('shows and rewinds past a folder that was turned into a submodule', async () => {
+    write('lib/a.js', 'a\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'lib'], wt);
+    const sub = path.join(tmp, 'sub');
+    fs.mkdirSync(sub);
+    initRepo(sub);
+    fs.writeFileSync(path.join(sub, 'a.js'), 'a\n');
+    run(['add', '.'], sub);
+    run(['commit', '-qm', 'sub'], sub);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    run(['rm', '-rq', 'lib'], wt);
+    run(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'lib'], wt);
+    write('lib/a.js', 'only here\n');
+    write('a.ts', 'two\n');
+
+    expect((await mgr.files('s1', wt, 'u1', 'since')).entries.map((e) => e.filePath)).toContain('lib/a.js');
+    expect((await mgr.history('s1', wt)).entries).toHaveLength(1);
+    await mgr.restore('s1', wt, 'u1');
+
+    expect(read('a.ts')).toBe('one\n');
+    expect(read('lib/a.js')).toBe('only here\n');
+    expect(exists('lib/.git')).toBe(true);
+  });
+
+  it('takes in files on disk outside a sparse checkout, and writes no others there', async () => {
+    write('in/x.ts', 'x\n');
+    for (const file of ['one', 'two']) write(`out/${file}.ts`, `${file}\n`);
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'folders'], wt);
+    run(['sparse-checkout', 'set', 'in'], wt);
+    expect(exists('out')).toBe(false);
+    const mgr = new CheckpointManager();
+    write('out/new.ts', 'before\n');
+    expect(await mgr.capture('s1', wt, 'u1')).toBe(true);
+    write('in/x.ts', 'after\n');
+    write('out/new.ts', 'after\n');
+    write('out/later.ts', 'later\n');
+    write('out/one.ts', 'put here by hand\n');
+    const index = run(['ls-files', '-v', '-s'], wt);
+
+    expect((await mgr.files('s1', wt, 'u1', 'since')).entries.map((e) => e.filePath)).toEqual(['in/x.ts', 'out/later.ts', 'out/new.ts', 'out/one.ts']);
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect([read('in/x.ts'), read('out/new.ts'), read('out/one.ts')]).toEqual(['x\n', 'before\n', 'one\n']);
+    expect([exists('out/later.ts'), exists('out/two.ts')]).toEqual([false, false]);
+    expect(run(['ls-files', '-v', '-s'], wt)).toBe(index);
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect([read('in/x.ts'), read('out/new.ts'), read('out/later.ts'), read('out/one.ts')]).toEqual(['after\n', 'after\n', 'later\n', 'put here by hand\n']);
+    expect(exists('out/two.ts')).toBe(false);
+  });
+
+  it('takes in the files of a folder that is no longer a repository of its own', async () => {
+    write("it's/demo/x.ts", 'one\n');
+    const demo = path.join(wt, "it's", 'demo');
+    initRepo(demo);
+    run(['add', '.'], demo);
+    run(['commit', '-qm', 'x'], demo);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    await mgr.history('s1', wt);
+    fs.rmSync(path.join(demo, '.git'), { recursive: true, maxRetries: 5, retryDelay: 200 });
+    write("it's/demo/x.ts", 'two\n');
+
+    expect((await mgr.files('s1', wt, 'u1', 'turn')).entries.map((e) => e.filePath)).toContain("it's/demo/x.ts");
+    await mgr.capture('s1', wt, 'u2');
+    write("it's/demo/x.ts", 'three\n');
+    write("it's/demo/new.ts", 'new\n');
+    expect((await mgr.files('s1', wt, 'u2', 'since')).entries.map((e) => e.filePath)).toEqual(["it's/demo/new.ts", "it's/demo/x.ts"]);
+    await mgr.restore('s1', wt, 'u2');
+    expect(read("it's/demo/x.ts")).toBe('two\n');
+    expect(exists("it's/demo/new.ts")).toBe(false);
+  });
+
+  it('leaves the files of a folder that was a repository at the checkpoint', async () => {
+    write('demo/x.ts', 'x\n');
+    initRepo(path.join(wt, 'demo'));
+    run(['add', '.'], path.join(wt, 'demo'));
+    run(['commit', '-qm', 'x'], path.join(wt, 'demo'));
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.rmSync(path.join(wt, 'demo', '.git'), { recursive: true, maxRetries: 5, retryDelay: 200 });
+    write('demo/y/new.ts', 'y\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'the project has it now'], wt);
+    write('a.ts', 'two\n');
+
+    const preview = await mgr.diff('s1', wt, 'u1');
+    expect(preview).toContain('+two');
+    expect(preview).not.toContain('demo');
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('a.ts')).toBe('one\n');
+    expect([read('demo/x.ts'), read('demo/y/new.ts')]).toEqual(['x\n', 'y\n']);
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect([read('a.ts'), read('demo/x.ts')]).toEqual(['two\n', 'x\n']);
+  });
+
+  it('touches nothing in a repository made in a folder whose files it had', async () => {
+    write('thing/old.ts', 'old\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('a.ts', 'two\n');
+    const thing = path.join(wt, 'thing');
+    initRepo(thing);
+    write('thing/work.ts', 'work\n');
+    write('thing/old.ts', 'newer\n');
+    run(['add', '.'], thing);
+    run(['commit', '-qm', 'work'], thing);
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('a.ts')).toBe('one\n');
+    expect(read('thing/work.ts')).toBe('work\n');
+    expect(read('thing/old.ts')).toBe('newer\n');
+    expect(run(['status', '--porcelain'], thing)).toBe('');
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('a.ts')).toBe('two\n');
+    expect(run(['status', '--porcelain'], thing)).toBe('');
+  });
+
+  it('keeps the skip-worktree mark of a file that was never committed', async () => {
+    write('local.json', 'shared\n');
+    run(['add', 'local.json'], wt);
+    run(['update-index', '--skip-worktree', 'local.json'], wt);
+    write('local.json', 'mine\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('a.ts', 'two\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(run(['ls-files', '-v', 'local.json'], wt)).toBe('S local.json');
+    await mgr.restoreKept('s1', wt, copy);
+
+    expect(read('local.json')).toBe('mine\n');
+    expect(read('a.ts')).toBe('two\n');
+    expect(run(['ls-files', '-v', 'local.json'], wt)).toBe('S local.json');
+  });
+
+  it('brings files back where every file git tracks is marked skip-worktree', async () => {
+    write('local.json', 'mine\n');
+    run(['add', 'local.json'], wt);
+    run(['update-index', '--skip-worktree', '.gitignore', 'a.ts', 'local.json'], wt);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('later.ts', 'later\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(exists('later.ts')).toBe(false);
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('later.ts')).toBe('later\n');
+  });
+
+  it.each([['thing', 'no commits'], ['thing/old.ts', 'no commits'], ['thing', 'a commit'], ['thing/old.ts', 'a commit']])('never touches a repository where %s would come back (%s)', async (file, has) => {
+    write(file, 'old\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.rmSync(path.join(wt, 'thing'), { recursive: true });
+    fs.mkdirSync(path.join(wt, 'thing'));
+    initRepo(path.join(wt, 'thing'));
+    write('thing/work.ts', 'nowhere else\n');
+    if (has === 'a commit') {
+      run(['add', '.'], path.join(wt, 'thing'));
+      run(['commit', '-qm', 'work'], path.join(wt, 'thing'));
+    }
+
+    write('a.ts', 'two\n');
+
+    // Git has a repository with a commit at its path, where the file goes:
+    // only one of them can be there, so nothing is restored.
+    const refused = file === 'thing' && has === 'a commit';
+    const why = "thing is in no copy, as it's a git repository of its own";
+    const check = mgr.checkRestore('s1', wt, 'u1');
+    if (refused) await expect(check).rejects.toThrow(why);
+    else await check;
+    expect(read('a.ts')).toBe('two\n');
+    expect(run(['for-each-ref', 'refs/grove/checkpoints/s1/kept'], wt)).toBe('');
+    const restored = mgr.restore('s1', wt, 'u1');
+    if (refused) await expect(restored).rejects.toThrow(why);
+    else await restored;
+
+    expect(read('a.ts')).toBe(refused ? 'two\n' : 'one\n');
+    expect(fs.readdirSync(path.join(wt, 'thing')).sort()).toEqual(['.git', 'work.ts']);
+    expect(read('thing/work.ts')).toBe('nowhere else\n');
+    expect(exists('thing/.git')).toBe(true);
   });
 
   // A project can be a folder inside a repository: git names files from the
@@ -595,6 +989,7 @@ describe('checkpoints with real git', () => {
       conflict(kind, 'main');
       const was = { status: run(['status', '--porcelain'], wt), a: read('a.ts') };
 
+      await expect(mgr.checkRestore('s1', wt, 'u1')).rejects.toThrow(`A ${kind} started since then isn't finished`);
       await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow(`A ${kind} started since then isn't finished`);
 
       expect({ status: run(['status', '--porcelain'], wt), a: read('a.ts') }).toEqual(was);
@@ -674,6 +1069,130 @@ describe('checkpoints with real git', () => {
     expect(run(['status', '--porcelain'], wt)).toBe('');
   });
 
+  // Git would write every file it doesn't know as it is at the checkpoint,
+  // with its own line endings, and stop at one that another program holds open.
+  it('leaves files alone that are as they were at the checkpoint', async () => {
+    run(['config', 'core.autocrlf', 'true'], wt);
+    write('a.ts', 'edited before\n');
+    write('notes.md', 'mine\n');
+    write('b.ts', 'before\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    const earlier = new Date(Date.now() - 60_000);
+    for (const rel of ['a.ts', 'notes.md']) fs.utimesSync(path.join(wt, rel), earlier, earlier);
+    const times = () => ['a.ts', 'notes.md'].map((rel) => fs.statSync(path.join(wt, rel)).mtimeMs);
+    const before = times();
+    write('b.ts', 'after\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('b.ts')).toBe('before\r\n');
+    expect(read('a.ts')).toBe('edited before\n');
+    expect(read('notes.md')).toBe('mine\n');
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('b.ts')).toBe('after\r\n');
+    expect(times()).toEqual(before);
+  });
+
+  it('restores more files than fit in one git command', async () => {
+    const files = Array.from({ length: 300 }, (_, i) => `${'long name '.repeat(8)}[${i}].txt`);
+    for (const file of files) write(file, 'before\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    for (const file of files) write(file, 'after\n');
+
+    await mgr.restore('s1', wt, 'u1');
+    expect(files.filter((file) => read(file) !== 'before\n')).toEqual([]);
+  });
+
+  describe('a file it can\'t change', () => {
+    const files = ['a.ts', 'b.ts', 'c.ts', 'z/d.ts'];
+
+    it('is left, named, and all the others go back', async () => {
+      const mgr = new CheckpointManager();
+      for (const file of files) write(file, `${file} before\n`);
+      await mgr.capture('s1', wt, 'u1');
+      for (const file of files) write(file, 'after\n');
+      write('data/app.db', 'in use\n');
+      write('new.ts', 'new\n');
+      // Where the checkpoint has a file, so this one stops that too.
+      fs.rmSync(path.join(wt, 'c.ts'));
+      write('c.ts/held.db', 'in use\n');
+      const rm = fs.promises.rm.bind(fs.promises);
+      const held = vi.spyOn(fs.promises, 'rm').mockImplementation(async (file, opts) => {
+        if (String(file).endsWith('.db')) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${String(file)}'`), { code: 'EBUSY' });
+        return rm(file, opts);
+      });
+
+      const err = await mgr.restore('s1', wt, 'u1').then(() => null, (e: unknown) => e as Error & { copy?: string });
+      held.mockRestore();
+      expect(err?.message).toMatch(/^Couldn't restore (c\.ts\/held\.db, data\/app\.db|data\/app\.db, c\.ts\/held\.db), c\.ts: another program may have them open\. /);
+      for (const file of ['a.ts', 'b.ts', 'z/d.ts']) expect(read(file)).toBe(`${file} before\n`);
+      expect(exists('new.ts')).toBe(false);
+      expect([read('data/app.db'), read('c.ts/held.db')]).toEqual(['in use\n', 'in use\n']);
+
+      // Once it can, the rest goes too, and the first copy still has it all.
+      await mgr.restore('s1', wt, 'u1');
+      expect(read('c.ts')).toBe('c.ts before\n');
+      expect(exists('data')).toBe(false);
+      await mgr.restoreKept('s1', wt, err?.copy ?? '');
+      expect([read('a.ts'), read('new.ts'), read('c.ts/held.db')]).toEqual(['after\n', 'new\n', 'in use\n']);
+    });
+
+    it("deletes nothing when it is the .gitignore, which says what to keep", async () => {
+      const mgr = new CheckpointManager();
+      write('.gitignore', '.env\n');
+      write('.env', 'KEY=1\n');
+      write('a.ts', 'before\n');
+      await mgr.capture('s1', wt, 'u1');
+      write('.gitignore', '');
+      write('a.ts', 'after\n');
+      write('new.ts', 'new\n');
+      const blob = run(['rev-parse', 'refs/grove/checkpoints/s1/turn/1:.gitignore'], wt);
+      const object = path.join(tmp, 'repo', '.git', 'objects', blob.slice(0, 2), blob.slice(2));
+      fs.chmodSync(object, 0o666);
+      fs.rmSync(object);
+
+      const err = await mgr.restore('s1', wt, 'u1').then(() => null, (e: unknown) => e as Error);
+      expect(err?.message).toMatch(/^Couldn't restore \.gitignore, /);
+      expect([read('.env'), read('new.ts'), read('a.ts')]).toEqual(['KEY=1\n', 'new\n', 'before\n']);
+    });
+
+    it('is named without the command git was given', async () => {
+      const mgr = new CheckpointManager();
+      for (const file of files) write(file, `${file} before\n`);
+      await mgr.capture('s1', wt, 'u1');
+      for (const file of files) write(file, 'after\n');
+      // Git can't write what it no longer has.
+      const blob = run(['rev-parse', 'refs/grove/checkpoints/s1/turn/1:b.ts'], wt);
+      const object = path.join(tmp, 'repo', '.git', 'objects', blob.slice(0, 2), blob.slice(2));
+      fs.chmodSync(object, 0o666);
+      fs.rmSync(object);
+
+      const err = await mgr.restore('s1', wt, 'u1').then(() => null, (e: unknown) => e as Error);
+      expect(err?.message).toMatch(/^Couldn't restore b\.ts: .+ Everything else went back\. Try again\.$/);
+      expect(err?.message).not.toMatch(/checkout-index|Command failed/);
+      for (const file of ['a.ts', 'c.ts', 'z/d.ts']) expect(read(file)).toBe(`${file} before\n`);
+    });
+  });
+
+  // The copy has only the repository's commit, so nothing else has its edits.
+  it('restores nothing when a repository is where the checkpoint has a file', async () => {
+    write('lib', 'a file\n');
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    fs.rmSync(path.join(wt, 'lib'));
+    write('lib/x.ts', 'x\n');
+    initRepo(path.join(wt, 'lib'));
+    run(['add', '.'], path.join(wt, 'lib'));
+    run(['commit', '-qm', 'x'], path.join(wt, 'lib'));
+    write('lib/x.ts', 'not committed anywhere\n');
+    write('a.ts', 'two\n');
+
+    await expect(mgr.restore('s1', wt, 'u1')).rejects.toThrow(/none were restored: lib is in no copy, as it's a git repository of its own/);
+    expect(read('lib/x.ts')).toBe('not committed anywhere\n');
+    expect(read('a.ts')).toBe('two\n');
+  });
+
   it('keeps local edits to a file marked assume-unchanged, and the mark', async () => {
     write('config.json', 'default\n');
     write('left.json', 'default\n');
@@ -696,6 +1215,32 @@ describe('checkpoints with real git', () => {
 
     await mgr.restoreKept('s1', wt, copy);
     expect(read('config.json')).toBe('my own settings, changed since\n');
+  });
+
+  // Snapshots never have its local edits, so a rewind would lose them for good.
+  it('keeps local edits to a file marked skip-worktree, and the mark, when its committed version changed', async () => {
+    write('config.json', 'default\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'config'], wt);
+    const mgr = new CheckpointManager();
+    await mgr.capture('s1', wt, 'u1');
+    write('config.json', 'new default\n');
+    write('later.json', 'default\n');
+    run(['add', '.'], wt);
+    run(['commit', '-qm', 'config changed'], wt);
+    run(['update-index', '--skip-worktree', 'config.json', 'later.json'], wt);
+    write('config.json', 'my own settings\n');
+    write('later.json', 'my own settings\n');
+    write('a.ts', 'agent\n');
+
+    const copy = await mgr.restore('s1', wt, 'u1');
+    expect(read('a.ts')).toBe('one\n');
+    const mine = () => [read('config.json'), read('later.json'), run(['ls-files', '-v', 'config.json', 'later.json'], wt)];
+    expect(mine()).toEqual(['my own settings\n', 'my own settings\n', 'S config.json\nS later.json']);
+
+    await mgr.restoreKept('s1', wt, copy);
+    expect(read('a.ts')).toBe('agent\n');
+    expect(mine()).toEqual(['my own settings\n', 'my own settings\n', 'S config.json\nS later.json']);
   });
 
   it('leaves uncommitted edits in a submodule alone, with submodule.recurse on', async () => {

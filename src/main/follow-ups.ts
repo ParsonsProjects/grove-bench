@@ -27,6 +27,7 @@ import {
   type FollowUpsChange,
 } from '../shared/follow-ups.js';
 import { withoutHidden } from '../shared/drawn-text.js';
+import { projectName as nameAmong } from '../shared/project-name.js';
 import type { LinkedCheckout } from '../shared/types.js';
 import type { FollowUpOperations } from './adapters/types.js';
 import { readJsonFile, writeFileAtomicSync } from './json-file.js';
@@ -446,12 +447,14 @@ export function moveFollowUps(from: string, to: string): void {
 }
 
 /** The paths in `projects` an agent's words name: the one with that path,
- *  or else every one with that name (the folder's, as the sidebar shows it). */
+ *  or else every one with that name (the folder's, as the sidebar shows it,
+ *  or with its parent's, as the agent is told of one beside another). */
 function matchProjects(named: string, projects: readonly string[]): string[] {
   const key = pathKey(named);
   const byPath = projects.find((p) => pathKey(p) === key);
   if (byPath) return [byPath];
-  return projects.filter((p) => projectName(p).toLowerCase() === named.trim().toLowerCase());
+  // Whether or not the other of that name is in `projects`.
+  return projects.filter((p) => projectName(p).toLowerCase() === key || pathKey(p).split('/').slice(-2).join('/') === key);
 }
 
 /** The project an agent named, from `projects`: its path, or its name when
@@ -466,7 +469,7 @@ export function resolveProject(named: string, projects: readonly string[], fallb
   if (found.length > 1) {
     throw new Error(`More than one project is named "${named.trim()}": ${found.join(', ')}. Give the path of the one you mean.`);
   }
-  const names = projects.map(projectName);
+  const names = projects.map((p) => nameAmong(p, projects));
   throw new Error(`There is no project "${named.trim()}" in Grove Bench. `
     + (names.length > 0 ? `Its projects are: ${names.join(', ')}.` : 'It has no projects.'));
 }

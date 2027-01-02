@@ -9,6 +9,7 @@
  * this process instead would show up there.
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { utilityProcess } from 'electron';
@@ -318,7 +319,7 @@ describe('the claude CLI starts in the agent host, its lookup in the process hos
     expect(spawns()).toEqual([
       { type: 'spawn', id: expect.any(Number), file: 'claude', args: ['mcp', 'list'], cwd: '/repo', shell: true },
       { type: 'spawn', id: expect.any(Number), file: 'claude', args: ['mcp', 'add', '-s', 'user', '-t', 'http', 'docs', 'https://example.com/mcp'], shell: true },
-      { type: 'spawn', id: expect.any(Number), file: 'claude', args: ['mcp', 'remove', '-s', 'user', 'docs'], shell: true },
+      { type: 'spawn', id: expect.any(Number), file: 'claude', args: ['mcp', 'remove', '-s', 'user', 'docs'], cwd: os.homedir(), shell: true },
     ]);
   });
 
@@ -345,7 +346,10 @@ describe('the claude CLI starts in the agent host, its lookup in the process hos
     respondSpawn = () => ({ hold: true });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const listed = new ClaudeCodeAdapter().listConfiguredMcpServers('/repo').catch((e: unknown) => e);
+      // A folder that isn't there: the servers set up on this PC would be listed.
+      const configDir = path.join(os.tmpdir(), 'grove-no-such-config');
+      const account = new ClaudeCodeAdapter(undefined, { id: 'claude-account-work', name: 'Work', configDir });
+      const listed = account.listConfiguredMcpServers('/repo').catch((e: unknown) => e);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(await listed).toMatchObject({ timedOut: true });
       // cmd.exe, which the claude CLI runs under, and what it started.

@@ -78,7 +78,7 @@
 <script lang="ts">
   import { languageForPath, highlightLine, highlightLineUncached, linesToColour, markRanges } from '../lib/diff-highlight.js';
   import { whenOnScreen } from '../lib/code-highlight.js';
-  import { EXPAND_STEP } from '../lib/diff-context.js';
+  import { EXPAND_ALL_MAX, EXPAND_STEP } from '../lib/diff-context.js';
   import { keepFocus } from '../lib/return-focus.js';
   import { visibleCode } from '../lib/visible-text.js';
   import ReviewCommentCard from './ReviewCommentCard.svelte';
@@ -365,6 +365,15 @@
     if (n === Infinity) return 'More lines below';
     return `${n} hidden line${n === 1 ? '' : 's'}`;
   }
+
+  /** As much of a line's code as a name needs to tell it from the next. */
+  function spokenCode(text: string): string {
+    const code = text.trim();
+    return !code ? 'blank' : code.length > 80 ? `${code.slice(0, 80).trimEnd()}…` : code;
+  }
+
+  /** Said as the keyboard comes into the diff. */
+  const rootRole = $derived(canComment ? { role: 'group', 'aria-label': 'Lines of the diff', 'aria-description': 'Up and Down go through the lines, and Enter comments on one. For several lines, hold Shift and press Up or Down first.' } : {});
 </script>
 
 <!-- A conflict marker as git wrote it, uncoloured, then which side the lines
@@ -392,25 +401,29 @@
         </button>
       {/if}
       <span class="ml-1">{gapLabel(gap)}</span>
-      <button tabindex="-1" onclick={() => expand(gap, 'all')} class="hover:text-cyan-200 px-1 ml-1" title="Show all hidden lines">all</button>
+      <button tabindex="-1" onclick={() => expand(gap, 'all')} class="hover:text-cyan-200 px-1 ml-1" title={n > EXPAND_ALL_MAX ? `Show up to ${EXPAND_ALL_MAX} of the hidden lines` : 'Show all hidden lines'}>{n > EXPAND_ALL_MAX ? `next ${EXPAND_ALL_MAX}` : 'all'}</button>
     {/if}
   </div>
 {/snippet}
 
-{#snippet addButton(side: 'old' | 'new', lineNum: number | undefined)}
+<!-- `kind` and `text` name the line to a screen reader, and `was` is the removed
+     line beside it. The tooltip is on the box around the button: on the button
+     it would be read out after every line, and the diff says it once. -->
+{#snippet addButton(side: 'old' | 'new', lineNum: number | undefined, kind: 'added ' | 'removed ' | '', text: string, was?: string)}
   {#if canComment && lineNum !== undefined}
-    <button
-      onclick={(e) => {
-        onAddComment?.({ side, lineNum, shiftKey: e.shiftKey, range: picked ?? undefined });
-        picked = null;
-      }}
-      tabindex="-1"
-      data-side={side}
-      data-line={lineNum}
-      class="diff-add-comment absolute left-0 top-0 h-full w-6 flex items-center justify-center bg-primary text-primary-foreground text-caption leading-none opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100"
-      title="Add a review comment on this line (for several lines, hold Shift and press Up or Down first, or shift-click to extend the open comment)"
-      aria-label="Add comment on line {lineNum}"
-    >+</button>
+    <span class="absolute left-0 top-0 h-full w-6" title="Add a review comment on this line (for several lines, hold Shift and press Up or Down first, or shift-click to extend the open comment)">
+      <button
+        onclick={(e) => {
+          onAddComment?.({ side, lineNum, shiftKey: e.shiftKey, range: picked ?? undefined });
+          picked = null;
+        }}
+        tabindex="-1"
+        data-side={side}
+        data-line={lineNum}
+        class="diff-add-comment size-full flex items-center justify-center bg-primary text-primary-foreground text-caption leading-none opacity-0 group-hover/line:opacity-100 focus-visible:opacity-100"
+        aria-label="Comment on {kind}line {lineNum}: {spokenCode(text)}{was === undefined ? '' : `, was: ${spokenCode(was)}`}"
+      >+</button>
+    </span>
   {/if}
 {/snippet}
 
@@ -425,8 +438,7 @@
 {#if lines.length > 0}
   {#if sideBySide}
     <!-- Keys pressed on the buttons in it. -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div bind:this={root} onkeydown={diffKeydown} onfocusin={diffFocusin} class="overflow-x-auto overflow-y-auto text-xs font-mono" style:max-height={maxHeight}>
+    <div bind:this={root} {...rootRole} onkeydown={diffKeydown} onfocusin={diffFocusin} class="overflow-x-auto overflow-y-auto text-xs font-mono" style:max-height={maxHeight}>
       <table class="w-full border-collapse table-fixed">
         <colgroup>
           <col class="w-8" />
@@ -454,7 +466,7 @@
               {@const pairedOld = row.type !== 'context' && row.right ? row.left?.lineNum : undefined}
               {#if row.type === 'context'}
                 <tr class="group/line {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-                  <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top relative">{@render addButton(side, anchorNum)}{row.left?.lineNum ?? ''}</td>
+                  <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top relative">{@render addButton(side, anchorNum, '', row.right?.text ?? '')}{row.left?.lineNum ?? ''}</td>
                   <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
                   <td class="text-muted-foreground px-2 border-r border-border/30 whitespace-pre-wrap break-all align-top">{#if row.left}{@html hl(row.left.text)}{/if}</td>
                   <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top">{row.right?.lineNum ?? ''}</td>
@@ -464,7 +476,7 @@
               {:else}
                 {@const marker = markerAt(row.right?.lineNum)}
                 <tr class="group/line {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-                  <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top relative {row.left ? 'bg-red-950/30' : ''}">{@render addButton(side, anchorNum)}{row.left?.lineNum ?? ''}</td>
+                  <td class="w-8 text-right text-muted-foreground pr-2 select-none align-top relative {row.left ? 'bg-red-950/30' : ''}">{@render addButton(side, anchorNum, row.right ? 'added ' : 'removed ', (row.right ?? row.left)?.text ?? '', row.right ? row.left?.text : undefined)}{row.left?.lineNum ?? ''}</td>
                   <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
                   <td data-code class="diff-del px-2 border-r border-border/30 whitespace-pre-wrap break-all align-top {row.left ? 'bg-red-950/30 text-red-300' : ''}">{#if row.left}{@html hl(row.left.text, row.leftRanges)}{/if}</td>
                   {#if marker && row.right}
@@ -487,8 +499,7 @@
     </div>
   {:else}
     <!-- Keys pressed on the buttons in it. -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div bind:this={root} onkeydown={diffKeydown} onfocusin={diffFocusin} class="overflow-x-auto overflow-y-auto text-xs font-mono" style:max-height={maxHeight}>
+    <div bind:this={root} {...rootRole} onkeydown={diffKeydown} onfocusin={diffFocusin} class="overflow-x-auto overflow-y-auto text-xs font-mono" style:max-height={maxHeight}>
       {#each lines as line, idx (idx)}
         {#if line.type === 'hunk'}
           <div data-hunk="true" class="text-cyan-400 bg-cyan-950/20 px-2 py-0.5">{line.text}</div>
@@ -501,14 +512,14 @@
           {@const marker = line.type === 'add' ? markerAt(num) : undefined}
           {#if marker}
             <div data-conflict-marker={marker} class="group/line relative flex bg-amber-500/10 text-amber-300 px-2 {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-              {@render addButton(side, num)}
+              {@render addButton(side, num, 'added ', line.text)}
               <span class="shrink-0 w-8 text-right text-muted-foreground mr-2 select-none">{num ?? ''}</span>
               <span class="shrink-0 select-none mr-1">+</span>
               <span data-code class="flex-1 min-w-0 whitespace-pre-wrap break-all">{@render markerText(marker, line.text)}</span>
             </div>
           {:else if line.type === 'add'}
             <div class="group/line relative flex bg-green-950/30 text-green-300 px-2 diff-add {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-              {@render addButton(side, num)}
+              {@render addButton(side, num, 'added ', line.text)}
               <span class="shrink-0 w-8 text-right text-muted-foreground mr-2 select-none">{num ?? ''}</span>
               <span class="shrink-0 text-green-500 select-none mr-1">+</span>
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
@@ -516,15 +527,15 @@
             </div>
           {:else if line.type === 'del'}
             <div class="group/line relative flex bg-red-950/30 text-red-300 px-2 diff-del {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-              {@render addButton(side, num)}
+              {@render addButton(side, num, 'removed ', line.text)}
               <span class="shrink-0 w-8 text-right text-muted-foreground mr-2 select-none">{num ?? ''}</span>
-              <span class="shrink-0 text-red-500 select-none mr-1">-</span>
+              <span class="shrink-0 text-red-400 select-none mr-1">-</span>
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
               <span data-code class="flex-1 min-w-0 whitespace-pre-wrap break-all">{@html hl(line.text, intraline.get(idx))}</span>
             </div>
           {:else}
             <div class="group/line relative flex text-muted-foreground px-2 {inRange ? 'outline outline-1 outline-primary/60' : ''}">
-              {@render addButton(side, num)}
+              {@render addButton(side, num, '', line.text)}
               <span class="shrink-0 w-8 text-right text-muted-foreground mr-2 select-none">{num ?? ''}</span>
               <span class="shrink-0 select-none mr-1">&nbsp;</span>
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- hl() escapes the line, or highlight.js does -->
@@ -539,7 +550,9 @@
 {/if}
 
 <style>
-  /* Intraline marks: stronger tint of the line colour, no text colour change. */
-  .diff-add :global(mark.diff-mark) { background-color: rgb(34 197 94 / 0.32); color: inherit; }
-  .diff-del :global(mark.diff-mark) { background-color: rgb(239 68 68 / 0.32); color: inherit; }
+  /* Intraline marks: stronger tint of the line colour. The text keeps its
+     colour, or takes a stronger one of the same hue where the tint leaves too
+     little contrast (--hl-mark, globals.css). */
+  .diff-add :global(mark.diff-mark) { background-color: rgb(34 197 94 / 0.32); color: var(--hl-mark, inherit); }
+  .diff-del :global(mark.diff-mark) { background-color: rgb(239 68 68 / 0.32); color: var(--hl-mark, inherit); }
 </style>

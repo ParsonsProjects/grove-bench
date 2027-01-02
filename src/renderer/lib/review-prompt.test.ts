@@ -40,6 +40,7 @@ describe('buildReviewPrompt', () => {
   it('says when a comment is on staged changes, or on code that changed since', () => {
     expect(buildReviewPrompt([c({ staged: true })])).toContain('### src/a.ts:5 (staged changes)\n');
     expect(buildReviewPrompt([{ ...c({ staged: false }), outdated: true }])).toContain('### src/a.ts:5 (outdated: the code changed since this comment)\n');
+    expect(buildReviewPrompt([{ ...c({}), unchecked: 'the file has left the list' }])).toContain('### src/a.ts:5 (line numbers from when this was written: the file has left the list)\n');
   });
 
   it('flags comments on removed lines', () => {

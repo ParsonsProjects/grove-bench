@@ -241,6 +241,13 @@
     </div>
     {@render errorNotice()}
 
+    {#if sh.command}
+      <div>
+        <SectionLabel as="h3" class="mb-1">Runs</SectionLabel>
+        <p class="max-h-40 overflow-y-auto bg-muted px-2 py-1.5 font-mono text-caption whitespace-pre-wrap break-words text-foreground">{sh.command}</p>
+      </div>
+    {/if}
+
     <p class="text-caption text-muted-foreground">
       It keeps going after the turn ends, until it finishes, you stop it, or the thread's agent stops.
     </p>

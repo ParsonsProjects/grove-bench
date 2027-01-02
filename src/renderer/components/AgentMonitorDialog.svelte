@@ -115,7 +115,7 @@
 
 <!-- A row is one button to select it, under the cells; its Stop sits above. -->
 {#snippet selectButton(sel: MonitorSelection, label: string)}
-  <button class="absolute inset-0 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring" aria-label="Show {label}" data-monitor-show onclick={() => monitor.select(sel)}></button>
+  <button class="absolute inset-0 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring" aria-label="Show {label}" aria-current={isSelected(sel) ? 'true' : undefined} data-monitor-show onclick={() => monitor.select(sel)}></button>
 {/snippet}
 
 <Dialog.Root bind:open={monitor.open}>
@@ -148,8 +148,11 @@
       <span class="flex items-center gap-1.5"><TerminalIcon class="size-3" aria-hidden="true" /><span class="tabular-nums text-foreground">{shells}</span> in the background</span>
     </div>
 
-    <div bind:this={bodyEl} class="flex min-h-0 flex-1">
-      <div class="min-w-0 flex-1 overflow-y-auto">
+    <!-- In a small window the details go under the list: beside them, what each
+         is doing would have no width. -->
+    <div class="@container flex min-h-0 flex-1">
+    <div bind:this={bodyEl} class="flex min-h-0 min-w-0 flex-1 flex-col @[44rem]:flex-row">
+      <div class="min-h-0 min-w-0 flex-1 overflow-y-auto">
         <div class="{COLS} sticky top-0 z-20 h-6 border-b border-border bg-background px-3 text-micro tracking-wide text-muted-foreground uppercase" aria-hidden="true">
           <span>Thread</span><span>Doing now</span><span></span>
         </div>
@@ -232,9 +235,10 @@
         {/each}
       </div>
 
-      <aside class="flex w-[22rem] shrink-0 flex-col border-l border-border bg-card/30" aria-label="Details">
+      <aside class="flex h-1/2 w-full shrink-0 flex-col border-t border-border bg-card/30 @[44rem]:h-auto @[44rem]:w-[22rem] @[44rem]:border-t-0 @[44rem]:border-l" aria-label="Details">
         <AgentMonitorDetail {selection} />
       </aside>
+    </div>
     </div>
   </Dialog.Content>
 </Dialog.Root>

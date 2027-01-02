@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { withExpandableContext, reveal, expansionFor, EXPAND_STEP } from './diff-context.js';
+import { withExpandableContext, reveal, expansionFor, EXPAND_ALL_MAX, EXPAND_STEP } from './diff-context.js';
 import type { DiffLine } from './diff-types.js';
 
 function hunk(oldStart: number, oldCount: number, newStart: number, newCount: number): DiffLine {
@@ -112,6 +112,13 @@ describe('reveal / expansionFor', () => {
     expect(reveal([[1, 5]], 6, 8)).toEqual([[1, 8]]);
     expect(reveal([[1, 5]], 3, 4)).toEqual([[1, 5]]);
     expect(reveal([[10, 12]], 1, 2)).toEqual([[1, 2], [10, 12]]);
+  });
+
+  it('shows all of a gap at once only up to a limit, then as many again', () => {
+    const gap = { id: 'g', fromNew: 11, toNew: 10 + EXPAND_ALL_MAX, oldOffset: 0 };
+    expect(expansionFor(gap, 'all')).toEqual([11, 10 + EXPAND_ALL_MAX]);
+    expect(expansionFor({ ...gap, toNew: 50_000 }, 'all')).toEqual([11, 10 + EXPAND_ALL_MAX]);
+    expect(expansionFor({ ...gap, fromNew: 11 + EXPAND_ALL_MAX, toNew: Infinity }, 'all')).toEqual([11 + EXPAND_ALL_MAX, 10 + 2 * EXPAND_ALL_MAX]);
   });
 
   it('expands by one step from the right end of the gap', () => {

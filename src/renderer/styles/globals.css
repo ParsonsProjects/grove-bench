@@ -223,8 +223,9 @@
       each one for a darker shade of the same hue, and every existing class
       reads in both themes:
 
-        400, 500  the lightest shade with 4.5:1 on #f8f8f8 (700, or 600 for
-                  blue and purple)
+        400, 500  the lightest shade with 4.5:1 on the panels, a selected or
+                  hovered row and its own 10% tint (700, or 600 for blue and
+                  purple, most a little darker)
         300, 200  one and two steps darker again, so a hover that goes
                   400 -> 300 still stands out
         900, 950  pale tints, for the /10 to /40 backgrounds and borders
@@ -242,8 +243,8 @@
     --color-red-950: oklch(88.5% 0.062 18.334);      /* red-200 */
     --color-amber-200: oklch(41.4% 0.112 45.904);    /* amber-900 */
     --color-amber-300: oklch(47.3% 0.137 46.201);    /* amber-800 */
-    --color-amber-400: oklch(55.5% 0.163 48.998);    /* amber-700 */
-    --color-amber-500: oklch(55.5% 0.163 48.998);    /* amber-700 */
+    --color-amber-400: oklch(52.9% 0.163 48.998);    /* amber-700, darker */
+    --color-amber-500: oklch(52.9% 0.163 48.998);    /* amber-700, darker */
     --color-amber-900: oklch(87.9% 0.169 91.605);    /* amber-300 */
     --color-amber-950: oklch(92.4% 0.12 95.746);     /* amber-200 */
     /* Not Tailwind's yellow-700: that has turned orange (hue 66) and is
@@ -251,32 +252,32 @@
        at hue 95 keeps 4.5:1 and stays a yellow. */
     --color-yellow-200: oklch(42% 0.08 95);
     --color-yellow-300: oklch(48% 0.095 95);
-    --color-yellow-400: oklch(54% 0.105 95);
-    --color-yellow-500: oklch(54% 0.105 95);
+    --color-yellow-400: oklch(51.4% 0.105 95);
+    --color-yellow-500: oklch(51.4% 0.105 95);
     --color-yellow-900: oklch(90.5% 0.182 98.111);   /* yellow-300 */
     --color-yellow-950: oklch(94.5% 0.129 101.54);   /* yellow-200 */
     --color-green-200: oklch(39.3% 0.095 152.535);   /* green-900 */
     --color-green-300: oklch(44.8% 0.119 151.328);   /* green-800 */
-    --color-green-400: oklch(52.7% 0.154 150.069);   /* green-700 */
-    --color-green-500: oklch(52.7% 0.154 150.069);   /* green-700 */
+    --color-green-400: oklch(49.4% 0.154 150.069);   /* green-700, darker */
+    --color-green-500: oklch(49.4% 0.154 150.069);   /* green-700, darker */
     --color-green-900: oklch(87.1% 0.15 154.449);    /* green-300 */
     --color-green-950: oklch(92.5% 0.084 155.995);   /* green-200 */
     --color-cyan-200: oklch(39.8% 0.07 227.392);     /* cyan-900 */
-    --color-cyan-300: oklch(45% 0.085 224.283);      /* cyan-800 */
-    --color-cyan-400: oklch(52% 0.105 223.128);      /* cyan-700 */
-    --color-cyan-500: oklch(52% 0.105 223.128);      /* cyan-700 */
+    --color-cyan-300: oklch(43.6% 0.085 224.283);    /* cyan-800, darker */
+    --color-cyan-400: oklch(50.4% 0.105 223.128);    /* cyan-700, darker */
+    --color-cyan-500: oklch(50.4% 0.105 223.128);    /* cyan-700, darker */
     --color-cyan-900: oklch(86.5% 0.127 207.078);    /* cyan-300 */
     --color-cyan-950: oklch(91.7% 0.08 205.041);     /* cyan-200 */
     --color-blue-200: oklch(42.4% 0.199 265.638);    /* blue-800 */
     --color-blue-300: oklch(48.8% 0.243 264.376);    /* blue-700 */
-    --color-blue-400: oklch(54.6% 0.245 262.881);    /* blue-600 */
-    --color-blue-500: oklch(54.6% 0.245 262.881);    /* blue-600 */
+    --color-blue-400: oklch(53% 0.245 262.881);      /* blue-600, darker */
+    --color-blue-500: oklch(53% 0.245 262.881);      /* blue-600, darker */
     --color-blue-900: oklch(80.9% 0.105 251.813);    /* blue-300 */
     --color-blue-950: oklch(88.2% 0.059 254.128);    /* blue-200 */
     --color-purple-200: oklch(43.8% 0.218 303.724);  /* purple-800 */
     --color-purple-300: oklch(49.6% 0.265 301.924);  /* purple-700 */
-    --color-purple-400: oklch(55.8% 0.288 302.321);  /* purple-600 */
-    --color-purple-500: oklch(55.8% 0.288 302.321);  /* purple-600 */
+    --color-purple-400: oklch(55.1% 0.288 302.321);  /* purple-600, darker */
+    --color-purple-500: oklch(55.1% 0.288 302.321);  /* purple-600, darker */
     --color-purple-900: oklch(82.7% 0.119 306.383);  /* purple-300 */
     --color-purple-950: oklch(90.2% 0.063 306.703);  /* purple-200 */
   }
@@ -541,6 +542,131 @@
     outline: 2px solid Highlight !important;
     outline-offset: -2px;
   }
+
+  /* They drop backgrounds too, so what a tint marks gets an outline: dashed
+     for the chosen row, tab, button or answer, which can be beside the
+     focused one. The ARIA state is the hook, so a new list has it at once. */
+  :is(
+    [aria-current]:not([aria-current="false"]),
+    [aria-pressed="true"],
+    [role="tab"][aria-selected="true"],
+    [role="radio"][aria-checked="true"]
+  ) {
+    outline: 2px dashed CanvasText;
+    outline-offset: -2px;
+  }
+
+  /* The row the arrow keys are on while the keyboard is elsewhere, as the
+     focused one. A Select's aria-selected is its choice, which has a tick. */
+  [data-highlighted],
+  [role="option"][aria-selected="true"]:not([data-slot="select-item"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  /* Transparent edges are drawn there, on every row: only the chosen one has
+     an edge. */
+  :is(.border-l-2, .border-b-2).border-transparent:not([data-state="active"]) {
+    border-color: Canvas;
+  }
+
+  /* Status and project squares: their colour is what they say. The edge keeps
+     them in sight on any background. */
+  :is(.size-1\.5, .size-2, .size-2\.5, .w-1\.5.h-1\.5, .w-2.h-2):empty {
+    forced-color-adjust: none;
+    outline: 1px solid CanvasText;
+  }
+
+  /* Lines between groups, which are a background 1px high. */
+  .h-px.bg-border {
+    background-color: CanvasText;
+  }
+}
+
+/* Code colours the two GitHub themes give too little contrast for here (4.5:1),
+   on a panel, a code block or an added or removed line. --hl-mark is the same
+   colour for the words that changed, whose tint is stronger (DiffView).
+   light-theme.test.ts checks them all. */
+.hljs-regexp,
+.hljs-string,
+.hljs-name,
+.hljs-quote,
+.hljs-selector-tag,
+.hljs-selector-pseudo,
+.hljs-subst,
+.hljs-bullet,
+.hljs-emphasis,
+.hljs-strong,
+.hljs-addition,
+.hljs-deletion {
+  --hl-mark: initial; /* enough as they are, and not the line's around them */
+}
+@media (prefers-color-scheme: light) {
+  .hljs-doctag,
+  .hljs-keyword,
+  .hljs-meta .hljs-keyword,
+  .hljs-template-tag,
+  .hljs-template-variable,
+  .hljs-type,
+  .hljs-variable.language_ { color: #cb2d3f; --hl-mark: #a80024; }
+  .hljs-title,
+  .hljs-title.class_,
+  .hljs-title.class_.inherited__,
+  .hljs-title.function_ { --hl-mark: #6434b3; }
+  .hljs-attr,
+  .hljs-attribute,
+  .hljs-literal,
+  .hljs-meta,
+  .hljs-number,
+  .hljs-operator,
+  .hljs-variable,
+  .hljs-selector-attr,
+  .hljs-selector-class,
+  .hljs-selector-id,
+  .hljs-section { --hl-mark: #004cb4; }
+  .hljs-built_in,
+  .hljs-symbol { color: #bf4100; --hl-mark: #a01f00; }
+  .hljs-comment,
+  .hljs-code,
+  .hljs-formula { color: #636c76; --hl-mark: #4b535d; }
+  .hljs-name,
+  .hljs-quote,
+  .hljs-selector-tag,
+  .hljs-selector-pseudo,
+  .hljs-addition { color: #127c30; --hl-mark: #006012; }
+  .hljs-bullet { --hl-mark: #664f00; }
+  .hljs-deletion { --hl-mark: #a7071e; }
+  .diff-add { --hl-mark: #005f2a; }
+}
+@media (prefers-color-scheme: dark) {
+  .hljs-doctag,
+  .hljs-keyword,
+  .hljs-meta .hljs-keyword,
+  .hljs-template-tag,
+  .hljs-template-variable,
+  .hljs-type,
+  .hljs-variable.language_ { --hl-mark: #ffa59a; }
+  .hljs-title,
+  .hljs-title.class_,
+  .hljs-title.class_.inherited__,
+  .hljs-title.function_ { --hl-mark: #d5abff; }
+  .hljs-attr,
+  .hljs-attribute,
+  .hljs-literal,
+  .hljs-meta,
+  .hljs-number,
+  .hljs-operator,
+  .hljs-variable,
+  .hljs-selector-attr,
+  .hljs-selector-class,
+  .hljs-selector-id { --hl-mark: #7cc3ff; }
+  .hljs-built_in,
+  .hljs-symbol { --hl-mark: #ffa95a; }
+  .hljs-comment,
+  .hljs-code,
+  .hljs-formula { --hl-mark: #b4bdc8; }
+  .hljs-section { color: #3483ff; --hl-mark: #73c4ff; }
+  .diff-del { --hl-mark: #ffa4a4; }
 }
 
 @layer base {

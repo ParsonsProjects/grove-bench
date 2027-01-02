@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
-import { git, gitExit, gitEnv, gitToOrigin, worktreeGitDir, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, isRepoGone, renameBranch as gitRenameBranch, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, gitOperation } from './git.js';
+import { git, gitExit, gitEnv, gitToOrigin, worktreeGitDir, excludeFromGit, FETCH_TIMEOUT_MS, isGitRepo, isRepoGone, renameBranch as gitRenameBranch, mendRename, renamedTo, HalfRenamedError, branchHasRemote, validateBranchName, branchExists, getDefaultBranch, currentBranch, localBranchExists, remoteTrackingRef, isWorkingTreeClean, worktreeBranches, checkoutBranch, branchRef, localRef, gitOperation } from './git.js';
 import { logger } from './logger.js';
 import { removeDirectory, pathExists, readFileWithRetry, writeFileAtomic } from './fs-utils.js';
 import { removeTree } from './remove-tree.js';
@@ -20,6 +20,9 @@ import { DEFAULT_COPY_PATTERNS, matchCopyFiles, MAX_COPIED_FILES } from './copy-
 import { leadsOutOf } from './real-folders.js';
 import { isPathInside } from './agent-utils.js';
 import { worktreeFolderError } from '../shared/worktree-folder.js';
+import { projectName } from '../shared/project-name.js';
+import { threadProjects } from './linked-projects.js';
+import { tempBranchName } from '../shared/temp-branch.js';
 
 const CONFIG_FILE = 'config.json';
 const MANIFEST_FILE = 'manifest.json';
@@ -86,12 +89,30 @@ function isUsd(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+/** A session of the agent's to go back to, up to one of its messages. */
+export interface RewoundSession {
+  sessionId: string;
+  at: string;
+}
+
+/** What nameLinks did: the linked projects put on a branch, and those that
+ *  keep the placeholder, each with why. `commitsOn`: git renamed its branch to
+ *  that, but couldn't tell the worktree, which shows no commits meanwhile. */
+export interface LinksNamed {
+  named: LinkedCheckout[];
+  left: ({ link: LinkedCheckout } & ({ why: string; commitsOn?: undefined } | { commitsOn: string; why?: undefined }))[];
+}
+
 interface ManifestEntry {
   repoPath: string;
   branch: string;
   createdAt: number;
   lastActiveAt?: number;
   providerSessionId?: string;
+  /** Rewound, with no prompt sent since: the session to go back to and the
+   *  point to cut it at. Beside an empty providerSessionId, as resuming that
+   *  session whole would bring the rewound messages back. */
+  rewound?: RewoundSession;
   /** @deprecated Use providerSessionId — kept for migration from older manifests. */
   claudeSessionId?: string;
   /** Last model the session ran with, so it can be restored after app restart. */
@@ -134,8 +155,12 @@ interface ManifestEntry {
   /** What its agent is still to be told of projects linked or unlinked
    *  (linkChangeNote), ahead of the thread's next message. */
   linkNote?: string;
+  /** Folders of the projects the user said the thread is not to work in
+   *  (session-project-links.ts), which its history loses to a rewind or
+   *  a /clear. */
+  refusedProjects?: string[];
   /** What is being set up now: the thread's own worktree as '', other
-   *  projects by name. Still there when the thread is next opened: a crash
+   *  projects by folder (by name before). Still there when the thread is next opened: a crash
    *  cut it off. */
   settingUp?: string[];
   /** One-line goal pinned at the top of the Thread tab (see session-goal). */
@@ -175,6 +200,8 @@ interface ManifestLink extends LinkedCheckout {
   /** Grove made the branch for the link, so "Also delete the branch" may
    *  force-delete it. */
   createdBranch?: boolean;
+  /** The branch Grove made for the link, once the worktree has left it. */
+  madeBranch?: string;
   /** Git is making this worktree, or Grove Bench stopped while it was: the
    *  thread doesn't work there yet (clearHalfMadeLinks). */
   making?: boolean;
@@ -266,7 +293,7 @@ async function findListed(listed: ReadonlyMap<string, string>, wtPath: string): 
 }
 
 /** What a failed git command printed, without its progress lines. */
-function gitOutput(e: unknown): string {
+export function gitOutput(e: unknown): string {
   const err = e as { stderr?: string; message?: string } | null;
   const lines = (err?.stderr || err?.message || String(e)).split(/\r?\n/);
   return lines.filter((l) => !/^(Preparing worktree|HEAD is now at|Switched to) /.test(l)).join('\n').trim().slice(0, 500);
@@ -1042,8 +1069,24 @@ export class WorktreeManager {
     await this.withManifest((manifest) => {
       if (manifest[worktreeId]) {
         manifest[worktreeId].providerSessionId = sessionId;
+        delete manifest[worktreeId].rewound;
       }
     });
+  }
+
+  /** Persist the session a rewound thread goes back to, cut where it was
+   *  rewound to, until saveProviderSessionId has the one that comes of it. */
+  async saveRewoundSession(worktreeId: string, rewound: RewoundSession): Promise<void> {
+    await this.withManifest((manifest) => {
+      if (!manifest[worktreeId]) return;
+      manifest[worktreeId].providerSessionId = '';
+      manifest[worktreeId].rewound = rewound;
+    });
+  }
+
+  /** What saveRewoundSession saved, if the thread still waits on it. */
+  async getRewoundSession(worktreeId: string): Promise<RewoundSession | undefined> {
+    return (await this.loadManifest())[worktreeId]?.rewound;
   }
 
   /** Update the last-active timestamp for a worktree (persisted to manifest). */
@@ -1196,6 +1239,23 @@ export class WorktreeManager {
 
   async getLinkNote(worktreeId: string): Promise<string | undefined> {
     return (await this.loadManifest())[worktreeId]?.linkNote;
+  }
+
+  /** Note that the user keeps a thread out of these projects
+   *  (ManifestEntry.refusedProjects). */
+  async saveRefusedProjects(worktreeId: string, repoPaths: readonly string[]): Promise<void> {
+    await this.withManifest((manifest) => {
+      const entry = manifest[worktreeId];
+      const had = entry?.refusedProjects ?? [];
+      const fresh = repoPaths.filter((p) => !had.some((h) => samePath(h, p)));
+      if (!entry || fresh.length === 0) return false;
+      entry.refusedProjects = [...had, ...fresh];
+      return true;
+    }, (written) => written);
+  }
+
+  async getRefusedProjects(worktreeId: string): Promise<string[]> {
+    return (await this.loadManifest())[worktreeId]?.refusedProjects ?? [];
   }
 
   /** Note that setting up `what` (see ManifestEntry.settingUp) began, or has
@@ -1390,7 +1450,7 @@ export class WorktreeManager {
         // The branch it is on now, which the delete dialog names and checks:
         // the agent may have switched without the app seeing it. One git
         // can't read couldn't be checked either, so it only goes if merged.
-        const now = await currentBranch(wtPath).catch(() => null);
+        const now = await this.branchWithWork(id, { path: wtPath, repoPath });
         if (now) branch = now;
         else if (!(await isGitRepo(wtPath))) createdBranches = createdBranches?.filter((b) => b !== branch);
       }
@@ -1487,11 +1547,36 @@ export class WorktreeManager {
     return !isPathInside(this.getWorktreeRoot(), link.path) && !(await pathExists(rootOf(link.path)));
   }
 
+  /** The branch one of thread `id`'s worktrees is on, or null when git can't
+   *  say: the one its commits are on, where a rename stopped half way. */
+  private async branchWithWork(id: string, at: Readonly<{ path: string; repoPath: string }>): Promise<string | null> {
+    const now = await currentBranch(at.path).catch(() => null);
+    return (now === tempBranchName(id) && await this.halfRenamed(id, at)) || now;
+  }
+
+  /** The name git gave the placeholder's commits when renaming it stopped
+   *  half way, with the worktree still on the placeholder. Else null. */
+  private async halfRenamed(id: string, at: Readonly<{ path: string; repoPath: string }>): Promise<string | null> {
+    const placeholder = tempBranchName(id);
+    if (await localBranchExists(at.repoPath, placeholder) || await currentBranch(at.path).catch(() => null) !== placeholder) return null;
+    return renamedTo(at.repoPath, placeholder).catch(() => null);
+  }
+
+  /** Put that right, now that what stopped it may be gone (a git that had the
+   *  worktree locked). Throws when it still can't be. */
+  private async mendHalfRenamed(id: string, at: Readonly<{ path: string; repoPath: string }>): Promise<boolean> {
+    const branch = await this.halfRenamed(id, at);
+    if (branch === null) return false;
+    if (await mendRename(at, tempBranchName(id), branch) === null) throw new HalfRenamedError(branch, null);
+    logger.info(`Put right the branch of ${at.path}, which was renamed half way`);
+    return true;
+  }
+
   /** A link about to be removed, with the branch its worktree is on now if
    *  git can read it. Not read again once its removal has begun. */
-  private async withBranchNow(link: Readonly<ManifestLink>): Promise<ManifestLink> {
+  private async withBranchNow(id: string, link: Readonly<ManifestLink>): Promise<ManifestLink> {
     if (link.pendingRemoval) return link;
-    const now = await currentBranch(link.path).catch(() => null);
+    const now = await this.branchWithWork(id, link);
     return { ...link, removingBranch: now ?? (await isGitRepo(link.path) ? link.branch : undefined) };
   }
 
@@ -1509,7 +1594,7 @@ export class WorktreeManager {
     if (links.length === 0) return 0;
     const left: ManifestLink[] = [];
     for (const saved of links) {
-      const link = await this.withBranchNow(saved);
+      const link = await this.withBranchNow(id, saved);
       const withBranch = deleteBranch || !!link.pendingBranchDelete;
       const removed = await this.removeLink(id, link, withBranch, true, kept).catch((e: unknown) => {
         logger.warn(`Could not remove linked worktree ${link.path} of thread ${id}; the sweep will retry: ${String(e)}`);
@@ -1547,7 +1632,7 @@ export class WorktreeManager {
       await this.trashLink(entry?.displayName || entry?.branch || link.branch, link);
     } else if (await git(['rev-parse', '--git-dir'], link.repoPath).then(() => false, () => true)) {
       throw new Error(`Git can't read ${link.repoPath}, so its worktree wasn't removed. Try again once it can.`);
-    } else if (!(await this.removeLink(id, await this.withBranchNow(link), deleteBranch, false, keptBranches))) {
+    } else if (!(await this.removeLink(id, await this.withBranchNow(id, link), deleteBranch, false, keptBranches))) {
       throw new Error(`The worktree of ${path.basename(repoPath)} is in ${rootOf(link.path)}, which isn't there. Connect its drive and try again.`);
     }
     await this.withManifest((manifest) => {
@@ -1604,7 +1689,8 @@ export class WorktreeManager {
         // one that wasn't read, and with no record of the worktree this may
         // be another clone by now, so those only go if merged.
         const checked = recorded && link.removingBranch !== undefined;
-        kept.push(...await this.deleteConversationBranches(link.repoPath, link.path, link.removingBranch ?? link.branch, checked && link.createdBranch ? [link.branch] : []));
+        const made = link.createdBranch ? link.branch : link.madeBranch;
+        kept.push(...await this.deleteConversationBranches(link.repoPath, link.path, link.removingBranch ?? link.branch, checked && made ? [made] : []));
       }
       await this.removeEmptyHashDir(path.dirname(link.path));
       return true;
@@ -1962,6 +2048,8 @@ export class WorktreeManager {
     const valid = await validateBranchName(newName);
     if (!valid) throw new Error(`Invalid branch name: "${newName}"`);
 
+    for (const at of [info, ...(info.linked ?? [])]) await this.mendHalfRenamed(id, at);
+
     // Check new name doesn't already exist
     const exists = await branchExists(info.repoPath, newName);
     if (exists) throw new Error(`Branch "${newName}" already exists`);
@@ -1970,35 +2058,51 @@ export class WorktreeManager {
     const hasRemote = await branchHasRemote(info.repoPath, oldName);
     if (hasRemote) throw new Error(`Branch "${oldName}" has been pushed to a remote and cannot be renamed`);
 
-    // Linked projects on the same branch name are renamed with it, so every
-    // project is checked first: all or none.
-    const links = (info.linked ?? []).filter((l) => l.branch === oldName);
-    for (const link of links) {
-      const project = path.basename(link.repoPath);
+    // Linked projects on the same branch name, or still on the thread's
+    // placeholder, are renamed with it, so every project is checked first:
+    // all or none. One whose branch the agent named itself is left alone.
+    await this.recordLinkBranches(id);
+    const links: LinkedCheckout[] = [];
+    for (const link of info.linked ?? []) {
+      if (link.branch !== oldName && link.branch !== tempBranchName(id)) continue;
+      // Gone, with its worktree: there is nothing to rename.
+      if (!(await localBranchExists(link.repoPath, link.branch))) continue;
+      const project = projectName(link.repoPath, threadProjects(info));
       if (await branchExists(link.repoPath, newName)) throw new Error(`Branch "${newName}" already exists in ${project}`);
-      if (await branchHasRemote(link.repoPath, oldName)) {
-        throw new Error(`Branch "${oldName}" has been pushed to a remote in ${project} and cannot be renamed`);
+      if (await branchHasRemote(link.repoPath, link.branch)) {
+        throw new Error(`Branch "${link.branch}" has been pushed to a remote in ${project} and cannot be renamed`);
       }
+      links.push(link);
     }
 
     // Rename via git (run in the worktree so it renames the checked-out branch)
-    await gitRenameBranch(info.path, oldName, newName);
+    await gitRenameBranch(info.path, oldName, newName, info);
     const renamed: LinkedCheckout[] = [];
+    let project = '';
     try {
       // In the project folder: branches belong to the repository, so this
       // renames the one the worktree has checked out too, and works when
       // the worktree's folder is gone.
       for (const link of links) {
-        await gitRenameBranch(link.repoPath, oldName, newName);
+        project = projectName(link.repoPath, threadProjects(info));
+        await gitRenameBranch(link.repoPath, link.branch, newName, link);
         renamed.push(link);
       }
     } catch (e) {
       // Put back the ones done, so every project still has the old name.
-      for (const done of [...renamed].reverse()) {
-        await gitRenameBranch(done.repoPath, newName, oldName).catch((undo: unknown) => logger.warn(`Could not rename ${newName} back in ${done.repoPath}: ${String(undo)}`));
-      }
-      await gitRenameBranch(info.path, newName, oldName).catch((undo: unknown) => logger.warn(`Could not rename ${newName} back in ${info.path}: ${String(undo)}`));
-      throw e;
+      const stuck = e instanceof HalfRenamedError ? [project] : [];
+      const putBack = async (cwd: string, at: { path: string; repoPath: string }, name: string) => {
+        await gitRenameBranch(cwd, newName, name, at).catch((undo: unknown) => {
+          stuck.push(projectName(at.repoPath, threadProjects(info)));
+          logger.warn(`Could not rename ${newName} back in ${cwd}: ${String(undo)}`);
+        });
+      };
+      for (const done of [...renamed].reverse()) await putBack(done.repoPath, done, done.branch);
+      await putBack(info.path, info, oldName);
+      logger.warn(`Could not rename the branch to ${newName} in ${project}:`, e);
+      throw new Error(stuck.length === 0
+        ? `Git couldn't rename the branch in ${project}, so it keeps its name in every project.`
+        : `Git couldn't rename the branch in ${project}. In ${stuck.join(' and ')} the commits are on ${newName} for now, and in the other projects the branch keeps its name.`, { cause: e });
     }
 
     // Update in-memory
@@ -2014,12 +2118,87 @@ export class WorktreeManager {
           entry.createdBranches = entry.createdBranches.map((b) => (b === oldName ? newName : b));
         }
         for (const link of entry.linked ?? []) {
-          if (link.branch === oldName && links.some((l) => samePath(l.path, link.path))) link.branch = newName;
+          if (links.some((l) => samePath(l.path, link.path))) link.branch = newName;
         }
       }
     });
 
     return newName;
+  }
+
+  /**
+   * Give the linked projects still on thread `id`'s placeholder the branch
+   * name its agent gave the thread's own, which renameBranch never gets to
+   * then. Only a name made for the thread: one it switched to, such as a
+   * colleague's branch, says nothing of the other projects. One whose
+   * rename stopped half way is put right first, whatever the thread is on.
+   * `pushing`: worktrees being pushed from, which are left as they are.
+   */
+  async nameLinks(id: string, pushing: readonly string[] = []): Promise<LinksNamed> {
+    return this.withThreadLock(id, async () => {
+      const info = this.worktrees.get(id);
+      const placeholder = tempBranchName(id);
+      const done: LinksNamed = { named: [], left: [] };
+      const free = (info?.linked ?? []).filter((l) => l.branch === placeholder && !pushing.includes(l.path));
+      if (!info || free.length === 0) return done;
+      const couldNot = (link: LinkedCheckout, e: unknown) => {
+        logger.warn(`Could not rename ${placeholder} in ${link.repoPath}:`, e);
+        done.left.push(e instanceof HalfRenamedError ? { link, commitsOn: e.branch } : { link, why: `git said: ${gitOutput(e).split(/\r?\n/)[0].replace(/\.$/, '')}` });
+      };
+      for (const link of free) {
+        try {
+          if (await this.mendHalfRenamed(id, link)) done.named.push(link);
+        } catch (e) {
+          couldNot(link, e);
+        }
+      }
+      await this.recordLinkBranches(id);
+      if (info.branch === placeholder) return done;
+      const links = free.filter((l) => l.branch === placeholder && !done.left.some(({ link }) => link === l));
+      if (links.length === 0 || !(await this.madeForThread(info, placeholder))) return done;
+      for (const link of links) {
+        try {
+          const why = await branchExists(link.repoPath, info.branch) ? 'there is a branch or tag of that name already'
+            : await branchHasRemote(link.repoPath, info.branch) ? 'its remote has a branch of that name already'
+            : await branchHasRemote(link.repoPath, placeholder) ? 'the branch was pushed already' : null;
+          if (why) {
+            done.left.push({ link, why });
+            continue;
+          }
+          await gitRenameBranch(link.repoPath, placeholder, info.branch, link);
+        } catch (e) {
+          couldNot(link, e);
+          continue;
+        }
+        link.branch = info.branch;
+        if (!done.named.includes(link)) done.named.push(link);
+        await this.withManifest((manifest) => {
+          for (const saved of manifest[id]?.linked ?? []) {
+            if (samePath(saved.path, link.path)) saved.branch = link.branch;
+          }
+        });
+      }
+      return done;
+    });
+  }
+
+  /** Whether the branch a thread is on is its placeholder renamed, or was
+   *  made in its worktree, as git's logs say: made, and checked out there, by
+   *  one command. Another thread or the user may have made one since, which
+   *  this one only switched to. */
+  private async madeForThread(info: WorktreeInfo, placeholder: string): Promise<boolean> {
+    const log = await git(['reflog', 'show', '--date=unix', '--format=%gd%x09%gs', localRef(info.branch)], info.path).catch(() => '');
+    const lines = log.split(/\r?\n/).filter(Boolean);
+    if (lines.some((line) => line.includes(`renamed ${localRef(placeholder)} to `))) return true;
+    const first = /@\{(\d+)\}\tbranch: Created from (.*)$/.exec(lines.at(-1) ?? '');
+    // From origin's of the same name: it was there already.
+    if (!first || Number(first[1]) < Math.floor(info.createdAt / 1000) || first[2].endsWith(`/${info.branch}`)) return false;
+    const here = await git(['reflog', 'show', '--date=unix', '--format=%gd%x09%gs', 'HEAD'], info.path).catch(() => '');
+    // The clock can tick over between the two.
+    return here.split(/\r?\n/).some((line) => {
+      const moved = /@\{(\d+)\}\tcheckout: moving from /.exec(line);
+      return moved !== null && Math.abs(Number(moved[1]) - Number(first[1])) <= 2;
+    });
   }
 
   /** Ids of every conversation on `id`'s checkout: itself, direct
@@ -2222,8 +2401,52 @@ export class WorktreeManager {
    * which the app never sees. Every conversation sharing the checkout is
    * updated. Returns null when nothing moved: same branch, detached HEAD
    * (mid-rebase, or a commit checked out), or the conversation is not active.
+   * Its linked projects' branches are recorded too, which isn't in the answer.
    */
   async syncBranch(id: string): Promise<BranchSyncResult | null> {
+    const links = this.syncLinks(id).catch((e: unknown) => logger.warn(`Could not record the branches of ${id}'s linked projects:`, e));
+    try {
+      return await this.syncOwnBranch(id);
+    } finally {
+      await links;
+    }
+  }
+
+  /** The thread's linked projects that are on another branch than recorded.
+   *  One git can't read, or with none checked out, stays as it was. */
+  private async movedLinks(id: string): Promise<{ link: LinkedCheckout; now: string }[]> {
+    const links = this.worktrees.get(id)?.linked ?? [];
+    const now = await Promise.all(links.map((link) => currentBranch(link.path).catch(() => null)));
+    return links.flatMap((link, i) => (now[i] && now[i] !== link.branch ? [{ link, now: now[i] }] : []));
+  }
+
+  private async syncLinks(id: string): Promise<void> {
+    // Looked at outside the lock first, as for the thread's own.
+    if ((await this.movedLinks(id)).length > 0) await this.withThreadLock(id, () => this.recordLinkBranches(id));
+  }
+
+  /** Call it with the thread's lock held. */
+  private async recordLinkBranches(id: string): Promise<void> {
+    const moved = await this.movedLinks(id);
+    if (moved.length === 0) return;
+    for (const { link, now } of moved) link.branch = now;
+    await this.withManifest((manifest) => {
+      for (const saved of manifest[id]?.linked ?? []) {
+        const to = moved.find(({ link }) => samePath(link.path, saved.path));
+        if (!to || saved.pendingRemoval || saved.making) continue;
+        // Only the branch Grove made may be force-deleted, so which it was
+        // is kept when the worktree leaves it, for if it comes back.
+        const made = saved.createdBranch ? saved.branch : saved.madeBranch;
+        delete saved.createdBranch;
+        delete saved.madeBranch;
+        saved.branch = to.now;
+        if (made === to.now) saved.createdBranch = true;
+        else if (made) saved.madeBranch = made;
+      }
+    });
+  }
+
+  private async syncOwnBranch(id: string): Promise<BranchSyncResult | null> {
     const info = this.worktrees.get(id);
     if (!info) return null;
     // Cheap check outside the lock: nearly every call finds nothing to do.

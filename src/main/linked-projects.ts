@@ -7,6 +7,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { projectName } from '../shared/project-name.js';
 import type { LinkedCheckout } from '../shared/types.js';
 import type { LinkedProjectNote } from './session-config.js';
 import { isPathInside } from './agent-utils.js';
@@ -64,11 +65,16 @@ export function linkInstructionFiles(worktree: string, loadsClaudeMd: boolean, e
   return [...(claude ? ['CLAUDE.md'] : []), ...(agents ? ['AGENTS.md'] : [])];
 }
 
+/** The folders of the projects a thread works in, its own first, which each
+ *  one's name is told apart from (projectName). */
+export const threadProjects = (thread: { repoPath: string; linked?: readonly LinkedCheckout[] }): string[] =>
+  [thread.repoPath, ...(thread.linked ?? []).map((l) => l.repoPath)];
+
 /** The thread's linked projects as the agent is told about them
- *  (appendedSystemPromptParts, linkChangeNote). */
-export function linkedProjectNotes(links: readonly LinkedCheckout[], loadsClaudeMd: boolean): LinkedProjectNote[] {
+ *  (appendedSystemPromptParts, linkChangeNote). `among`: threadProjects. */
+export function linkedProjectNotes(links: readonly LinkedCheckout[], loadsClaudeMd: boolean, among: readonly string[]): LinkedProjectNote[] {
   return links.map((l) => ({
-    name: path.basename(l.repoPath),
+    name: projectName(l.repoPath, among),
     path: l.path,
     repoPath: l.repoPath,
     instructions: linkInstructionFiles(l.path, loadsClaudeMd),

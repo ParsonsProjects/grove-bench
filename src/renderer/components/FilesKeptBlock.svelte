@@ -3,6 +3,8 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { messageStore } from '../stores/messages.svelte.js';
   import { stripIpcErrorPrefix } from '../lib/mcp-errors.js';
+  import { AGENTS_FIRST } from '../lib/rewind-text.js';
+  import { agentsInBackground } from '../lib/thread-working.js';
   import { formatDayTime } from '../lib/message-dates.js';
 
   /** A restore kept a copy of the files it replaced (ChatFilesKeptMessage),
@@ -17,8 +19,11 @@
     unfinished: "Couldn't finish restoring the files, so some may have changed. Kept a copy of them from just before.",
   } as const;
 
-  // A running turn would keep editing the files as they come back.
-  let running = $derived(messageStore.getIsRunning(sessionId));
+  // A running turn or background agent would keep editing the files as they
+  // come back.
+  let waitsFor = $derived(
+    messageStore.getIsRunning(sessionId) ? 'Waits for the agent to finish its turn' : agentsInBackground(sessionId) ? AGENTS_FIRST : null,
+  );
   let busy = $state(false);
   let error = $state('');
 
@@ -41,8 +46,8 @@
       size="2xs"
       variant="link"
       {busy}
-      disabled={running}
-      title={running ? 'Waits for the agent to finish its turn' : 'Put these files back. The ones they replace are kept.'}
+      disabled={waitsFor !== null}
+      title={waitsFor ?? 'Put these files back. The ones they replace are kept.'}
       onclick={bringBack}
     >
       {busy ? 'Bringing back…' : 'Bring them back'}

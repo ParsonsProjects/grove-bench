@@ -62,7 +62,7 @@
   import { Checkbox } from '$lib/components/ui/checkbox/index.js';
   import { projectSettingsStore } from '../stores/projectSettings.svelte.js';
   import { resolveBaseBranch } from '../lib/base-branch.js';
-  import { NoBaseBranch, unmergedCommits, type UnmergedCommits } from '../lib/unmerged-commits.js';
+  import { NoBaseBranch, unmergedCommits, withoutMerged, type UnmergedCommits } from '../lib/unmerged-commits.js';
   import { unsavedFileCount } from '../lib/unsaved-files.js';
   import { agentsStore } from '../stores/agents.svelte.js';
   import { Label } from '$lib/components/ui/label/index.js';
@@ -946,6 +946,7 @@
     // as a failed check: it may hold changes.
     const linked = session.linkedRepos?.length
       ? withTimeout(window.groveBench.getLinkedStatus(id, { ...timeout, loose: true }), DELETE_CHECK_GIVE_UP_MS)
+        .then((statuses) => withoutMerged(id, statuses, timeout))
         .then((statuses) => {
           if (statuses.some(linkUnread)) throw new Error("couldn't read a linked worktree");
           if (!current()) return;
@@ -989,7 +990,7 @@
     try {
       const statuses = await withTimeout(window.groveBench.getLinkedStatus(s.id, { timeout: DELETE_CHECK_TIMEOUT_MS }), DELETE_CHECK_GIVE_UP_MS);
       if (statuses.some(linkBranchUnread)) return null;
-      return statuses.reduce((n, l) => n + (l.unmerged ?? 0), 0);
+      return (await withoutMerged(s.id, statuses, { timeout: DELETE_CHECK_TIMEOUT_MS })).reduce((n, l) => n + (l.unmerged ?? 0), 0);
     } catch {
       return null;
     }
@@ -1896,7 +1897,7 @@
     <!-- Shells and monitors its agent left running: their words, worked out once for the badge and the tooltip. -->
     {@const shells = describeShells(backgroundShells(session))}
     {@const changedCount = isStopped || !opts.changes ? 0 : gitStatusStore.getStatus(session.id).uncommitted ?? 0}
-    {@const linkedNames = (session.linkedRepos ?? []).map((r) => store.repoDisplayName(r)).join(', ')}
+    {@const linkedNames = (session.linkedRepos ?? []).map((r) => store.nameInThread(session.id, r)).join(', ')}
     {@const label = opts.label ?? sessionRowLabel(session)}
     {@const snoozedUntil = snoozeStore.until(session.id)}
     {@const group = opts.group ? groupStore.groupOf(session.id) : null}
@@ -2912,7 +2913,7 @@
             </p>
           {/if}
           {#each destroyLinked as link (link.repoPath)}
-            {@const name = store.repoDisplayName(link.repoPath)}
+            {@const name = store.nameInThread(confirmDestroyId ?? '', link.repoPath)}
             {#if link.missing}
               <p class="text-xs text-muted-foreground mt-2" data-testid="destroy-linked-gone">
                 Its worktree of {name} was deleted already, so there are no files to lose there.{#if deleteBranchOnDestroy}{' '}The branch there only goes if it's merged.{/if}

@@ -20,12 +20,16 @@ export function backgroundAgentRunning(thread: Thread): boolean {
   return agentUp(thread) && backgroundTaskStore.hasRunningAgent(thread.id);
 }
 
+/** Same, for the open thread's own panels, which have only its id. */
+export function agentsInBackground(sessionId: string): boolean {
+  const thread = store.sessions.find((s) => s.id === sessionId);
+  return !!thread && backgroundAgentRunning(thread);
+}
+
 /** Whether a thread is in the middle of a turn or has a background agent
  *  running. Closing it, restarting to update, or rewriting its checkout
  *  would cut that work off, so they ask or wait first. Starting up and
  *  installing show blue too, but aren't counted here. */
 export function threadWorking(sessionId: string): boolean {
-  if (messageStore.getIsRunning(sessionId)) return true;
-  const thread = store.sessions.find((s) => s.id === sessionId);
-  return !!thread && backgroundAgentRunning(thread);
+  return messageStore.getIsRunning(sessionId) || agentsInBackground(sessionId);
 }

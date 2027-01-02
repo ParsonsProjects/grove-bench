@@ -35,6 +35,7 @@
   import { findPanel, isFindKey, modalOpen } from '$lib/keyboard-shortcuts.js';
   import { provideMessageActions } from '$lib/message-actions.js';
   import { keepFocus } from '$lib/return-focus.js';
+  import { clockNow } from '$lib/second-clock.js';
   import { focusAfterAnswer, isWaiting, requestLosesKeyboard } from '$lib/waiting-request.js';
   import { sessionRepoColor } from '$lib/session-repo-color.js';
   import { sessionSpriteState } from '$lib/session-sprite-state.js';
@@ -1879,8 +1880,9 @@
     {#if activity.activity === 'thinking'}
       <span class="text-purple-400">Thinking...</span>
     {:else if activity.activity === 'tool_starting'}
+      {@const seconds = paneShown ? messageStore.getToolSeconds(sessionId, activity.toolUseId, clockNow()) : 0}
       <span class="text-yellow-400">
-        Running {activity.toolName ?? 'tool'}{#if activity.toolSummary}&nbsp;<span class="text-muted-foreground">{activity.toolSummary}</span>{/if}{#if activity.elapsedSeconds && activity.elapsedSeconds > 0}&nbsp;({Math.round(activity.elapsedSeconds)}s){/if}
+        Running {activity.toolName ?? 'tool'}{#if activity.toolSummary}&nbsp;<span class="text-muted-foreground">{activity.toolSummary}</span>{/if}{#if seconds > 0}&nbsp;({seconds}s){/if}
       </span>
     {:else if activity.activity === 'generating'}
       <span class="text-status-working">Writing...</span>

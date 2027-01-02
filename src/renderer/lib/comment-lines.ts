@@ -65,6 +65,9 @@ function isSamePlace(was: CommentSurroundings, is: CommentSurroundings): boolean
   return same(was.old, is.old) || sameLandmark(was.above, is.above) || sameLandmark(was.below, is.below) || (!!was.atEnd && !!is.atEnd);
 }
 
+/** Whether anything around the lines tells them from others. */
+const saysWhere = ({ above, below, old, atEnd }: CommentSurroundings) => !!above || !!below || old !== undefined || !!atEnd;
+
 /** A commented line's text, and how far it is from the first. */
 interface Wrote { at: number; text: string }
 
@@ -112,16 +115,23 @@ export function commentLines(lines: DiffLine[], { side, startLine, endLine }: Co
   return { ...at, repeated: startsWhere(shown, wroteOf(at)).length > 1, around: surroundings(shown, startLine, endLine) };
 }
 
-/** Finds comments' lines in this diff. */
-export function placer(lines: DiffLine[]): (c: CommentLines) => CommentPlace {
+/** Finds comments' lines in this diff. `file`: all lines of its new side, if
+ *  read, which tell lines that have gone from those the diff just doesn't
+ *  show: an added line leaves it when it's committed or staged too. */
+export function placer(lines: DiffLine[], file?: readonly string[] | null): (c: CommentLines) => CommentPlace {
   const sides: Partial<Record<'old' | 'new', Shown>> = {};
+  let whole: Shown | undefined;
   return (c) => {
     const shown = (sides[c.side] ??= shownOn(c.side, lines));
     const wrote = wroteOf(c);
     const now = wrote.map((w) => shown.text.get(c.startLine + w.at));
     const same = now.every((text, i) => text === undefined || read(text) === wrote[i].text);
-    // Drawn under its last line, which has to be there for that.
-    if (same && shown.ends.has(c.endLine)) return { at: 'here', startLine: c.startLine, endLine: c.endLine };
+    // Drawn under its last line, which has to be there for that. Other code
+    // that says the same can have come to the same number, which shows in
+    // what is around it.
+    if (same && shown.ends.has(c.endLine) && (!c.around || !saysWhere(c.around) || isSamePlace(c.around, surroundings(shown, c.startLine, c.endLine)))) {
+      return { at: 'here', startLine: c.startLine, endLine: c.endLine };
+    }
     // Elsewhere, if it can only be there and what was around it is too: many
     // lines (`return null;`) are in other code as well.
     if (!c.repeated && c.around && saysSomething(c.snippet)) {
@@ -131,6 +141,14 @@ export function placer(lines: DiffLine[]): (c: CommentLines) => CommentPlace {
         return { at: 'here', startLine: starts[0], endLine };
       }
     }
-    return { at: same ? 'hidden' : 'changed' };
+    const hidden = same && !shown.ends.has(c.endLine);
+    if (!file || c.side !== 'new') return { at: hidden ? 'hidden' : 'changed' };
+    const inFile = (whole ??= { text: new Map(file.map((text, i) => [i + 1, text])), ends: new Set(), old: new Map() });
+    const starts = startsWhere(inFile, wrote);
+    // The diff shows other code at their number: what is around them has to
+    // say that these are the same lines.
+    const there = hidden ? starts.length > 0
+      : starts.some((n) => !!c.around && isSamePlace(c.around, surroundings(inFile, n, n + c.endLine - c.startLine)));
+    return { at: there ? 'hidden' : 'changed' };
   };
 }

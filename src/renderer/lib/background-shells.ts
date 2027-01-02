@@ -4,7 +4,7 @@ import { backgroundTaskStore, NO_SHELLS } from '../stores/backgroundTask.svelte.
 import { plural } from './ship-track.js';
 import { agentUp } from './thread-working.js';
 
-/** How much of a task's description (often its command line) a tooltip line shows. */
+/** How much of a task's command, or its description, a tooltip line shows. */
 const LINE_LEN = 80;
 
 /** The commands a thread's agent left running in the background: shells (a
@@ -29,6 +29,6 @@ export function describeShells(tasks: readonly LiveBackgroundTask[]): { count: n
   const shells = tasks.length - monitors;
   const parts = [shells > 0 ? plural(shells, 'shell') : '', monitors > 0 ? plural(monitors, 'monitor') : ''].filter(Boolean);
   const summary = `${parts.join(' and ')} running`;
-  const tooltip = [summary, ...tasks.map((t) => oneLine(t.description || t.taskId, LINE_LEN))].join('\n');
+  const tooltip = [summary, ...tasks.map((t) => oneLine(t.command || t.description || t.taskId, LINE_LEN))].join('\n');
   return { count: tasks.length, summary, tooltip };
 }

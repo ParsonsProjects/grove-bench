@@ -37,4 +37,26 @@ describe('focus marks', () => {
   it('survive a Windows contrast theme, which drops the ring (a box shadow)', () => {
     expect(readFileSync(path.join(__dirname, 'globals.css'), 'utf8')).toMatch(/@media \(forced-colors: active\) \{\s*:focus-visible \{\s*outline: 2px solid Highlight !important/);
   });
+
+  it('are not the only marks a Windows contrast theme keeps: what a tint or a square says shows too', () => {
+    const css = readFileSync(path.join(__dirname, 'globals.css'), 'utf8').replace(/\r\n/g, '\n');
+    const start = css.indexOf('@media (forced-colors: active) {');
+    const block = css.slice(start, css.indexOf('\n}\n', start));
+    const rule = (selector: string) => block.slice(block.indexOf('{', block.indexOf(selector))).split('}')[0];
+    for (const chosen of ['[aria-current]', '[aria-pressed="true"]', '[role="tab"][aria-selected="true"]', '[role="radio"][aria-checked="true"]']) {
+      expect({ chosen, rule: block.includes(chosen) && rule(chosen) }).toEqual({ chosen, rule: expect.stringContaining('outline: 2px dashed') });
+    }
+    for (const active of ['[data-highlighted]', '[role="option"][aria-selected="true"]']) {
+      expect({ active, rule: block.includes(active) && rule(active) }).toEqual({ active, rule: expect.stringContaining('outline: 2px solid Highlight') });
+    }
+    expect(rule('.size-1\\.5')).toContain('forced-color-adjust: none');
+  });
+
+  it('have a state on each list row the arrow keys mark, which that outline goes by', () => {
+    const unmarked = sourceFiles(RENDERER).filter((f) => {
+      const source = readFileSync(f, 'utf8');
+      return f.endsWith('.svelte') && source.includes('menuItemActive') && !/role="option"[\s\S]*aria-selected=|data-highlighted=/.test(source);
+    });
+    expect(unmarked.map((f) => path.relative(RENDERER, f))).toEqual([]);
+  });
 });

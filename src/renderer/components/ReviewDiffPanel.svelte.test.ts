@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { createRawSnippet, tick } from 'svelte';
 
 import '../__mocks__/setup.js';
 import ReviewDiffPanel from './ReviewDiffPanel.svelte';
@@ -104,6 +105,24 @@ describe('Viewed', () => {
     expect(box()).not.toBeChecked();
     await fireEvent.click(box());
     expect(row('a.ts:false')).toHaveAttribute('data-viewed', 'true');
+  });
+});
+
+describe('A repository inside the project', () => {
+  it("is listed by its folder's name, and can't be staged", async () => {
+    const onStage = vi.fn();
+    const { container, row, shows, queryByRole } = open([entry('vendor/x/', { status: 'untracked' }), entry('new.ts', { status: 'untracked' })],
+      { 'vendor/x/:false': { kind: 'text', patch: '' } }, { onStage, onUnstage: vi.fn() });
+    expect(row('vendor/x/:false')).toHaveTextContent(/^\?\s*Untracked\s*x\s*vendor\/$/);
+    await shows('vendor/x is a git repository of its own');
+    expect(container).not.toHaveTextContent('No diff available');
+    expect(queryByRole('button', { name: 'Stage' })).toBeNull();
+    row('vendor/x/:false').focus();
+    await fireEvent.keyDown(row('vendor/x/:false'), { key: 's' });
+    expect(onStage).not.toHaveBeenCalled();
+
+    await fireEvent.click(row('new.ts:false'));
+    expect(queryByRole('button', { name: 'Stage' })).toBeInTheDocument();
   });
 });
 
@@ -357,6 +376,57 @@ describe('A comment and the code it was written on', () => {
       expect(sent(getByRole)).toContain('### a.ts:2 (outdated: the code changed since this comment)\n```ts\nremoveUsers();');
     });
 
+    it('says so when sent from another list of changes, though its file is in that too', async () => {
+      const { rerender, shows, getByRole } = await commented({ commentContext: 'branch vs main' });
+      await rerender({ commentContext: undefined, sourceKey: 'other' });
+      await shows('removeUsers');
+      expect(sent(getByRole)).toContain('### a.ts:2 (branch vs main) (line numbers from when this was written: on other changes than the ones listed now)');
+    });
+
+    describe('when its diff no longer shows the line', () => {
+      /** An edit further down, once the line was committed. */
+      const elsewhere = patchOf('@@ -40,1 +40,2 @@', ' far();', '+other();');
+      const committed = ['start();', 'removeUsers();', 'done();', 'end();'];
+      const was = '### a.ts:2 (line numbers from when this was written: the diff doesn\'t show them now)';
+      const gone = '### a.ts:2 (outdated: the code changed since this comment)';
+
+      it.each([
+        ['is not outdated while the file still has it', committed, was],
+        ['is outdated once the file has it no more', ['start();', 'end();'], gone],
+      ])('%s', async (_name, lines, heading) => {
+        const loadFileLines = vi.fn(() => Promise.resolve({ lines }));
+        const { diffs, rerender, shows, container, getByRole } = await commented({ loadFileLines });
+        expect(loadFileLines).not.toHaveBeenCalled();
+        diffs['a.ts:false'] = elsewhere;
+        await rerender({ entries: [edited('a.ts'), entry('b.ts')] });
+        await shows('other();');
+        await waitFor(() => expect(card(container)!.textContent!.includes('outdated')).toBe(heading === gone), { timeout: 5000 });
+        await waitFor(() => expect(loadFileLines).toHaveBeenCalledTimes(1), { timeout: 5000 });
+        await loadFileLines.mock.results[0].value;
+        await tick();
+        expect(sent(getByRole)).toContain(heading);
+      });
+
+      it.each([[committed, was], [['start();', 'end();'], gone]])('is checked in the file when sent from another one: %j', async (lines, heading) => {
+        const files = (a: GitStatusEntry) => [a, ...['b.ts', 'c.ts', 'd.ts'].map((f) => entry(f))];
+        const view = await openAt(files(entry('a.ts')), { loadFileLines: () => Promise.resolve({ lines }) });
+        await view.type('Only the inactive ones');
+        await view.add();
+        await fireEvent.click(view.row('d.ts:false'));
+        await view.shows('new d.ts');
+        view.diffs['a.ts:false'] = elsewhere;
+        await view.rerender({ entries: files(edited('a.ts')) });
+        const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+        try {
+          await fireEvent.click(view.getByRole('button', { name: 'Send to agent' }));
+          await waitFor(() => expect(submit.mock.calls.map(([, m]) => m.outgoing)).toEqual([expect.stringContaining(heading)]), { timeout: 5000 });
+          expect(reviewStore.getComments(SID)).toEqual([]);
+        } finally {
+          submit.mockRestore();
+        }
+      });
+    });
+
     it('can still be sent or discarded when no files are left', async () => {
       const { rerender, shows, container, getByRole } = await commented();
       await rerender({ entries: [] });
@@ -366,6 +436,70 @@ describe('A comment and the code it was written on', () => {
       expect(within(bar).getByRole('button', { name: 'Discard' })).toBeInTheDocument();
       expect(sent(getByRole)).toContain('Only the inactive ones');
       expect(reviewStore.getComments(SID)).toEqual([]);
+    });
+
+    describe('in a file edited while you looked at another', () => {
+      const files = (a: GitStatusEntry) => [a, ...['b.ts', 'c.ts', 'd.ts'].map((f) => entry(f))];
+      async function awayFrom(now: FileDiffResult | Error) {
+        const view = await openAt(files(entry('a.ts')));
+        await view.type('Only the inactive ones');
+        await view.add();
+        await fireEvent.click(view.row('d.ts:false'));
+        await view.shows('new d.ts');
+        await view.rerender({ entries: files(edited('a.ts')) });
+        view.loadDiff.mockImplementation((e) => (now instanceof Error ? Promise.reject(now) : Promise.resolve(e.filePath === 'a.ts' ? now : before)));
+        return view;
+      }
+      const lineOf = (text: string) => /^### (.*)$/m.exec(text)?.[1];
+
+      it.each(['Send to agent', 'To prompt'])('goes with its lines as they are now: %s', async (name) => {
+        const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+        const append = vi.spyOn(messageStore, 'appendToPrompt').mockImplementation(() => {});
+        const took = () => submit.mock.calls.map(([, m]) => m.outgoing).concat(append.mock.calls.map(([, text]) => text)).map(lineOf);
+        try {
+          const { getByRole } = await awayFrom(pushedDown);
+          await fireEvent.click(getByRole('button', { name }));
+          await waitFor(() => expect(took()).toEqual(['a.ts:3']));
+          expect(reviewStore.getComments(SID)).toEqual([]);
+        } finally {
+          submit.mockRestore();
+          append.mockRestore();
+        }
+      });
+
+      it.each([
+        ['its line has gone', rewritten, 'a.ts:2 (outdated: the code changed since this comment)'],
+        ["git can't say", new Error('index locked'), "a.ts:2 (line numbers from when this was written: the file's changes can't be read now)"],
+        ['it has no lines any more', { kind: 'binary' } as const, "a.ts:2 (line numbers from when this was written: the file's changes can't be read now)"],
+      ])('says so when %s', async (_why, now, line) => {
+        const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+        try {
+          const { getByRole } = await awayFrom(now);
+          await fireEvent.click(getByRole('button', { name: 'Send to agent' }));
+          await waitFor(() => expect(submit.mock.calls.map(([, m]) => lineOf(m.outgoing))).toEqual([line]));
+        } finally {
+          submit.mockRestore();
+        }
+      });
+
+      it('goes once, without a comment added while its diff is read', async () => {
+        const submit = vi.spyOn(messageStore, 'submitMessage').mockReturnValue('sent');
+        try {
+          const { getByRole, loadDiff } = await awayFrom(pushedDown);
+          let read = (_: FileDiffResult) => {};
+          loadDiff.mockImplementation(() => new Promise((resolve) => { read = resolve; }));
+          await fireEvent.click(getByRole('button', { name: 'Send to agent' }));
+          await fireEvent.click(getByRole('button', { name: 'To prompt' }));
+          const { id: _id, createdAt: _made, ...comment } = reviewStore.getComments(SID)[0];
+          reviewStore.addComment(SID, { ...comment, filePath: 'd.ts', body: 'Another' });
+          read(pushedDown);
+          await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+          expect(submit.mock.calls[0][1].outgoing).not.toContain('Another');
+          expect(reviewStore.getComments(SID).map((c) => c.body)).toEqual(['Another']);
+        } finally {
+          submit.mockRestore();
+        }
+      });
     });
 
     it("is not on the file's staged part, until that is all there is", async () => {
@@ -400,6 +534,12 @@ describe('A change that the lines as drawn hide', () => {
     expect(container).toHaveTextContent('same();');
   });
 
+  it('is said in place of the diff when git stores the file the same, as with other line endings', async () => {
+    const { shows, container } = open([entry('a.ts')], { 'a.ts:false': { kind: 'text', patch: '' } }, { onStage: vi.fn(), onUnstage: vi.fn() });
+    await shows('Git finds no changes to show here.');
+    expect(container).not.toHaveTextContent('No diff available');
+  });
+
   it("is said in place of the diff when only the file's mode changed", async () => {
     const { shows, container } = open([entry('run.sh')], { 'run.sh:false': { kind: 'text', patch: 'diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n' } });
     await shows("Only the file's mode changed, from 100644 to 100755");
@@ -431,6 +571,36 @@ describe('The files listed as you filter', () => {
     expect(row('b.ts:false')).not.toHaveAttribute('aria-current');
     await fireEvent.mouseDown(listed);
     expect(row('b.ts:false')).toHaveAttribute('aria-current', 'true');
+  });
+});
+
+describe('A short window', () => {
+  // jsdom has no layout: both are stubbed.
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!;
+  const observer = globalThis.ResizeObserver;
+  let resized: (() => void)[] = [];
+  beforeEach(() => {
+    resized = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: ResizeObserverCallback) { resized.push(() => cb([], this)); }
+      observe() {} unobserve() {} disconnect() {}
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, value: 50 });
+  });
+  afterEach(() => {
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', height);
+    vi.stubGlobal('ResizeObserver', observer);
+  });
+
+  it('keeps room for file rows on top of what is over and under them, and scrolls', async () => {
+    const footer = createRawSnippet(() => ({ render: () => '<p>Commit</p>' }));
+    const { shows, getByRole } = open([entry('a.ts'), entry('b.ts')], {}, { sidebarFooter: footer });
+    await shows('new a.ts');
+    resized.forEach((cb) => cb());
+    const list = getByRole('group', { name: 'Changed files' });
+    await waitFor(() => expect(list.style.getPropertyValue('--around-rows')).toBe('100px'), { timeout: 5000 });
+    expect(list.className).toMatch(/max-h-\[max\(40%,calc\(var\(--around-rows\)\+[\d.]+rem\)\)\]/);
+    expect(list.parentElement).toHaveClass('overflow-y-auto');
   });
 });
 

@@ -525,16 +525,15 @@ describe('commit()', () => {
 
 describe('isTracked()', () => {
   it('asks git whether the path is in the index', async () => {
-    const exits = (exitCode: number, stderr = '') => mockExeca.mockResolvedValue({ exitCode, stdout: '', stderr } as GitResult);
-    exits(0);
+    mockExeca.mockResolvedValue(printed('src/a.ts\0'));
     expect(await isTracked('/repo', 'src/a.ts')).toBe(true);
-    expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '--error-unmatch', '--', ':(literal)src/a.ts'], expect.objectContaining({ cwd: '/repo' }));
+    expect(mockExeca).toHaveBeenCalledWith('git', ['ls-files', '-z', '--', ':(literal)src/a.ts', ':(exclude,glob)src/a.ts/**'], { cwd: '/repo' });
 
-    exits(1, "error: pathspec 'new.ts' did not match any file(s) known to git");
+    mockExeca.mockResolvedValue(printed(''));
     expect(await isTracked('/repo', 'new.ts')).toBe(false);
 
     // Git failing doesn't make it a new file.
-    exits(128, 'fatal: index file corrupt');
+    mockExeca.mockRejectedValue(new Error('fatal: index file corrupt'));
     await expect(isTracked('/repo', 'src/a.ts')).rejects.toThrow('index file corrupt');
   });
 });
@@ -543,27 +542,27 @@ describe('fileDiff()', () => {
   it('diffs the working tree against the index for unstaged changes', async () => {
     mockExeca.mockResolvedValue(printed('unstaged patch'));
     const out = await fileDiff('/repo', 'src/a.ts', { staged: false });
-    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1, stripFinalNewline: false });
     expect(out).toBe('unstaged patch');
   });
 
   it('diffs the index against HEAD for staged changes (--cached)', async () => {
     mockExeca.mockResolvedValue(printed('staged patch'));
     const out = await fileDiff('/repo', 'src/a.ts', { staged: true });
-    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs(['--cached'], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs(['--cached'], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1, stripFinalNewline: false });
     expect(out).toBe('staged patch');
   });
 
   it('defaults to the unstaged (working-tree) diff', async () => {
     mockExeca.mockResolvedValue(printed(''));
     await fileDiff('/repo', 'src/a.ts');
-    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1 });
+    expect(mockExeca).toHaveBeenCalledWith('git', fileDiffArgs([], 'src/a.ts'), { cwd: '/repo', maxBuffer: MAX_TEXT_FILE_BYTES + 1, stripFinalNewline: false });
   });
 
   it('stops git at a limit the caller gives', async () => {
     mockExeca.mockResolvedValue(printed('patch'));
     await gitPatch(['diff'], '/repo', 1000);
-    expect(mockExeca).toHaveBeenCalledWith('git', ['diff'], { cwd: '/repo', maxBuffer: 1001 });
+    expect(mockExeca).toHaveBeenCalledWith('git', ['diff'], { cwd: '/repo', maxBuffer: 1001, stripFinalNewline: false });
   });
 
   it('gives null for a patch git was stopped writing, and passes other failures on', async () => {

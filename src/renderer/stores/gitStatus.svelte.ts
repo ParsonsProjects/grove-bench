@@ -396,26 +396,33 @@ class GitStatusStore {
   /** Revert a file via git checkout, or undo a rename (`renamedFrom`, its old
    *  path). `shownDeleted`: its row said deleted, so main refuses if it no
    *  longer is. */
-  async revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean): Promise<void> {
+  async revertFile(sessionId: string, filePath: string, staged?: boolean, renamedFrom?: string, shownDeleted?: boolean, shown?: (string | undefined)[]): Promise<void> {
     // Refreshed even when it fails: a rename may be half undone, or the
     // file may have changed under the list.
     try {
-      await window.groveBench.revertFile(sessionId, filePath, staged, renamedFrom, shownDeleted);
+      await window.groveBench.revertFile(sessionId, filePath, staged, renamedFrom, shownDeleted, shown);
     } finally {
       this.refreshAfterAction(sessionId);
     }
   }
 
-  /** Stage a file (git add) */
+  /** Stage a file (git add). Refreshed even when it fails: the file may have
+   *  changed under the list. */
   async stageFile(sessionId: string, filePath: string): Promise<void> {
-    await window.groveBench.stageFile(sessionId, filePath);
-    this.refreshAfterAction(sessionId);
+    try {
+      await window.groveBench.stageFile(sessionId, filePath);
+    } finally {
+      this.refreshAfterAction(sessionId);
+    }
   }
 
   /** Unstage a file (git reset HEAD) */
   async unstageFile(sessionId: string, filePath: string): Promise<void> {
-    await window.groveBench.unstageFile(sessionId, filePath);
-    this.refreshAfterAction(sessionId);
+    try {
+      await window.groveBench.unstageFile(sessionId, filePath);
+    } finally {
+      this.refreshAfterAction(sessionId);
+    }
   }
 
   /** Commit what the list shows as staged. Main commits nothing when that

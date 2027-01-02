@@ -4,6 +4,7 @@ import { render, cleanup, waitFor, fireEvent } from '@testing-library/svelte';
 
 import { mockGroveBench } from '../__mocks__/setup.js';
 import CheckpointsPanel from './CheckpointsPanel.svelte';
+import { backgroundTaskStore } from '../stores/backgroundTask.svelte.js';
 import { checkpointStore } from '../stores/checkpoints.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
 import { messageStore } from '../stores/messages.svelte.js';
@@ -104,10 +105,22 @@ describe('CheckpointsPanel on the shared review panel', () => {
     store.sessions = [];
   });
 
-  it('names the folders checkpoints leave out', () => {
-    checkpointStore.historyBySession = { [SID]: { entries: [], total: { filesChanged: 0, additions: 0, deletions: 0 }, leftOut: ['demo'] } };
+  it('names what checkpoints leave out, and why', () => {
+    const leftOut = [{ path: 'demo', why: 'no-commits' }, { path: 'app.mdf', why: 'unreadable' }, { path: 'a.iso', why: 'too-large' }, { path: 'b.iso', why: 'too-large' }] as const;
+    checkpointStore.historyBySession = { [SID]: { entries: [], total: { filesChanged: 0, additions: 0, deletions: 0 }, leftOut: [...leftOut] } };
     const { getByText } = render(CheckpointsPanel, { sessionId: SID });
     expect(getByText(/Checkpoints leave out demo: a git repository with no commits yet/)).toBeInTheDocument();
+    expect(getByText(/Checkpoints leave out app\.mdf, which couldn't be read: another program may have it open/)).toBeInTheDocument();
+    expect(getByText(/Checkpoints leave out a\.iso and b\.iso, as files over 100 MB that git doesn't track/)).toBeInTheDocument();
+  });
+
+  it('says a file is ignored now, rather than show all of it as deleted', async () => {
+    mockGroveBench.getCheckpointFiles.mockResolvedValue({ entries: [{ filePath: 'build/big.js', status: 'deleted', staged: false, nowIgnored: true }] });
+    const { getByText, findByText, findAllByText } = render(CheckpointsPanel, { sessionId: SID });
+    await fireEvent.click(getByText('Add polling'));
+    expect(await findByText(/Git ignores this file now.*It is still on disk/, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect((await findAllByText('Now ignored'))[0]).toBeInTheDocument();
+    expect(mockGroveBench.getCheckpointFileDiff).not.toHaveBeenCalled();
   });
 
   it('labels an old checkpoint that stored attached file content with the message text instead', () => {
@@ -186,7 +199,7 @@ describe('CheckpointsPanel on the shared review panel', () => {
     await fireEvent.click(getByText('Add polling'));
     await waitFor(() => expect(container.textContent).toContain('new line'));
 
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 1"]')!);
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="1"]')!);
     await fireEvent.input(getByPlaceholderText('What should the agent change here?'), { target: { value: 'Why this?' } });
     await fireEvent.click(getByText('Add comment'));
 
@@ -394,6 +407,24 @@ describe('CheckpointsPanel rewinds', () => {
     await fireEvent.click(await findByRole('button', { name: 'Restore files' }));
     expect(getByRole('alert')).toHaveTextContent(stay);
     store.sessions = [];
+  });
+
+  it('says a rewind stops the background agents, and waits for them to restore files alone', async () => {
+    store.sessions = [{ id: SID, branch: 'b', repoPath: '/repo', status: 'running' }];
+    backgroundTaskStore.start(SID, { type: 'task_started', taskId: 'a1', description: 'Explore', taskType: 'local_agent' });
+    try {
+      const { getByRole, findByRole } = await pick('Initial change');
+      for (const name of ['Rewind all', 'Thread only']) {
+        await fireEvent.click(getByRole('button', { name }));
+        expect(getByRole('alert')).toHaveTextContent("This thread's background agents are still working, and the rewind stops them.");
+        await fireEvent.click(getByRole('button', { name: 'Cancel' }));
+      }
+      checkpointStore.checkpointsBySession = { [SID]: [{ uuid: 'u1', turn: 1, ref: 'r1', text: 'Initial change', inThread: false }] };
+      expect(await findByRole('button', { name: 'Restore files' })).toBeDisabled();
+    } finally {
+      backgroundTaskStore.destroy(SID);
+      store.sessions = [];
+    }
   });
 
   // Main restores only the files of these (rewindFiles), so the tab offers

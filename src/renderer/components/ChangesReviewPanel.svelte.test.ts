@@ -23,7 +23,7 @@ import { markdownPreviewStore } from '../stores/markdownPreview.svelte.js';
 import { changesFocusStore } from '../stores/changesFocus.svelte.js';
 import { checkoutId } from '../../shared/checkout-id.js';
 import { openPanel } from '../lib/open-panel.js';
-import type { GitStatusEntry } from '../../shared/types.js';
+import type { GitStatusEntry, GitStatusResult } from '../../shared/types.js';
 
 // Counts syntax-highlight calls; otherwise the real module. The real
 // large-diff rule decides, with line counts scaled by 100 so that over 20
@@ -89,6 +89,7 @@ afterEach(() => {
   // Back to its default (an empty patch): a test may leave one that never answers.
   mockGroveBench.getFileDiff.mockReset();
   mockGroveBench.stageFile.mockReset();
+  mockGroveBench.unstageFile.mockReset();
 });
 
 describe('ChangesReviewPanel — live diff while the agent is running', () => {
@@ -175,7 +176,7 @@ describe('ChangesReviewPanel — live diff while the agent is running', () => {
 });
 
 import { fireEvent } from '@testing-library/svelte';
-import { reviewStore } from '../stores/review.svelte.js';
+import { linkedReviewKey, reviewStore } from '../stores/review.svelte.js';
 import { panelStore } from '../stores/panels.svelte.js';
 import { forgetAllTyped } from '../lib/typed-text.js';
 
@@ -230,6 +231,18 @@ describe('ChangesReviewPanel — review features', () => {
     expect(container.querySelector('[data-expander]')!.textContent).toContain('18 hidden lines');
   });
 
+  it('opens a long stretch of hidden lines in steps, and says so on the button', async () => {
+    mockGroveBench.getFileLines.mockResolvedValue({ lines: Array.from({ length: 1500 }, (_, i) => `line ${i + 1}`) });
+    const { container } = render(ChangesReviewPanel, { sessionId: SID });
+    await waitFor(() => expect(container.querySelectorAll('[data-expander]').length).toBe(2));
+    const last = () => [...container.querySelectorAll<HTMLElement>('[data-expander]')].at(-1)!;
+    const button = () => [...last().querySelectorAll('button')].at(-1)!;
+    await fireEvent.click(button());
+    // 12 lines are in the hunk or above it.
+    await waitFor(() => expect(last()).toHaveTextContent('488 hidden lines'));
+    expect(button()).toHaveTextContent(/^all$/);
+  });
+
   it('tracks viewed files, clears on content change, and advances to the next file', async () => {
     const { container, getByLabelText } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(diffText(container)).toContain('bar'));
@@ -257,7 +270,7 @@ describe('ChangesReviewPanel — review features', () => {
     const { container, getByText, getByPlaceholderText } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(diffText(container)).toContain('bar'));
 
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 11"]')!);
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="11"]')!);
     await tick();
     const box = getByPlaceholderText('What should the agent change here?') as HTMLTextAreaElement;
     await fireEvent.input(box, { target: { value: 'Use baz instead' } });
@@ -281,7 +294,7 @@ describe('ChangesReviewPanel — review features', () => {
   it('closes an open comment box when another file is selected', async () => {
     const { container, getByPlaceholderText, queryByPlaceholderText, getByRole } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(diffText(container)).toContain('bar'));
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 11"]')!);
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="11"]')!);
     await tick();
     await fireEvent.input(getByPlaceholderText('What should the agent change here?'), { target: { value: 'meant for a.ts' } });
 
@@ -319,11 +332,11 @@ describe('ChangesReviewPanel — review features', () => {
   it('keeps the typed comment when Shift+click widens its range', async () => {
     const { container, getByPlaceholderText } = render(ChangesReviewPanel, { sessionId: SID });
     await waitFor(() => expect(diffText(container)).toContain('bar'));
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 10"]')!);
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="10"]')!);
     await tick();
     await fireEvent.input(getByPlaceholderText('What should the agent change here?'), { target: { value: 'both lines' } });
 
-    await fireEvent.click(container.querySelector('button[data-side="new"][aria-label="Add comment on line 11"]')!, { shiftKey: true });
+    await fireEvent.click(container.querySelector('button[data-side="new"][data-line="11"]')!, { shiftKey: true });
     await tick();
 
     expect(container.textContent).toContain('Comment on line 10–11');
@@ -406,6 +419,20 @@ describe('ChangesReviewPanel — revert warnings', () => {
     expect(await view.findByText(/its unstaged edits too/)).toBeInTheDocument();
   });
 
+  it('says an unstaged revert of a partly staged file goes back to what is staged', async () => {
+    const view = await openRevertFor([entry('src/a.ts', { staged: false }), entry('src/a.ts', { staged: true })]);
+    const dialog = within(await view.findByRole('dialog'));
+    expect(dialog.getByText(/will be reset/)).toHaveTextContent('src/a.ts will be reset to its staged version, discarding the unstaged edits shown here.');
+  });
+
+  it('passes what was shown when it was asked, so what was written since is kept', async () => {
+    const rows = (file: string) => [entry('src/a.ts', { staged: true, contentHash: 'h-i' }), entry('src/a.ts', { staged: false, contentHash: `i-${file}` }), entry('src/b.ts', { contentHash: 'other' })];
+    const view = await openRevertFor(rows('f'));
+    gitStatusStore.statusBySession = { [SID]: { entries: rows('later') } };
+    await fireEvent.click(within(await view.findByRole('dialog')).getByRole('button', { name: 'Revert' }));
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/a.ts', true, undefined, false, ['h-i', 'i-f']);
+  });
+
   // 'copied': one like another file, with status.renames=copies.
   it.each(['added', 'copied'] as const)('says reverting a file added with git add -N deletes it, shown as %s', async (status) => {
     const view = await openRevertFor([entry('src/new.ts', { staged: false, status })]);
@@ -413,7 +440,7 @@ describe('ChangesReviewPanel — revert warnings', () => {
     expect(dialog.getByText('Discard file?')).toBeInTheDocument();
     expect(dialog.getByText(/was added with/)).toHaveTextContent('src/new.ts was added with git add -N, so git has none of its content, and reverting it deletes it from disk. This cannot be undone.');
     await fireEvent.click(dialog.getByRole('button', { name: 'Discard' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', false, undefined, false);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', false, undefined, false, [undefined]);
   });
 
   it('says reverting a staged copy deletes it', async () => {
@@ -428,7 +455,7 @@ describe('ChangesReviewPanel — revert warnings', () => {
     const dialog = within(await view.findByRole('dialog'));
     expect(dialog.getByText(/was renamed from/)).toHaveTextContent('src/new.ts was renamed from src/old.ts. Reverting puts src/old.ts back as last committed and deletes src/new.ts, with the changes shown here. This cannot be undone.');
     await fireEvent.click(dialog.getByRole('button', { name: 'Revert' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', true, 'src/old.ts', false);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/new.ts', true, 'src/old.ts', false, [undefined]);
   });
 
   it('shows why a revert failed, next to its button', async () => {
@@ -441,18 +468,95 @@ describe('ChangesReviewPanel — revert warnings', () => {
   it('says a deleted file was shown as deleted, so one written again since is kept', async () => {
     const view = await openRevertFor([entry('src/gone.ts', { staged: false, status: 'deleted' })]);
     await fireEvent.click(within(await view.findByRole('dialog')).getByRole('button', { name: 'Revert' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/gone.ts', false, undefined, true);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/gone.ts', false, undefined, true, [undefined]);
   });
 
   it("leaves a copy's source alone", async () => {
     const view = await openRevertFor([entry('src/copy.ts', { staged: true, status: 'copied', origPath: 'src/orig.ts' })]);
     await fireEvent.click(within(await view.findByRole('dialog')).getByRole('button', { name: 'Discard' }));
-    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/copy.ts', true, undefined, false);
+    expect(mockGroveBench.revertFile).toHaveBeenCalledWith(SID, 'src/copy.ts', true, undefined, false, [undefined]);
   });
 
   it('says reverting a staged new file deletes it', async () => {
     const view = await openRevertFor([entry('src/new.ts', { staged: true, status: 'added' })]);
     expect(await view.findByText(/is a new file, so reverting it deletes it from disk/)).toBeInTheDocument();
+  });
+});
+
+describe('ChangesReviewPanel: staging', () => {
+  function show(entries: GitStatusEntry[]) {
+    mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'text', patch: patch('x') });
+    gitStatusStore.statusBySession = { [SID]: { entries } };
+    return render(ChangesReviewPanel, { sessionId: SID });
+  }
+
+  it('offers no Discard for a repository inside the project, and stages all but it, saying so', async () => {
+    const view = show([entry('vendor/x/', { status: 'untracked' }), entry('new.ts', { status: 'untracked' })]);
+    await waitFor(() => expect(view.container).toHaveTextContent('vendor/x is a git repository of its own'));
+    expect(view.queryByRole('button', { name: 'Discard' })).toBeNull();
+
+    await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
+    expect(await view.findByText('Left out vendor/x: a git repository of its own.')).toBeInTheDocument();
+    expect(mockGroveBench.stageFile.mock.calls).toEqual([[SID, 'new.ts']]);
+  });
+
+  const refuse = (message: string) => Promise.reject(new Error(`Error invoking remote method 'file:stage': Error: ${message}`));
+
+  it("says why a file couldn't be unstaged", async () => {
+    mockGroveBench.unstageFile.mockImplementationOnce(() => refuse('Unstage b/a.ts first.'));
+    const view = show([entry('b', { staged: true })]);
+    await fireEvent.click(view.getByRole('button', { name: 'Unstage' }));
+    expect(await view.findByRole('alert')).toHaveTextContent(/^Unstage b\/a\.ts first\.$/);
+  });
+
+  it("says which files couldn't be staged all at once, and why, and goes on with the others", async () => {
+    mockGroveBench.stageFile.mockImplementation(((_id: string, file: string) => (file === 'b.ts' ? refuse('b.ts has changed.') : Promise.resolve())) as never);
+    const view = show([entry('a.ts'), entry('b.ts'), entry('c.ts')]);
+    await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
+    expect(await view.findByRole('alert')).toHaveTextContent(/^Couldn't stage b\.ts: b\.ts has changed\.$/);
+    expect((mockGroveBench.stageFile.mock.calls as unknown[][]).map(([, file]) => file)).toEqual(['a.ts', 'b.ts', 'c.ts']);
+
+    // The next one starts afresh.
+    mockGroveBench.stageFile.mockResolvedValue(undefined);
+    await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
+    await waitFor(() => expect(view.queryByRole('alert')).toBeNull());
+  });
+
+  it('drops what it said of a file once that is no longer true, and only then', async () => {
+    const own = entry('vendor/x/', { status: 'untracked' });
+    mockGroveBench.stageFile.mockImplementation(((_id: string, file: string) => refuse(`${file} is busy.`)) as never);
+    const view = show([entry('b.ts', { status: 'untracked' }), entry('c.ts', { status: 'untracked' }), own]);
+    const now = async (entries: GitStatusEntry[], over: Partial<GitStatusResult> = {}) => {
+      gitStatusStore.statusBySession = { [SID]: { entries, ...over } };
+      await tick();
+    };
+    await fireEvent.click(view.getByRole('button', { name: 'stage all' }));
+    const alert = await view.findByRole('alert');
+    expect(alert).toHaveTextContent("Couldn't stage b.ts and c.ts: b.ts is busy.");
+
+    await now([entry('b.ts', { status: 'untracked', contentHash: 'edited' }), entry('c.ts', { status: 'untracked' }), own]);
+    expect(view.getByRole('alert')).toHaveTextContent("Couldn't stage b.ts and c.ts: b.ts is busy.");
+    // A status that failed says nothing of the files.
+    await now([], { error: 'git timed out' });
+    await now([entry('b.ts', { staged: true, status: 'added' }), entry('c.ts', { status: 'untracked' }), own]);
+    expect(view.getByRole('alert')).toHaveTextContent(/^Couldn't stage c\.ts: c\.ts is busy\.$/);
+    expect(view.getByText('Left out vendor/x: a git repository of its own.')).toBeInTheDocument();
+
+    await now([entry('a.ts')]);
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(view.queryByText(/^Left out/)).toBeNull();
+    // Nor does it come back with the file.
+    await now([entry('c.ts', { status: 'untracked' }), own]);
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(view.queryByText(/^Left out/)).toBeNull();
+  });
+
+  it("stops at a locked index, which main waited for already, and unstages a folder's files before one that had its name", async () => {
+    mockGroveBench.unstageFile.mockImplementation(((_id: string, file: string) => (file === 'b.ts' ? refuse('Another git command is using this folder (index.lock).') : Promise.resolve())) as never);
+    const view = show(['a', 'a/x.ts', 'b.ts', 'c.ts'].map((file) => entry(file, { staged: true })));
+    await fireEvent.click(view.getByRole('button', { name: 'unstage all' }));
+    expect(await view.findByRole('alert')).toHaveTextContent("Couldn't unstage b.ts, a/x.ts and a: Another git command is using this folder");
+    expect((mockGroveBench.unstageFile.mock.calls as unknown[][]).map(([, file]) => file)).toEqual(['c.ts', 'b.ts']);
   });
 });
 
@@ -1765,6 +1869,23 @@ describe('ChangesReviewPanel with linked projects', () => {
     // Back to the thread's own project.
     await fireEvent.click(within(switcher).getByText('app'));
     await waitFor(() => expect(view.container.querySelector('[data-file-key="src/own.ts:false"]')).not.toBeNull());
+  });
+
+  it("says whose files a comment there is on by the project's folder, and keeps it shown when one of the same name is added", async () => {
+    mockGroveBench.getGitStatus.mockImplementation(async () => ({ entries: [entry('src/a.ts')], baseRef: 'main', committed: 0, uncommitted: 1 }));
+    mockGroveBench.getFileDiff.mockResolvedValue({ kind: 'text', patch: patch('linked line') });
+    reviewStore.addComment(linkedReviewKey(SID, LINKED), { filePath: 'src/a.ts', side: 'new', startLine: 1, endLine: 1, snippet: 'new', body: 'Rename this', staged: false,
+      context: "in billing (the project at /code/billing), in this thread's worktree of it, uncommitted" });
+    const view = render(ChangesReviewPanel, { sessionId: SID });
+    await fireEvent.click(within(await view.findByTestId('changes-project-switch')).getByText('billing'));
+    await view.findByText('Rename this', {}, { timeout: 5000 });
+
+    store.setLinkedRepos(SID, [LINKED, '/play/billing']);
+    await fireEvent.click(await view.findByText('code/billing'));
+    expect(view.getByText('Rename this')).toBeInTheDocument();
+    reviewStore.clear(linkedReviewKey(SID, LINKED));
+    gitStatusStore.clear(SID);
+    linkedStore.forget(SID);
   });
 
   it("compares against the linked branch's PR base once its status is read", async () => {

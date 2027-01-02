@@ -20,6 +20,7 @@ beforeEach(() => {
   mcpConfigStore.actionInProgress = null;
   mcpConfigStore.cwd = undefined;
   mcpConfigStore.adapterType = undefined;
+  mcpConfigStore.projectLeftOut = false;
 });
 
 describe('refresh', () => {
@@ -92,6 +93,15 @@ describe('agent', () => {
     expect(mockGroveBench.mcpConfigRemove).toHaveBeenLastCalledWith('x', undefined, 'C:/dev/a', 'codex');
     await mcpConfigStore.approve('repo-tools');
     expect(mockGroveBench.mcpConfigApprove).toHaveBeenLastCalledWith('repo-tools', 'C:/dev/a', 'codex');
+  });
+});
+
+describe('removing with the project left out', () => {
+  it("removes one of the user's own where it was listed, not in the project", async () => {
+    (mockGroveBench.mcpConfigList as ReturnType<typeof vi.fn>).mockResolvedValue({ servers: [SERVER], projectLeftOut: true });
+    await mcpConfigStore.showProject('C:/dev/a');
+    await mcpConfigStore.remove('test-server');
+    expect(mockGroveBench.mcpConfigRemove).toHaveBeenLastCalledWith('test-server', undefined, undefined, undefined);
   });
 });
 

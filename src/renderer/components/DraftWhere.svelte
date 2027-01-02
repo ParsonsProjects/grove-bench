@@ -35,7 +35,7 @@
 
   const draft = $derived(draftStore.draft);
   const start = $derived(draft?.start);
-  const project = $derived(draft ? store.repoDisplayName(draft.repoPath) : '');
+  const project = $derived(draft ? store.repoDisplayName(draft.repoPath, store.repos) : '');
 
   const whereLabel = $derived.by(() => {
     if (!start) return '';
@@ -69,7 +69,7 @@
   const linked = $derived((draft?.linkedRepos ?? []).filter((r) => linkable.includes(r)));
   /** Links need a worktree of the thread's own, for its branch name. */
   const inFolder = $derived(start?.kind === 'folder');
-  const linkedLabel = $derived(inFolder || linked.length === 0 ? 'none' : linked.map((r) => store.repoDisplayName(r)).join(', '));
+  const linkedLabel = $derived(inFolder || linked.length === 0 ? 'none' : linked.map((r) => store.repoDisplayName(r, store.repos)).join(', '));
   /** Claude Code's adapter is the one known to take folders outside the
    *  project (it loads their CLAUDE.md too); another agent may not say it
    *  can until it starts. */
@@ -109,7 +109,7 @@
           aria-pressed={repo === draft.repoPath}
           title={repo}
         >
-          <span dir="auto" class="truncate">{store.repoDisplayName(repo)}</span>
+          <span dir="auto" class="truncate">{store.repoDisplayName(repo, store.repos)}</span>
         </button>
       {/each}
     </PopupRow>
@@ -141,7 +141,7 @@
           >
             <!-- Ticks: more than one can be picked. -->
             <CheckIcon class="size-3 shrink-0 {linked.includes(repo) ? '' : 'invisible'}" aria-hidden="true" />
-            <span dir="auto" class="truncate">{store.repoDisplayName(repo)}</span>
+            <span dir="auto" class="truncate">{store.repoDisplayName(repo, store.repos)}</span>
           </button>
         {/each}
         {#if linked.length > 0 && mayNotTakeFolders}

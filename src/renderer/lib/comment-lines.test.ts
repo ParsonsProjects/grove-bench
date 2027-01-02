@@ -40,8 +40,29 @@ describe('placer', () => {
   });
 
   it('tells lines the diff no longer shows from lines that changed', () => {
-    expect(placer(added('open();'))(commentLines(start, on(3)))).toEqual({ at: 'hidden' });
     expect(placer([])(commentLines(start, on(3)))).toEqual({ at: 'hidden' });
+    // An unchanged line, out of the diff with the change beside it.
+    const unchanged = commentLines(parseDiffLines('@@ -1,2 +1,3 @@\n keep();\n+more();\n last();\n'), on(3));
+    const now = placer(parseDiffLines('@@ -40,1 +40,2 @@\n far();\n+other();\n'));
+    expect(now(unchanged)).toEqual({ at: 'hidden' });
+    // An added one leaves the diff when it's committed or staged too.
+    expect(now(commentLines(start, on(3)))).toEqual({ at: 'hidden' });
+  });
+
+  it('asks the file, once it is read, whether lines the diff no longer shows are still there', () => {
+    const comment = commentLines(start, on(3));
+    const diff = parseDiffLines('@@ -40,1 +40,2 @@\n far();\n+other();\n');
+    expect(placer(diff, ['open();', 'removeUsers();', 'return x;\r', 'close();'])(comment)).toEqual({ at: 'hidden' });
+    expect(placer(diff, ['open();', 'removeUsers();', 'close();'])(comment)).toEqual({ at: 'changed' });
+  });
+
+  it('knows lines by what is around them in the file, when the diff has others at their number', () => {
+    const comment = commentLines(start, on(3));
+    const diff = parseDiffLines('@@ -1,1 +1,4 @@\n+a();\n+b();\n+c();\n open();\n');
+    expect(placer(diff)(comment)).toEqual({ at: 'changed' });
+    expect(placer(diff, ['a();', 'b();', 'c();', 'open();', 'removeUsers();', 'return x;', 'close();'])(comment)).toEqual({ at: 'hidden' });
+    // Rewritten, with the same in other code.
+    expect(placer(diff, ['a();', 'b();', 'c();', 'open();', 'removeUsers();', 'return y;', 'close();', 'more();', 'return x;'])(comment)).toEqual({ at: 'changed' });
   });
 
   it('reads the side the comment is on', () => {
@@ -74,6 +95,20 @@ describe('a comment whose lines are found elsewhere', () => {
       '@@ -40,2 +40,4 @@', ' function parse() {', '+  if (bad)', '+    return null;', ' }',
     ));
     expect(now(commentLines(before, on(13)))).toEqual({ at: 'changed' });
+  });
+
+  it('is not on other code that says the same, now on the same line', () => {
+    const now = placer(diff('@@ -10,4 +10,5 @@', ' function load() {', '   const u = get();', '-  if (!u) throw e;', '+  if (u.old)', '+    return null;', '+  use(u);', ' }'));
+    const was = diff('@@ -10,2 +10,5 @@', '+function parse() {', '+  const p = read();', '+  if (!p)', '+    return null;', '+  more();', ' }');
+    expect(now(commentLines(was, on(13)))).toEqual({ at: 'changed' });
+    // One of its neighbours is enough to know it by.
+    expect(placer(diff('@@ -10,2 +10,5 @@', '+function parse() {', '+  const p = read();', '+  if (p === null)', '+    return null;', '+  more();', ' }'))(commentLines(was, on(13))))
+      .toEqual({ at: 'here', startLine: 13, endLine: 13 });
+  });
+
+  it('is where it was when nothing around it says where that is', () => {
+    const lines = diff('@@ -1,3 +1,2 @@', ' {', '-was();', ' }');
+    expect(placer(lines)(commentLines(lines, { side: 'old', startLine: 2, endLine: 2 }))).toEqual({ at: 'here', startLine: 2, endLine: 2 });
   });
 
   it('is when code came in or went above it, right above it too', () => {

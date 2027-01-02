@@ -32,6 +32,8 @@
   import { Notice } from '$lib/components/ui/notice/index.js';
   import { stripIpcErrorPrefix } from '$lib/mcp-errors.js';
   import { errorMessage } from '../../shared/error-message.js';
+  import { isOwnRepository } from '../../shared/own-repository.js';
+  import { nameList } from '../lib/name-list.js';
   import { keepFocus, moveFocus } from '../lib/return-focus.js';
   import { COMMIT_MESSAGE, forgetTyped, loadTyped, saveTyped } from '../lib/typed-text.js';
 
@@ -227,31 +229,79 @@
   }
 
   // ── Staging ──
-  /** Why staging the selected file failed, by the entry's key: main refuses
-   *  to mark a conflict resolved while it still has conflict markers. */
+  /** Why staging or unstaging the selected file failed, by the entry's key:
+   *  main refuses to mark a conflict resolved while it still has conflict
+   *  markers, say. */
   let stageError = $state<{ key: string; message: string } | null>(null);
+  function clearStagingErrors() {
+    stageError = null;
+    stageAllLeft = [];
+    stageAllFailed = null;
+  }
   function stageEntry(entry: GitStatusEntry) {
     const key = `${entry.filePath}:${entry.staged}`;
-    stageError = null;
+    clearStagingErrors();
     gitStatusStore.stageFile(sessionId, entry.filePath).catch(e => {
       console.error('Failed to stage:', e);
-      stageError = { key, message: stripIpcErrorPrefix(e instanceof Error ? e.message : String(e)) };
+      stageError = { key, message: errorMessage(e) };
     });
   }
   function unstageEntry(entry: GitStatusEntry) {
-    gitStatusStore.unstageFile(sessionId, entry.filePath).catch(e => console.error('Failed to unstage:', e));
+    const key = `${entry.filePath}:${entry.staged}`;
+    clearStagingErrors();
+    gitStatusStore.unstageFile(sessionId, entry.filePath).catch(e => {
+      console.error('Failed to unstage:', e);
+      stageError = { key, message: errorMessage(e) };
+    });
+  }
+  /** What Stage all left out, which isn't staged one by one either. */
+  let stageAllLeft = $state.raw<string[]>([]);
+  let stageAllNote = $derived(stageAllLeft.length === 0 ? '' : `Left out ${nameList(stageAllLeft.map((p) => p.replace(/\/$/, '')))}: ${stageAllLeft.length === 1 ? 'a git repository of its own' : 'git repositories of their own'}.`);
+  /** The files Stage all or Unstage all left as they were, and why. */
+  let stageAllFailed = $state.raw<{ verb: 'stage' | 'unstage'; files: { path: string; why: string }[] } | null>(null);
+  let stageAllError = $derived(stageAllFailed ? `Couldn't ${stageAllFailed.verb} ${nameList(stageAllFailed.files.map((f) => f.path))}: ${stageAllFailed.files[0].why}` : '');
+  // Both are said of files in the list: one staged, committed or deleted
+  // since is dropped for good, so it can't be named again with its next edit.
+  $effect(() => {
+    if (!entries || isBranchScope || gitStatus.error !== undefined) return;
+    const list = entries;
+    const left = stageAllLeft.filter((p) => list.some((e) => e.filePath === p && isOwnRepository(e)));
+    if (left.length < stageAllLeft.length) stageAllLeft = left;
+    if (!stageAllFailed) return;
+    const { verb, files } = stageAllFailed;
+    const still = files.filter((f) => list.some((e) => e.filePath === f.path && e.staged === (verb === 'unstage')));
+    if (still.length < files.length) stageAllFailed = still.length > 0 ? { verb, files: still } : null;
+  });
+  async function stageEach(paths: string[], verb: 'stage' | 'unstage', act: (path: string) => Promise<void>) {
+    const failed: { path: string; why: string }[] = [];
+    for (const [i, path] of paths.entries()) {
+      try {
+        await act(path);
+      } catch (e) {
+        console.error(`Failed to ${verb}:`, e);
+        const why = errorMessage(e);
+        failed.push({ path, why });
+        // Main waited for another git to be done: not once more for each file.
+        if (why.includes('index.lock')) {
+          failed.push(...paths.slice(i + 1).map((p) => ({ path: p, why })));
+          break;
+        }
+      }
+    }
+    if (failed.length > 0) stageAllFailed = { verb, files: failed };
   }
   async function stageAll(entries: GitStatusEntry[]) {
-    const paths = [...new Set(entries.map(e => e.filePath))];
-    for (const p of paths) {
-      try { await gitStatusStore.stageFile(sessionId, p); } catch (e) { console.error('Failed to stage:', e); }
-    }
+    clearStagingErrors();
+    stageAllLeft = entries.filter(isOwnRepository).map(e => e.filePath);
+    const paths = [...new Set(entries.filter(e => !isOwnRepository(e)).map(e => e.filePath))];
+    await stageEach(paths, 'stage', (path) => gitStatusStore.stageFile(sessionId, path));
   }
   async function unstageAll(entries: GitStatusEntry[]) {
-    const paths = [...new Set(entries.map(e => e.filePath))];
-    for (const p of paths) {
-      try { await gitStatusStore.unstageFile(sessionId, p); } catch (e) { console.error('Failed to unstage:', e); }
-    }
+    clearStagingErrors();
+    // Last first: a file comes before those in a folder now in its place,
+    // and git can't take it back while they are staged.
+    const paths = [...new Set(entries.map(e => e.filePath))].reverse();
+    await stageEach(paths, 'unstage', (path) => gitStatusStore.unstageFile(sessionId, path));
   }
 
   // ── Commit ──
@@ -340,25 +390,33 @@
 
   // ── Revert / discard (destructive, confirmed first) ──
   let confirmEntry = $state<GitStatusEntry | null>(null);
+  /** What reverting it would throw away as it was when asked, by content
+   *  hash: a staged row takes the file's unstaged edits too. */
+  let confirmShown: (string | undefined)[] = [];
   let revertingFiles = $state<Set<string>>(new Set());
   /** Why the last revert failed, by the entry's key: git refuses, or main
    *  does (a rename or a deleted file whose path is taken, or a file that
    *  changed since). */
   let revertError = $state<{ key: string; message: string } | null>(null);
 
+  function askRevert(entry: GitStatusEntry) {
+    confirmShown = (entries ?? []).filter((e) => e.filePath === entry.filePath && (entry.staged || !e.staged)).map((e) => e.contentHash);
+    confirmEntry = entry;
+  }
+
   function confirmRevert() {
     const entry = confirmEntry;
     confirmEntry = null;
-    if (entry) void revertFile(entry);
+    if (entry) void revertFile(entry, confirmShown);
   }
 
-  async function revertFile(entry: GitStatusEntry) {
+  async function revertFile(entry: GitStatusEntry, shown: (string | undefined)[]) {
     const key = `${entry.filePath}:${entry.staged}`;
     revertingFiles = new Set([...revertingFiles, key]);
     revertError = null;
     try {
       // A rename's old path comes back; a copy's source was never removed.
-      await gitStatusStore.revertFile(sessionId, entry.filePath, entry.staged, entry.status === 'renamed' ? entry.origPath : undefined, entry.status === 'deleted');
+      await gitStatusStore.revertFile(sessionId, entry.filePath, entry.staged, entry.status === 'renamed' ? entry.origPath : undefined, entry.status === 'deleted', shown);
     } catch (e) {
       revertError = { key, message: stripIpcErrorPrefix(e instanceof Error ? e.message : String(e)) };
     } finally {
@@ -515,6 +573,8 @@
 
 {#snippet sidebarFooter()}
   {#if unpushed > 0}<UnpushedNote count={unpushed} />{/if}
+  {#if stageAllNote && !isBranchScope}<Notice tone="warning" class="shrink-0"><p class="break-words">{stageAllNote}</p></Notice>{/if}
+  {#if stageAllError && !isBranchScope}<Notice tone="danger" class="shrink-0"><p class="break-words">{stageAllError}</p></Notice>{/if}
   {@render commitBox()}
   {@render prReviewBox()}
 {/snippet}
@@ -529,14 +589,15 @@
 
 {#snippet headerActions(entry: GitStatusEntry)}
   <!-- A conflict can't be reverted (revertFile refuses it): it is resolved,
-       then marked resolved, or the merge is aborted in the terminal. -->
-  {#if !isBranchScope && entry.status !== 'conflicted'}
+       then marked resolved, or the merge is aborted in the terminal. Nor is
+       a repository inside the project deleted. -->
+  {#if !isBranchScope && entry.status !== 'conflicted' && !isOwnRepository(entry)}
     {@const isUntracked = entry.status === 'untracked'}
     {@const reverting = revertingFiles.has(`${entry.filePath}:${entry.staged}`)}
     <Button
       size="xs"
       variant="outline-destructive"
-      onclick={() => confirmEntry = entry}
+      onclick={() => askRevert(entry)}
       busy={reverting}
       title={isUntracked ? 'Delete this untracked file' : 'Revert this file to its state before changes'}
     >
@@ -574,6 +635,7 @@
         {@const isNewStaged = confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
         {@const isIntentToAdd = !confirmEntry.staged && (confirmEntry.status === 'added' || confirmEntry.status === 'copied')}
         {@const alsoUnstaged = confirmEntry.staged && !!entries?.some((e) => !e.staged && e.filePath === entryPath)}
+        {@const alsoStaged = !confirmEntry.staged && !!entries?.some((e) => e.staged && e.filePath === entryPath)}
         <Dialog.Header>
           <Dialog.Title>{isUntracked || isNewStaged || isIntentToAdd ? 'Discard file?' : 'Revert file?'}</Dialog.Title>
           <Dialog.Description>
@@ -587,6 +649,8 @@
               {@render pathName(confirmEntry.filePath)} was added with <span class="font-mono text-xs">git add -N</span>, so git has none of its content, and reverting it deletes it from disk. This cannot be undone.
             {:else if alsoUnstaged}
               {@render pathName(confirmEntry.filePath)} will be reset to its last committed state. That discards the staged changes shown here and its unstaged edits too.
+            {:else if alsoStaged}
+              {@render pathName(confirmEntry.filePath)} will be reset to its staged version, discarding the unstaged edits shown here.
             {:else}
               {@render pathName(confirmEntry.filePath)} will be reset to its last committed state, discarding the changes shown here.
             {/if}

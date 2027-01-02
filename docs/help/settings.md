@@ -65,7 +65,7 @@ To remove an account, click **Remove** in its group. It stops being offered for 
 
 Good to know:
 
-- An account ignores Claude credentials set in your environment (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, the Bedrock and Vertex switches), `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS`, so a key or gateway set in your shell can't stand in for it. Your first account still uses them. To send an account through a gateway, set it in that account folder's `settings.json`
+- An account ignores Claude credentials set in your environment (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, the switches for Bedrock, Vertex and other providers), `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS`, so a key or gateway set in your shell can't stand in for it. Your first account still uses them. To send an account through a gateway, set it in that account folder's `settings.json`
 - **MCP servers** can be managed for any account: pick it under **Agent**. The **Plugins** section manages your first account only; for another account, run `claude plugin` in place of `claude auth login` in its sign-in command
 - Threads on another account are named by Grove Bench rather than by Claude
 - Claude Code has been reported to read some files, such as your personal `CLAUDE.md`, from `~/.claude` for every account ([anthropics/claude-code#30230](https://github.com/anthropics/claude-code/issues/30230))
@@ -209,19 +209,19 @@ View the MCP servers configured for an agent and add new ones without leaving th
 - **Remove** asks you to confirm before it removes a server. When the server is set up in more than one place, such as for you and for the project, it asks which to remove it from. Removing a project server changes the project's `.mcp.json`, which your team may share
 - Servers the agent can't remove, such as a plugin's, show who owns them and how to turn them off instead. With Claude Agent: a plugin's servers are turned off under Plugins (Seed packets), and claude.ai connectors on claude.ai
 - With agents that approve project servers before connecting them (Claude Agent does, for `.mcp.json`), an unapproved server shows **needs approval**, and its health isn't checked until you click **Approve**. Threads connect a project's servers once you say to use the project's settings (see [The thread](thread-tab.md)). Only approve servers you trust: they run on your machine
-- **Not checked** means Claude Code doesn't check servers in a project folder you haven't trusted in Claude Code itself. Threads still connect them. To see their status here, run `claude` once in the folder and say you trust it
+- **Not checked** means Claude Code doesn't check servers in a project folder you haven't trusted in Claude Code itself. Threads still connect them. To see their status here, run `claude` once in the folder and say you trust it. It can also mean the check ran out of time, as servers that never answer hold up the others: the server's row says which it is, and you can remove any of them
 - **Add server** (top right of the section) opens a dialog to register a new server by name, transport (stdio command, HTTP, or SSE), and scope:
   - **User**: available in all projects on this machine
-  - **Project**: shared with your team via `.mcp.json` in the chosen project's repository
+  - **Project**: shared with your team via `.mcp.json` in the chosen project's folder. A worktree has only what's in git, so threads there get the server once you've committed that file and it is on their branch. New threads in the project folder itself get it at once
   - **Local**: only this machine, only the chosen project
 - stdio servers accept arguments and environment variables (one `KEY=value` per line). Put an argument with spaces in double quotes, such as `"C:\My Files"`; HTTP/SSE servers accept request headers (one per line). None of these can have a double quote or a percent sign in them: add such a server in a terminal, with `claude mcp add`
 - **Paste JSON** adds servers from a config you copied, such as a server's README or Claude Desktop's `mcpServers` block. It shows what it found before you add it
 - If adding fails, the error shows in the dialog and what you typed stays, so you can fix it and try again. Once a server is added the dialog closes and the section says what was added
-- New and restarted threads pick up added servers automatically; running threads must be restarted
+- New and restarted threads pick up added servers automatically, a project's as said above; running threads must be restarted
 
 ## Seed packets (Plugins)
 
-Browse and manage MCP server plugins that extend the agent's capabilities. Plugins can provide additional tools like web search, database access, or integration with external services. **Installed** lists yours, where you can turn each one off or remove it (Remove asks to confirm); **Discover** lists plugins you can install, the first 100 at a time: search for others. A plugin installed for a project shows the project's folder, and is changed only there. The ones that come with Claude Code can be turned off but not removed. One action runs at a time; if it fails, the plugin's card says why.
+Browse and manage MCP server plugins that extend the agent's capabilities. Plugins can provide additional tools like web search, database access, or integration with external services. **Installed** lists yours, where you can turn each one off or remove it (Remove asks to confirm); **Discover** lists plugins you can install, the first 100 at a time: search for others. A plugin installed for a project shows the project's folder, and is changed only there. It shows **not checked** when that folder has gone or takes too long to read. The ones that come with Claude Code can be turned off but not removed. One action runs at a time; if it fails, the plugin's card says why.
 
 ## Hedges (Privacy)
 

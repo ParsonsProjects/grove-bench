@@ -1,6 +1,7 @@
 import { untrack } from 'svelte';
 import type { PrerequisiteStatus, SessionStatus } from '../../shared/types.js';
 import { errorMessage } from '../../shared/error-message.js';
+import { projectName } from '../../shared/project-name.js';
 import { sortSessions, DEFAULT_SORT, type SessionSortState } from '../lib/session-sort.js';
 import { ThreadHistory, type HistoryStep } from './threadHistory.svelte.js';
 import { pinStore } from './pins.svelte.js';
@@ -303,8 +304,16 @@ class SessionStore {
     return this.sessions.filter((s) => s.repoPath === path);
   }
 
-  repoDisplayName(path: string): string {
-    return path.split(/[/\\]/).pop() || path;
+  /** `among`: the projects listed with it, which its name is to be told
+   *  apart from (projectName). */
+  repoDisplayName(path: string, among?: readonly string[]): string {
+    return projectName(path, among);
+  }
+
+  /** The name of a project a thread works in, among all it does. */
+  nameInThread(sessionId: string, repoPath: string): string {
+    const thread = this.sessions.find((s) => s.id === sessionId);
+    return projectName(repoPath, thread && [thread.repoPath, ...(thread.linkedRepos ?? [])]);
   }
 
   addSession(entry: SessionEntry, focus = true) {

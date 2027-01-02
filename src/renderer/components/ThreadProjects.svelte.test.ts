@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
+import { tick } from 'svelte';
 
 import PrButton from './PrButton.svelte';
 import PrPanel from './PrPanel.svelte';
+import ProjectSwitch from './ProjectSwitch.svelte';
 import ThreadProjects from './ThreadProjects.svelte';
 import { store } from '../stores/sessions.svelte.js';
 import { gitStatusStore } from '../stores/gitStatus.svelte.js';
@@ -139,6 +141,17 @@ describe('The projects in a thread', () => {
     expect(screen.getByText('app')).toBeInTheDocument();
   });
 
+  it('tells two projects whose folders have the same name apart, in the list and the switch of the other tabs', async () => {
+    groveBench().getLinkedStatus.mockResolvedValue([status({ repoPath: '/play/app' })]);
+    store.sessions = [{ ...store.sessions[0], linkedRepos: ['/play/app'] }];
+    await openProjects();
+    expect(screen.getByTestId('thread-project-button').textContent).toMatch(/code\/app\s*\+\s*play\/app/);
+    expect(row('play/app')).toBeInTheDocument();
+    cleanup();
+    render(ProjectSwitch, { sessionId: SID, testid: 'switch' });
+    expect(screen.getByTestId('switch')).toHaveTextContent(/Project\s*code\/app\s*play\/app/);
+  });
+
   it('counts the projects after the first linked one, and says why none can be added', async () => {
     store.repos = [...store.repos, '/code/docs', '/code/web'];
     store.sessions = [{ ...store.sessions[0], status: 'stopped', linkedRepos: ['/code/billing', '/code/docs'] }];
@@ -157,6 +170,24 @@ describe('The projects in a thread', () => {
     linkedStore.linksChanged(SID, ['/code/billing']);
     await waitFor(() => expect(screen.getByTestId('thread-project-button').textContent).toContain('billing'));
     await waitFor(() => expect(linkedStore.uncommitted(SID)).toBe(3));
+  });
+
+  it('reads again after a turn that ends during a read, which may have looked too soon', async () => {
+    const reads: ((statuses: LinkedProjectStatus[]) => void)[] = [];
+    groveBench().getLinkedStatus.mockImplementation(() => new Promise((resolve) => { reads.push(resolve); }));
+    messageStore.setIsRunning(SID, true);
+    render(ThreadProjects, { sessionId: SID });
+    await waitFor(() => expect(reads).toHaveLength(1), { timeout: 5000 });
+    messageStore.setIsRunning(SID, false);
+    await tick();
+    window.dispatchEvent(new Event('focus'));
+    expect(reads).toHaveLength(1);
+
+    reads[0]([status({ uncommitted: 3 })]);
+    await waitFor(() => expect(reads).toHaveLength(2), { timeout: 5000 });
+    reads[1]([status({ uncommitted: 0 })]);
+    await waitFor(() => expect(linkedStore.uncommitted(SID)).toBe(0), { timeout: 5000 });
+    expect(reads).toHaveLength(2);
   });
 
   it("drops a link main doesn't have, once the thread is set up", async () => {
@@ -256,6 +287,19 @@ describe('Removing a project from a thread', () => {
     expect(screen.queryByTestId('remove-unmerged-failed')).toBeNull();
     await fireEvent.click(screen.getByLabelText(/Also delete the branch/));
     expect(screen.getByTestId('remove-unmerged-failed')).toHaveTextContent("Couldn't check whether its branch has commits that aren't on the default branch.");
+  });
+
+  it("doesn't warn about commits a squash merged PR there has", async () => {
+    withLinkedPr({ state: 'MERGED' });
+    groveBench().getLinkedStatus.mockResolvedValue([status()]);
+    const commits = vi.mocked(window.groveBench.getBranchCommits).mockResolvedValue({ commits: [{ subject: 'since', body: '' }] });
+    await openProjects();
+    await askRemove();
+    await screen.findByTestId('remove-uncommitted');
+    await fireEvent.click(screen.getByLabelText(/Also delete the branch/));
+    expect(screen.getByText(/1 commit on fix-login/)).toBeInTheDocument();
+    expect(commits).toHaveBeenCalledWith(LINKED, 'main', expect.objectContaining({ merged: ['abc1234'] }));
+    commits.mockReset().mockResolvedValue({ commits: [] });
   });
 
   it('checks again, warns about uncommitted files and unmerged commits, then removes it', async () => {

@@ -22,7 +22,7 @@
   import { sessionSpriteState, threadWaitsForYou } from './lib/session-sprite-state.js';
   import { TurnEndWatcher, flagsUnread } from './lib/turn-end.js';
   import { lastTurnFailed } from './lib/turns.js';
-  import { notifyAgentEnded, notifyOs } from './lib/os-notify.js';
+  import { errorJustSaid, notifyAgentEnded, notifyOs } from './lib/os-notify.js';
   import Sidebar from './components/Sidebar.svelte';
   import WorkspacePane from './components/WorkspacePane.svelte';
   import ErrorToast from './components/ErrorToast.svelte';
@@ -143,6 +143,19 @@
   }
   /** Whether the open thread's pane shows: Bookmarks docks there if so. */
   let threadPaneShown = $derived(!!store.activeSession && isLive(store.activeSession));
+
+  /** The width main and the dock beside it have between them (px), so the dock
+   *  doesn't take the sidebar's for room. */
+  let dockRoom = $state(0);
+  $effect(() => {
+    const el = mainEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => { dockRoom = Math.round(el.parentElement!.getBoundingClientRect().right - el.getBoundingClientRect().left); });
+    // What is around main too: once the dock has all the room, main has no
+    // width left to change as the window or the sidebar takes some.
+    for (const box of [el, el.parentElement, el.previousElementSibling]) if (box) observer.observe(box);
+    return () => observer.disconnect();
+  });
 
   // ── Global error handling ──
   // Uncaught renderer errors (window.onerror / unhandledrejection / a Svelte
@@ -334,13 +347,16 @@
 
   /** Rename a placeholder branch (a conversation started without a branch
    *  name) from its task. Runs after the auto name so the title can help.
-   *  Main does nothing for a branch that is already named. */
+   *  Main does nothing for a branch that is already named, but for linked
+   *  projects that don't have its name yet. */
   async function autoNameBranch(sessionId: string): Promise<void> {
-    const branch = store.sessions.find((s) => s.id === sessionId)?.branch;
-    if (!branch || !isTempBranch(branch)) return;
+    const session = store.sessions.find((s) => s.id === sessionId);
+    const linked = !!session?.linkedRepos?.length;
+    if (!session?.branch || !(isTempBranch(session.branch) || linked)) return;
     try {
       const named = await window.groveBench.autoNameBranch(sessionId);
       if (named) store.updateBranch(sessionId, named);
+      if (linked) void linkedStore.refresh(sessionId);
     } catch { /* non-fatal — the placeholder stays and can be renamed by hand */ }
   }
 
@@ -478,7 +494,7 @@
     if (matchesKey(e, 'r')) press(() => { store.finderOpen = !store.finderOpen; }, store.finderOpen);
     else if (matchesKey(e, 'k')) press(() => { commandPaletteStore.open = !commandPaletteStore.open; }, commandPaletteStore.open);
     else if (matchesKey(e, 'b')) press(() => bookmarkStore.toggleDrawer());
-    else if (e.key === ',') press(() => { settingsStore.panelOpen = !settingsStore.panelOpen; }, settingsStore.panelOpen);
+    else if (matchesKey(e, ',')) press(() => { settingsStore.panelOpen = !settingsStore.panelOpen; }, settingsStore.panelOpen);
     else if (matchesKey(e, 'g')) press(() => goHome());
     // In the project picked in the tiles, else the open thread's, as New does.
     else if (matchesKey(e, 'n')) press(() => draftStore.open(pickedProjectStore.path ?? store.activeSession?.repoPath ?? ''));
@@ -741,7 +757,7 @@
         // Its agent didn't start: what is queued waits for the user, and a
         // new message goes first and tries again.
         messageStore.pauseQueue(sessionId);
-        if (before !== undefined && before !== 'error') notifyOs('turn_complete', sessionId, "The agent couldn't start");
+        if (before !== undefined && before !== 'error') notifyOs('turn_complete', sessionId, "The agent couldn't start", { said: errorJustSaid(sessionId) });
       } else if (status === 'stopped') {
         messageStore.markSessionStopped(sessionId, { agentGone: true });
       }
@@ -979,7 +995,7 @@
   <!-- Bookmarks, docked here when no thread shows (the draft, the landing, a
        thread still reconnecting). In a thread it docks in the thread's pane,
        above its bottom bar. -->
-  <SideDock shared={!threadPaneShown} />
+  <SideDock shared={!threadPaneShown} room={dockRoom} />
 </div>
 <AnalyticsConsent visible={showAnalyticsConsent} />
 </div>

@@ -67,6 +67,8 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mainIsNow = false;
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-in-'));
+  // Where By turn writes what it shows, so that goes with the rest.
+  for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, tmp);
   repo = path.join(tmp, 'repo');
   fs.mkdirSync(repo);
   run(repo, 'init', '-q', '-b', 'main');
@@ -233,15 +235,18 @@ describe('a turn that brings in main', () => {
     expect(await patch('a.ts')).toEqual(['-mine', '+main']);
   });
 
-  it('works it out again once git has cleaned up what it compared with', async () => {
+  it('works it out again once what it compared with is gone', async () => {
     mainMoves();
+    // In no commit, so neither is the tree with this and what came in.
+    write(wt, 'before.ts', 'mine\n');
     await capture(wt, 'u1');
     run(wt, 'merge', '-q', 'main', '-m', 'merge main');
     write(wt, 'mine.ts', 'mine\n');
-    expect(await turn()).toEqual({ files: ['mine.ts'], broughtIn: 3 });
-    run(repo, 'prune', '--expire=now');
-    expect(await turn()).toEqual({ files: ['mine.ts'], broughtIn: 3 });
-    expect((await mgr.history('s1', wt)).entries[0]).toMatchObject({ filesChanged: 1 });
+    expect(await turn('u1', 'full')).toEqual({ files: ['mine.ts'], broughtIn: 3 });
+    // The folder that tree is in starts afresh after a checkpoint.
+    await capture(wt, 'u2');
+    expect(await turn('u1', 'full')).toEqual({ files: ['mine.ts'], broughtIn: 3 });
+    expect((await mgr.history('s1', wt)).entries.at(-1)).toMatchObject({ filesChanged: 1 });
   });
 
   it('tries again after git failed', async () => {
@@ -249,9 +254,9 @@ describe('a turn that brings in main', () => {
     await capture(wt, 'u1');
     run(wt, 'merge', '-q', 'main');
     // Nowhere to write the index the tree is made with.
-    for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, path.join(tmp, 'gone'));
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, path.join(wt, 'a.ts'));
     expect((await turn()).files).toEqual(['a.ts', 'gone.ts', 'lib/new.ts']);
-    vi.unstubAllEnvs();
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, tmp);
     vi.mocked(logger.debug).mockClear();
     expect(await turn()).toEqual({ files: [], broughtIn: 3 });
   });

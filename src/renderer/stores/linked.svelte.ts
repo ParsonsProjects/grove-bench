@@ -26,6 +26,8 @@ class LinkedStore {
   private bySession = $state<Record<string, LinkedProjectStatus[]>>({});
   /** Reads under way, so a burst of triggers runs one. */
   private inFlight = new Map<string, Promise<boolean>>();
+  /** Reads to start once those end. */
+  private next = new Map<string, Promise<boolean>>();
 
   get(sessionId: string): LinkedProjectStatus[] {
     return this.bySession[sessionId] ?? [];
@@ -42,8 +44,25 @@ class LinkedStore {
   private epochs = new Map<string, number>();
 
   /** Read the thread's linked projects again. A read that fails keeps what was shown,
-   *  and settles with false. */
+   *  and settles with false. One under way may have looked before what this
+   *  is asked for changed (a commit, a pull), so another follows it. */
   refresh(sessionId: string): Promise<boolean> {
+    const running = this.inFlight.get(sessionId);
+    if (!running) return this.read(sessionId);
+    let next = this.next.get(sessionId);
+    if (!next) {
+      next = running.then(() => {
+        this.next.delete(sessionId);
+        return this.read(sessionId);
+      });
+      this.next.set(sessionId, next);
+    }
+    return next;
+  }
+
+  /** The read under way, or a new one: for those that only look from time
+   *  to time. */
+  private read(sessionId: string): Promise<boolean> {
     const running = this.inFlight.get(sessionId);
     if (running) return running;
     const epoch = this.epochs.get(sessionId) ?? 0;
@@ -91,9 +110,9 @@ class LinkedStore {
   /** Keep a thread's linked projects read while something shows them.
    *  Returns the stop, for an $effect. */
   watch(sessionId: string): () => void {
-    void this.refresh(sessionId);
-    const timer = setInterval(() => void this.refresh(sessionId), POLL_MS);
-    const onFocus = () => void this.refresh(sessionId);
+    void this.read(sessionId);
+    const timer = setInterval(() => void this.read(sessionId), POLL_MS);
+    const onFocus = () => void this.read(sessionId);
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);

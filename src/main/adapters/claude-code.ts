@@ -1,7 +1,7 @@
 /**
  * Claude Code adapter — wraps the @anthropic-ai/claude-agent-sdk.
  */
-import type { ControlDescriptor, ControlOption, McpServerInfo, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpServerContextCost, McpServerManager, McpSupport, PermissionMode, PluginPlace, ProviderUsage, SkillDefinition, ThinkingLevel, TokenCounts, UsageWindow } from '../../shared/types.js';
+import type { ControlDescriptor, ControlOption, LiveBackgroundTask, McpServerInfo, McpConfiguredServer, McpAddServerOpts, McpConfigScope, McpElicitationRequest, McpServerContextCost, McpServerManager, McpSupport, PermissionMode, PluginPlace, ProviderUsage, SkillDefinition, ThinkingLevel, TokenCounts, UsageWindow } from '../../shared/types.js';
 import { CONTROL_IDS, PERMISSION_TIMEOUT_MINUTES, THINKING_LEVELS, isImageMediaType, isPermissionMode } from '../../shared/types.js';
 import { powershellCommand } from '../../shared/shell-command.js';
 import { isRecord } from '../persisted-state.js';
@@ -33,7 +33,7 @@ import { z } from 'zod';
 import { asarUnpackedPath, cleanEnv, isPathInside, toolCallSpecifier, readableStreamToAsyncIterable } from '../agent-utils.js';
 import { decideToolCall, editsInsideWorktree, filesToEdit, groveServersOf, hidesFromDenyRules, refusedToolCall, type PolicyCall, type PolicyDecision } from '../tool-policy.js';
 import { mayUseProjectSettings } from '../project-trust.js';
-import { claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
+import { claudeMcpServers, claudeProjectLimits, claudeProjectRuns, claudeTrustsFolder } from './claude-project-runs.js';
 import { categoryForView, claudeToolView } from '../../shared/tool-view.js';
 import { nonNegative } from '../../shared/limits.js';
 import { WRITTEN_BY_GROVE } from '../../shared/project-settings.js';
@@ -58,6 +58,7 @@ import { within } from '../within.js';
 import { windowsExeName } from '../process-memory.js';
 import { extractJsonObject } from '../extract-json.js';
 import { existsSync } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
 
@@ -222,6 +223,13 @@ export { asarUnpackedPath };
 interface MessageContext {
   /** Maps toolUseId → toolName for matching tool_results back to their tool. */
   toolUseMap: Map<string, string>;
+  /** The background shells: the calls that may start one, by toolUseId, what
+   *  each running one was started with, by task id, and the CLI's last list. */
+  shells?: {
+    calls: Map<string, ShellStart>;
+    started: Map<string, ShellStart>;
+    listed: LiveBackgroundTask[];
+  };
   /** Grove Bench-level permission mode. The SDK runs in 'default' for Edit
    *  and Read-safe (toSdkPermissionMode), so a 'default' it reports is
    *  translated back to the one Grove is in. */
@@ -248,6 +256,29 @@ interface MessageContext {
    *  that replied (a fallback). `picked`: set by the user since the turn
    *  under way started, so its replies may be the last model's. */
   model?: { id: string; picked?: boolean };
+}
+
+/** What a shell's tool call says of it that the CLI's list of tasks doesn't. */
+type ShellStart = Pick<LiveBackgroundTask, 'shellKind' | 'command'>;
+
+/** How much of a shell's command its task carries: each change to the list
+ *  of tasks is kept in the thread's history with all of them. */
+const SHELL_COMMAND_LEN = 2000;
+/** How many of the latest shell calls are looked up when a task starts: an
+ *  agent can make thousands, and a task starts soon after its call. */
+const SHELL_CALLS_KEPT = 200;
+
+function shellsOf(ctx: MessageContext): NonNullable<MessageContext['shells']> {
+  return ctx.shells ??= { calls: new Map(), started: new Map(), listed: [] };
+}
+
+function shellStart(toolName: string, input: unknown): ShellStart | null {
+  const command: unknown = (input as { command?: unknown } | null)?.command;
+  if (typeof command !== 'string' || !command) return null;
+  return {
+    ...(toolName === 'Monitor' ? { shellKind: 'monitor' } : {}),
+    command: command.length > SHELL_COMMAND_LEN ? `${command.slice(0, SHELL_COMMAND_LEN)}…` : command,
+  };
 }
 
 /** Claude Code's running totals by model (the SDK's modelUsage). */
@@ -553,10 +584,11 @@ export function toolResultImages(content: unknown[]): ToolImageData[] {
 }
 
 /** How the CLI answers a resume of a conversation it no longer has (its
- *  transcript was deleted or moved): an error result, before any init. */
-const MISSING_CONVERSATION_RE = /No conversation found with session ID\b/;
+ *  transcript was deleted or moved), or not at the point to cut it at (a
+ *  rewind): an error result, before any init. */
+const MISSING_CONVERSATION_RE = /No conversation found with session ID\b|No message found with message\.uuid\b/;
 
-/** The CLI's "No conversation found" error, when `message` is that result. */
+/** The CLI's error for either, when `message` is that result. */
 export function missingConversationError(message: SDKMessage): string | null {
   if (message.type !== 'result' || !message.is_error || !('errors' in message)) return null;
   return message.errors.find((e) => MISSING_CONVERSATION_RE.test(e)) ?? null;
@@ -641,7 +673,18 @@ export function transformMessage(
           toolUseId: m.tool_use_id,
           description: m.description ?? '',
           taskType: m.task_type,
+          ...(m.is_backgrounded === false ? { foreground: true } : {}),
         });
+        const shells = shellsOf(ctx);
+        const start = m.tool_use_id ? shells.calls.get(m.tool_use_id) : undefined;
+        if (start && m.task_id) {
+          shells.started.set(m.task_id, start);
+          // The CLI lists a new shell just before it says which call it is.
+          if (shells.listed.some((t) => t.taskId === m.task_id)) {
+            shells.listed = shells.listed.map((t) => (t.taskId === m.task_id ? { ...start, ...t } : t));
+            events.push({ type: 'background_tasks_changed', tasks: shells.listed });
+          }
+        }
       } else if (message.subtype === 'task_progress') {
         const m = message;
         const usage = m.usage ?? {};
@@ -659,6 +702,8 @@ export function transformMessage(
       } else if (message.subtype === 'task_notification') {
         const m = message;
         if (m.ambient) return events;
+        // One in the list goes with it: a list from just before can follow.
+        if (!ctx.shells?.listed.some((t) => t.taskId === m.task_id)) ctx.shells?.started.delete(m.task_id);
         events.push({
           type: 'task_notification',
           taskId: m.task_id ?? '',
@@ -673,22 +718,23 @@ export function transformMessage(
       } else if (message.subtype === 'background_tasks_changed') {
         const m = message;
         const tasks = Array.isArray(m.tasks) ? m.tasks : [];
-        events.push({
-          type: 'background_tasks_changed',
-          tasks: tasks.filter((t) => !t.ambient).map((t) => {
-            // Sent by the CLI but not in the SDK's types: what a local_bash
-            // task is ('monitor' for the Monitor tool), and whether one of
-            // the agent's observers started it.
-            const extra = t as { shell_kind?: unknown; observer_owned?: unknown };
-            return {
-              taskId: t.task_id ?? '',
-              taskType: t.task_type,
-              description: t.description ?? '',
-              ...(typeof extra.shell_kind === 'string' && extra.shell_kind ? { shellKind: extra.shell_kind } : {}),
-              ...(extra.observer_owned === true ? { observerOwned: true } : {}),
-            };
-          }),
+        const shells = shellsOf(ctx);
+        for (const { taskId } of shells.listed) if (!tasks.some((t) => t.task_id === taskId)) shells.started.delete(taskId);
+        shells.listed = tasks.filter((t) => !t.ambient).map((t) => {
+          // Sent by the CLI but not in the SDK's types: what a local_bash
+          // task is ('monitor' for the Monitor tool), and whether one of
+          // the agent's observers started it.
+          const extra = t as { shell_kind?: unknown; observer_owned?: unknown };
+          return {
+            taskId: t.task_id ?? '',
+            taskType: t.task_type,
+            ...shells.started.get(t.task_id),
+            description: t.description ?? '',
+            ...(typeof extra.shell_kind === 'string' && extra.shell_kind ? { shellKind: extra.shell_kind } : {}),
+            ...(extra.observer_owned === true ? { observerOwned: true } : {}),
+          };
         });
+        events.push({ type: 'background_tasks_changed', tasks: shells.listed });
       } else if (message.subtype === 'hook_started') {
         const m = message;
         events.push({
@@ -774,6 +820,12 @@ export function transformMessage(
             events.push({ type: 'assistant_text', text: block.text, uuid: message.uuid, ...subagent, ...limitNotice });
           } else if (block.type === 'tool_use') {
             ctx.toolUseMap.set(block.id, block.name);
+            const shell = shellStart(block.name, block.input);
+            if (shell) {
+              const { calls } = shellsOf(ctx);
+              calls.set(block.id, shell);
+              if (calls.size > SHELL_CALLS_KEPT) calls.delete(calls.keys().next().value!);
+            }
             events.push({
               type: 'assistant_tool_use',
               toolName: block.name,
@@ -862,7 +914,8 @@ export function transformMessage(
       events.push({
         type: 'tool_progress',
         toolName: m.tool_name ?? '',
-        toolUseId: m.tool_use_id ?? '',
+        // A heartbeat has an id of its own, and the call's as its parent.
+        toolUseId: (m.heartbeat ? m.parent_tool_use_id : undefined) ?? m.tool_use_id ?? '',
         elapsedSeconds: m.elapsed_time_seconds ?? 0,
       });
       break;
@@ -1453,7 +1506,7 @@ export const CLAUDE_MCP_SUPPORT: McpSupport = {
   config: {
     scopes: [
       { value: 'user', label: 'User', description: 'Available in all projects on this machine' },
-      { value: 'project', label: 'Project', description: 'Shared with the team via .mcp.json in the project repository' },
+      { value: 'project', label: 'Project', description: 'Shared with the team via .mcp.json in the project folder. Threads in a worktree get it once that file is committed and on their branch, new ones in the project folder itself at once' },
       { value: 'local', label: 'Local', description: 'Only this machine, only the chosen project' },
     ],
     namePattern: CLAUDE_MCP_NAME_PATTERN,
@@ -1655,12 +1708,59 @@ export function quoteArg(arg: string, what = 'An argument'): string {
   return /^[A-Za-z0-9._/:@=+,-]+$/.test(arg) ? arg : `"${arg.replace(/\\+$/, '$&$&')}"`;
 }
 
+/** Words that end the name of something secret: `--api-key`, `GITHUB_TOKEN`. */
+const SECRET_NAME = String.raw`(?:[\w.-]*(?:key|token|secret|pass(?:word|wd|phrase)?|pwd|auth|authorization|cookie|credential|conn(?:ection)?[-_]?str(?:ing)?)s?|(?:[\w.-]*[-_.])?pat)`;
+/** What a field of a JSON config holds: a string, a whole list or object (to
+ *  the end, as it can hold any), or a word. Its quotes may be escaped. */
+const JSON_VALUE = String.raw`(?:\\"(?:[^"\\]|\\[^"])*(?:\\"|$)|"(?:[^"\\]|\\.)*(?:"|$)|[[{].*|[^\s,}\]]+)`;
+
+const SECRETS = {
+  header: /((?:^|\s)(?:--headers?|-H)[\s=]+[^\s:]+:\s*)\S.*?(?=\s--?[A-Za-z]|$)/g,
+  json: new RegExp(String.raw`([{,]\s*\\?["']?${SECRET_NAME}\\?["']?\s*:\s*)${JSON_VALUE}`, 'gi'),
+  option: new RegExp(String.raw`(\s--?${SECRET_NAME}\s+)(?!-)\S+`, 'gi'),
+  optionJoined: new RegExp(String.raw`(\s(?:--?|/)${SECRET_NAME}[:=])\S+`, 'gi'),
+  // Spaces too, in a connection string that starts with it.
+  variable: new RegExp(String.raw`((?:^|\s)${SECRET_NAME}=)(?:[^\s;=]*(?: [^\s;=-][^\s;=]*){1,5}(?=;)|\S+)`, 'gi'),
+  query: new RegExp(String.raw`([?&](?:${SECRET_NAME}|code|sig|signature)=)[^\s&#]+`, 'gi'),
+};
+const ENDS_SECRET = new RegExp(String.raw`(?:^|[\s"'])${SECRET_NAME}\s*$`, 'i');
+
+/**
+ * A server's command line or address as settings can show it: the values of
+ * headers, and of arguments that are keys or are named like one, hidden. The
+ * CLI gives it without quotes, so a header's value runs to the next option.
+ * Where it can't tell, it hides.
+ */
+function withoutKeys(target: string): string {
+  return target
+    .replace(SECRETS.header, '$1***')
+    .replace(SECRETS.json, '$1***')
+    // Connection strings: `Server=x;Password=y`.
+    .replace(/;([^;=]*)=([^;]*)/g, (part, name: string) => (ENDS_SECRET.test(name) ? `;${name}=***` : part))
+    .replace(SECRETS.option, '$1***')
+    .replace(SECRETS.optionJoined, '$1***')
+    .replace(SECRETS.variable, '$1***')
+    .replace(SECRETS.query, '$1***')
+    .replace(/(:\/\/)[^\s/?#]*@/g, '$1***@')
+    // A password with a slash in it, which a port and an @ in the path aren't.
+    .replace(/(:\/\/)[^\s/?#:@]{0,200}:(?!\d{1,5}[/?#])\S{0,500}@/g, '$1***@')
+    // Addresses that are a key themselves: whoever has one can post to it.
+    .replace(/(:\/\/(?:hooks?\.[\w.-]{1,200}|[\w.-]{0,200}\.webhook\.[\w.-]{1,200}|[^\s/]{1,200}\/(?:[^\s/]{1,200}\/){0,8}(?:web)?hooks?)\/)\S+/gi, '$1***')
+    .replace(/\b((?:Bearer|Basic)\s+)\S+/gi, '$1***')
+    // Keys by themselves: the best known prefixes, long random words and ids.
+    .replace(/(?<![\w-])(?:sk[-_]|gh[oprsu]_|github_pat_|glpat-|xox[a-z]-|AKIA|ASIA|AIza)(?=[\w-]*\d)[\w-]+/g, '***')
+    .replace(/(?<![\w-])(?:pplx-|hf_|gsk_|xai-|tvly-|npm_|lin_api_|ntn_|secret_|figd_|shp[a-z]{2}_|[rp]k_(?:live|test)_|whsec_|sbp_|dop_v1_|BSA|eyJ|ya29\.|SG\.)(?=[\w.-]*\d)[\w.-]{16,}/g, '***')
+    .replace(/(?<![\w-])(?:(?=\w*\d)(?=\w*[a-z])\w{32,}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})(?![\w-])/gi, '***')
+    .replace(/(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[a-z])(?=[\w-]*[A-Z])[\w-]{24,}/g, '***');
+}
+
 /**
  * Parse `claude mcp list` output. Lines look like:
  *   `name: https://example.com/mcp (HTTP) - ✔ Connected`
  *   `my-server: npx my-mcp-server - ! Needs authentication`
- * Names may themselves contain `: ` (e.g. `plugin:figma:figma`), so the
- * name/target boundary is the LAST `: ` on the left of the status separator.
+ * Names may hold a colon (e.g. `plugin:figma:figma`) but not one before a
+ * space, while a header in the command does (`Authorization: Bearer ...`), so
+ * the name ends at the first `: `.
  */
 export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
   const servers: McpConfiguredServer[] = [];
@@ -1672,9 +1772,11 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
     const statusSep = mark >= 0 ? mark : line.lastIndexOf(' - ');
     if (statusSep < 0) continue; // banner/blank lines
     const left = line.slice(0, statusSep);
-    const statusText = line.slice(statusSep + 3).toLowerCase();
+    // The label only: what follows its dash is the server's own error, which
+    // can say anything ("database disconnected").
+    const statusText = line.slice(statusSep + 3).split(' — ', 1)[0].toLowerCase();
 
-    const nameSep = left.lastIndexOf(': ');
+    const nameSep = left.indexOf(': ');
     if (nameSep < 0) continue;
     const name = left.slice(0, nameSep);
     let target = left.slice(nameSep + 2);
@@ -1701,10 +1803,31 @@ export function parseMcpListOutput(stdout: string): McpConfiguredServer[] {
         : 'failed';
 
     const managedBy = mcpServerManager(name);
-    servers.push({ name, target, ...(transport ? { transport } : {}), status, ...(managedBy ? { managedBy } : {}) });
+    servers.push({ name, target: withoutKeys(target), ...(transport ? { transport } : {}), status, ...(managedBy ? { managedBy } : {}) });
   }
   return servers;
 }
+
+/** A server as it is set up, for a list whose check ran out of time. */
+function uncheckedServer(name: string, config: Record<string, unknown>): McpConfiguredServer {
+  const words = typeof config.url === 'string' ? [config.url] : [config.command, ...(Array.isArray(config.args) ? config.args as unknown[] : [])];
+  const transport = typeof config.url === 'string' && typeof config.type === 'string' ? config.type.toUpperCase() : undefined;
+  return {
+    name,
+    target: withoutKeys(words.filter((w) => typeof w === 'string').join(' ')),
+    ...(transport ? { transport } : {}),
+    status: 'not-checked',
+    statusHint: "Claude Code ran out of time before it said how this one is. A server that doesn't answer holds up the others: remove it if you don't need it, then refresh.",
+  };
+}
+
+/** An installed plugin as the CLI lists it. */
+type ListedPlugin = { id: string; name?: string; enabled?: boolean; scope?: string; projectPath?: string };
+
+/** How long asking about plugins in their projects' folders may hold up the
+ *  list, for all of them, and how many folders are asked at once. */
+const PROJECT_PLUGINS_TIMEOUT_MS = 10_000;
+const PROJECT_PLUGINS_AT_ONCE = 4;
 
 /** The scopes `claude mcp remove` names when it won't pick one itself:
  *  `claude mcp remove <name> -s <scope>`, a line each. */
@@ -1873,6 +1996,8 @@ const PROVIDER_ENV_FLAGS: ReadonlyArray<[flag: string, method: string]> = [
   ['CLAUDE_CODE_USE_ANTHROPIC_AWS', 'Claude Platform on AWS'],
   ['CLAUDE_CODE_USE_VERTEX', 'Google Vertex AI'],
   ['CLAUDE_CODE_USE_FOUNDRY', 'Microsoft Foundry'],
+  ['CLAUDE_CODE_USE_MANTLE', 'Amazon Bedrock (Mantle)'],
+  ['CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'Claude Platform on Google Cloud'],
 ];
 
 /** How the agent will authenticate from the environment alone: an
@@ -3307,13 +3432,30 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     // `claude mcp list` health-checks each server, so this can take seconds.
     // It starts those of the folder it runs in, so without a project it runs
     // in the user's own, not Grove's, which may be some project's.
-    const { stdout } = await runClaudeCli('claude', ['mcp', 'list'], {
-      cwd: cwd ?? homedir(),
-      timeout: 60_000,
-      idempotent: true,
-      ...this.cliEnv(),
-    });
-    const servers = parseMcpListOutput(stdout);
+    try {
+      const { stdout } = await runClaudeCli('claude', ['mcp', 'list'], {
+        cwd: cwd ?? homedir(),
+        timeout: 60_000,
+        idempotent: true,
+        ...this.cliEnv(),
+      });
+      return await this.withTrustHints(parseMcpListOutput(stdout), cwd);
+    } catch (e) {
+      // It checks a few at a time and waits half a minute for one that hangs,
+      // so some of those can use up the time. The list has to come all the
+      // same: it is where the user removes them.
+      const { timedOut, stdout } = e as Partial<ProcessResult>;
+      if (!timedOut) throw e;
+      const printed = await this.withTrustHints(parseMcpListOutput(stdout ?? ''), cwd);
+      const configured = await claudeMcpServers(cwd, this.account?.configDir).catch(() => new Map<string, Record<string, unknown>>());
+      const rest = [...configured].filter(([name]) => !printed.some((s) => s.name === name)).map(([name, config]) => uncheckedServer(name, config));
+      if (printed.length + rest.length === 0) throw e;
+      return [...printed, ...rest];
+    }
+  }
+
+  /** Why Claude Code didn't check some of a project's servers. */
+  private async withTrustHints(servers: McpConfiguredServer[], cwd: string | undefined): Promise<McpConfiguredServer[]> {
     if (!cwd || !servers.some((s) => s.status === 'not-checked' || s.status === 'needs-approval')) return servers;
     // Neither is checked in a folder the user hasn't trusted in Claude Code,
     // where one approved already still reads as waiting for approval.
@@ -3345,7 +3487,9 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     const args = ['mcp', 'remove', ...(scope ? ['-s', validateConfigScope(scope)] : []), quoteArg(name)];
     try {
       await runClaudeCli('claude', args, {
-        ...(cwd ? { cwd } : {}),
+        // Where the list without a project came from: a server can be set up
+        // for that folder alone.
+        cwd: cwd ?? homedir(),
         timeout: 30_000,
         ...this.cliEnv(),
       });
@@ -3372,9 +3516,42 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     if (!isRecord(parsed)) throw new Error("Claude Code's answer wasn't a list of plugins. Updating Claude Code may help.");
     // The CLI's own JSON: a part that isn't there, or isn't a list, reads as empty.
     return {
-      installed: Array.isArray(parsed.installed) ? parsed.installed as Array<{ id: string; name?: string; enabled?: boolean }> : [],
+      installed: await this.withProjectStates(Array.isArray(parsed.installed) ? parsed.installed as ListedPlugin[] : []),
       available: Array.isArray(parsed.available) ? parsed.available : [],
     };
+  }
+
+  /** `installed` with whether each project's plugins are on, which the CLI
+   *  only says in the project's folder: anywhere else it says off. Left unsaid
+   *  for a folder that has gone, or that isn't read in time. */
+  private async withProjectStates(installed: ListedPlugin[]): Promise<ListedPlugin[]> {
+    const folders = [...new Set(installed.map((p) => p?.projectPath).filter((p) => typeof p === 'string'))];
+    if (folders.length === 0) return installed;
+    const until = Date.now() + PROJECT_PLUGINS_TIMEOUT_MS;
+    const lists = new Map<string, ListedPlugin[]>();
+    const readNext = async (): Promise<void> => {
+      const folder = folders.shift();
+      if (folder === undefined) return;
+      const left = until - Date.now();
+      if (left <= 0) return;
+      try {
+        // A folder on a network drive can take long just to be looked up.
+        if (await within(access(folder), left)) {
+          const { stdout } = await runClaudeCli('claude', ['plugin', 'list', '--json'], { cwd: folder, idempotent: true, timeout: Math.max(1, until - Date.now()), ...this.cliEnv() });
+          const parsed: unknown = JSON.parse(stdout);
+          const list = isRecord(parsed) ? parsed.installed : parsed;
+          if (Array.isArray(list)) lists.set(folder, list as ListedPlugin[]);
+        }
+      } catch { /* left unsaid */ }
+      return readNext();
+    };
+    await Promise.all(Array.from({ length: PROJECT_PLUGINS_AT_ONCE }, readNext));
+    return installed.map((plugin) => {
+      const { projectPath, id, scope } = plugin ?? {};
+      if (typeof projectPath !== 'string') return plugin;
+      const there = lists.get(projectPath)?.find((p) => p?.id === id && p.scope === scope && p.projectPath === projectPath);
+      return { ...plugin, enabled: there?.enabled };
+    });
   }
 
   async installPlugin(pluginId: string, scope = 'user'): Promise<void> {

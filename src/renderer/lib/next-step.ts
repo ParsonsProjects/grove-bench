@@ -40,7 +40,7 @@ export function nextBranchStep(sessionId: string): NextStep | null {
     const text = track.actionable && track.next?.action ? STEP[track.next.action] : undefined;
     if (!text) continue;
     const { linkedRepo } = parseCheckoutId(id);
-    const project = linkedRepo ? store.repoDisplayName(linkedRepo) : null;
+    const project = linkedRepo ? store.nameInThread(sessionId, linkedRepo) : null;
     return { linkedRepo, text: project ? `${project}: ${text}` : text, headline: track.next?.headline };
   }
   return null;

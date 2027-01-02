@@ -355,6 +355,68 @@ describe('parseMcpListOutput()', () => {
     ]);
   });
 
+  it("reads the status from its label, not from the server's error after it", () => {
+    const out = [
+      'a: http://127.0.0.1:1/a (HTTP) - ✘ Failed to connect — HTTP 500: Error POSTing to endpoint: database disconnected',
+      'b: auth0-mcp-server run - ✘ Failed to connect — ENOENT: Executable not found in $PATH: "auth0-mcp-server"',
+      'c: http://127.0.0.1:1/c (HTTP) - ! Needs authentication — not connected',
+      'd: node x - ✔ Connected — 2 tools disabled',
+    ].join('\n');
+    expect(parseMcpListOutput(out).map((s) => s.status)).toEqual(['failed', 'failed', 'needs-auth', 'connected']);
+  });
+
+  it("keeps a header in the command out of the server's name, and keys out of its command line", () => {
+    const shown = (command: string) => parseMcpListOutput(`srv: ${command} - ✔ Connected`).map((s) => [s.name, s.target]);
+    expect(shown('node x.mjs --header Authorization: Bearer tok123')).toEqual([['srv', 'node x.mjs --header Authorization: ***']]);
+    expect(shown('npx mcp-remote https://a.example/mcp --header X-Team: blue -H X-Api-Key:k1 --debug')).toEqual([['srv', 'npx mcp-remote https://a.example/mcp --header X-Team: *** -H X-Api-Key:*** --debug']]);
+    expect(shown('npx a --api-key k1 --token=k2 API_TOKEN=k3 --port 80')).toEqual([['srv', 'npx a --api-key *** --token=*** API_TOKEN=*** --port 80']]);
+    expect(shown('npx a ghp_abc123 sk-ant-abc123 me/server-tools')).toEqual([['srv', 'npx a *** *** me/server-tools']]);
+    expect(shown('https://me:pw@a.example/mcp?apiKey=k1&team=blue (HTTP)')).toEqual([['srv', 'https://***@a.example/mcp?apiKey=***&team=blue']]);
+  });
+
+  it('hides keys however a server is given them, and leaves what it runs to read', () => {
+    const shown = (command: string) => parseMcpListOutput(`srv: ${command} - ✔ Connected`)[0].target;
+    const run = 'npx -y @smithery/cli run brave --config';
+    expect(shown(`${run} {"braveApiKey":"BSAabc 1\\"23","limit":5,"auth": null}`)).toBe(`${run} {"braveApiKey":***,"limit":5,"auth": ***}`);
+    expect(shown(`${run} {\\"apiToken\\":\\"k1\\",\\"team\\":\\"blue\\"}`)).toBe(`${run} {\\"apiToken\\":***,\\"team\\":\\"blue\\"}`);
+    // cmd.exe can take the quotes off.
+    expect(shown(`${run} {braveApiKey:k1,team:blue}`)).toBe(`${run} {braveApiKey:***,team:blue}`);
+    expect(shown(`${run} {"credentials":{"user":"me","pw":"k1"}}`)).toBe(`${run} {"credentials":***`);
+    expect(shown('mssql.exe Server=tcp:x,1433;User ID=sa;Password=p 1;AccountKey=k2==;Encrypt=true')).toBe('mssql.exe Server=tcp:x,1433;User ID=sa;Password=***;AccountKey=***;Encrypt=true');
+    expect(shown('mssql.exe Password=p 1;Server=x')).toBe('mssql.exe Password=***;Server=x');
+    expect(shown(`${run} {"headers":{"Authorization":"Bearer k1"},"limit":5}`)).toBe(`${run} {"headers":{"Authorization":***},"limit":5}`);
+    expect(shown('npx pg postgresql://u:p/s?s#1@db.example/app')).toBe('npx pg postgresql://***@db.example/app');
+    expect(shown('npx pg https://u:p/ss@a.example/mcp')).toBe('npx pg https://***@a.example/mcp');
+    expect(shown('npx a --pat k1 --apikey:k2 /token:k3 --pwd=k4 --connection-string k5 --port 80')).toBe('npx a --pat *** --apikey:*** /token:*** --pwd=*** --connection-string *** --port 80');
+    expect(shown('https://a.example/mcp?code=k1&sig=k2&team=blue')).toBe('https://a.example/mcp?code=***&sig=***&team=blue');
+    for (const [hook, kept] of [
+      ['https://hooks.slack.com/services/T0/B0/abc', 'https://hooks.slack.com/***'],
+      ['https://discord.com/api/webhooks/123/abc', 'https://discord.com/api/webhooks/***'],
+      ['https://work.webhook.office.com/webhookb2/abc', 'https://work.webhook.office.com/***'],
+    ]) expect(shown(`npx notify ${hook} --debug`)).toBe(`npx notify ${kept} --debug`);
+    const long = 'a1B2c3D4e5F6a7B8c9D0e1F2';
+    for (const key of ['pplx-', 'hf_', 'gsk_', 'xai-', 'tvly-', 'npm_', 'lin_api_', 'ntn_', 'figd_', 'shpat_', 'rk_live_', 'BSA', 'eyJ', 'ya29.', 'SG.'].map((prefix) => prefix + long)) {
+      expect(shown(`npx a ${key} --debug`), key).toBe('npx a *** --debug');
+    }
+    expect(shown(`https://a.example/s/${long}-${long}/mcp`)).toBe('https://a.example/s/***/mcp');
+  });
+
+  it('hides keys in a very long command in no time', () => {
+    const start = performance.now();
+    for (const part of ['{"', ';', ';a=', ' --token', 'token', '://a:', '/hook/', 'https://a/', '[', 'a-', '"key":"', '\\"']) {
+      parseMcpListOutput(`srv: npx ${part.repeat(Math.ceil(32_000 / part.length))} - ✔ Connected`);
+    }
+    expect(performance.now() - start).toBeLessThan(5_000);
+  });
+
+  it('leaves a command with no key in it as it is', () => {
+    for (const command of ['npx -y @acme/auth-server --no-auth --port 80', 'C:\\Tools\\key server.exe --root C:\\work', 'https://a.example/mcp?team=blue', 'uvx token-counter --verbose',
+      'npx -y @modelcontextprotocol/server-sequential-thinking@2025.11.25', 'node C:/work/hooks/server.js --compat on', 'npx mcp-remote http://localhost:8080/@acme/x', 'docker run redis-auth:latest',
+      'npx a --config {"team":"blue","limit":5}', 'npx https://git.example/acme/tools@v2']) {
+      expect(parseMcpListOutput(`srv: ${command} - ✔ Connected`)).toEqual([{ name: 'srv', target: command, status: 'connected' }]);
+    }
+  });
+
   it('skips banner and blank lines', () => {
     expect(parseMcpListOutput('Checking MCP server health…\n\n')).toEqual([]);
   });
@@ -366,6 +428,13 @@ describe('parseMcpListOutput()', () => {
       'off: npx off - ⊘ Disabled for this project (re-enable via /mcp)',
     ].join('\n');
     expect(parseMcpListOutput(out).map((s) => s.status)).toEqual(['needs-approval', 'rejected', 'disabled']);
+  });
+});
+
+describe('the scopes a server can be added in', () => {
+  it("says when a project's reaches a thread, as a worktree has only what is committed", () => {
+    const project = new ClaudeCodeAdapter().mcp.config?.scopes.find((s) => s.value === 'project');
+    expect(project?.description).toMatch(/committed and on their branch/);
   });
 });
 
@@ -766,7 +835,7 @@ describe('supportsLargeContext()', () => {
 
 // ─── transformMessage ───
 
-function makeCtx() {
+function makeCtx(): Parameters<typeof transformMessage>[1] {
   return { toolUseMap: new Map<string, string>() };
 }
 
@@ -786,6 +855,9 @@ describe('missingConversationError()', () => {
     // Still recognised if a CLI version prefixes the text.
     expect(missingConversationError(sdk({ ...missing, errors: ['Error: No conversation found with session ID: x'] })))
       .toBe('Error: No conversation found with session ID: x');
+    // Rewound to a message it no longer has.
+    expect(missingConversationError(sdk({ ...missing, errors: ['No message found with message.uuid of: x'] })))
+      .toBe('No message found with message.uuid of: x');
   });
 
   it('ignores other results', () => {
@@ -897,12 +969,83 @@ describe('transformMessage()', () => {
       }]);
     });
 
+    it("takes a shell's kind and command from the call that started it, which the CLI names after listing it", () => {
+      const ctx = makeCtx();
+      const use = (id: string, name: string, input: object) => transformMessage(
+        sdk({ type: 'assistant', uuid: id, parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name, input }] } }), ctx);
+      const list = (...tasks: [string, string][]) => transformMessage(
+        sdk({ type: 'system', subtype: 'background_tasks_changed', tasks: tasks.map(([task_id, description]) => ({ task_id, task_type: 'local_bash', description })) }), ctx);
+      const started = (task_id: string, tool_use_id: string, description: string) => transformMessage(
+        sdk({ type: 'system', subtype: 'task_started', task_id, tool_use_id, description, task_type: 'local_bash', is_backgrounded: true }), ctx);
+      const watch = { taskId: 'm1', taskType: 'local_bash', description: 'Watch the log', shellKind: 'monitor', command: 'tail -f app.log' };
+
+      use('tu1', 'Monitor', { command: 'tail -f app.log', description: 'Watch the log' });
+      list(['m1', 'Watch the log']);
+      expect(started('m1', 'tu1', 'Watch the log')).toEqual([
+        expect.objectContaining({ type: 'task_started', taskId: 'm1' }),
+        { type: 'background_tasks_changed', tasks: [watch] },
+      ]);
+
+      // Each later list keeps them, and a shell listed after its start has its own.
+      use('tu2', 'Bash', { command: 'npm run dev', description: 'Start the server', run_in_background: true });
+      expect(started('b1', 'tu2', 'Start the server')).toHaveLength(1);
+      expect(list(['m1', 'Watch the log'], ['b1', 'Start the server'])).toEqual([{
+        type: 'background_tasks_changed',
+        tasks: [watch, { taskId: 'b1', taskType: 'local_bash', description: 'Start the server', command: 'npm run dev' }],
+      }]);
+
+      // Kept for what may still start, not for every command of a long thread.
+      for (let i = 0; i < 1000; i++) use(`more${i}`, 'Bash', { command: `echo ${i}` });
+      expect(ctx.shells?.calls.size).toBe(200);
+      expect(ctx.shells?.calls.has('more999')).toBe(true);
+    });
+
+    it("lets a shell's command go once it has ended, and not while the list may still give it", () => {
+      const ctx = makeCtx();
+      const bash = (id: string) => transformMessage(
+        sdk({ type: 'assistant', uuid: id, parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command: `run ${id}` } }] } }), ctx);
+      const started = (id: string) => transformMessage(sdk({ type: 'system', subtype: 'task_started', task_id: `t-${id}`, tool_use_id: id, description: id, task_type: 'local_bash' }), ctx);
+      const ended = (id: string) => transformMessage(sdk({ type: 'system', subtype: 'task_notification', task_id: `t-${id}`, tool_use_id: id, status: 'completed', output_file: '', summary: '' }), ctx);
+      const list = (...ids: string[]) => transformMessage(
+        sdk({ type: 'system', subtype: 'background_tasks_changed', tasks: ids.map((id) => ({ task_id: `t-${id}`, task_type: 'local_bash', description: id })) }), ctx);
+      const commands = (events: ReturnType<typeof list>) => events.flatMap((e) => (e.type === 'background_tasks_changed' ? e.tasks.map((t) => t.command) : []));
+
+      // One the turn waited on, which was never in the list.
+      bash('a'); started('a'); ended('a');
+      expect(ctx.shells?.started.size).toBe(0);
+
+      // One that moves to the background as the turn waits on it.
+      bash('b'); started('b');
+      bash('c'); started('c');
+      expect(commands(list('c'))).toEqual(['run c']);
+      expect(commands(list('b', 'c'))).toEqual(['run b', 'run c']);
+      // Its end, and then a list from just before.
+      ended('b');
+      expect(commands(list('b', 'c'))).toEqual(['run b', 'run c']);
+      list('c');
+      // Gone from the list with no word of its end.
+      list();
+      expect(ctx.shells?.started.size).toBe(0);
+    });
+
     it('maps an empty background_tasks_changed list', () => {
       const events = transformMessage(
         sdk({ type: 'system', subtype: 'background_tasks_changed', tasks: [] }),
         makeCtx(),
       );
       expect(events).toEqual([{ type: 'background_tasks_changed', tasks: [] }]);
+    });
+
+    it("gives a heartbeat's progress the call it is about", () => {
+      expect(transformMessage(
+        sdk({ type: 'tool_progress', tool_use_id: 'toolu_4-heartbeat-0', parent_tool_use_id: 'toolu_4', tool_name: 'Bash', elapsed_time_seconds: 30, heartbeat: true }),
+        makeCtx(),
+      )).toEqual([{ type: 'tool_progress', toolName: 'Bash', toolUseId: 'toolu_4', elapsedSeconds: 30 }]);
+      // Any other names it itself: its parent is the subagent's Agent call.
+      expect(transformMessage(
+        sdk({ type: 'tool_progress', tool_use_id: 'toolu_5', parent_tool_use_id: 'toolu_1', tool_name: 'Bash', elapsed_time_seconds: 2 }),
+        makeCtx(),
+      )).toEqual([{ type: 'tool_progress', toolName: 'Bash', toolUseId: 'toolu_5', elapsedSeconds: 2 }]);
     });
 
     it('skips ambient task_started and task_notification messages', () => {
@@ -921,6 +1064,12 @@ describe('transformMessage()', () => {
         sdk({ type: 'system', subtype: 'task_started', task_id: 'a1', description: 'Explore', task_type: 'local_agent' }),
         makeCtx(),
       )).toEqual([{ type: 'task_started', taskId: 'a1', toolUseId: undefined, description: 'Explore', taskType: 'local_agent' }]);
+      const started = (is_backgrounded: boolean) => transformMessage(
+        sdk({ type: 'system', subtype: 'task_started', task_id: 'b1', tool_use_id: 'tu', description: 'Run the tests', task_type: 'local_bash', is_backgrounded }),
+        makeCtx(),
+      )[0];
+      expect(started(false)).toEqual({ type: 'task_started', taskId: 'b1', toolUseId: 'tu', description: 'Run the tests', taskType: 'local_bash', foreground: true });
+      expect(started(true)).not.toHaveProperty('foreground');
       const events = transformMessage(
         sdk({ type: 'system', subtype: 'task_notification', task_id: 'a1', status: 'stopped', summary: 'Stopped by user', output_file: '/tmp/o' }),
         makeCtx(),

@@ -4,11 +4,16 @@ export interface BackgroundTask {
   taskId: string;
   /** The tool call that started it (for a subagent, its Agent call). */
   toolUseId?: string;
+  /** What it is, as it started. Empty when only its progress is known. */
   description: string;
+  /** What it is at now, from its latest progress. */
+  step?: string;
   taskType?: string;
   summary?: string;
   lastToolName?: string;
   status: 'running' | 'completed' | 'failed' | 'stopped';
+  /** The turn waits on it, or did until it ended. */
+  foreground?: true;
   /** A stop request is in flight; cleared when the task ends or the request fails. */
   stopping?: boolean;
   totalTokens: number;
@@ -30,16 +35,17 @@ const isShellType = (taskType: string | undefined): boolean => !!taskType && SHE
 /** No shells: one shared empty list, so a thread without any keeps the same one. */
 export const NO_SHELLS: readonly LiveBackgroundTask[] = Object.freeze([]);
 
-/** What an event says of how tasks stand. `gone`: the agent's process ended,
- *  and its tasks with it. */
+/** What an event says of how tasks stand. `cut`: the turn that waited on them
+ *  ended. `gone`: the agent's process ended, and its tasks with it. */
 type TaskNote =
   | { kind: 'start'; id: string; call?: string }
   | { kind: 'end'; id: string; call?: string; status: 'completed' | 'failed' | 'stopped' }
   | { kind: 'live'; ids: string[] }
+  | { kind: 'cut'; ids: string[] }
   | { kind: 'gone' };
 
 /** `left`: gone from the agent's list without a word of how it ended. `cut`:
- *  its agent went, and it wasn't in that list: one the turn waited on. */
+ *  one the turn waited on, which went with it or with its agent. */
 type TaskState = 'running' | 'completed' | 'failed' | 'stopped' | 'left' | 'cut';
 
 interface TaskStates {
@@ -77,6 +83,9 @@ function applyNote(s: TaskStates, note: TaskNote): void {
       // Not one that ended: the list can be from just before.
       for (const id of note.ids) if (!s.byTask[id] || s.byTask[id] === 'left') s.byTask[id] = 'running';
       s.live = note.ids;
+      break;
+    case 'cut':
+      for (const id of note.ids) s.byTask[id] = 'cut';
       break;
     case 'gone':
       for (const [id, state] of Object.entries(s.byTask)) if (state === 'running') s.byTask[id] = s.live.includes(id) ? 'stopped' : 'cut';
@@ -175,11 +184,19 @@ class BackgroundTaskStore {
     if (note) this.log(sessionId).add(note);
   }
 
+  /** Whether the turn waits on this task, or did until it ended. So it does
+   *  on one nothing was said of: its start is older than the loaded history,
+   *  and it isn't in the agent's list. */
+  isForeground(sessionId: string, taskId: string): boolean {
+    const state = this.logs[sessionId]?.states.byTask[taskId];
+    return state === undefined || state === 'cut' || !!this.tasksBySession[sessionId]?.[taskId]?.foreground;
+  }
+
   /** The background agents still running: subagents and workflows that work
-   *  on after the turn that started them ended. The thread counts as working
+   *  on after the turn that started them ended, not those the turn waits on. The thread counts as working
    *  while there are any and its agent is up (see thread-working.ts). */
   runningAgents(sessionId: string): BackgroundTask[] {
-    return this.get(sessionId).filter((t) => t.status === 'running' && !!t.taskType && AGENT_TASK_TYPES.has(t.taskType));
+    return this.get(sessionId).filter((t) => t.status === 'running' && !t.foreground && !!t.taskType && AGENT_TASK_TYPES.has(t.taskType));
   }
 
   /** Whether the thread has a background agent running (see runningAgents). */
@@ -194,14 +211,14 @@ class BackgroundTaskStore {
     return this.shellsBySession[sessionId] ?? NO_SHELLS;
   }
 
-  /** The tasks the status bar lists as background tasks: every one but a
-   *  running shell or monitor the agent's live list doesn't hold, which is a
-   *  foreground one the turn waits on (or an observer's), so it agrees with
-   *  the sidebar. */
+  /** The tasks the status bar lists as background tasks: every one but those
+   *  the turn waits on, and a running shell or monitor the agent's live list
+   *  doesn't hold, which is a foreground one too (or an observer's), so it
+   *  agrees with the sidebar. */
   listed(sessionId: string): BackgroundTask[] {
     const shells = this.runningShells(sessionId);
-    return this.get(sessionId).filter((t) =>
-      t.status !== 'running' || !isShellType(t.taskType) || shells.some((s) => s.taskId === t.taskId));
+    return this.get(sessionId).filter((t) => !t.foreground && (
+      t.status !== 'running' || !isShellType(t.taskType) || shells.some((s) => s.taskId === t.taskId)));
   }
 
   /** Take the agent's live list of its background tasks (replace semantics):
@@ -209,7 +226,21 @@ class BackgroundTaskStore {
    *  page, which may not reach back to the event that listed them. */
   setLive(sessionId: string, tasks: readonly LiveBackgroundTask[]): void {
     this.log(sessionId).add({ kind: 'live', ids: tasks.map((t) => t.taskId) });
+    if (tasks.length > 0) this.tasksBySession[sessionId] = this.withLive(this.tasksBySession[sessionId] ?? {}, tasks);
     this.setShells(sessionId, tasks);
+  }
+
+  /** `tasks` with the ones in the agent's live list that it doesn't have yet,
+   *  and the names and types only that list gives. None of them is one the
+   *  turn waits on (any more). */
+  private withLive(tasks: Record<string, BackgroundTask>, live: readonly LiveBackgroundTask[]): Record<string, BackgroundTask> {
+    const next = { ...tasks };
+    for (const { taskId, description, taskType } of live) {
+      const task = next[taskId];
+      if (!task) next[taskId] = { taskId, description, taskType, status: 'running', totalTokens: 0, toolUses: 0, durationMs: 0 };
+      else if (!task.taskType || !task.description || task.foreground) next[taskId] = { ...task, foreground: undefined, taskType: task.taskType ?? taskType, description: task.description || description };
+    }
+    return next;
   }
 
   private setShells(sessionId: string, tasks: readonly LiveBackgroundTask[]): void {
@@ -246,6 +277,7 @@ class BackgroundTaskStore {
       // The live list can come first, and may be the one that has the type.
       taskType: event.taskType ?? tasks[event.taskId]?.taskType,
       status: 'running',
+      ...(event.foreground ? { foreground: true } : {}),
       totalTokens: 0,
       toolUses: 0,
       durationMs: 0,
@@ -280,41 +312,43 @@ class BackgroundTaskStore {
   /**
    * Apply the SDK's authoritative live-task list (replace semantics): running
    * tasks it no longer lists are dropped, unknown ones it lists are added.
+   * It never lists those the turn waits on: they end with it (endForeground).
    * Finished tasks are left alone; their auto-remove timer handles them.
    */
   reconcile(sessionId: string, event: Extract<AgentEvent, { type: 'background_tasks_changed' }>): void {
     const tasks = this.tasksBySession[sessionId] ?? {};
-    const live = new Map(event.tasks.map((t) => [t.taskId, t]));
-    const next: Record<string, BackgroundTask> = {};
-    for (const [id, task] of Object.entries(tasks)) {
-      const listed = live.get(id);
-      if (listed && !task.taskType && listed.taskType) next[id] = { ...task, taskType: listed.taskType };
-      else if (task.status !== 'running' || listed) next[id] = task;
-    }
-    for (const [id, t] of live) {
-      if (next[id]) continue;
-      next[id] = {
-        taskId: id,
-        description: t.description,
-        taskType: t.taskType,
-        status: 'running',
-        totalTokens: 0,
-        toolUses: 0,
-        durationMs: 0,
-      };
-    }
-    this.tasksBySession[sessionId] = next;
+    const live = new Set(event.tasks.map((t) => t.taskId));
+    const kept = Object.fromEntries(Object.entries(tasks).filter(([id, task]) => task.status !== 'running' || live.has(id) || (task.foreground && !event.restarted)));
+    this.tasksBySession[sessionId] = this.withLive(kept, event.tasks);
     this.note(sessionId, event);
     this.setShells(sessionId, event.tasks);
+  }
+
+  /** The turn ended, and the tasks it waited on with it, whether or not the
+   *  agent says so. `spare`: those a background subagent waits on, which
+   *  works on after the turn. */
+  endForeground(sessionId: string, spare: (task: BackgroundTask) => boolean): void {
+    const tasks = this.tasksBySession[sessionId] ?? {};
+    const ended = Object.values(tasks).filter((t) => t.foreground && t.status === 'running' && !spare(t));
+    if (ended.length === 0) return;
+    const ids = ended.map((t) => t.taskId);
+    this.log(sessionId).add({ kind: 'cut', ids });
+    this.tasksBySession[sessionId] = Object.fromEntries(Object.entries(tasks).filter(([id]) => !ids.includes(id)));
   }
 
   progress(sessionId: string, event: Extract<AgentEvent, { type: 'task_progress' }>): void {
     const tasks = this.tasksBySession[sessionId] ?? {};
     const existing = tasks[event.taskId];
+    // Late, from one that went with its turn.
+    if (!existing && this.logs[sessionId]?.states.byTask[event.taskId] === 'cut') return;
     tasks[event.taskId] = {
-      ...(existing ?? { taskId: event.taskId, status: 'running' }),
+      // Its start isn't in the loaded history. One in the background is in
+      // the agent's list, which has its name: the turn waits on any other.
+      ...(existing ?? { taskId: event.taskId, status: 'running', foreground: true }),
       toolUseId: event.toolUseId ?? existing?.toolUseId,
-      description: event.description,
+      // Its progress says what it is at, not what it is.
+      description: existing?.description ?? '',
+      step: event.description === existing?.description ? undefined : event.description,
       summary: event.summary,
       lastToolName: event.lastToolName,
       totalTokens: event.totalTokens,
@@ -326,7 +360,8 @@ class BackgroundTaskStore {
 
   /**
    * Apply a terminal notification and schedule the finished task's auto-removal.
-   * Returns the label + text for the system message MessageStore should push.
+   * Returns the label + text for the system message MessageStore should push
+   * (no text when nothing names the task).
    */
   notify(
     sessionId: string,
@@ -335,18 +370,20 @@ class BackgroundTaskStore {
     this.note(sessionId, event);
     const tasks = this.tasksBySession[sessionId] ?? {};
     const prev = tasks[event.taskId];
+    const label = event.taskStatus === 'completed' ? 'completed' : event.taskStatus === 'failed' ? 'failed' : 'stopped';
+    const text = event.summary || prev?.description || '';
+    // It has left the list already, or was never in it.
+    if (!prev) return { label, text };
     tasks[event.taskId] = {
-      ...(prev ?? { taskId: event.taskId, description: '' }),
+      ...prev,
       status: event.taskStatus,
       stopping: false,
       summary: event.summary,
-      totalTokens: event.totalTokens ?? prev?.totalTokens ?? 0,
-      toolUses: event.toolUses ?? prev?.toolUses ?? 0,
-      durationMs: event.durationMs ?? prev?.durationMs ?? 0,
+      totalTokens: event.totalTokens ?? prev.totalTokens,
+      toolUses: event.toolUses ?? prev.toolUses,
+      durationMs: event.durationMs ?? prev.durationMs,
     };
     this.tasksBySession[sessionId] = { ...tasks };
-    const label = event.taskStatus === 'completed' ? 'completed' : event.taskStatus === 'failed' ? 'failed' : 'stopped';
-    const text = event.summary || prev?.description || event.taskId;
 
     // Auto-remove finished tasks after a short delay
     const taskId = event.taskId;

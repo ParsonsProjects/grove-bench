@@ -9,12 +9,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { commandFor } from '../shared/shell-command.js';
 import { errorMessage } from '../shared/error-message.js';
+import { projectName } from '../shared/project-name.js';
 import { projectSettings } from '../shared/project-settings.js';
 import type { LinkedCheckout, WorktreeInfo } from '../shared/types.js';
 import { listProjects } from './app-state.js';
 import { detectPackageManager, installDependencies, type PackageManager } from './deps-install.js';
-import { branchExistsAnywhere, getDefaultBranch, worktreeBranches } from './git.js';
+import { getDefaultBranch, worktreeBranches } from './git.js';
+import { threadProjects } from './linked-projects.js';
 import { logger } from './logger.js';
+import { checkLinkedBranch, findBranch } from './new-branch.js';
 import { projectKind } from './project-path.js';
 import * as settings from './settings.js';
 import { leftRunningNote, runSetupCommand, setupCommand, setupCommandFailed } from './setup-command.js';
@@ -65,6 +68,8 @@ interface LinkPlan {
   repoPath: string;
   useExisting: boolean;
   baseBranch?: string;
+  /** Origin's branch may be missing from it, and why. */
+  notice?: string;
 }
 
 /**
@@ -78,27 +83,32 @@ interface LinkPlan {
 export async function planLinks(repoPath: string, linkedRepos: unknown, branch: string, { anyRepo = false } = {}): Promise<LinkPlan[]> {
   if (!Array.isArray(linkedRepos) || linkedRepos.length === 0) return [];
   const projects = new Set(listProjects(await worktreeManager.listRepos()).map(folderKey));
-  const plans: LinkPlan[] = [];
+  const repos: string[] = [];
   for (const raw of linkedRepos) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
     const linkRepo = raw.trim();
-    if (folderKey(linkRepo) === folderKey(repoPath) || plans.some((p) => folderKey(p.repoPath) === folderKey(linkRepo))) continue;
-    const name = path.basename(linkRepo);
-    if (!anyRepo && !projects.has(folderKey(linkRepo))) throw new Error(`${name} isn't one of your projects. Add it first.`);
-    const kind = await projectKind(linkRepo);
-    if (kind === 'missing') throw new Error(`The project folder ${linkRepo} wasn't found.`);
-    if (kind === 'folder') throw new Error(`${name} isn't a git repository, so this thread can't work in it through a worktree.`);
-    const exists = await branchExistsAnywhere(linkRepo, branch);
-    if (exists) {
-      const holder = (await worktreeBranches(linkRepo).catch(() => null))?.get(branch);
-      if (holder) {
-        throw new Error(`${branch} is checked out at ${holder} in ${name}. A branch can only be checked out in one place, so pick another branch name or switch ${name} off it.`);
-      }
-    }
-    const baseBranch = exists ? undefined : await linkBase(linkRepo).catch(() => undefined);
-    plans.push({ repoPath: linkRepo, useExisting: exists, ...(baseBranch ? { baseBranch } : {}) });
+    if ([repoPath, ...repos].some((p) => folderKey(p) === folderKey(linkRepo))) continue;
+    if (!anyRepo && !projects.has(folderKey(linkRepo))) throw new Error(`${path.basename(linkRepo)} isn't one of your projects. Add it first.`);
+    repos.push(linkRepo);
   }
-  return plans;
+  // At once, as each can wait on its origin.
+  return Promise.all(repos.map((repo) => planLink(repo, branch, projectName(repo, [repoPath, ...repos]))));
+}
+
+async function planLink(linkRepo: string, branch: string, name: string): Promise<LinkPlan> {
+  const kind = await projectKind(linkRepo);
+  if (kind === 'missing') throw new Error(`The project folder ${linkRepo} wasn't found.`);
+  if (kind === 'folder') throw new Error(`${name} isn't a git repository, so this thread can't work in it through a worktree.`);
+  const { exists, notice } = await findBranch(linkRepo, branch);
+  if (exists) {
+    const holder = (await worktreeBranches(linkRepo).catch(() => null))?.get(branch);
+    if (holder) {
+      throw new Error(`${branch} is checked out at ${holder} in ${name}. A branch can only be checked out in one place, so pick another branch name or switch ${name} off it.`);
+    }
+  }
+  const baseBranch = exists ? undefined : await linkBase(linkRepo).catch(() => undefined);
+  await checkLinkedBranch(linkRepo, name, branch, { exists, base: baseBranch });
+  return { repoPath: linkRepo, useExisting: exists, ...(baseBranch ? { baseBranch } : {}), ...(notice ? { notice } : {}) };
 }
 
 /** A project's untracked files (.env, ...) copied into its new worktree, its
@@ -155,6 +165,7 @@ export interface MadeLink {
 }
 
 interface Making {
+  /** The project's folder. */
   project: string;
   made: Promise<MadeLink>;
   stop: AbortController;
@@ -185,7 +196,7 @@ export function linkProject(thread: WorktreeInfo, repoPath: string, opts?: { any
     links.delete(key);
     if (links.size === 0) making.delete(thread.id);
   });
-  const entry: Making = { project: path.basename(repoPath), made, stop, close };
+  const entry: Making = { project: repoPath, made, stop, close };
   links.set(key, entry);
   making.set(thread.id, links);
   return made;
@@ -210,7 +221,7 @@ export async function closeLinking(threadId: string): Promise<void> {
   await Promise.allSettled(links.map(({ made }) => made));
 }
 
-/** The links being made in every thread. */
+/** The links being made in every thread, each with its project's folder. */
 export const linksUnderway = (): { threadId: string; project: string }[] =>
   [...making].flatMap(([threadId, links]) => [...links.values()].map(({ project }) => ({ threadId, project })));
 
@@ -242,9 +253,11 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
   let link: LinkedCheckout | undefined;
   let hookError: string | undefined;
   let notice: string | undefined;
+  let planned: string | undefined;
   for (let attempt = 0; !link; attempt++) {
     const [plan] = await planLinks(thread.repoPath, [repoPath], branch, opts);
     if (!plan) throw new Error("A thread can't link its own project.");
+    planned = plan.notice;
     try {
       ({ hookError, notice, ...link } = await worktreeManager.createLink(thread.id, { repoPath: plan.repoPath, branchName: branch, baseBranch: plan.baseBranch, useExisting: plan.useExisting }));
     } catch (e) {
@@ -253,18 +266,19 @@ async function makeLink(thread: WorktreeInfo, repoPath: string, signal: AbortSig
     }
   }
   onLink(link);
-  const project = path.basename(link.repoPath);
+  const project = projectName(link.repoPath, threadProjects(thread));
   let warning: string;
-  await saveSettingUp(thread.id, project, true);
+  await saveSettingUp(thread.id, link.repoPath, true);
   try {
     warning = [
+      planned,
       notice,
       hookError && linkHookFailed(project, hookError),
       await linkSubmodules(link.path, project, signal, undefined, closed),
       ...await setUpLink(link, project, signal, closed),
     ].filter(Boolean).join('\n\n');
   } finally {
-    await saveSettingUp(thread.id, project, false);
+    await saveSettingUp(thread.id, link.repoPath, false);
   }
   signal.throwIfAborted();
   logger.info(`Linked ${link.repoPath} to thread ${thread.id} at ${link.path}`);

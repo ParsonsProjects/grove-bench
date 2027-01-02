@@ -68,6 +68,13 @@ describe('LinkProjectDialog', () => {
     expect(store.sessions[0].linkedRepos).toEqual(['/code/shared', '/code/billing']);
   });
 
+  it('tells projects whose folders have the same name apart', () => {
+    store.repos = [...store.repos, '/play/billing', '/play/shared'];
+    render(LinkProjectDialog, { sessionId: SID });
+    // Shared is in the thread already, from /code.
+    expect(screen.getAllByRole('option').map((o) => o.textContent?.trim())).toEqual(['code/billing', 'play/billing', 'play/shared']);
+  });
+
   it('picks with the arrow keys, as one stop for Tab', async () => {
     store.repos = [...store.repos, '/code/docs'];
     render(LinkProjectDialog, { sessionId: SID });

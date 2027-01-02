@@ -1381,6 +1381,20 @@ describe('SettingsPanel MCP servers', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Added github.');
   });
 
+  it("says a server added to the project reaches threads once it is committed, not on a restart", async () => {
+    const scopes = [{ value: 'project', label: 'Project', description: 'In .mcp.json' }];
+    agentsStore.list = [{ ...claude, capabilities: { mcpConfig: true }, mcp: { controls: {}, config: { scopes, namePattern: '.', nameRule: '' } } } as never];
+    mcpConfigStore.cwd = '/dev/app';
+    const dialog = await openAddDialog();
+    expect(dialog).not.toHaveTextContent('New and restarted threads pick it up');
+    await fireEvent.input(within(dialog).getByLabelText('Name'), { target: { value: 'github' } });
+    await fireEvent.input(within(dialog).getByLabelText('Command'), { target: { value: 'npx' } });
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Add server' }));
+    await waitFor(() => expect(mockGroveBench.mcpConfigAdd).toHaveBeenCalledWith(expect.objectContaining({ scope: 'project', cwd: '/dev/app' }), 'claude-code'), { timeout: 5000 });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/Added github to the project\. Commit/), { timeout: 5000 });
+    expect(screen.getByRole('status')).not.toHaveTextContent('Restart threads to connect');
+  });
+
   it('shows a failed add in the dialog, and keeps it open', async () => {
     mockGroveBench.mcpConfigAdd.mockRejectedValue(new Error('name already exists'));
     const dialog = await openAddDialog();
@@ -1432,6 +1446,16 @@ describe('SettingsPanel plugins', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(mockGroveBench.pluginUninstall).toHaveBeenCalledWith('lint@market', { scope: 'user' }));
+  });
+
+  it("says so when it isn't known whether a project's plugin is on", async () => {
+    mockGroveBench.pluginList.mockResolvedValue({
+      installed: [{ id: 'lint@market', version: '1.0.0', scope: 'project', projectPath: '/gone/app' }], available: [],
+    } as never);
+    await renderPanel();
+    await openSection('Plugins');
+    expect(await screen.findByText('not checked')).toHaveAttribute('title', expect.stringMatching(/folder/));
+    expect(screen.queryByText('disabled')).toBeNull();
   });
 
   it('lists one plugin in two places, and changes the one clicked', async () => {

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -43,7 +44,7 @@ function cliAnswers(...answers: ExecResult[]): void {
   agentRunMock.mockImplementation(answer);
 }
 
-const AUTH_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
+const AUTH_ENV = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD'];
 let savedEnv: Record<string, string | undefined>;
 
 beforeEach(() => {
@@ -74,6 +75,8 @@ describe('envAuthMethod()', () => {
     expect(envAuthMethod({ CLAUDE_CODE_USE_VERTEX: 'true' })).toBe('Google Vertex AI');
     expect(envAuthMethod({ CLAUDE_CODE_USE_FOUNDRY: '1' })).toBe('Microsoft Foundry');
     expect(envAuthMethod({ CLAUDE_CODE_USE_ANTHROPIC_AWS: '1' })).toBe('Claude Platform on AWS');
+    expect(envAuthMethod({ CLAUDE_CODE_USE_MANTLE: '1' })).toBe('Amazon Bedrock (Mantle)');
+    expect(envAuthMethod({ CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: '1' })).toBe('Claude Platform on Google Cloud');
   });
 
   it('ignores switches that are turned off', () => {
@@ -240,6 +243,68 @@ describe('ClaudeCodeAdapter MCP and plugin commands', () => {
     ]);
   });
 
+  describe('when a hung server uses up the time for the check', () => {
+    let root: string;
+    let configDir: string;
+    let repo: string;
+    const timedOut = (stdout: string) => Object.assign(new Error('Command timed out after 60000 milliseconds: claude mcp list'), { stdout, stderr: '', timedOut: true });
+    const account = () => new ClaudeCodeAdapter(undefined, { id: 'claude-account-work', name: 'Work', configDir });
+
+    beforeEach(() => {
+      root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'grove-mcp-list-')));
+      configDir = path.join(root, 'config');
+      repo = path.join(root, 'repo');
+      fs.mkdirSync(configDir);
+      fs.mkdirSync(repo);
+    });
+
+    afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
+
+    it('lists what was printed, and the other servers set up there as not checked', async () => {
+      fs.writeFileSync(path.join(configDir, '.claude.json'), JSON.stringify({
+        mcpServers: { good: { command: 'node', args: ['x'] }, hung: { type: 'stdio', command: 'npx', args: ['hung', '--api-key', 'k1'] } },
+        projects: {
+          // As Claude Code writes a folder on Windows.
+          [repo.replaceAll('\\', '/')]: { mcpServers: { mine: { type: 'sse', url: 'https://a.example/sse' } } },
+          [path.join(root, 'other')]: { mcpServers: { elsewhere: { command: 'x' } } },
+        },
+      }));
+      fs.writeFileSync(path.join(repo, '.mcp.json'), JSON.stringify({ mcpServers: { team: { type: 'http', url: 'https://t.example/mcp' } } }));
+      agentRunMock.mockRejectedValueOnce(timedOut('Checking MCP server health…\n\ngood: node x - ✔ Connected'));
+      const unchecked = { status: 'not-checked', statusHint: expect.stringMatching(/ran out of time/) };
+      const listed = await account().listConfiguredMcpServers(repo);
+      expect(listed).toHaveLength(4);
+      expect(listed).toEqual(expect.arrayContaining([
+        { name: 'good', target: 'node x', status: 'connected' },
+        { name: 'hung', target: 'npx hung --api-key ***', ...unchecked },
+        { name: 'mine', target: 'https://a.example/sse', transport: 'SSE', ...unchecked },
+        { name: 'team', target: 'https://t.example/mcp', transport: 'HTTP', ...unchecked },
+      ]));
+    });
+
+    it("lists only the user's own without a project", async () => {
+      fs.writeFileSync(path.join(configDir, '.claude.json'), JSON.stringify({
+        mcpServers: { hung: { command: 'npx' } },
+        projects: { [repo]: { mcpServers: { mine: { command: 'x' } } } },
+      }));
+      agentRunMock.mockRejectedValueOnce(timedOut(''));
+      expect((await account().listConfiguredMcpServers()).map((s) => s.name)).toEqual(['hung']);
+    });
+
+    it('still fails when there is nothing to list, and for any other failure', async () => {
+      agentRunMock.mockRejectedValueOnce(timedOut(''));
+      await expect(account().listConfiguredMcpServers(repo)).rejects.toMatchObject({ timedOut: true });
+      fs.writeFileSync(path.join(configDir, '.claude.json'), JSON.stringify({ mcpServers: { good: { command: 'node' } } }));
+      agentRunMock.mockRejectedValueOnce(Object.assign(new Error('exit 1'), { stdout: 'good: node - ✔ Connected', exitCode: 1, timedOut: false }));
+      await expect(account().listConfiguredMcpServers(repo)).rejects.toThrow('exit 1');
+    });
+  });
+
+  it("removes a server listed without a project from the user's own folder, where it was listed", async () => {
+    await adapter.removeConfiguredMcpServer('my-server');
+    expect(ran()).toEqual([['claude', ['mcp', 'remove', 'my-server'], { shell: true, cwd: os.homedir(), timeout: 30_000 }]]);
+  });
+
   it('lists, installs, uninstalls, enables and disables plugins through the CLI in the agent host', async () => {
     agentRunMock.mockResolvedValueOnce({ stdout: '{"installed":[{"id":"p@m"}],"available":[]}', stderr: '', exitCode: 0, failed: false, timedOut: false });
     expect(await adapter.listPlugins()).toEqual({ installed: [{ id: 'p@m' }], available: [] });
@@ -263,6 +328,71 @@ describe('ClaudeCodeAdapter MCP and plugin commands', () => {
     expect(ran()).toEqual([['claude', ['plugin', 'uninstall', 'p@m', '--scope', 'project'], { shell: true, cwd: here }]]);
     await expect(adapter.disablePlugin('p@m', { scope: 'local', projectPath: '/gone/app' })).rejects.toThrow("/gone/app, wasn't found");
     expect(ran()).toHaveLength(1);
+  });
+
+  describe("whether a project's plugins are on", () => {
+    let root: string;
+    beforeEach(() => { root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'grove-plugins-'))); });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      agentRunMock.mockReset();
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+    const folder = (name: string) => {
+      const dir = path.join(root, name);
+      fs.mkdirSync(dir);
+      return dir;
+    };
+    const row = (id: string, enabled: boolean, projectPath?: string) => ({ id, scope: projectPath ? 'project' : 'user', enabled, ...(projectPath ? { projectPath } : {}) });
+    /** The list as the CLI gives it: by the folder it runs in. `inFolder` is
+     *  the list there. */
+    const listsAs = (outside: object[], inFolder: (cwd: string) => Promise<unknown>) => agentRunMock.mockImplementation(async (_file: string, _args: string[], { cwd }: { cwd?: string }) => ({
+      stdout: JSON.stringify(cwd ? await inFolder(cwd) : { installed: outside, available: [] }), stderr: '', exitCode: 0, failed: false, timedOut: false,
+    }));
+    const states = async () => (await adapter.listPlugins()).installed.map((p) => [p.id, p.enabled]);
+
+    it('asks in each project folder once, as Claude Code says off for them anywhere else', async () => {
+      const [a, b] = [folder('a'), folder('b')];
+      const rows = (cwd?: string) => [row('p@m', cwd === a, a), row('q@m', false, a), row('p@m', cwd === b, b), row('u@m', !cwd)];
+      // A list by itself, or beside what can be installed: read both.
+      listsAs(rows(), async (cwd) => (cwd === a ? rows(a) : { installed: rows(b) }));
+      expect(await states()).toEqual([['p@m', true], ['q@m', false], ['p@m', true], ['u@m', true]]);
+      expect(ran().slice(1).map(([, args, opts]) => [args, opts.cwd]).sort((x, y) => (x[1] < y[1] ? -1 : 1)))
+        .toEqual([[['plugin', 'list', '--json'], a], [['plugin', 'list', '--json'], b]]);
+    });
+
+    it("doesn't say on or off for a folder that has gone or doesn't answer", async () => {
+      const [a, slow] = [folder('a'), folder('slow')];
+      const gone = path.join(root, 'gone');
+      const rows = [row('p@m', false, a), row('p@m', false, slow), row('p@m', false, gone), row('u@m', true)];
+      listsAs(rows, async (cwd) => {
+        if (cwd === slow) throw Object.assign(new Error('timed out'), { timedOut: true });
+        return [row('p@m', true, a)];
+      });
+      expect(await states()).toEqual([['p@m', true], ['p@m', undefined], ['p@m', undefined], ['u@m', true]]);
+      expect(ran().map(([, , opts]) => opts.cwd)).not.toContain(gone);
+      for (const [, , opts] of ran().slice(1)) expect(opts.timeout).toBeLessThanOrEqual(10_000);
+    });
+
+    it('asks in a few folders at a time, and in no more once the time is up', async () => {
+      const dirs = Array.from({ length: 9 }, (_, i) => folder(`p${i}`));
+      let now = 1_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      let running = 0;
+      let most = 0;
+      listsAs(dirs.map((d) => row('p@m', false, d)), async (cwd) => {
+        most = Math.max(most, ++running);
+        await new Promise((resolve) => { setImmediate(resolve); });
+        running--;
+        now += 3_000;
+        return [row('p@m', true, cwd)];
+      });
+      const on = (await states()).filter(([, enabled]) => enabled === true).length;
+      expect(most).toBeGreaterThan(1);
+      expect(most).toBeLessThanOrEqual(4);
+      expect(on).toBeGreaterThan(0);
+      expect(on).toBeLessThan(9);
+    });
   });
 
   it('gives the scopes of a server set in several, for the user to pick one', async () => {

@@ -28,6 +28,7 @@
   import { keepFocus } from '../lib/return-focus.js';
   import { focusWaitingRequest } from '../lib/waiting-request.js';
   import { lozenge, lozengeMark } from '../lib/lozenge.js';
+  import { clockNow } from '../lib/second-clock.js';
   import { taskProgress } from '../../shared/thread-items.js';
   import { Button } from '$lib/components/ui/button/index.js';
   import { Notice } from '$lib/components/ui/notice/index.js';
@@ -118,7 +119,7 @@
   });
   /** The current tool's running time, shown in the popup. */
   let toolSeconds = $derived(
-    isRunning && !needsInput && activity.activity === 'tool_starting' && activity.elapsedSeconds ? Math.round(activity.elapsedSeconds) : 0,
+    threadOpen && isRunning && !needsInput && activity.activity === 'tool_starting' ? messageStore.getToolSeconds(sessionId, activity.toolUseId, clockNow()) : 0,
   );
   /** A rate-limit warning the word doesn't already say. */
   let rateMark = $derived(showRateLimit && now.word !== 'Rate limited');
@@ -187,8 +188,9 @@
   {#if task.inSubagent}
     <span class="text-muted-foreground shrink-0">in {task.inSubagent}</span>
   {/if}
-  {#if task.elapsedSeconds && task.elapsedSeconds > 0}
-    <span class="text-muted-foreground shrink-0">{Math.round(task.elapsedSeconds)}s</span>
+  {@const seconds = messageStore.getToolSeconds(sessionId, task.toolUseId, clockNow())}
+  {#if seconds > 0}
+    <span class="text-muted-foreground shrink-0">{seconds}s</span>
   {/if}
 {/snippet}
 
@@ -313,11 +315,11 @@
                     class="group/open flex items-center gap-1 min-w-0 flex-1 text-left"
                     title="Open this subagent's thread"
                   >
-                    <span class="text-foreground font-medium truncate group-hover/open:underline">{task.description || task.taskId}</span>
+                    <span class="text-foreground font-medium truncate group-hover/open:underline">{task.description || 'Background task'}</span>
                     <span class="text-muted-foreground shrink-0">&rsaquo;</span>
                   </button>
                 {:else}
-                  <span class="text-foreground font-medium truncate flex-1">{task.description || task.taskId}</span>
+                  <span class="text-foreground font-medium truncate flex-1">{task.description || 'Background task'}</span>
                 {/if}
                 <span class="text-muted-foreground shrink-0 capitalize">{task.status}</span>
                 <!-- One button: it keeps the keyboard as the task stops. -->
@@ -338,8 +340,8 @@
                   {/if}
                 </Button>
               </div>
-              {#if task.summary}
-                <p class="text-muted-foreground text-micro mb-1 line-clamp-2">{task.summary}</p>
+              {#if task.summary || (task.status === 'running' && task.step)}
+                <p class="text-muted-foreground text-micro mb-1 line-clamp-2">{task.summary || task.step}</p>
               {/if}
               <div class="flex items-center gap-3 text-micro text-muted-foreground">
                 {#if task.lastToolName}

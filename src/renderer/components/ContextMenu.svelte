@@ -236,6 +236,7 @@
       disabled={item.disabled}
       title={item.title}
       aria-disabled={item.disabled || undefined}
+      data-highlighted={i === activeIndex || undefined}
       onclick={() => choose(item)}
       onmouseenter={(e) => pointAt(e, i)}
       class={cn(

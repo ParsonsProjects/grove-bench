@@ -75,6 +75,128 @@ describe('ThreadHeader', () => {
     for (const name of ['Done', 'About this thread']) expect(screen.getByRole('button', { name }).closest('[data-open-work]')).toBeNull();
   });
 
+  describe('with no room for all of it', () => {
+    // jsdom has no layout: each button that isn't hidden is 40px, beside 200px
+    // of everything else, or less of it once that shrinks.
+    const observer = globalThis.ResizeObserver;
+    const rect = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect')!;
+    let width = 0;
+    let resized: (() => void)[] = [];
+    const resize = async (px: number) => { width = px; resized.forEach((cb) => cb()); await tick(); };
+    beforeEach(() => {
+      resized = [];
+      vi.stubGlobal('ResizeObserver', class {
+        constructor(cb: () => void) { resized.push(cb); }
+        observe() {} unobserve() {} disconnect() {}
+      });
+      Object.defineProperty(Element.prototype, 'getBoundingClientRect', { ...rect, value(this: HTMLElement) {
+        const buttons = [...this.querySelectorAll<HTMLElement>('[data-fold]')].filter((b) => !b.hidden).length;
+        const narrow = this.closest<HTMLElement>('header')?.dataset.narrow;
+        return { right: this.tagName === 'HEADER' ? width : (narrow === 'bare' ? 40 : narrow ? 120 : 200) + buttons * 40 };
+      } });
+      Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => width });
+    });
+    afterEach(() => {
+      vi.stubGlobal('ResizeObserver', observer);
+      Object.defineProperty(Element.prototype, 'getBoundingClientRect', rect);
+      delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+      store.activeSessionId = null;
+      delete messageStore.mcpLiveBySession['t1'];
+    });
+    const gone = () => [...document.querySelectorAll<HTMLElement>('[data-fold]')].filter((b) => b.hidden).map((b) => b.dataset.fold);
+
+    it('puts the last buttons in the menu, and brings them back with the room', async () => {
+      thread('claude-code');
+      const onopen = vi.fn();
+      render(ThreadHeader, props({ onopen }));
+      await resize(400);
+      expect(gone()).toEqual([]);
+
+      const preview = screen.getByRole('button', { name: 'Preview' });
+      preview.focus();
+      await resize(330);
+      expect(gone()).toEqual(['terminal', 'preview']);
+      // The button with the keyboard went into the menu, so the menu has it.
+      expect(screen.getByRole('button', { name: 'About this thread' })).toHaveFocus();
+
+      const menu = await openMenu();
+      expect(within(menu).queryByRole('button', { name: 'Changes' })).toBeNull();
+      await fireEvent.click(within(menu).getByRole('button', { name: 'Terminal' }));
+      expect(onopen).toHaveBeenLastCalledWith('terminal');
+      expect(screen.queryByRole('dialog', { name: 'About this thread' })).toBeNull();
+
+      await resize(210);
+      expect(gone()).toEqual(['done', 'changes', 'pr', 'terminal', 'preview']);
+      expect(within(await openMenu()).getByRole('button', { name: 'Done' })).toBeInTheDocument();
+      await resize(400);
+      expect(gone()).toEqual([]);
+      expect(within(screen.getByRole('dialog', { name: 'About this thread' })).queryByRole('button', { name: 'Terminal' })).toBeNull();
+    });
+
+    it("leaves the work's own out of the menu while its tabs are open", async () => {
+      thread('claude-code');
+      render(ThreadHeader, props({ workOpen: true }));
+      await resize(210);
+      const menu = await openMenu();
+      expect(within(menu).getByRole('button', { name: 'Done' })).toBeInTheDocument();
+      expect(within(menu).queryByRole('button', { name: 'Terminal' })).toBeNull();
+    });
+
+    it('keeps the way back to the thread and the menu when nothing else fits, and brings the rest back', async () => {
+      store.repos = ['/repo', '/other'];
+      store.activeSessionId = 't1';
+      thread('claude-code');
+      messageStore.mcpLiveBySession['t1'] = [{ name: 'linear', status: 'failed' }] as never;
+      render(ThreadHeader, props({ workOpen: true, covered: true }));
+      const header = document.querySelector<HTMLElement>('[data-thread-header]')!;
+      await resize(600);
+      const mcp = await screen.findByTestId('mcp-down');
+      expect(gone()).toEqual([]);
+
+      mcp.focus();
+      await resize(210);
+      expect(gone()).toEqual(expect.arrayContaining(['mcp', 'done']));
+      expect(header.dataset.narrow).toBeUndefined();
+      expect(screen.getByRole('button', { name: 'About this thread' })).toHaveFocus();
+      expect(within(await openMenu()).getByRole('button', { name: /^MCP servers/ })).toBeInTheDocument();
+
+      await resize(130);
+      expect(header.dataset.narrow).toBe('compact');
+      const back = screen.getByRole('button', { name: 'Thread' });
+      expect(back).toHaveAttribute('title', 'Back to the thread (Alt+1)');
+      back.focus();
+
+      await resize(60);
+      expect(header.dataset.narrow).toBe('bare');
+      expect(screen.getByRole('button', { name: 'Thread' })).toHaveFocus();
+      expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
+
+      await resize(130);
+      screen.getByTestId('thread-project-button').focus();
+      await resize(60);
+      expect(screen.getByRole('button', { name: 'About this thread' })).toHaveFocus();
+
+      await resize(600);
+      expect(header.dataset.narrow).toBeUndefined();
+      expect(gone()).toEqual([]);
+    });
+
+    it('brings a button back when one that had gone as well is no longer needed', async () => {
+      store.activeSessionId = 't1';
+      thread('claude-code');
+      messageStore.mcpLiveBySession['t1'] = [{ name: 'linear', status: 'failed' }] as never;
+      render(ThreadHeader, props({ workOpen: true }));
+      await resize(600);
+      await screen.findByTestId('mcp-down');
+      // jsdom counts the hidden work's buttons too: room for all but one.
+      const all = document.querySelectorAll('[data-fold]').length;
+      await resize(200 + (all - 1) * 40);
+      expect(gone()).toHaveLength(1);
+      messageStore.mcpLiveBySession['t1'] = [{ name: 'linear', status: 'connected' }] as never;
+      await vi.waitFor(() => expect(gone()).toEqual([]), { timeout: 5000 });
+    });
+  });
+
   it('has a Files button once the thread has files', async () => {
     thread('claude-code');
     const onopen = vi.fn();

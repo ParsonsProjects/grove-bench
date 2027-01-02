@@ -4,7 +4,7 @@ import { CONTROL_IDS, DEFAULT_DENY_MESSAGE, subagentParent } from '../../shared/
 import { attachedFilesFromSent, mergeSent, type SentBlock } from '../../shared/prompt-text.js';
 import { userMessageLabel } from '../lib/message-label.js';
 import { gitStatusStore } from './gitStatus.svelte.js';
-import { notifyOs } from '../lib/os-notify.js';
+import { errorJustSaid, notifyOs } from '../lib/os-notify.js';
 import { nextOpening } from './dock.svelte.js';
 import { checkpointStore } from './checkpoints.svelte.js';
 import { backgroundTaskStore } from './backgroundTask.svelte.js';
@@ -71,7 +71,6 @@ export interface PendingTool {
   toolName: string;
   toolUseId: string;
   summary: string;
-  elapsedSeconds?: number;
   /** The Agent call whose subagent's thread shows this call: the subagent it
    *  runs in, or the one it starts. */
   subagentCall?: string;
@@ -620,10 +619,11 @@ class MessageStore {
   /** Current activity per session (what the LLM is doing right now).
    *  `toolUseId`: the call it describes, so a later tool_update to that call
    *  (ACP agents fill a call in as it runs) can refresh the name and summary. */
-  activityBySession = $state<Record<string, { activity: 'thinking' | 'tool_starting' | 'generating' | 'idle'; toolName?: string; elapsedSeconds?: number; toolSummary?: string; toolUseId?: string }>>({});
+  activityBySession = $state<Record<string, { activity: 'thinking' | 'tool_starting' | 'generating' | 'idle'; toolName?: string; toolSummary?: string; toolUseId?: string }>>({});
 
-  /** Per-tool progress tracking — maps toolUseId to progress info */
-  toolProgressBySession = $state<Record<string, Record<string, { toolName: string; elapsedSeconds: number }>>>({});
+  /** When each running tool call started, by toolUseId, once known (see
+   *  getToolSeconds). */
+  toolProgressBySession = $state<Record<string, Record<string, { since: number }>>>({});
 
   /** Whether the session has initialized (received system_init) and can accept messages */
   isReady = $state<Record<string, boolean>>({});
@@ -753,8 +753,9 @@ class MessageStore {
   /** Set after markSessionStopped — suppresses late permission_request events
    *  from the dying query until the next system_init re-initializes the session.
    *  Holds the Agent calls of the background subagents that outlive the stop
-   *  (an interrupt): theirs still show. */
-  private stoppingSession: Record<string, ReadonlySet<string>> = {};
+   *  (an interrupt): theirs still show. `agentsWorkOn`: there are any, whether
+   *  or not their calls are loaded. */
+  private stoppingSession: Record<string, { agents: ReadonlySet<string>; agentsWorkOn: boolean }> = {};
   /** Messages gone to main that the thread's history doesn't have yet: main
    *  waits for the agent first, which can take a while. Saved with the queue
    *  until then (saveWaiting). */
@@ -771,10 +772,15 @@ class MessageStore {
    *  main sent it before it had the message. After that, main says when a
    *  result is of the turn before (`overtaken`). */
   private stoppedTurns: Record<string, true> = {};
-  /** MCP and limit questions that came during a stop background subagents
-   *  outlive. They don't say who asks, so they wait for its end: the ones
-   *  still open then are shown (see onModeSync). */
+  /** Questions that came during a stop background subagents outlive, and
+   *  that don't say who asks (MCP and limit questions, a call the thread
+   *  doesn't show). They wait for its end: the ones still open then are shown
+   *  (see onModeSync). */
   private askedWhileStopping: Record<string, LiveEvent[]> = {};
+
+  /** The running tasks the turn waits on, by task id: not background ones,
+   *  so the thread doesn't announce them. */
+  private foregroundTasks: Record<string, Set<string>> = {};
 
   /** Threads whose agent ended in the middle of a turn, or with a background
    *  agent at work. App reads it once main says the agent has gone. */
@@ -1432,6 +1438,33 @@ class MessageStore {
   reportedWindow(sessionId: string): { size: number; model?: string } | undefined {
     const size = this.contextWindowBySession[sessionId];
     return size ? { size, model: this.windowModelBySession[sessionId] } : undefined;
+  }
+
+  /** How long a tool call has run, in whole seconds: 0 when it isn't known.
+   *  The agent says so only now and then (Claude Code after 30 seconds), so it
+   *  is counted here in between. */
+  getToolSeconds(sessionId: string, toolUseId: string | undefined, now = Date.now()): number {
+    const since = toolUseId ? this.toolProgressBySession[sessionId]?.[toolUseId]?.since : undefined;
+    return since === undefined ? 0 : Math.max(0, Math.round((now - since) / 1000));
+  }
+
+  private countToolFrom(sessionId: string, toolUseId: string, since: number) {
+    this.toolProgressBySession[sessionId] = { ...this.toolProgressBySession[sessionId], [toolUseId]: { since } };
+  }
+
+  /** A tool call came in live: it is running, unless it may have to wait for
+   *  another one. Call before it is in the list. */
+  private countNewCall(sessionId: string, toolUseId: string, parentToolUseId?: string) {
+    if (this._replayBuffer !== null) return;
+    const waits = this.getMessagesForMutation(sessionId).some((m) => m.kind === 'tool_call' && m.pending && m.parentToolUseId === parentToolUseId);
+    if (!waits) this.countToolFrom(sessionId, toolUseId, Date.now());
+  }
+
+  private stopCountingTool(sessionId: string, toolUseId: string) {
+    const counts = this.toolProgressBySession[sessionId];
+    if (!counts?.[toolUseId]) return;
+    const { [toolUseId]: _done, ...rest } = counts;
+    this.toolProgressBySession[sessionId] = rest;
   }
 
   getActivity(sessionId: string) {
@@ -2558,16 +2591,13 @@ class MessageStore {
   /** Get all currently pending tool calls with their progress info. */
   getPendingTools(sessionId: string): PendingTool[] {
     const msgs = this.messagesBySession[sessionId] ?? [];
-    const progress = this.toolProgressBySession[sessionId] ?? {};
     const pending: PendingTool[] = [];
     for (const m of msgs) {
       if (m.kind === 'tool_call' && m.pending) {
-        const p = progress[m.toolUseId];
         pending.push({
           toolName: m.toolName,
           toolUseId: m.toolUseId,
           summary: toolCallSummary(m),
-          elapsedSeconds: p?.elapsedSeconds,
           ...this.subagentOfPendingTool(msgs, m),
         });
       }
@@ -3043,23 +3073,47 @@ class MessageStore {
     // Resolve any pending tool calls and prompts so spinners/buttons don't linger
     const msgs = this.messagesBySession[sessionId] ?? [];
 
+    // The subagents that work on, by their Agent calls. None when the agent
+    // itself goes.
+    const agents = opts?.keepBackground ? this.backgroundCalls(sessionId, msgs) : new Set<string>();
+    // Whether any does: the start of one, and so its call, may not be loaded.
+    const agentsWorkOn = agents.size > 0 || (!!opts?.keepBackground && backgroundTaskStore.hasRunningAgent(sessionId));
+
     // Suppress late permission_request events from the dying query.
     // Cleared on the next system_init when the new query connects.
     if (opts?.agentGone) delete this.stoppingSession[sessionId];
-    else this.stoppingSession[sessionId] = new Set(!opts?.keepBackground ? [] : msgs.flatMap((m) =>
-      m.kind === 'tool_call' && !m.pending && backgroundTaskStore.isRunningFor(sessionId, m.toolUseId) ? [m.toolUseId] : []));
+    else this.stoppingSession[sessionId] = { agents, agentsWorkOn };
 
-    // A subagent is in the background when its Agent call has returned and
-    // its task still runs; one the turn waited on stops with the turn.
-    const inBackground = (call: ChatToolCallMessage) => {
-      const parent = call.parentToolUseId;
-      if (!parent || !backgroundTaskStore.isRunningFor(sessionId, parent)) return false;
-      return !msgs.some((m) => m.kind === 'tool_call' && m.toolUseId === parent && m.pending);
-    };
-    const updated = settlePrompts(msgs, undefined, { toolCalls: true, ...(opts?.keepBackground ? { spare: inBackground } : {}) });
+    // What one of them asked stays open. So does what may be theirs, until
+    // main says it went with the turn: MCP and limit questions don't say who
+    // asks, and a workflow's calls aren't shown.
+    const open = new Set(msgs.flatMap((m) => {
+      if (!agentsWorkOn || !('requestId' in m)) return [];
+      const turns = (m.kind === 'permission' || m.kind === 'question') && !this.isCallUnder(sessionId, m.toolUseId, agents, { orUnknown: true });
+      return turns ? [] : [m.requestId];
+    }));
+    const updated = settlePrompts(msgs, (id) => open.has(id), { toolCalls: true, spare: (call) => this.isCallUnder(sessionId, call.toolUseId, agents) });
     if (updated !== msgs) {
       this.messagesBySession[sessionId] = updated;
     }
+    this.endTurnWork(sessionId, agents);
+  }
+
+  /** The turn ended, and the subagents and commands it waited on with it.
+   *  Background subagents work on, with what they wait for (`agents`: their
+   *  Agent calls). */
+  private endTurnWork(sessionId: string, agents?: ReadonlySet<string>) {
+    // Looked up only when needed: this runs for every turn replayed.
+    const goesOn = (toolUseId: string) => {
+      agents ??= this.backgroundCalls(sessionId, this.getMessagesForMutation(sessionId));
+      return this.isCallUnder(sessionId, toolUseId, agents);
+    };
+    this.toolProgressBySession[sessionId] = Object.fromEntries(Object.entries(this.toolProgressBySession[sessionId] ?? {}).filter(([id]) => goesOn(id)));
+    if (!this.sideEffects) return;
+    // Replayed, one with no start in the page may be in the background: the
+    // agent's list says once the page is in (applyTurnState).
+    backgroundTaskStore.endForeground(sessionId, (t) =>
+      (this._replayBuffer !== null && !t.description) || (!!t.toolUseId && goesOn(t.toolUseId)));
   }
 
   /** Whether main's saying the agent has gone ('stopped') cut work off: a
@@ -3070,26 +3124,43 @@ class MessageStore {
     return cut;
   }
 
+  /** The Agent calls in `msgs` whose subagents work in the background: the
+   *  call has returned (or isn't loaded) and its task still runs. One the turn
+   *  waits on stops with the turn. */
+  private backgroundCalls(sessionId: string, msgs: readonly ChatMessage[]): Set<string> {
+    const calls = msgs.filter((m) => m.kind === 'tool_call');
+    const pending = new Set(calls.flatMap((c) => (c.pending ? [c.toolUseId] : [])));
+    const ids = new Set(calls.flatMap((c) => (c.parentToolUseId ? [c.toolUseId, c.parentToolUseId] : [c.toolUseId])));
+    // One the turn waits on can have a call that isn't loaded. Replayed, which
+    // those are is only known once the page is in (applyTurnState).
+    const turns = new Set(this._replayBuffer ? [] : backgroundTaskStore.get(sessionId).flatMap((t) => (t.foreground ? [t.toolUseId] : [])));
+    return new Set([...ids].filter((id) => !pending.has(id) && !turns.has(id) && backgroundTaskStore.isRunningFor(sessionId, id)));
+  }
+
   /** Whether a call belongs to one of these subagents (their Agent calls),
-   *  or to one they started. */
-  private isCallUnder(sessionId: string, toolUseId: string, agents: ReadonlySet<string>): boolean {
+   *  or to one they started. `orUnknown`: or may do, as it or a call it is
+   *  under isn't loaded. */
+  private isCallUnder(sessionId: string, toolUseId: string, agents: ReadonlySet<string>, { orUnknown = false } = {}): boolean {
     let id: string | undefined = toolUseId;
     for (const seen = new Set<string>(); id && !seen.has(id);) {
       seen.add(id);
-      const parent: string | undefined = this.findToolCall(sessionId, id)?.parentToolUseId;
+      const call = this.findToolCall(sessionId, id);
+      if (!call) return orUnknown;
+      const parent: string | undefined = call.parentToolUseId;
       if (parent && agents.has(parent)) return true;
       id = parent;
     }
     return false;
   }
 
-  /** Whether to leave out an MCP or limit question that came during a stop:
-   *  the stopped turn's goes, and one that may be a background subagent's
-   *  waits for the stop's end. */
+  /** Whether to leave out a question that came during a stop and doesn't say
+   *  who asks: the stopped turn's goes, and one that may be a background
+   *  subagent's waits for the stop's end. Main says of each one that went
+   *  with the turn (dropHeldQuestion). */
   private holdWhileStopping(sessionId: string, event: AgentEvent): boolean {
-    const outliving = this.stoppingSession[sessionId];
-    if (!outliving) return false;
-    if (outliving.size > 0) (this.askedWhileStopping[sessionId] ??= []).push({ event, index: this._currentEventIndex });
+    const stopping = this.stoppingSession[sessionId];
+    if (!stopping) return false;
+    if (stopping.agentsWorkOn) (this.askedWhileStopping[sessionId] ??= []).push({ event, index: this._currentEventIndex });
     return true;
   }
 
@@ -3232,6 +3303,7 @@ class MessageStore {
           toolSummary: toolCallSummary(event),
           toolUseId: event.toolUseId,
         };
+        this.countNewCall(sessionId, event.toolUseId);
         this.pushMessage(sessionId, {
           kind: 'tool_call',
           id: nextId(),
@@ -3413,17 +3485,15 @@ class MessageStore {
         // already shows, or another still running (parallel calls).
         const prev = this.activityBySession[sessionId];
         const call = prev?.toolUseId === event.toolUseId ? undefined : this.findToolCall(sessionId, event.toolUseId);
+        this.countToolFrom(sessionId, event.toolUseId, Date.now() - event.elapsedSeconds * 1000);
+        // What the thread itself is at stays: a subagent runs this one.
+        if (call?.parentToolUseId) break;
         this.activityBySession[sessionId] = {
           activity: 'tool_starting',
           toolName: event.toolName,
-          elapsedSeconds: event.elapsedSeconds,
           toolSummary: call ? toolCallSummary(call) : prev?.toolUseId === event.toolUseId ? prev.toolSummary : undefined,
           toolUseId: event.toolUseId,
         };
-        // Track per-tool progress
-        const prog = this.toolProgressBySession[sessionId] ?? {};
-        prog[event.toolUseId] = { toolName: event.toolName, elapsedSeconds: event.elapsedSeconds };
-        this.toolProgressBySession[sessionId] = { ...prog };
         break;
       }
 
@@ -3519,11 +3589,15 @@ class MessageStore {
 
       case 'task_started':
         if (this.sideEffects) backgroundTaskStore.start(sessionId, event);
-        this.pushMessage(sessionId, {
-          kind: 'system',
-          id: nextId(),
-          text: `Background task started: ${event.description}${event.taskType ? ` (${event.taskType})` : ''}`,
-        });
+        // A call that waited for another one is running now.
+        if (event.toolUseId && this._replayBuffer === null && !this.toolProgressBySession[sessionId]?.[event.toolUseId]
+          && this.findToolCall(sessionId, event.toolUseId)?.pending) this.countToolFrom(sessionId, event.toolUseId, Date.now());
+        if (event.foreground) {
+          (this.foregroundTasks[sessionId] ??= new Set()).add(event.taskId);
+        } else {
+          this.foregroundTasks[sessionId]?.delete(event.taskId);
+          this.sayTaskStarted(sessionId, event);
+        }
         break;
 
       case 'task_progress':
@@ -3532,6 +3606,8 @@ class MessageStore {
 
       case 'background_tasks_changed':
         if (this.sideEffects) backgroundTaskStore.reconcile(sessionId, event);
+        // The turn no longer waits on these.
+        for (const t of event.tasks) if (this.foregroundTasks[sessionId]?.delete(t.taskId)) this.sayTaskStarted(sessionId, t);
         break;
 
       case 'task_notification':
@@ -3787,6 +3863,7 @@ class MessageStore {
         this.pushMessage(sessionId, { kind: 'thinking', id: nextId(), thinking: event.thinking, ...(event.uuid ? { uuid: event.uuid } : {}), parentToolUseId });
         break;
       case 'assistant_tool_use':
+        this.countNewCall(sessionId, event.toolUseId, parentToolUseId);
         this.pushMessage(sessionId, {
           kind: 'tool_call',
           id: nextId(),
@@ -3836,12 +3913,8 @@ class MessageStore {
       this.setMessagesForMutation(sessionId, updated);
     }
     if (!matchedCall) this.noteOrphan(sessionId, event);
-    // Clear tool progress for this tool
-    const prog = this.toolProgressBySession[sessionId];
-    if (prog?.[event.toolUseId]) {
-      delete prog[event.toolUseId];
-      this.toolProgressBySession[sessionId] = { ...prog };
-    }
+    // It runs no more, so nothing is left to count.
+    this.stopCountingTool(sessionId, event.toolUseId);
     // Refresh git status after file-modifying tool calls
     if (this.sideEffects && matchedCall && changesFiles(toolViewOf(matchedCall), matchedCall.toolCategory)) {
       gitStatusStore.filesChanged(sessionId);
@@ -3852,8 +3925,11 @@ class MessageStore {
     // Drop stale permission requests from a dying query after the user
     // clicked Stop. The new query will re-request if needed. A background
     // subagent works on through the stop, and waits for its answer.
-    const outliving = this.stoppingSession[sessionId];
-    if (outliving && !this.isCallUnder(sessionId, event.toolUseId, outliving)) return;
+    const outliving = this.stoppingSession[sessionId]?.agents;
+    if (outliving && !this.isCallUnder(sessionId, event.toolUseId, outliving)) {
+      if (this.isCallUnder(sessionId, event.toolUseId, outliving, { orUnknown: true })) this.holdWhileStopping(sessionId, event);
+      return;
+    }
 
     // Desktop notification for live requests only — replayed history must not
     // re-notify. Main gates on window focus and settings.
@@ -3862,6 +3938,7 @@ class MessageStore {
     }
 
     this.flushStreamingText(sessionId);
+    this.stopCountingTool(sessionId, event.toolUseId);
     // Mark the matching tool_call as awaiting permission so it doesn't
     // render before the user has approved/denied.
     const permMsgs = this.getMessagesForMutation(sessionId);
@@ -4011,7 +4088,9 @@ class MessageStore {
   }
 
   private onPermissionResolved(sessionId: string, event: Extract<AgentEvent, { type: 'permission_resolved' }>) {
+    this.dropHeldQuestion(sessionId, event.requestId);
     forgetTyped(sessionId, event.requestId);
+    if (event.decision === 'allow' && this._replayBuffer === null) this.countToolFrom(sessionId, event.toolUseId, Date.now());
     const msgs = this.getMessagesForMutation(sessionId);
     let changed = false;
     let asked = false;
@@ -4069,6 +4148,8 @@ class MessageStore {
         'turn_complete',
         sessionId,
         event.isError ? 'Agent turn ended with an error' : 'Agent finished a turn',
+        // The error read out says more, unless the agent went on after it.
+        { said: event.isError && errorJustSaid(sessionId) && this.getMessages(sessionId).at(-1)?.kind === 'error' },
       );
     }
 
@@ -4079,7 +4160,7 @@ class MessageStore {
     if (this._replayBuffer === null) delete this.workingOnBySession[sessionId];
     delete this.awaitingResponse[sessionId];
     this.activityBySession[sessionId] = { activity: 'idle' };
-    this.toolProgressBySession[sessionId] = {};
+    this.endTurnWork(sessionId);
     if (event.contextWindow) {
       this.contextWindowBySession[sessionId] = event.contextWindow;
       this.windowModelBySession[sessionId] = this.modelBySession[sessionId];
@@ -4189,16 +4270,31 @@ class MessageStore {
     }
   }
 
+  private sayTaskStarted(sessionId: string, { description, taskType }: { description: string; taskType?: string }) {
+    this.pushMessage(sessionId, {
+      kind: 'system',
+      id: nextId(),
+      text: `Background task started: ${description}${taskType ? ` (${taskType})` : ''}`,
+    });
+  }
+
   private onTaskNotification(sessionId: string, event: Extract<AgentEvent, { type: 'task_notification' }>) {
+    // Live only: a replayed page may not reach back to what said it runs in
+    // the background.
+    const foreground = this.sideEffects && this._replayBuffer === null && backgroundTaskStore.isForeground(sessionId, event.taskId);
     // The scratch store for an older page only needs the wording, not to
     // mark a long-finished task done again.
     const { label, text } = this.sideEffects
       ? backgroundTaskStore.notify(sessionId, event)
-      : { label: event.taskStatus === 'completed' ? 'completed' : event.taskStatus === 'failed' ? 'failed' : 'stopped', text: event.summary || event.taskId };
+      : { label: event.taskStatus === 'completed' ? 'completed' : event.taskStatus === 'failed' ? 'failed' : 'stopped', text: event.summary };
+    // Its tool call's line says how one the turn waited on went.
+    if (this.foregroundTasks[sessionId]?.delete(event.taskId) || foreground) return;
+    const call = event.toolUseId ? this.findToolCall(sessionId, event.toolUseId) : undefined;
+    const name = text || (call && toolViewOf(call).summary);
     this.pushMessage(sessionId, {
       kind: 'system',
       id: nextId(),
-      text: `Background task ${label}: ${text}`,
+      text: `Background task ${label}${name ? `: ${name}` : ''}`,
     });
   }
 
@@ -4757,7 +4853,7 @@ class MessageStore {
       this.rewindDialogOpen, this.rewindDialogTarget, this.pendingJumpBySession, this.promptInsertBySession,
       this.queuedBySession, this.queueSavedBySession, this.queuePausedBySession, this.queueResumeAtBySession, this.queuedEditBySession, this.queueUndoBySession, this.steersBySession, this.workingOnBySession,
       // Plain (non-reactive) bookkeeping
-      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
+      this.messageAfterClear, this.notLogged, this.unanswered, this.steersGoBehind, this.stoppingSession, this.stoppedTurns, this.askedWhileStopping, this.foregroundTasks, this.shownReply, this.endedAtWork, this.awaitingResponse, this.reattaching, this.userExplicitMode, this.refusedModes,
     ] as Record<string, unknown>[];
   }
 
@@ -4847,23 +4943,30 @@ class MessageStore {
   private settleReplayedToolCalls(sessionId: string, exited: boolean) {
     const buffer = this._replayBuffer;
     if (!buffer || this._replaySessionId !== sessionId) return;
+    // Looked up only for a subagent's call: this runs for every turn replayed.
+    let agents: ReadonlySet<string> | undefined;
     for (let i = 0; i < buffer.length; i++) {
       const m = buffer[i];
       if (m.kind !== 'tool_call' || !m.pending) continue;
-      if (!exited && m.parentToolUseId && backgroundTaskStore.isRunningFor(sessionId, m.parentToolUseId)) continue;
+      if (!exited && m.parentToolUseId) {
+        agents ??= this.backgroundCalls(sessionId, buffer);
+        if (this.isCallUnder(sessionId, m.toolUseId, agents)) continue;
+      }
       buffer[i] = { ...m, pending: false };
     }
   }
 
   /** After replaying event history, mark any tool_calls still pending as resolved.
    *  During replay the tool_result handler should match, but if events arrive
-   *  out of order or the session is idle, we clean up so spinners don't linger. */
+   *  out of order or the session is idle, we clean up so spinners don't linger.
+   *  A background subagent's own calls run on between turns. */
   resolveStaleToolCalls(sessionId: string) {
     if (this.getIsRunning(sessionId)) return; // genuinely in-flight
     const msgs = this.messagesBySession[sessionId] ?? [];
+    const agents = this.backgroundCalls(sessionId, msgs);
     let changed = false;
     const updated = msgs.map((m) => {
-      if (m.kind === 'tool_call' && m.pending) {
+      if (m.kind === 'tool_call' && m.pending && !this.isCallUnder(sessionId, m.toolUseId, agents)) {
         changed = true;
         return { ...m, pending: false };
       }
@@ -4897,7 +5000,17 @@ class MessageStore {
     this.setIsRunning(sessionId, running);
     // Replayed results and exits clear it, but they are older than its turn.
     if (promptSent) this.awaitingResponse[sessionId] = true;
-    if (!running) this.activityBySession[sessionId] = { activity: 'idle' };
+    // Background tasks (a dev server) run on between turns while the agent's
+    // process is up, so they go only once it is gone. While it is up, main's
+    // copy of its live list says which are running: the page may not reach
+    // back to the event that listed a long-running one. Before the calls are
+    // settled, which leaves those of a background subagent.
+    backgroundTaskStore.resolveStale(sessionId, turn.agentLive);
+    if (turn.agentLive) backgroundTaskStore.setLive(sessionId, turn.backgroundTasks ?? []);
+    if (!running) {
+      this.activityBySession[sessionId] = { activity: 'idle' };
+      this.endTurnWork(sessionId);
+    }
     this.resolveStaleToolCalls(sessionId);
     this.resolveReplayedPermissions(sessionId, new Set(turn.pendingPromptIds));
   }

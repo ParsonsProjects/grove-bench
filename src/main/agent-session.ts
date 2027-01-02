@@ -31,7 +31,9 @@ import { isClaudeAccountId, removedAccountMessage } from './adapters/claude-acco
 import { removedAgentMessage } from './adapters/acp/agent-ids.js';
 import { goneAgentName } from '../shared/acp-agents.js';
 import type { AdapterConfig, AgentAdapter, AgentQueryHandle, LinkedFolder, MemoryOperations, ProjectRuns, UserMessage } from './adapters/types.js';
+import { projectName } from '../shared/project-name.js';
 import { savedPermissionMode } from '../shared/project-settings.js';
+import { oneLine } from '../shared/plain-text.js';
 import { checkProjectSettings, forgetProjectAnswers, projectSettingsQuestion, saveProjectAnswer } from './project-trust.js';
 import { audioSentInline, inlineAudioType } from './adapters/file-attachments.js';
 import { PromptUnsentError, ResumeNotFoundError } from './adapters/types.js';
@@ -40,7 +42,7 @@ import { lastRunningCost, lastRunningModels, lastRunningTokens } from './adapter
 import { getGitIdentity } from './git.js';
 import { capToolResult, findRewindForkPoint, isAuthFailure, lastTurnUuid } from './agent-utils.js';
 import { apiKeyVersion, hasApiKey, isApiKeyRejected, markApiKeyRejected } from './credentials.js';
-import { CheckpointManager } from './checkpoints.js';
+import { CheckpointManager, someOf } from './checkpoints.js';
 import type { EventSearchHit, EventSearchOptions } from './event-search.js';
 import { noGitCheckpoints } from './no-git-checkpoints.js';
 import { within } from './within.js';
@@ -68,7 +70,7 @@ import {
   readSafeWarning, readSafeSandbox, hasSandboxWarning, startingPermissionMode, restoredPermissionMode,
   initialControls, normalizeModelId, appendedSystemPromptParts, joinAppendedPrompt, linkChangeNote, setupNote,
 } from './session-config.js';
-import { agentFolders, linkedProjectNotes } from './linked-projects.js';
+import { agentFolders, linkedProjectNotes, threadProjects } from './linked-projects.js';
 import { gitRepoOf, hasCommits, inOtherCheckout, inTempFolder } from './git-repo-of.js';
 import { closeLinking, folderKey, isLinking, linkProject, linksUnderway, otherGitProjects, stopAllLinking, stopLinking, type MadeLink } from './link-project.js';
 import { SessionProjectLinks, type ProjectLinksHost } from './session-project-links.js';
@@ -150,6 +152,13 @@ function runningAgents(session: ManagedSession): string[] {
   return [...session.backgroundTasks ?? []].filter(([, type]) => !!type && AGENT_TASK_TYPES.has(type)).map(([id]) => id);
 }
 
+/** Throw while `session`'s background agents run: they would keep editing
+ *  files that are being put back, and what they do isn't undone with them. */
+function refuseWhileAgentsRun(session: ManagedSession): void {
+  if (runningAgents(session).length === 0) return;
+  throw new Error("This thread's background agents are still working. Wait for them to finish or stop them, then try again.");
+}
+
 /** Whether `session` is working: in a turn, or with a background agent still
  *  running after one. Stopping its agent, or changing its files or branch,
  *  would cut that work off. The renderer's is threadWorking. */
@@ -162,6 +171,20 @@ function setBackgroundTasks(session: ManagedSession, tasks: LiveBackgroundTask[]
   session.backgroundTasks = new Map(tasks.map((t) => [t.taskId, t.taskType]));
   session.liveBackgroundTasks = tasks;
   backgroundAgents(session.limits, runningAgents(session).length > 0);
+}
+
+/** What `session`'s agent has in the background, each in a few words, and by
+ *  task id where it is a task: what goes when its process is ended. Not the
+ *  prompts it gets back with the conversation (resumedPrompts). */
+function inBackground(session: ManagedSession): { taskId?: string; what: string }[] {
+  if (!session.queryHandle || session.agentEnded) return [];
+  const kinds: Record<string, string> = { local_agent: 'subagent', local_workflow: 'workflow', remote_agent: 'remote agent', local_bash: 'shell', monitor_mcp: 'monitor', monitor_ws: 'monitor' };
+  const tasks = (session.liveBackgroundTasks ?? []).filter((t) => !t.observerOwned).map((t) => {
+    const kind = t.shellKind === 'monitor' ? 'monitor' : kinds[t.taskType ?? ''] ?? 'task';
+    return { taskId: t.taskId, what: t.description ? `${kind} "${oneLine(t.description, 80)}"` : kind };
+  });
+  const prompts = (session.scheduledPrompts ?? []).filter((p) => p.untilExit && hasPendingPrompt([p])).length;
+  return prompts > 0 ? [...tasks, { what: `${prompts} ${prompts > 1 ? 'prompts' : 'prompt'} it had scheduled` }] : tasks;
 }
 
 /** The offers to bring files back (Bring them back) among `events`: what a
@@ -250,7 +273,7 @@ const NO_SYSTEM_INFO: AgentSystemInfo = { tools: [], agents: [], skills: [], sla
 
 /** The thread's linked worktrees, by project name. */
 function linkedFolders(session: ManagedSession): LinkedFolder[] {
-  return session.linked.map((l) => ({ path: l.path, name: path.basename(l.repoPath) }));
+  return session.linked.map((l) => ({ path: l.path, name: projectName(l.repoPath, threadProjects(session)) }));
 }
 
 /** The user's other projects the thread's prompt lists: those it doesn't
@@ -261,12 +284,17 @@ function unlinkedProjects(others: readonly string[] | null, linked: readonly Lin
   return others.filter((repo) => !has.has(folderKey(repo)));
 }
 
+/** Whether `what` of the manifest's settingUp is the project at `repoPath`.
+ *  Ones noted before were by name. */
+const isSetUpOf = (what: string, repoPath: string): boolean =>
+  (path.isAbsolute(what) ? folderKey(what) === folderKey(repoPath) : what === path.basename(repoPath));
+
 /** What an agent is given of the folders outside the thread's own. */
 function folderConfig(session: ManagedSession): Pick<AdapterConfig, 'additionalDirectories' | 'linkedWorktrees' | 'folderNames' | 'protectedEditRoots'> {
   return {
     ...agentFolders(session.worktreePath, settings.getSettings().workingDirectories, session.linked),
     linkedWorktrees: session.linked.map((l) => l.path),
-    folderNames: Object.fromEntries(session.linked.map((l) => [path.resolve(l.path), path.basename(l.repoPath)])),
+    folderNames: Object.fromEntries(session.linked.map((l) => [path.resolve(l.path), projectName(l.repoPath, threadProjects(session))])),
   };
 }
 
@@ -588,6 +616,9 @@ class AgentSessionManager {
     repoPath: string;
     window: BrowserWindow;
     resumeSessionId?: string;
+    /** Where to cut that session: the thread was rewound, and closed before
+     *  its next prompt. */
+    resumeAt?: string;
     permissionMode?: PermissionMode;
     /** The mode the thread was in when last saved, when it is reopened. */
     savedMode?: PermissionMode;
@@ -662,13 +693,17 @@ class AgentSessionManager {
       logger.warn(`Couldn't read what ${id}'s agent is to be told of its projects:`, e);
       return undefined;
     });
+    const refusedProjects = await worktreeManager.getRefusedProjects(id).catch((e: unknown) => {
+      logger.warn(`Couldn't read which projects ${id} is kept out of:`, e);
+      return [];
+    });
     // Setup nothing finished: Grove Bench crashed or was killed during it. Not
     // that of a project still being added, as when only the agent died.
-    const beingAdded = new Set(linksUnderway().filter((l) => l.threadId === id).map((l) => l.project));
+    const beingAdded = linksUnderway().filter((l) => l.threadId === id).map((l) => l.project);
     const cutOffSetup = opts.adoptSetupEvents ? [] : (await worktreeManager.getSettingUp(id).catch((e: unknown) => {
       logger.warn(`Couldn't read whether ${id} was set up:`, e);
       return [];
-    })).filter((name) => !beingAdded.has(name));
+    })).filter((what) => !beingAdded.some((repo) => isSetUpOf(what, repo)));
     const userAppendPrompt = opts.appendSystemPrompt ?? (appSettings.defaultSystemPromptAppend || null);
     const appendParts = appendedSystemPromptParts({
       threadId: id,
@@ -676,7 +711,7 @@ class AgentSessionManager {
       repoPath,
       userAppend: userAppendPrompt,
       cavemanMode: appSettings.cavemanMode,
-      linked: linkedProjectNotes(opts.linked ?? [], adapter.capabilities.additionalDirectoryInstructions === true),
+      linked: linkedProjectNotes(opts.linked ?? [], adapter.capabilities.additionalDirectoryInstructions === true, threadProjects(opts)),
       otherProjects: unlinkedProjects(otherProjects, opts.linked ?? []),
     });
     const effectiveAppendPrompt = joinAppendedPrompt(appendParts);
@@ -706,7 +741,9 @@ class AgentSessionManager {
       worktreePath: cwd,
       linked: opts.linked ?? [],
       otherProjects,
-      projectLinks: new SessionProjectLinks(eventHistory),
+      projectLinks: new SessionProjectLinks(eventHistory, refusedProjects, (repoPaths) => {
+        worktreeManager.saveRefusedProjects(id, repoPaths).catch((e) => logger.warn(`Failed to save which projects ${id} is kept out of:`, e));
+      }),
       runConfig: null,
       takenLinks: new Set(),
       linkNote,
@@ -725,7 +762,7 @@ class AgentSessionManager {
       alwaysAllowedTools: new Set(),
       memorySeen: new Map(),
       providerSessionId: opts.resumeSessionId || null,
-      pendingResumeAt: null,
+      pendingResumeAt: (opts.resumeSessionId && opts.resumeAt) || null,
       model: initialModel,
       window: win,
       eventHistory,
@@ -786,8 +823,11 @@ class AgentSessionManager {
       emit({ type: 'process_exit' });
     }
     if (cutOffSetup.length > 0) {
-      const has = new Set(session.linked.map((l) => path.basename(l.repoPath)));
-      const messages = cutOffSetup.includes('') ? [setupCutOff(cutOffSetup.filter((name) => name && !has.has(name)))] : cutOffSetup.map(linkCutOff);
+      const among = [...threadProjects(session), ...cutOffSetup.filter(Boolean)];
+      const named = (what: string) => projectName(what, among);
+      const messages = cutOffSetup.includes('')
+        ? [setupCutOff(cutOffSetup.filter((what) => what && !session.linked.some((l) => isSetUpOf(what, l.repoPath))).map(named))]
+        : cutOffSetup.map((what) => linkCutOff(named(what)));
       for (const message of messages) emit({ type: 'status', level: 'warning', message });
       session.linkNote = `${session.linkNote ?? ''}${setupNote(messages)}`;
       this.keepLinkNote(session);
@@ -1559,7 +1599,7 @@ class AgentSessionManager {
       worktreeManager.updateLastActive(id).catch((e) => {
         logger.warn(`Failed to persist last activity for ${id}:`, e);
       });
-      this.denyEndedTurnPermissions(session, emit);
+      this.denyTurnPermissions(session, 'The turn ended before this was answered', emit);
       // The next message can go while its files are listed: the reply it left
       // unfinished is this turn's. They go just ahead of its result.
       if (!late) {
@@ -1624,10 +1664,10 @@ class AgentSessionManager {
    *  calls, which are in the history by now. A background subagent's
    *  request still waits, and so does one from a turn that has already
    *  begun behind this one. */
-  private denyEndedTurnPermissions(session: ManagedSession, emit: Emit): void {
+  private denyTurnPermissions(session: ManagedSession, message: string, emit: Emit): void {
     if (session.pendingPermissions.size === 0) return;
     const calls = session.eventHistory.flatMap((e) => (e.type === 'assistant_tool_use' && !subagentParent(e) ? [e.toolUseId] : []));
-    denyPendingPermissions(session, 'The turn ended before this was answered', emit, new Set(calls));
+    denyPendingPermissions(session, message, emit, new Set(calls));
   }
 
   /** Add what `event` cost to the thread's and today's spend and its tokens
@@ -2137,11 +2177,23 @@ class AgentSessionManager {
       // throws; a false result means there is no checkpoint for this message,
       // which the thread shows so a later rewind attempt is not a surprise.
       // Label the checkpoint with what the chat shows, not attached file content.
-      const captured = await session.checkpoints.capture(id, session.worktreePath, uuid, userEventText(userEvent));
+      const unread = new Set<string>();
+      const captured = await session.checkpoints.capture(id, session.worktreePath, uuid, userEventText(userEvent), (leftOut) => {
+        for (const l of leftOut) if (l.why === 'unreadable') unread.add(l.path);
+      });
       if (session.destroying) return false;
       // Without git there are no checkpoints to capture, so nothing failed.
       if (captured) {
         session.checkpointFailing = false;
+        const files = [...unread].filter((file) => !session.checkpointUnread?.has(file));
+        session.checkpointUnread = unread;
+        if (files.length > 0) {
+          session.emit?.({
+            type: 'status',
+            level: 'warning',
+            message: `Couldn't read ${someOf(files)} for this message's checkpoint, as another program may have ${files.length === 1 ? 'it' : 'them'} open. A rewind to here leaves ${files.length === 1 ? 'it as it is' : 'them as they are'}.`,
+          });
+        }
       } else if (session.gitBacked) {
         logger.warn(`Checkpoint capture failed for ${id} uuid=${uuid}`);
         if (!session.checkpointFailing) {
@@ -2834,26 +2886,36 @@ class AgentSessionManager {
 
     const handle = session.queryHandle;
 
+    // Some stops end the agent's process, and its background work with it.
+    const background = inBackground(session);
+    const asked = session.eventHistory.length;
+    const stopByEnding = (stopOpts?: { killTree?: boolean }) => this.stopQuery(id, async () => {
+      await this.endStoppedTurn(session);
+      // Switching agents tells of them itself.
+      if (!opts.keepUnsent) this.sayEnded(session, background, asked);
+    }, stopOpts);
+
     // No live handle (still starting up, already torn down) or an adapter that
     // doesn't support in-place interrupt → fall back to the teardown+respawn
     // path, which already handles the startup race via restartRequested.
     if (!handle || typeof handle.interrupt !== 'function') {
       this.returnUnreadSteers(session, true);
-      return this.stopQuery(id, () => this.endStoppedTurn(session));
+      return stopByEnding();
     }
 
     // An unread steer is in Claude Code's own queue, and a plain interrupt
     // leaves queued messages to run as the next turn (the SDK's interrupt
-    // receipt lists them as still_queued). The SDK offers no way to cancel
-    // one, so Stop ends the agent process instead; the steer goes back to
-    // the paused queue in the window. A prompt that went out behind a turn
-    // (one Claude had just started itself, say) waits there too.
+    // receipt lists them as still_queued). The CLI can cancel them with it
+    // (cancel_queued), but the SDK has no documented way to ask, so Stop ends
+    // the agent process instead; the steer goes back to the paused queue in
+    // the window. A prompt that went out behind a turn (one Claude had just
+    // started itself, say) waits there too.
     const promptQueued = session.adapter.capabilities.steering && session.promptBehindTurn === handle;
     if (session.pendingSteers?.size || promptQueued) {
       logger.debug(`[interruptQuery] session=${id} has ${session.pendingSteers?.size ?? 0} unread steer(s)${promptQueued ? ' and a prompt behind the turn' : ''}: stopping the process instead`);
       this.returnUnreadSteers(session, true);
       if (promptQueued) this.returnLinkNote(session);
-      return this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
+      return stopByEnding({ killTree: true });
     }
 
     const emit = session.emit ?? this.createEmitter(session);
@@ -2864,9 +2926,16 @@ class AgentSessionManager {
     // awaiting a tool decision.  The process is still alive, so these control
     // responses write cleanly (unlike stopQuery, which closes the transport
     // before resolving and trips "ProcessTransport is not ready for writing").
-    denyPendingPermissions(session, 'Query stopped by user', emit);
-    cancelElicitations(session);
-    cancelLimit(session.limits);
+    // A background agent works on and still waits for its answers, so with one
+    // running only what the turn itself surely asked is denied here. The agent
+    // takes back the rest of the turn's by itself (the requests' signals).
+    if (runningAgents(session).length > 0) {
+      this.denyTurnPermissions(session, 'Query stopped by user', emit);
+    } else {
+      denyPendingPermissions(session, 'Query stopped by user', emit);
+      cancelElicitations(session);
+      cancelLimit(session.limits);
+    }
     turnStopped(session.limits);
 
     // Interrupt the current turn.  The event loop in runQuery stays parked on
@@ -2890,7 +2959,7 @@ class AgentSessionManager {
         return;
       }
       // It may still be working on the turn, so its process tree goes first.
-      const stopped = this.stopQuery(id, () => this.endStoppedTurn(session), { killTree: true });
+      const stopped = stopByEnding({ killTree: true });
       settle();
       return await stopped;
     } finally {
@@ -2919,6 +2988,21 @@ class AgentSessionManager {
     // stopQuery) — this also clears the renderer's stoppingSession guard so
     // permission requests from the continuing query aren't suppressed.
     emit({ type: 'mode_sync', mode: session.permissionMode, source: 'session' });
+  }
+
+  /** Say in the thread what a Stop that ended the agent took with it (or what
+   *  `how` tells of), of what ran in the `background` then. Not what ended, and said so, since the
+   *  history was `asked` long. */
+  private sayEnded(session: ManagedSession, background: { taskId?: string; what: string }[], asked: number, how = `To stop the turn, ${session.adapter.displayName} had to be restarted. That also ended what it had in the background`): void {
+    const ended = new Set(session.eventHistory.slice(asked).map((e) => (e.type === 'task_notification' ? e.taskId : null)));
+    const lost = background.flatMap((b) => (b.taskId && ended.has(b.taskId) ? [] : [b.what]));
+    if (lost.length === 0) return;
+    const named = lost.length > 8 ? [...lost.slice(0, 7), `${lost.length - 7} more`] : lost;
+    session.emit?.({
+      type: 'status',
+      level: 'warning',
+      message: `${how}: ${named.join(', ')}.`,
+    });
   }
 
   /** The user stopped a turn by ending its agent, which reports no result for
@@ -3004,7 +3088,7 @@ class AgentSessionManager {
       link: (repoPath, told) => whileWaiting(session.limits, (async () => {
         const thread = await worktreeManager.getWorktreeOrManifest(session.id);
         if (!thread || session.destroying) throw new Error('The thread was closed.');
-        const name = path.basename(repoPath);
+        const name = projectName(repoPath, threadProjects(session));
         say({ type: 'status', message: `Making a worktree of ${name}…` });
         try {
           const made = await linkProject(thread, repoPath, { anyRepo: true });
@@ -3027,7 +3111,7 @@ class AgentSessionManager {
   private async takeLink(session: ManagedSession, handle: AgentQueryHandle, { link, links, warning }: MadeLink, told: boolean): Promise<void> {
     const running = session.queryHandle === handle && !this.stoppedRuns.has(handle) && !session.destroying;
     // One taken as it runs doesn't have the project's CLAUDE.md loaded.
-    const [note] = linkedProjectNotes([link], !running && session.adapter.capabilities.additionalDirectoryInstructions === true);
+    const [note] = linkedProjectNotes([link], !running && session.adapter.capabilities.additionalDirectoryInstructions === true, threadProjects({ repoPath: session.repoPath, linked: links }));
     // The agent died, and the thread was opened again with another.
     if (session.destroying && (this.sessions.has(session.id) || this.hasPendingSetup(session.id))) {
       await this.setLinked(session.id, links, linkChangeNote({ linked: note, warning }));
@@ -3117,7 +3201,7 @@ class AgentSessionManager {
    *  held the projects it was given as it ran: the next message has them. */
   private sayTakenLinks(session: ManagedSession): void {
     const taken = session.linked.filter((l) => session.takenLinks.has(folderKey(l.repoPath)));
-    for (const linked of linkedProjectNotes(taken, false)) {
+    for (const linked of linkedProjectNotes(taken, false, threadProjects(session))) {
       const note = linkChangeNote({ linked });
       if (!session.linkNote?.includes(note)) session.linkNote = `${note}${session.linkNote ?? ''}`;
     }
@@ -3215,7 +3299,7 @@ class AgentSessionManager {
       repoPath: session.repoPath,
       userAppend: session.userAppendPrompt,
       cavemanMode: settings.getSettings().cavemanMode,
-      linked: linkedProjectNotes(session.linked, session.adapter.capabilities.additionalDirectoryInstructions === true),
+      linked: linkedProjectNotes(session.linked, session.adapter.capabilities.additionalDirectoryInstructions === true, threadProjects(session)),
       otherProjects: unlinkedProjects(session.otherProjects, session.linked),
     });
     session.appendSystemPrompt = joinAppendedPrompt(parts);
@@ -3547,7 +3631,7 @@ class AgentSessionManager {
     const links = restarting ? undefined : closeLinking(id);
     if (!cutOff && !restarting) {
       for (const { threadId, project } of linksUnderway()) {
-        if (threadId === id) session.emit?.({ type: 'status', level: 'warning', message: `This thread was closed while ${project} was being added to it, so that was cut short and its worktree may lack copied files, submodules, dependencies or its setup command's work.` });
+        if (threadId === id) session.emit?.({ type: 'status', level: 'warning', message: `This thread was closed while ${projectName(project, threadProjects(session))} was being added to it, so that was cut short and its worktree may lack copied files, submodules, dependencies or its setup command's work.` });
       }
     }
 
@@ -3761,9 +3845,10 @@ class AgentSessionManager {
       // Projects being added to open threads: said in those before they
       // close, as nothing picks the setup up again.
       for (const { threadId, project } of linksUnderway()) {
-        this.sessions.get(threadId)?.emit?.({
+        const session = this.sessions.get(threadId);
+        session?.emit?.({
           type: 'status', level: 'warning',
-          message: linkCutOff(project),
+          message: linkCutOff(projectName(project, threadProjects(session))),
         });
       }
       const links = stopAllLinking().then((cut) => this.tellOfCutLinks(cut));
@@ -3794,7 +3879,8 @@ class AgentSessionManager {
     for (const { threadId, link } of cut) {
       // As it closes, a thread can still write over what its agent is to be told.
       await this.closing.get(threadId);
-      const [linked] = linkedProjectNotes([link], false);
+      const thread = await worktreeManager.getWorktreeOrManifest(threadId);
+      const [linked] = linkedProjectNotes([link], false, thread ? threadProjects(thread) : []);
       await this.tellWithFirstMessage(threadId, linkChangeNote({ linked, warning: linkCutOff(linked.name) }));
     }
   }
@@ -4172,16 +4258,19 @@ class AgentSessionManager {
     const session = this.sessions.get(id);
     if (!session) throw new Error(`Thread ${id} not found`);
 
-    // A running turn would keep editing files while, and after, they are
-    // restored. Stop it first; the query itself is restarted at the end.
-    if (this.isMidTurn(id)) await this.interruptQuery(id);
-
     // A checkpoint whose message is no longer in the conversation (rewound
     // away earlier, or from before a /clear) can only have its files restored.
     // Without this guard the fork point below would come back null and the
     // "rewind" would silently start a brand-new conversation.
     const inConversation = messageInThread(session, userMessageId);
-    if (options?.filesOnly || !inConversation) {
+    const filesOnly = !!options?.filesOnly || !inConversation;
+    if (filesOnly && !options?.conversationOnly) refuseWhileAgentsRun(session);
+
+    // A running turn would keep editing files while, and after, they are
+    // restored. Stop it first; the query itself is restarted at the end.
+    if (this.isMidTurn(id)) await this.interruptQuery(id);
+
+    if (filesOnly) {
       if (options?.conversationOnly) {
         throw new Error('That message is no longer part of the thread, so there is nothing to rewind. Its files can still be restored.');
       }
@@ -4191,9 +4280,27 @@ class AgentSessionManager {
       return;
     }
 
+    // Its background agents would too, and an interrupt leaves them running.
+    // Their process goes with them, as it does at the end, so that none of
+    // their commands is still writing.
+    let background: ReturnType<typeof inBackground> = [];
+    const asked = session.eventHistory.length;
+    if (runningAgents(session).length > 0) {
+      // While they still run: one refused must not have ended their work.
+      if (!options?.conversationOnly) await session.checkpoints.checkRestore(id, session.worktreePath, userMessageId);
+      background = inBackground(session);
+      await this.stopQuery(id, undefined, { killTree: true });
+      // The cut below may take out what showed them, and the restart then
+      // doesn't tell the window they are gone.
+      session.emit?.({ type: 'background_tasks_changed', tasks: [], restarted: true });
+    }
+
     const copy = options?.conversationOnly
       ? null
-      : await this.restoreKeeping(session, () => session.checkpoints.restore(id, session.worktreePath, userMessageId));
+      : await this.restoreKeeping(session, () => session.checkpoints.restore(id, session.worktreePath, userMessageId)).catch((err: unknown) => {
+        this.sayEnded(session, background, asked, `The rewind didn't finish, but it ended what ${session.adapter.displayName} had in the background`);
+        throw err;
+      });
 
     // Remove orphaned checkpoint refs for turns after the rewind point
     await session.checkpoints.pruneAfter(id, session.worktreePath, userMessageId);
@@ -4278,11 +4385,14 @@ class AgentSessionManager {
       session.pendingResumeAt = null;
     }
 
-    // Persist an empty provider session id in both cases. If the app dies
-    // before the restarted query's system_init persists the forked session's
-    // new id, an app-restart resume of the OLD id would bring the rewound
-    // messages back; degrading to a fresh conversation is the safe fallback.
-    worktreeManager.saveProviderSessionId(id, '').catch(() => { /* non-fatal */ });
+    // The restarted query's system_init, which has the forked session's new
+    // id, comes only with the next prompt. Until then, the old id is saved
+    // with the point to cut it at, and never alone: a reopened thread would
+    // bring the rewound messages back.
+    const save = session.providerSessionId && session.pendingResumeAt
+      ? worktreeManager.saveRewoundSession(id, { sessionId: session.providerSessionId, at: session.pendingResumeAt })
+      : worktreeManager.saveProviderSessionId(id, '');
+    save.catch(() => { /* non-fatal */ });
 
     // Restart the query. stopQuery() tears down the current handle and calls
     // runQuery(), which picks up pendingResumeAt (truncated fork resume) or —
@@ -4301,6 +4411,7 @@ class AgentSessionManager {
   async bringBackFiles(id: string, copy: string): Promise<void> {
     const session = this.sessions.get(id);
     if (!session) throw new Error(`Thread ${id} not found`);
+    refuseWhileAgentsRun(session);
     // A running turn would keep editing the files. An agent only starting
     // (after a rewind) edits nothing, so it isn't stopped and started again.
     if (turnInFlight(session)) await this.interruptQuery(id);

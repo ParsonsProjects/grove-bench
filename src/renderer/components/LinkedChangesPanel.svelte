@@ -57,7 +57,7 @@
   let entries = $derived(gitStatusStore.getEntries(id));
   let loading = $derived(gitStatusStore.isLoading(id));
   let isRunning = $derived(messageStore.getIsRunning(sessionId));
-  let name = $derived(sessionStore.repoDisplayName(repoPath));
+  let name = $derived(sessionStore.nameInThread(sessionId, repoPath));
   let isBranchScope = $derived(scope === 'branch');
   /** The one commit Committed shows, if picked. */
   let commit = $derived(isBranchScope ? gitStatusStore.getScope(id).commit : undefined);
@@ -118,9 +118,11 @@
   let sourceKey = $derived(`linked:${repoPath}:${commit ? `commit:${commit}` : isBranchScope ? `branch:${status.asPr ? 'pr:' : ''}${status.base ?? ''}` : 'working'}`);
   /** Said with each line comment the agent gets: the files are another
    *  project's, in the worktree the thread has of it (the prompt says
-   *  where). Not the path, which arrives with the status after the first
-   *  read: a comment written before it would then stop showing. */
-  let where = $derived(`in ${name}, in this thread's worktree of it`);
+   *  where), named with its own folder, as two can share a name. Not with
+   *  the worktree's path, which arrives with the status after the first
+   *  read, nor with `name`, which changes as projects are added: a comment
+   *  written before would then stop showing. */
+  let where = $derived(`in ${sessionStore.repoDisplayName(repoPath)} (the project at ${repoPath}), in this thread's worktree of it`);
   let commentContext = $derived(commit ? `${where}, commit ${commit.slice(0, 10)}` : isBranchScope ? `${where}, branch vs ${status.base ?? 'base'}` : `${where}, uncommitted`);
   let emptyTitle = $derived(
     !entries

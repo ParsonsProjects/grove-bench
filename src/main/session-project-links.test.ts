@@ -131,6 +131,34 @@ describe('project_link', () => {
     expect(ask).not.toHaveBeenCalled();
     await links.link(host, 'sdk');
     expect(ask).toHaveBeenCalledTimes(1);
+
+    // Saved, as a rewind or /clear takes it out of the history.
+    const save = vi.fn();
+    new SessionProjectLinks(history, [], save);
+    expect(save).toHaveBeenCalledExactlyOnceWith([api]);
+    new SessionProjectLinks(history, [api], save);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("names one that shares its folder's name with another project by its parent folder too", async () => {
+    session.repoPath = path.join(path.resolve('/mine'), 'api');
+    expect(await new SessionProjectLinks([]).link(host, api)).toContain('now also works in code/api.');
+    expect(asked[0].toolInput).toEqual({ project: 'code/api', path: api });
+    expect(JSON.stringify(asked[0].toolView)).toContain('change files in code/api, another of your projects');
+  });
+
+  it('saves a no, which holds without the history', async () => {
+    ask.mockResolvedValue(said(LEAVE_IT));
+    const save = vi.fn();
+    await expect(new SessionProjectLinks([], [], save).link(host, 'api')).rejects.toThrow("doesn't want");
+    expect(save).toHaveBeenCalledExactlyOnceWith([api]);
+
+    ask.mockClear();
+    await expect(new SessionProjectLinks([], [api], save).link(host, 'api')).rejects.toThrow("doesn't want");
+    expect(ask).not.toHaveBeenCalled();
+    host.beingAdded = () => true;
+    await new SessionProjectLinks([], [api], save).link(host, 'api');
+    expect(session.linked).toHaveLength(1);
   });
 
   it('asks again in a later turn when nobody answered, not in the same one', async () => {

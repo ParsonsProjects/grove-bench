@@ -60,10 +60,10 @@ function luminance(colour: string | number[]): number {
 
 /** `top` at `alpha` over `base`, blended in gamma-encoded sRGB as browsers
  *  do, as linear sRGB. */
-function over(base: string, top: string, alpha: number): number[] {
+function over(base: string | number[], top: string, alpha: number): number[] {
   const encode = (v: number) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
   const decode = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  const [b, t] = [linearRgb(base).map(encode), linearRgb(top).map(encode)];
+  const [b, t] = [(typeof base === 'string' ? linearRgb(base) : base).map(encode), linearRgb(top).map(encode)];
   return b.map((c, i) => decode(c * (1 - alpha) + t[i] * alpha));
 }
 
@@ -128,6 +128,26 @@ describe('light theme', () => {
     }
   });
 
+  it('keeps the palette at 4.5:1 on a selected or hovered row and on its own tint', () => {
+    const vars = lightVars();
+    const panel = vars.get('--card')!;
+    for (const name of [...vars.keys()].filter((k) => /^--color-[a-z]+-(400|500)$/.test(k))) {
+      const colour = vars.get(name)!;
+      for (const [on, bg] of [['selected', vars.get('--sidebar-accent')!], ['accent', vars.get('--accent')!], ['tint', over(panel, colour, 0.1)]] as const) {
+        expect({ name, on, ok: contrast(colour, bg) >= 4.5 }).toEqual({ name, on, ok: true });
+      }
+    }
+    // Text at part strength: the soft control tone, on the picked row too, and
+    // the line that shows a diff's hidden lines.
+    const soft = readFileSync(path.join(RENDERER, 'lib/control-tones.ts'), 'utf8').match(/text-(purple-\d+)\/(\d+)/)!;
+    for (const bg of [0, 0.5].map((alpha) => over(panel, vars.get('--accent')!, alpha))) {
+      expect(contrast(over(bg, vars.get(`--color-${soft[1]}`)!, Number(soft[2]) / 100), bg)).toBeGreaterThanOrEqual(4.5);
+    }
+    const hidden = readFileSync(path.join(RENDERER, 'components/DiffView.svelte'), 'utf8').match(/text-(cyan-\d+)\/(\d+) bg-(cyan-\d+)\/(\d+)/)!;
+    const bar = over(panel, vars.get(`--color-${hidden[3]}`)!, Number(hidden[4]) / 100);
+    expect(contrast(over(bar, vars.get(`--color-${hidden[1]}`)!, Number(hidden[2]) / 100), bar)).toBeGreaterThanOrEqual(4.5);
+  });
+
   it('keeps the focus ring at 3:1 on every background, in both themes', () => {
     const dark = css.slice(css.indexOf(':root {'), css.indexOf('@media (prefers-color-scheme: light)'));
     const darkVars = new Map([...dark.matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6});/g)].map((m) => [m[1], m[2]]));
@@ -149,4 +169,68 @@ describe('light theme', () => {
       expect({ tone, ok: contrast(colour(title), tint) >= 4.5 }).toEqual({ tone, ok: true });
     }
   });
+});
+
+describe('code colours', () => {
+  const ROOT = path.resolve(RENDERER, '../..');
+  const read = (file: string) => readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n').replace(/\/\*[\s\S]*?\*\//g, '');
+  const tailwind = read('node_modules/tailwindcss/theme.css');
+  const diffView = read('src/renderer/components/DiffView.svelte');
+
+  /** What each `.hljs-*` selector and `.diff-add`/`.diff-del` sets, in order. */
+  function rulesIn(source: string): Map<string, { color?: string; mark?: string }> {
+    const out = new Map<string, { color?: string; mark?: string }>();
+    for (const [, selectors, body] of source.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const color = body.match(/(?:^|[\s;])color:\s*(#[0-9a-f]{6})/)?.[1];
+      const mark = body.match(/--hl-mark:\s*(#[0-9a-f]{6}|initial)/)?.[1];
+      for (const selector of selectors.split(',').map((x) => x.trim())) {
+        if (!/^\.(hljs-|diff-(add|del)$)/.test(selector)) continue;
+        out.set(selector, { ...out.get(selector), ...(color ? { color } : {}), ...(mark ? { mark } : {}) });
+      }
+    }
+    return out;
+  }
+
+  /** globals.css's own code rules for a theme: those for both, then its own. */
+  function ours(theme: string): string {
+    const start = css.indexOf('/* Code colours the two GitHub themes');
+    const part = css.slice(start, css.indexOf('@layer base', start)).replace(/\/\*[\s\S]*?\*\//g, '');
+    const both = part.slice(0, part.indexOf('@media'));
+    const from = part.indexOf('{', part.indexOf(`@media (prefers-color-scheme: ${theme})`)) + 1;
+    return both + part.slice(from, part.indexOf('\n}', from));
+  }
+
+  for (const theme of ['light', 'dark']) {
+    it(`are 4.5:1 on panels, on added and removed lines and on the words that changed (${theme})`, () => {
+      const vars = theme === 'light' ? lightVars() : new Map([...css.slice(css.indexOf(':root {'), css.indexOf('@media (prefers-color-scheme: light)')).matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+      const palette = (name: string) => vars.get(`--color-${name}`) ?? tailwind.match(new RegExp(`--color-${name}:\\s*([^;]+);`))![1];
+      const rules = rulesIn(read(`node_modules/highlight.js/styles/github${theme === 'light' ? '' : '-dark'}.css`) + ours(theme));
+      const colours = [...rules].filter(([selector, r]) => r.color && selector.startsWith('.hljs-'));
+      expect(colours.length).toBeGreaterThan(20);
+
+      const weak: string[] = [];
+      const check = (what: string, colour: string, on: string | number[]) => {
+        const ratio = contrast(colour, on);
+        if (ratio < 4.5) weak.push(`${what} ${colour} ${ratio.toFixed(2)}`);
+      };
+      for (const base of [vars.get('--background')!, vars.get('--card')!]) {
+        for (const [selector, { color }] of colours) check(selector, color!, base);
+        for (const side of ['add', 'del']) {
+          const [, tint, alpha, text] = diffView.match(new RegExp(`class="group/line relative flex bg-([a-z]+-950)/(\\d+) text-([a-z]+-\\d+) [^"]*diff-${side}`))!;
+          const line = over(base, palette(tint), Number(alpha) / 100);
+          const [, r, g, b, strength] = diffView.match(new RegExp(`\\.diff-${side} [^{]*\\{ background-color: rgb\\((\\d+) (\\d+) (\\d+) / ([\\d.]+)\\)`))!;
+          const word = over(line, `#${[r, g, b].map((v) => Number(v).toString(16).padStart(2, '0')).join('')}`, Number(strength));
+          const sign = diffView.match(new RegExp(`diff-${side} [\\s\\S]*?text-([a-z]+-\\d+) select-none`))![1];
+          check(`${side} sign`, palette(sign), line);
+          check(`${side} text`, palette(text), line);
+          check(`${side} text, changed`, rules.get(`.diff-${side}`)?.mark ?? palette(text), word);
+          for (const [selector, { color, mark }] of colours) {
+            check(`${side} ${selector}`, color!, line);
+            check(`${side} ${selector}, changed`, mark && mark !== 'initial' ? mark : color!, word);
+          }
+        }
+      }
+      expect([...new Set(weak)]).toEqual([]);
+    });
+  }
 });

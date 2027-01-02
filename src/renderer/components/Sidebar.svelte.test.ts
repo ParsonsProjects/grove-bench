@@ -11,6 +11,7 @@ import { sessionPreviewStore } from '../stores/sessionPreviews.svelte.js';
 import { goalStore } from '../stores/goals.svelte.js';
 import { settingsStore } from '../stores/settings.svelte.js';
 import { prStore } from '../stores/pr.svelte.js';
+import { checkoutId } from '../../shared/checkout-id.js';
 import { panelStore } from '../stores/panels.svelte.js';
 import { mockGroveBench } from '../__mocks__/setup.js';
 import type { GitStatusResult } from '../../shared/types.js';
@@ -2564,6 +2565,24 @@ describe('Sidebar delete conversation', () => {
     expect(mockGroveBench.getLinkedStatus).toHaveBeenCalledWith('s2', { timeout: 15_000, loose: true });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled());
     store.repos = [];
+  });
+
+  it("leaves commits a squash merged PR of a linked project has out of the warning, as for the thread's own", async () => {
+    const headSha = 'b'.repeat(40);
+    mockGroveBench.getLinkedStatus.mockResolvedValueOnce([{
+      repoPath: '/repo-b', path: '/wt/b/s2', branch: 'fix-parser', uncommitted: 1, sync: null, base: 'main', unmerged: 2, loose: 0,
+    }]);
+    prStore.prsBySession = { [checkoutId('s2', '/repo-b')]: [{ number: 3, url: 'u', state: 'MERGED', baseRefName: 'main', headSha }] };
+    store.sessions = [{ id: 's2', branch: 'fix-parser', repoPath: '/repo-a', status: 'stopped', linkedRepos: ['/repo-b'] }] as any;
+    store.activeSessionId = null;
+    useView('projects');
+    render(Sidebar);
+    await fireEvent.click(await screen.findByTitle('Delete thread'));
+    await screen.findByTestId('destroy-linked-uncommitted');
+    await fireEvent.click(screen.getByLabelText('Also delete the branch'));
+    expect(mockGroveBench.getBranchCommits).toHaveBeenCalledWith(checkoutId('s2', '/repo-b'), 'main', { timeout: 15_000, merged: [headSha] });
+    expect(screen.queryByText(/2 commits on/)).toBeNull();
+    prStore.prsBySession = {};
   });
 
   it("asks for Delete anyway, once the branch is to go, when a linked branch's commits can't be checked", async () => {

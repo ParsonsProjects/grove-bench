@@ -26,6 +26,7 @@
 
   let thread = $derived(store.sessions.find((s) => s.id === sessionId));
   let options = $derived(linkedStore.linkableFor(sessionId));
+  const nameOf = (repo: string) => store.repoDisplayName(repo, thread && [thread.repoPath, ...(thread.linkedRepos ?? []), ...options]);
   let chosen = $state<string | null>(null);
   let linkingRepo = $derived(linkedStore.linkingIn(sessionId));
   let linking = $derived(linkingRepo !== null);
@@ -71,7 +72,7 @@
     if (!picked || linking || isRunning) return;
     error = '';
     const focus = focusWhenDone();
-    const name = store.repoDisplayName(picked);
+    const name = nameOf(picked);
     try {
       const said = await linkedStore.link(sessionId, picked);
       if (closed) {
@@ -129,7 +130,7 @@
               title={repo}
               disabled={linking}
             >
-              <span class="truncate">{store.repoDisplayName(repo)}</span>
+              <span class="truncate">{nameOf(repo)}</span>
             </button>
           {/each}
         </div>

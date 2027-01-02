@@ -12,7 +12,7 @@ vi.mock('./adapters/index.js', () => ({
 }));
 vi.mock('./logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
-import { checkNewBranch } from './new-branch.js';
+import { checkLinkedBranch, checkNewBranch, findBranch } from './new-branch.js';
 import { worktreeManager } from './worktree-manager.js';
 import { currentBranch } from './git.js';
 
@@ -132,6 +132,48 @@ describe('opening a branch that exists', () => {
   });
 });
 
+describe('findBranch', () => {
+  it('finds one pushed since the last fetch, whose commits a worktree then has', async () => {
+    const latest = pushed('feature/x', 'a.txt');
+    expect(await findBranch(repo, 'feature/x')).toEqual({ exists: true });
+    const made = await worktreeManager.create({ repoPath: repo, branchName: 'feature/x', useExisting: true, id: 'aaaaaaa1' });
+    expect(head(made.path)).toBe(latest);
+  });
+
+  it("doesn't go on with one origin has deleted, but does with yours", async () => {
+    pushed('old', 'a.txt');
+    git(repo, 'fetch', '-q');
+    git(other, 'push', '-q', 'origin', '--delete', 'old');
+    expect(await findBranch(repo, 'old')).toEqual({ exists: false });
+    git(repo, 'branch', '-q', 'old', 'origin/old');
+    const yours = git(repo, 'rev-parse', 'old');
+    expect(await findBranch(repo, 'old')).toEqual({ exists: true });
+    expect(git(repo, 'rev-parse', 'old')).toBe(yours);
+  });
+
+  it("goes by what was last fetched when origin doesn't answer, and says so of one it may have", async () => {
+    pushed('known', 'a.txt');
+    git(repo, 'fetch', '-q');
+    git(repo, 'remote', 'set-url', 'origin', path.join(tmp, 'gone.git'));
+    expect(await findBranch(repo, 'known')).toEqual({ exists: true });
+    expect(await findBranch(repo, 'feat')).toEqual({ exists: false, notice: expect.stringMatching(/^Couldn't ask origin whether it has a branch feat, so this starts a new one\. Git said: /) });
+    // Nobody else can have made this thread's placeholder.
+    expect(await findBranch(repo, 'grove/a1b2c3d4')).toEqual({ exists: false });
+  });
+
+  it('asks nothing of a project with no origin', async () => {
+    git(repo, 'remote', 'rename', 'origin', 'upstream');
+    expect(await findBranch(repo, 'feat')).toEqual({ exists: false });
+  });
+
+  it("says when origin's couldn't be fetched", async () => {
+    pushed('feat', 'a.txt');
+    // As a clone of one branch: others are fetched, but not kept.
+    git(repo, 'config', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main');
+    expect(await findBranch(repo, 'feat')).toEqual({ exists: false, notice: expect.stringContaining("origin has a branch feat, but it couldn't be fetched") });
+  });
+});
+
 describe('checkNewBranch', () => {
   it('takes a free name from a branch, tag, commit, or a branch pushed since the last fetch', async () => {
     git(repo, 'tag', 'v1');
@@ -166,5 +208,33 @@ describe('checkNewBranch', () => {
     git(tmp, 'init', '-q', '-b', 'trunk', empty);
     await expect(checkNewBranch(empty, 'feat', 'trunk')).rejects.toThrow('has no commits yet');
     expect(await currentBranch(empty)).toBe('trunk');
+  });
+});
+
+describe('checkLinkedBranch', () => {
+  const check = (branch: string, more: { exists?: boolean; base?: string } = {}) => checkLinkedBranch(repo, 'api', branch, { exists: false, base: 'main', ...more });
+
+  it('takes a free name, and a branch the project or its origin has', async () => {
+    await expect(check('feat')).resolves.toBeUndefined();
+    await expect(check('feat', { base: undefined })).resolves.toBeUndefined();
+    await expect(check('main', { exists: true })).resolves.toBeUndefined();
+    // Origin's can be checked out beside a tag of its name.
+    git(repo, 'tag', 'v1');
+    await expect(check('v1', { exists: true })).resolves.toBeUndefined();
+  });
+
+  it("says in which project git can't have the name", async () => {
+    git(repo, 'branch', '-q', 'feat');
+    git(repo, 'tag', 'v1');
+    await expect(check('feat/login')).rejects.toThrow('Git can\'t have a branch "feat/login" beside "feat", which api has.');
+    await expect(check('feat/login', { exists: true })).rejects.toThrow('beside "feat", which api has.');
+    await expect(check('v1')).rejects.toThrow('api has a tag "v1"');
+  });
+
+  it('says when there is nothing to start from', async () => {
+    await expect(check('feat', { base: 'nope' })).rejects.toThrow('There is no branch, tag or commit "nope" in api to start from.');
+    const empty = path.join(tmp, 'empty');
+    git(tmp, 'init', '-q', '-b', 'main', empty);
+    await expect(checkLinkedBranch(empty, 'api', 'feat', { exists: false, base: 'main' })).rejects.toThrow('api has no commits yet');
   });
 });

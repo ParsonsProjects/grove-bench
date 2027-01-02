@@ -5,7 +5,7 @@ vi.mock('./git.js', () => {
   const git = vi.fn();
   // Straight through to the mocked git; a test makes it give null (over its limit) itself.
   // No worktree index is found, so snapshots start from read-tree HEAD.
-  return { git, gitEnv: vi.fn(), gitExit: vi.fn(), gitPatch: vi.fn((args: string[], cwd: string) => git(args, cwd)), dotGitDir: vi.fn(() => Promise.resolve(null)), gitOperation: vi.fn(async () => null), gitOperationStartedAt: vi.fn(async () => null), inTheWay: vi.fn(async () => null) };
+  return { git, gitEnv: vi.fn(), gitExit: vi.fn(), gitPatch: vi.fn((args: string[], cwd: string) => git(args, cwd)), dotGitDir: vi.fn(() => Promise.resolve(null)), gitOperation: vi.fn(async () => null), gitOperationStartedAt: vi.fn(async () => null), inTheWay: vi.fn(async () => null), withGitEnv: (_env: unknown, work: () => unknown) => work() };
 });
 
 vi.mock('./logger.js', () => ({
@@ -27,13 +27,25 @@ vi.mock('node:fs', () => ({
   },
 }));
 
-import { git, gitEnv, gitPatch, dotGitDir } from './git.js';
+import { git, gitEnv, gitExit, gitPatch, dotGitDir, inTheWay } from './git.js';
 import { CheckpointManager } from './checkpoints.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const mockGit = vi.mocked(git);
 const mockGitEnv = vi.mocked(gitEnv);
+const mockGitExit = vi.mocked(gitExit);
+
+/** What diff-tree --raw gives for these paths, each one changed (M) or only
+ *  in the tree it compares from (D). */
+const rawDiff = (changes: Record<string, 'M' | 'D'>) => Object.entries(changes)
+  .map(([file, status]) => `:100644 ${status === 'D' ? '000000' : '100644'} ${'a'.repeat(40)} ${(status === 'D' ? '0' : 'b').repeat(40)} ${status}\0${file}\0`).join('');
+
+/** What diff --raw --numstat gives for these rows of counts. */
+const rowsOf = (numstat: string) => {
+  const rows = numstat.split('\n');
+  return rawDiff(Object.fromEntries(rows.map((row) => [row.split('\t')[2], 'M']))) + rows.map((row) => `${row}\0`).join('');
+};
 
 /** The message the last commit-tree was given on its standard input. */
 function lastCommitMsg(): string {
@@ -47,6 +59,8 @@ beforeEach(() => {
   // didn't use would be handed to the next test's git call.
   mockGit.mockReset();
   mockGitEnv.mockReset();
+  mockGitExit.mockReset();
+  mockGitExit.mockResolvedValue({ exitCode: 0, stderr: '' });
   vi.mocked(gitPatch).mockReset();
 });
 
@@ -55,6 +69,7 @@ describe('CheckpointManager', () => {
     it('runs correct git plumbing sequence and records uuid→ref mapping', async () => {
       mockGitEnv.mockResolvedValue(''); // read-tree, add
       mockGitEnv.mockResolvedValueOnce(''); // read-tree
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('abc123tree'); // write-tree
       mockGitEnv.mockResolvedValueOnce('def456commit'); // commit-tree
@@ -68,7 +83,7 @@ describe('CheckpointManager', () => {
         ['read-tree', 'HEAD'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
-        ['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
+        ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
         ['write-tree'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
@@ -170,6 +185,7 @@ describe('CheckpointManager', () => {
       const gitDir = path.resolve('/main/.git/worktrees/wt');
       const realIndex = path.join(gitDir, 'index');
       const snapshotIndex = path.join(gitDir, 'grove-snapshot-sess1.index');
+      const viewIndex = path.join(gitDir, 'grove-view-sess1.index');
       const exclude = path.resolve('/main/.git/info/exclude');
       /** Size and time of the files the index is kept against. */
       let stamps: Record<string, number>;
@@ -188,7 +204,7 @@ describe('CheckpointManager', () => {
         }) as unknown as typeof fs.promises.stat);
         added = '';
         mockGitEnv.mockImplementation(async (args: string[]) =>
-          args[0] === 'add' ? added : args[0] === 'write-tree' ? 'tree1' : args[0] === 'commit-tree' ? 'commit1' : '');
+          args.includes('add') ? added : args[0] === 'write-tree' ? 'tree1' : args[0] === 'commit-tree' ? 'commit1' : '');
         mockGit.mockResolvedValue('');
       });
 
@@ -199,7 +215,7 @@ describe('CheckpointManager', () => {
       });
 
       const copies = () => vi.mocked(fs.promises.copyFile).mock.calls.map(([from, to]) => [String(from), String(to)]);
-      const adds = () => mockGitEnv.mock.calls.filter(([args]) => args[0] === 'add');
+      const adds = () => mockGitEnv.mock.calls.filter(([args]) => args.includes('add'));
 
       it('starts as a copy of the worktree index beside it, and is kept for the next snapshot', async () => {
         const mgr = new CheckpointManager();
@@ -208,8 +224,8 @@ describe('CheckpointManager', () => {
 
         expect(copies()).toEqual([[realIndex, snapshotIndex]]);
         expect(adds()).toEqual([
-          [['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: snapshotIndex, LC_ALL: 'C' })],
-          [['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: snapshotIndex, LC_ALL: 'C' })],
+          [['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: snapshotIndex, LC_ALL: 'C' })],
+          [['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: snapshotIndex, LC_ALL: 'C' })],
         ]);
         expect(mockGitEnv).not.toHaveBeenCalledWith(['read-tree', 'HEAD'], expect.anything(), expect.anything());
         // No temp files: the only file removed is a lock a quit snapshot left.
@@ -238,9 +254,9 @@ describe('CheckpointManager', () => {
 
         expect(copies()).toHaveLength(2);
         expect(adds().map(([args]) => args)).toEqual([
-          ['add', '-A', '--verbose'],
-          ['add', '-A', '--verbose'], ['add', '-A', '--verbose'],
-          ['add', '-A', '--verbose'],
+          ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'],
+          ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'],
+          ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'],
         ]);
       });
 
@@ -264,12 +280,12 @@ describe('CheckpointManager', () => {
         expect(adds()[0][2]).toMatchObject({ GIT_INDEX_FILE: snapshotIndex });
       });
 
-      it('is shared by the diff views one snapshot at a time, and deleted with the thread', async () => {
+      it('has one beside it for the diff views, used one snapshot at a time, and both are deleted with the thread', async () => {
         const mgr = new CheckpointManager();
         let running = 0;
         let most = 0;
         mockGitEnv.mockImplementation(async (args: string[]) => {
-          if (args[0] !== 'add') return args[0] === 'write-tree' ? 'tree1' : 'commit1';
+          if (!args.includes('add')) return args[0] === 'write-tree' ? 'tree1' : 'commit1';
           most = Math.max(most, ++running);
           await new Promise((r) => setTimeout(r, 5));
           running--;
@@ -290,6 +306,7 @@ describe('CheckpointManager', () => {
 
         await mgr.cleanup('sess1', '/repo');
         expect(vi.mocked(fs.promises.rm)).toHaveBeenCalledWith(snapshotIndex, { force: true });
+        expect(vi.mocked(fs.promises.rm)).toHaveBeenCalledWith(viewIndex, { force: true });
       });
     });
 
@@ -307,6 +324,70 @@ describe('CheckpointManager', () => {
 
       expect(mockGitEnv).toHaveBeenCalledWith(['read-tree', '--empty'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) }));
       expect(mockGit).toHaveBeenCalledWith(['update-ref', 'refs/grove/checkpoints/sess1/turn/1', 'commit-unborn'], '/repo');
+    });
+  });
+
+  describe('files git cannot read', () => {
+    it('names them first in the Rewind preview, if they may have changed since', async () => {
+      const leftOut = ['edited.ts', 'deleted.ts', 'as-it-was.ts'].map((file) => ({ path: file, why: 'unreadable' }));
+      const note = `left-out=${encodeURIComponent(JSON.stringify(leftOut))}`;
+      mockGitEnv.mockResolvedValue('tree');
+      mockGit.mockImplementation(async (args: string[]) => {
+        if (args.includes('--format=%ct %s')) return `1000 grove checkpoint turn=1 uuid=uuid-1 ${note}`;
+        if (args.includes('--format=%(refname) %(subject)')) return `refs/grove/checkpoints/sess1/turn/1 grove checkpoint turn=1 uuid=uuid-1 ${note}`;
+        return '';
+      });
+      const at = (ms: number) => ({ isDirectory: () => false, mtimeMs: ms, ctimeMs: ms }) as fs.Stats;
+      vi.mocked(fs.promises.lstat).mockImplementation(async (file) => {
+        if (String(file).endsWith('edited.ts')) return at(1_000_500);
+        if (String(file).endsWith('as-it-was.ts')) return at(999_000);
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+      const preview = await new CheckpointManager().diff('sess1', '/repo', 'uuid-1');
+      vi.mocked(fs.promises.lstat).mockImplementation(async () => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+      expect(preview).toBe("A rewind leaves these as they are, as checkpoints leave them out: edited.ts (couldn't be read), deleted.ts (couldn't be read).\n\n(no changes)");
+    });
+
+    const failed = (stderr: string) => Object.assign(new Error('Command failed with exit code 128'), { stderr, stdout: '' });
+    const unreadable = (file: string) => `error: open("${file}"): Permission denied\nerror: unable to index file '${file}'\n`;
+    /** What each `git add` in turn fails with, until one goes through. */
+    const failAdds = (...errors: string[]) => {
+      mockGit.mockResolvedValue('');
+      mockGitEnv.mockImplementation(async (args: string[]) => {
+        const error = args.includes('add') ? errors.shift() : undefined;
+        if (error) throw failed(error);
+        return args[0] === 'write-tree' ? 'tree1' : args[0] === 'commit-tree' ? 'commit1' : '';
+      });
+    };
+
+    it('leaves them out, goes on, and notes which in the checkpoint', async () => {
+      failAdds(`${unreadable('app.mdf')}fatal: adding files failed\n`, unreadable('app.mdf') + unreadable("data/it's.ldf"));
+      const onLeftOut = vi.fn();
+      expect(await new CheckpointManager().capture('sess1', '/repo', 'uuid-1', 'hello', onLeftOut)).toBe(true);
+      expect(onLeftOut).toHaveBeenCalledWith([{ path: 'app.mdf', why: 'unreadable' }, { path: "data/it's.ldf", why: 'unreadable' }]);
+
+      const adds = mockGitEnv.mock.calls.map(([args]) => args).filter((args) => args.includes('add'));
+      expect(adds.at(-1)).toEqual(['-c', 'core.safecrlf=false', 'add', '-A', '--verbose', '--ignore-errors', '--', ':/', ':(top,exclude,literal)app.mdf', ":(top,exclude,literal)data/it's.ldf"]);
+      const [subject, , body] = lastCommitMsg().split('\n');
+      expect(subject).toMatch(/^grove checkpoint turn=1 uuid=uuid-1 left-out=\S+$/);
+      expect(JSON.parse(decodeURIComponent(subject.split('left-out=')[1]))).toEqual([{ path: 'app.mdf', why: 'unreadable' }, { path: "data/it's.ldf", why: 'unreadable' }]);
+      expect(body).toBe('text=hello');
+    });
+
+    it('gives git the paths on its input when they are too many for a command line', async () => {
+      const files = Array.from({ length: 400 }, (_, i) => `${'folder/'.repeat(8)}${i}.mdf`);
+      failAdds(unreadable(files[0]), files.map(unreadable).join(''));
+      expect(await new CheckpointManager().capture('sess1', '/repo', 'uuid-1')).toBe(true);
+
+      const last = mockGitEnv.mock.calls.filter(([args]) => args.includes('add')).at(-1)!;
+      expect(last[0].slice(-2)).toEqual(['--pathspec-from-file=-', '--pathspec-file-nul']);
+      expect(last[3]?.split('\0')).toEqual([':/', ...files.map((file) => `:(top,exclude,literal)${file}`)]);
+    });
+
+    it('takes no checkpoint when the files can be read but not stored', async () => {
+      const full = "error: unable to write file .git/objects/ab/cd: No space left on device\nerror: a.ts: failed to insert into database\nerror: unable to index file 'a.ts'\nfatal: adding files failed\n";
+      failAdds(full, full);
+      expect(await new CheckpointManager().capture('sess1', '/repo', 'uuid-1')).toBe(false);
     });
   });
 
@@ -361,7 +442,7 @@ describe('CheckpointManager', () => {
   });
 
   describe('restore()', () => {
-    it('restores, deletes the new files the copy has, then unstages', async () => {
+    it('unstages, deletes the new files the copy has, then writes those that differ', async () => {
       // Set up a captured checkpoint first
       mockGitEnv.mockResolvedValue('');
       mockGit.mockResolvedValue('oid');
@@ -371,35 +452,60 @@ describe('CheckpointManager', () => {
       mockGit.mockReset();
       const order: string[] = [];
       mockGit.mockImplementation(async (args: string[]) => {
-        order.push(args.includes('--others') ? 'ls-files --others' : args[0]);
+        order.push(args[0]);
+        if (args.includes('--show-prefix')) return '';
         if (args[0] === 'rev-parse') return 'abc123';
-        // Untracked once restored: one made since, and one that was ignored
-        // when the copy was made, so the copy doesn't have it.
-        if (args[0] === 'ls-files') return args.includes('--others') ? 'src/new.ts\0.env.local\0' : '';
-        if (args[0] === 'ls-tree') return 'src\n';
-        if (args[0] === 'diff-tree') return args.at(-1) === 'kept1' ? 'src/new.ts\0' : '';
+        if (args.includes('--raw')) return rawDiff({ 'src/a.ts': 'M', 'src/new.ts': 'D', '.env.local': 'D' });
+        if (args[0] === 'check-ignore') return '.env.local\0';
         return '';
       });
       mockGitEnv.mockImplementation(async (args: string[]) => (args[0] === 'commit-tree' ? 'kept1\n' : 'tree'));
+      mockGitExit.mockImplementation(async (args: string[]) => {
+        order.push(args[0]);
+        return { exitCode: 0, stderr: '' };
+      });
+      vi.mocked(inTheWay).mockImplementation(async (_cwd, rel) => ({ path: rel, folder: rel === 'src' }));
       vi.mocked(fs.promises.rm).mockClear();
 
       await mgr.restore('sess1', '/repo', 'uuid-1');
+      vi.mocked(inTheWay).mockImplementation(async () => null);
 
       expect(mockGit).toHaveBeenCalledWith(
         ['rev-parse', expect.stringContaining('refs/grove/checkpoints/sess1/')], '/repo'
       );
-      expect(mockGit).toHaveBeenCalledWith(
-        ['restore', '--no-recurse-submodules', '--source', 'abc123', '--worktree', '--staged', '--', '.'], '/repo'
+      expect(mockGitEnv).toHaveBeenCalledWith(['read-tree', 'abc123'], '/repo', expect.anything());
+      expect(mockGitExit).toHaveBeenCalledWith(
+        ['checkout-index', '-f', '-u', '-z', '--stdin'], '/repo', expect.objectContaining({ input: 'src/a.ts\0' })
       );
       expect(mockGit).toHaveBeenCalledWith(
         ['reset', '--quiet', '--', '.'], '/repo'
       );
-      expect(order.indexOf('restore')).toBeLessThan(order.indexOf('ls-files --others'));
-      expect(order.indexOf('ls-files --others')).toBeLessThan(order.indexOf('reset'));
+      expect(order.indexOf('reset')).toBeLessThan(order.indexOf('check-ignore'));
+      expect(order.indexOf('check-ignore')).toBeLessThan(order.indexOf('checkout-index'));
       const deleted = vi.mocked(fs.promises.rm).mock.calls.map(([file]) => file);
       expect(deleted).toContain(path.join('/repo', 'src/new.ts'));
       expect(deleted).not.toContain(path.join('/repo', '.env.local'));
       expect(order).not.toContain('clean');
+    });
+
+    it('leaves alone a file it could not read at the checkpoint', async () => {
+      const mgr = new CheckpointManager();
+      const note = ` left-out=${encodeURIComponent(JSON.stringify([{ path: 'app.mdf', why: 'unreadable' }]))}`;
+      mockGitEnv.mockResolvedValue('tree');
+      mockGit.mockImplementation(async (args: string[]) => {
+        if (args.includes('--raw')) return rawDiff({ 'app.mdf': 'D', 'new.ts': 'D' });
+        if (args.includes('--format=%s')) return `grove checkpoint turn=1 uuid=uuid-1${note}`;
+        if (args.includes('--format=%(refname) %(subject)')) return `refs/grove/checkpoints/sess1/turn/1 grove checkpoint turn=1 uuid=uuid-1${note}`;
+        return args[0] === 'rev-parse' && !args.includes('--show-prefix') ? 'abc123' : '';
+      });
+      vi.mocked(inTheWay).mockImplementation(async (_cwd, rel) => ({ path: rel, folder: false }));
+
+      await mgr.restore('sess1', '/repo', 'uuid-1');
+      vi.mocked(inTheWay).mockImplementation(async () => null);
+
+      const deleted = vi.mocked(fs.promises.rm).mock.calls.map(([file]) => file);
+      expect(deleted).toContain(path.join('/repo', 'new.ts'));
+      expect(deleted).not.toContain(path.join('/repo', 'app.mdf'));
     });
 
     it('throws when uuid not found', async () => {
@@ -424,7 +530,7 @@ describe('CheckpointManager', () => {
       await expect(mgr.restore('sess1', '/repo', 'uuid-1'))
         .rejects.toThrow("Couldn't keep a copy of the files as they are, so none were restored: disk full");
       const commands = mockGit.mock.calls.map(([args]) => args[0]);
-      expect(commands).not.toContain('restore');
+      expect(mockGitExit).not.toHaveBeenCalled();
       expect(commands).not.toContain('reset');
     });
 
@@ -436,10 +542,11 @@ describe('CheckpointManager', () => {
       await mgr.capture('sess1', '/repo', 'uuid-1');
       mockGit.mockReset();
       mockGit.mockImplementation(async (args: string[]) => {
-        if (args[0] === 'ls-files') return args.includes('--others') ? 'locked.ts\0' : '';
-        if (args[0] === 'diff-tree') return args.at(-1) === 'kept1' ? 'locked.ts\0' : '';
+        if (args.includes('--raw')) return rawDiff({ 'locked.ts': 'D' });
+        if (['ls-files', 'diff-tree', 'check-ignore'].includes(args[0]) || args.includes('--show-prefix')) return '';
         return args[0] === 'for-each-ref' ? '' : 'abc123';
       });
+      vi.mocked(inTheWay).mockImplementation(async (_cwd, rel) => ({ path: rel, folder: false }));
       vi.mocked(fs.promises.rm).mockImplementation(async (file) => {
         if (String(file).endsWith('locked.ts')) throw new Error('EBUSY: resource busy or locked');
       });
@@ -447,8 +554,9 @@ describe('CheckpointManager', () => {
 
       const err = await mgr.restore('sess1', '/repo', 'uuid-1').catch((e: unknown) => e);
       vi.mocked(fs.promises.rm).mockImplementation(async () => {});
+      vi.mocked(inTheWay).mockImplementation(async () => null);
       expect(err).toMatchObject({ copy: 'kept1' });
-      expect((err as Error).message).toBe("Couldn't finish restoring the files, so some may have changed: EBUSY: resource busy or locked");
+      expect((err as Error).message).toBe("Couldn't restore locked.ts: another program may have it open. Everything else went back. Close that program, then try again.");
     });
 
     // A checkpoint taken mid-restore would record half-restored files.
@@ -458,24 +566,24 @@ describe('CheckpointManager', () => {
       const mgr = new CheckpointManager();
       await mgr.capture('sess1', '/repo', 'uuid-1');
       mockGit.mockReset();
-      let finishList!: () => void;
+      let finishReset!: () => void;
       const order: string[] = [];
       mockGit.mockImplementation(async (args: string[]) => {
         order.push(args[0] === 'update-ref' ? `update-ref ${args[1]}` : args[0]);
-        if (args.includes('--others')) await new Promise<void>((r) => { finishList = r; });
+        if (args[0] === 'reset') await new Promise<void>((r) => { finishReset = r; });
         return ['for-each-ref', 'diff-tree', 'ls-files'].includes(args[0]) ? '' : 'abc123';
       });
 
       const restoring = mgr.restore('sess1', '/repo', 'uuid-1');
-      await vi.waitFor(() => expect(finishList).toBeDefined());
+      await vi.waitFor(() => expect(finishReset).toBeDefined());
       const capturing = mgr.capture('sess1', '/repo', 'uuid-2');
       await new Promise((r) => setTimeout(r, 20));
       expect(order.some((c) => c.includes('/turn/2'))).toBe(false);
 
-      finishList();
+      finishReset();
       await restoring;
       await capturing;
-      expect(order.indexOf('reset')).toBeLessThan(order.findIndex((c) => c.includes('/turn/2')));
+      expect(order.some((c) => c.includes('/turn/2'))).toBe(true);
     });
 
     // Each copy's parent is the one before, so none becomes unreachable.
@@ -489,7 +597,7 @@ describe('CheckpointManager', () => {
       mockGitEnv.mockImplementation(async (args: string[]) => (args[0] === 'commit-tree' ? 'kept2\n' : 'tree'));
 
       expect(await mgr.restore('sess1', '/repo', 'uuid-1')).toBe('kept2');
-      expect(mockGitEnv).toHaveBeenCalledWith(['commit-tree', 'tree', '-p', 'previous', '-m', 'grove kept files'], '/repo', expect.anything());
+      expect(mockGitEnv).toHaveBeenCalledWith(['commit-tree', 'tree', '-p', 'previous'], '/repo', expect.anything(), 'grove kept files');
     });
   });
 
@@ -504,8 +612,10 @@ describe('CheckpointManager', () => {
       mockGitEnv.mockClear();
       // diff() builds the current working tree in a temp index, then tree-vs-tree diffs.
       mockGitEnv.mockResolvedValueOnce(''); // read-tree HEAD
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('currentTreeOid'); // write-tree
+      mockGit.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce(''); // the checkpoint's subject, ls-files -v, diff-tree
       mockGit.mockResolvedValueOnce('diff --git a/new.ts b/new.ts\n+added line'); // git diff
 
       const result = await mgr.diff('sess1', '/repo', 'uuid-1');
@@ -516,7 +626,7 @@ describe('CheckpointManager', () => {
         ['read-tree', 'HEAD'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
-        ['add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
+        ['-c', 'core.safecrlf=false', 'add', '-A', '--verbose'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
       );
       expect(mockGitEnv).toHaveBeenCalledWith(
         ['write-tree'], '/repo', expect.objectContaining({ GIT_INDEX_FILE: expect.any(String) })
@@ -535,9 +645,11 @@ describe('CheckpointManager', () => {
       await mgr.capture('sess1', '/repo', 'uuid-1');
 
       mockGitEnv.mockResolvedValueOnce(''); // read-tree
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('currentTreeOid'); // write-tree
       vi.mocked(gitPatch).mockResolvedValueOnce(null); // the diff, over the limit
+      mockGit.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce(''); // the checkpoint's subject, ls-files -v, diff-tree
       mockGit.mockResolvedValueOnce(' big.txt | 20000 ++++----\n 1 file changed');
       expect(await mgr.diff('sess1', '/repo', 'uuid-1')).toBe('The full diff is too long to show here. The files it changes:\n\n big.txt | 20000 ++++----\n 1 file changed');
       expect(gitPatch).toHaveBeenCalledWith(['diff', '--no-color', expect.stringContaining('refs/grove/checkpoints/sess1/'), 'currentTreeOid', '--', '.'], '/repo', 250_000);
@@ -559,8 +671,10 @@ describe('CheckpointManager', () => {
       mockGit.mockClear();
       mockGitEnv.mockClear();
       mockGitEnv.mockResolvedValueOnce(''); // read-tree
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('currentTreeOid'); // write-tree
+      mockGit.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce(''); // the checkpoint's subject, ls-files -v, diff-tree
       mockGit.mockResolvedValueOnce(''); // empty diff
 
       const result = await mgr.diff('sess1', '/repo', 'uuid-1');
@@ -743,6 +857,7 @@ describe('CheckpointManager', () => {
     it('includes text in commit message with double newline for body separation', async () => {
       mockGitEnv.mockResolvedValue('');
       mockGitEnv.mockResolvedValueOnce(''); // read-tree
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('tree1'); // write-tree
       mockGitEnv.mockResolvedValueOnce('commit1'); // commit-tree
@@ -765,6 +880,7 @@ describe('CheckpointManager', () => {
     it('strips \\r\\n from text for Windows compatibility', async () => {
       mockGitEnv.mockResolvedValue('');
       mockGitEnv.mockResolvedValueOnce('');
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce('');
       mockGitEnv.mockResolvedValueOnce('tree1');
       mockGitEnv.mockResolvedValueOnce('commit1');
@@ -780,6 +896,7 @@ describe('CheckpointManager', () => {
     it('truncates text to 200 characters', async () => {
       mockGitEnv.mockResolvedValue('');
       mockGitEnv.mockResolvedValueOnce('');
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce('');
       mockGitEnv.mockResolvedValueOnce('tree1');
       mockGitEnv.mockResolvedValueOnce('commit1');
@@ -797,6 +914,7 @@ describe('CheckpointManager', () => {
     it('omits text line when text is empty', async () => {
       mockGitEnv.mockResolvedValue('');
       mockGitEnv.mockResolvedValueOnce('');
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce('');
       mockGitEnv.mockResolvedValueOnce('tree1');
       mockGitEnv.mockResolvedValueOnce('commit1');
@@ -814,12 +932,12 @@ describe('CheckpointManager', () => {
   describe('markCleared()', () => {
     it('captures a __clear__ sentinel through the normal capture path, continuing the turn count', async () => {
       mockGitEnv.mockResolvedValue('');
-      mockGitEnv.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce('tree1').mockResolvedValueOnce('commit1');
+      mockGitEnv.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce('tree1').mockResolvedValueOnce('commit1');
       mockGit.mockResolvedValueOnce('');
       const mgr = new CheckpointManager();
       await mgr.capture('sess1', '/repo', 'uuid-1');
 
-      mockGitEnv.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce('tree2').mockResolvedValueOnce('commit2');
+      mockGitEnv.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce('tree2').mockResolvedValueOnce('commit2');
       mockGit.mockResolvedValueOnce('');
       await mgr.markCleared('sess1', '/repo');
 
@@ -944,6 +1062,7 @@ describe('CheckpointManager', () => {
       mockGitEnv.mockResolvedValue('');
       mockGit.mockClear();
       mockGitEnv.mockResolvedValueOnce('');
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce('');
       mockGitEnv.mockResolvedValueOnce('newtree');
       mockGit.mockResolvedValueOnce('newcommit');
@@ -993,14 +1112,15 @@ describe('CheckpointManager', () => {
       mockGit.mockResolvedValueOnce(REFS_OUTPUT); // listRefs
       // writeWorkingTree
       mockGitEnv.mockResolvedValueOnce(''); // read-tree
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('wtTree'); // write-tree
       // numstat turn/2 → turn/3 (binary file counts as changed, no lines)
-      mockGit.mockResolvedValueOnce('10\t2\tsrc/a.ts\n-\t-\tassets/img.png');
+      mockGit.mockResolvedValueOnce(rowsOf('10\t2\tsrc/a.ts\n-\t-\tassets/img.png'));
       // numstat turn/3 → working tree
-      mockGit.mockResolvedValueOnce('1\t1\tsrc/b.ts');
+      mockGit.mockResolvedValueOnce(rowsOf('1\t1\tsrc/b.ts'));
       // cumulative: oldest ref (baseline) → working tree
-      mockGit.mockResolvedValueOnce('11\t3\tsrc/a.ts\n1\t1\tsrc/b.ts\n-\t-\tassets/img.png');
+      mockGit.mockResolvedValueOnce(rowsOf('11\t3\tsrc/a.ts\n1\t1\tsrc/b.ts\n-\t-\tassets/img.png'));
 
       const result = await mgr.history('sess1', '/repo');
 
@@ -1013,17 +1133,17 @@ describe('CheckpointManager', () => {
 
       // Per-turn diff is checkpoint N vs checkpoint N+1
       expect(mockGit).toHaveBeenCalledWith(
-        ['diff', '--numstat', 'refs/grove/checkpoints/sess1/turn/2', 'refs/grove/checkpoints/sess1/turn/3', '--', '.'],
+        ['diff', '--raw', '--numstat', '-z', '--no-abbrev', 'refs/grove/checkpoints/sess1/turn/2', 'refs/grove/checkpoints/sess1/turn/3', '--', '.'],
         '/repo'
       );
       // The latest turn diffs against the working tree snapshot
       expect(mockGit).toHaveBeenCalledWith(
-        ['diff', '--numstat', 'refs/grove/checkpoints/sess1/turn/3', 'wtTree', '--', '.'],
+        ['diff', '--raw', '--numstat', '-z', '--no-abbrev', 'refs/grove/checkpoints/sess1/turn/3', 'wtTree', '--', '.'],
         '/repo'
       );
       // Cumulative total anchors at the oldest ref (baseline)
       expect(mockGit).toHaveBeenCalledWith(
-        ['diff', '--numstat', 'refs/grove/checkpoints/sess1/turn/1', 'wtTree', '--', '.'],
+        ['diff', '--raw', '--numstat', '-z', '--no-abbrev', 'refs/grove/checkpoints/sess1/turn/1', 'wtTree', '--', '.'],
         '/repo'
       );
     });
@@ -1036,16 +1156,16 @@ describe('CheckpointManager', () => {
         `refs/grove/checkpoints/sess1/turn/3${SEP}grove checkpoint turn=3 uuid=__clear__${SEP}\n` +
         `refs/grove/checkpoints/sess1/turn/4${SEP}grove checkpoint turn=4 uuid=uuid-b${SEP}text=after`
       );
-      mockGitEnv.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce('wtTree');
-      mockGit.mockResolvedValueOnce('1\t0\ta'); // turn/2 → turn/3 (clear marker)
-      mockGit.mockResolvedValueOnce('2\t0\tb'); // turn/4 → working tree
-      mockGit.mockResolvedValueOnce('3\t0\tc'); // total
+      mockGitEnv.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce('wtTree');
+      mockGit.mockResolvedValueOnce(rowsOf('1\t0\ta')); // turn/2 → turn/3 (clear marker)
+      mockGit.mockResolvedValueOnce(rowsOf('2\t0\tb')); // turn/4 → working tree
+      mockGit.mockResolvedValueOnce(rowsOf('3\t0\tc')); // total
 
       const result = await mgr.history('sess1', '/repo');
 
       expect(result.entries.map(e => e.uuid)).toEqual(['uuid-b', 'uuid-a']);
       expect(mockGit).toHaveBeenCalledWith(
-        ['diff', '--numstat', 'refs/grove/checkpoints/sess1/turn/2', 'refs/grove/checkpoints/sess1/turn/3', '--', '.'],
+        ['diff', '--raw', '--numstat', '-z', '--no-abbrev', 'refs/grove/checkpoints/sess1/turn/2', 'refs/grove/checkpoints/sess1/turn/3', '--', '.'],
         '/repo'
       );
     });
@@ -1068,6 +1188,7 @@ describe('CheckpointManager', () => {
         `refs/grove/checkpoints/sess1/turn/1${SEP}grove checkpoint turn=1 uuid=uuid-a${SEP}text=only`
       );
       mockGitEnv.mockResolvedValueOnce('');
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce('');
       mockGitEnv.mockResolvedValueOnce('wtTree');
       mockGit.mockRejectedValueOnce(new Error('bad diff')); // per-turn numstat
@@ -1086,6 +1207,7 @@ describe('CheckpointManager', () => {
 
     function mockWorkingTree(oid: string) {
       mockGitEnv.mockResolvedValueOnce(''); // read-tree
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce(oid); // write-tree
     }
@@ -1096,9 +1218,9 @@ describe('CheckpointManager', () => {
       // First call: all three numstats run
       mockGit.mockResolvedValueOnce(REFS_WITH_OIDS);
       mockWorkingTree('wtTree');
-      mockGit.mockResolvedValueOnce('10\t2\tsrc/a.ts'); // turn/2 → turn/3
-      mockGit.mockResolvedValueOnce('1\t1\tsrc/b.ts'); // turn/3 → wtTree
-      mockGit.mockResolvedValueOnce('11\t3\tsrc/a.ts\n1\t1\tsrc/b.ts'); // baseline → wtTree
+      mockGit.mockResolvedValueOnce(rowsOf('10\t2\tsrc/a.ts')); // turn/2 → turn/3
+      mockGit.mockResolvedValueOnce(rowsOf('1\t1\tsrc/b.ts')); // turn/3 → wtTree
+      mockGit.mockResolvedValueOnce(rowsOf('11\t3\tsrc/a.ts\n1\t1\tsrc/b.ts')); // baseline → wtTree
       const first = await mgr.history('sess1', '/repo');
       const numstatCallsAfterFirst = mockGit.mock.calls.filter((c) => c[0][0] === 'diff').length;
       expect(numstatCallsAfterFirst).toBe(3);
@@ -1132,21 +1254,21 @@ describe('CheckpointManager', () => {
       const mgr = new CheckpointManager();
       mockGit.mockResolvedValueOnce(REFS_WITH_OIDS);
       mockWorkingTree('wtTree');
-      mockGit.mockResolvedValueOnce('10\t2\tsrc/a.ts');
-      mockGit.mockResolvedValueOnce('1\t1\tsrc/b.ts');
-      mockGit.mockResolvedValueOnce('11\t3\tsrc/a.ts\n1\t1\tsrc/b.ts');
+      mockGit.mockResolvedValueOnce(rowsOf('10\t2\tsrc/a.ts'));
+      mockGit.mockResolvedValueOnce(rowsOf('1\t1\tsrc/b.ts'));
+      mockGit.mockResolvedValueOnce(rowsOf('11\t3\tsrc/a.ts\n1\t1\tsrc/b.ts'));
       await mgr.history('sess1', '/repo');
       mockGit.mockClear();
 
       mockGit.mockResolvedValueOnce(REFS_WITH_OIDS);
       mockWorkingTree('wtTree2');
-      mockGit.mockResolvedValueOnce('5\t5\tsrc/b.ts'); // turn/3 → wtTree2
-      mockGit.mockResolvedValueOnce('15\t7\tsrc/a.ts\n5\t5\tsrc/b.ts'); // baseline → wtTree2
+      mockGit.mockResolvedValueOnce(rowsOf('5\t5\tsrc/b.ts')); // turn/3 → wtTree2
+      mockGit.mockResolvedValueOnce(rowsOf('15\t7\tsrc/a.ts\n5\t5\tsrc/b.ts')); // baseline → wtTree2
       const result = await mgr.history('sess1', '/repo');
 
       const diffCalls = mockGit.mock.calls.filter((c) => c[0][0] === 'diff');
       expect(diffCalls).toHaveLength(2);
-      expect(diffCalls.every((c) => c[0][3] === 'wtTree2')).toBe(true);
+      expect(diffCalls.every((c) => c[0][6] === 'wtTree2')).toBe(true);
       expect(result.entries.find((e) => e.uuid === 'uuid-a')).toMatchObject({ additions: 10, deletions: 2 });
       expect(result.entries.find((e) => e.uuid === 'uuid-b')).toMatchObject({ additions: 5, deletions: 5 });
       expect(result.total).toEqual({ filesChanged: 2, additions: 20, deletions: 12 });
@@ -1181,6 +1303,7 @@ describe('CheckpointManager', () => {
       mockGitEnv.mockClear();
       mockGit.mockResolvedValueOnce(refLine(1, 'uuid-a')); // listRefs
       mockGitEnv.mockResolvedValueOnce(''); // read-tree
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('wtTree'); // write-tree
       expect(await mgr.range('sess1', '/repo', 'uuid-a', 'turn')).toEqual({ from: 'refs/grove/checkpoints/sess1/turn/1', to: 'wtTree' });
@@ -1191,6 +1314,7 @@ describe('CheckpointManager', () => {
       // for-each-ref sorts by name, so turn 10 comes before turn 2.
       mockGit.mockResolvedValueOnce(`${refLine(10, 'uuid-b')}\n${refLine(2, 'uuid-a')}`);
       mockGitEnv.mockResolvedValueOnce(''); // read-tree
+      mockGitEnv.mockResolvedValueOnce(''); // ls-files
       mockGitEnv.mockResolvedValueOnce(''); // add -A
       mockGitEnv.mockResolvedValueOnce('wtTree'); // write-tree
       expect(await mgr.range('sess1', '/repo', '', 'full')).toEqual({ from: 'refs/grove/checkpoints/sess1/turn/2', to: 'wtTree' });

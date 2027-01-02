@@ -8,7 +8,7 @@ const TONE_CLASSES: Record<ControlTone, string> = {
   info: 'text-blue-400 border-blue-400/40',
   warning: 'text-yellow-400 border-yellow-400/40',
   accent: 'text-purple-400 border-purple-400/50',
-  'accent-soft': 'text-purple-300/70 border-purple-300/30',
+  'accent-soft': 'text-purple-300/80 border-purple-300/30',
   success: 'text-green-400 border-green-400/40',
   highlight: 'text-cyan-400 border-cyan-400/50',
   danger: 'text-red-400 border-red-400/50',

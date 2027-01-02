@@ -31,6 +31,8 @@
   const version = $derived(installed?.version ?? available?.version ?? '');
   const scope = $derived(installed?.scope);
   const enabled = $derived(installed?.enabled ?? true);
+  /** A project's plugin Claude Code couldn't be asked about in its folder. */
+  const unknown = $derived(!!installed?.projectPath && installed.enabled === undefined);
   const installCount = $derived(available?.installCount);
 
   /** Remove asks once more before uninstalling. */
@@ -58,6 +60,8 @@
         {/if}
         {#if installed && !enabled}
           <Badge tone="warning" variant="soft">disabled</Badge>
+        {:else if unknown}
+          <Badge tone="muted" variant="soft" title="Its project's folder wasn't found, or took too long to read, so whether it is on isn't known.">not checked</Badge>
         {/if}
       </div>
       {#if description}
