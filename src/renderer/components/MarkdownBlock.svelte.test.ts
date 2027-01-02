@@ -205,6 +205,17 @@ describe('MarkdownBlock and the window around it', () => {
     ]) expect(container.querySelector(own), own).not.toBeNull();
     expect(container.innerHTML).not.toContain('data-own');
   });
+
+  it.each([{}, { media: false }])('draws the whole icon of each copy button: %o', (props) => {
+    const { container } = render(MarkdownBlock, { content: `\`\`\`ts\nlet a;\n\`\`\`\n\n${TABLE}`, ...props });
+    const buttons = container.querySelectorAll('button[data-copy]');
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button.querySelector('svg')).toHaveAttribute('viewBox', '0 0 24 24');
+      expect(button.querySelector('svg')).toHaveAttribute('stroke', 'currentColor');
+      expect(button.querySelector('path')).toHaveAttribute('d');
+    }
+  });
 });
 
 describe('MarkdownBlock with text that marked is slow at', () => {

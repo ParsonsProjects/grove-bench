@@ -3,12 +3,12 @@ import '@testing-library/jest-dom/vitest';
 import { render, cleanup, fireEvent, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
-// MarkdownBlock (pulled in transitively) calls DOMPurify.addHook at module load.
-// DOMPurify's default export resolves to a factory in this test environment, so
-// stub it — these tests render no markdown (empty message list).
-vi.mock('dompurify', () => ({
-  default: { addHook: () => {}, sanitize: (html: string) => html },
-}));
+// The default export is a factory in this environment; build a real
+// sanitizer on jsdom's window rather than stubbing it out.
+vi.mock('dompurify', async () => {
+  const actual = await vi.importActual<{ default: (w: Window) => unknown }>('dompurify');
+  return { default: actual.default(window) };
+});
 
 // Counted, to see an edit's diff isn't worked out again; otherwise the real one.
 vi.mock('diff', async (importOriginal) => {

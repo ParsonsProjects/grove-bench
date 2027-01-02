@@ -3,11 +3,12 @@ import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, cleanup, screen, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 
-// MarkdownBlock calls DOMPurify.addHook at module load, and DOMPurify's
-// default export resolves to a factory in this environment.
-vi.mock('dompurify', () => ({
-  default: { addHook: () => {}, sanitize: (html: string) => html },
-}));
+// The default export is a factory in this environment; build a real
+// sanitizer on jsdom's window rather than stubbing it out.
+vi.mock('dompurify', async () => {
+  const actual = await vi.importActual<{ default: (w: Window) => unknown }>('dompurify');
+  return { default: actual.default(window) };
+});
 
 import SideDock from './SideDock.svelte';
 // SideDock loads it on first use; loaded here, that import resolves at once.

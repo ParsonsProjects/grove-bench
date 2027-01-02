@@ -31,7 +31,7 @@
     return {
       code({ text, lang }: { text: string; lang?: string }) {
         // Copies the block's own code text (see the click handler).
-        const copyBtn = `<button ${OWN_MARK} class="code-copy-btn" data-copy="${COPY_MARK}" title="Copy">${COPY_SVG}</button>`;
+        const copyBtn = `<button ${OWN_MARK} class="code-copy-btn" data-copy="${COPY_MARK}" title="Copy"></button>`;
 
         if (highlight && lang && hljs.getLanguage(lang)) {
           return `<div ${OWN_MARK} class="code-block-wrapper"><pre ${OWN_MARK} class="hljs"><code ${OWN_MARK} class="language-${lang}" data-hl="${HIGHLIGHT_MARK}">${escapeHtml(text)}</code></pre>${copyBtn}</div>`;
@@ -49,7 +49,7 @@
   const tableRenderer = {
     table(this: Renderer, token: Tokens.Table) {
       const encoded = encodeCopyText(token.raw.trim());
-      const copyBtn = `<button ${OWN_MARK} class="table-copy-btn" data-copy="${COPY_MARK}" data-code="${encoded}" aria-label="Copy table" title="Copy table (Shift+click for Markdown)">${COPY_SVG}</button>`;
+      const copyBtn = `<button ${OWN_MARK} class="table-copy-btn" data-copy="${COPY_MARK}" data-code="${encoded}" aria-label="Copy table" title="Copy table (Shift+click for Markdown)"></button>`;
       return `<div ${OWN_MARK} class="table-wrapper"><div ${OWN_MARK} class="table-scroll">${Renderer.prototype.table.call(this, token)}</div>${copyBtn}</div>`;
     },
   };
@@ -130,13 +130,17 @@
     ],
   };
 
+  /** Our copy buttons, which get their icon last: the sanitizer leaves nothing
+   *  an SVG is drawn with. */
+  const COPY_BUTTON = new RegExp(`(<button [^>]*data-copy="${COPY_MARK}"[^>]*>)(?=</button>)`, 'g');
+
   export function renderMarkdown(content: string, opts: { highlight?: boolean; media?: boolean; tags?: TagRules['tags'] } = {}): string {
     const sanitize = opts.media === false ? sanitizeComment : (html: string) => sanitizeRendered(html, SANITIZE);
     const instance = opts.media === false ? markedComment
       : opts.highlight === false ? markedStreaming
         : opts.tags === 'none' ? markedPlainTags : opts.tags === 'file' ? markedFile : markedInstance;
     try {
-      return sanitize(instance.parse(content) as string);
+      return sanitize(instance.parse(content) as string).replace(COPY_BUTTON, `$1${COPY_SVG}`);
     } catch {
       // As written: one that can't be drawn mustn't take the rest with it.
       return `<p>${escapeHtml(opts.media === false ? withoutHidden(content) : content).replace(/\n/g, '<br>')}</p>`;
