@@ -116,6 +116,7 @@ src/
     project-settings.ts # One project's own settings over the ones for all: base branch, naming rule, permission mode, files to copy
     grove-prompts.ts   # Which messages Grove wrote (its buttons, skill runs), so skill suggestions leave them out
     memory-file.ts     # Memory file names Windows allows, and stamping a file's date: main and the Memory panel
+    markdown-limits.ts # Limits on the work marked and the browser do for a text, for drawing and the thread export
     plain-model.ts     # The model API's providers, jobs and address rules, for main and Settings
     brand.ts           # Brand palette, status colours, fonts (app, landing, window)
     cut-off.ts         # Turns cut off when Grove Bench stopped: finding them in a history, the Continue prompt, the notice's words
