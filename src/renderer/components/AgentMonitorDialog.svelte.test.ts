@@ -132,6 +132,7 @@ describe('AgentMonitorDialog', () => {
   it("shows a subagent's ask, and opens the thread it is in", async () => {
     const dialog = await openMonitor();
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Show Find the callers' }));
+    expect(within(dialog).getByRole('button', { name: 'Show Find the callers' })).toHaveAttribute('aria-current', 'true');
     const details = within(dialog).getByRole('complementary', { name: 'Details' });
     expect(within(details).getByText('Find every caller of setActiveTab.')).toBeInTheDocument();
     expect(within(details).getByText('in the turn')).toBeInTheDocument();

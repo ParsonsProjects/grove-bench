@@ -115,7 +115,7 @@
 
 <!-- A row is one button to select it, under the cells; its Stop sits above. -->
 {#snippet selectButton(sel: MonitorSelection, label: string)}
-  <button class="absolute inset-0 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring" aria-label="Show {label}" data-monitor-show onclick={() => monitor.select(sel)}></button>
+  <button class="absolute inset-0 focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring" aria-label="Show {label}" aria-current={isSelected(sel) ? 'true' : undefined} data-monitor-show onclick={() => monitor.select(sel)}></button>
 {/snippet}
 
 <Dialog.Root bind:open={monitor.open}>

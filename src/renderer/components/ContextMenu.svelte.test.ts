@@ -34,6 +34,8 @@ describe('ContextMenu with a screen reader', () => {
 
     await fireEvent.keyDown(menu, { key: 'ArrowDown' });
     expect(menu).toHaveAttribute('aria-activedescendant', screen.getByRole('menuitem', { name: 'Rename' }).id);
+    expect(menu.querySelectorAll('[data-highlighted]')).toHaveLength(1);
+    expect(screen.getByRole('menuitem', { name: 'Rename' })).toHaveAttribute('data-highlighted');
     await fireEvent.keyDown(menu, { key: 'ArrowDown' });
     expect(menu).toHaveAttribute('aria-activedescendant', screen.getByRole('menuitem', { name: 'Close' }).id);
   });
