@@ -103,8 +103,8 @@ export interface MonitorSource {
   /** What it waits for you on (the sidebar's line), when it does. */
   waiting: string | null;
   messages: readonly ChatMessage[];
-  /** Running tools' elapsed seconds, by toolUseId. */
-  progress: Readonly<Record<string, { elapsedSeconds: number }>>;
+  /** How long a tool call has run, in seconds (0: not known). */
+  toolSeconds: (toolUseId: string) => number;
   tasks: readonly BackgroundTask[];
   /** The agent's live shells and monitors (backgroundTaskStore.runningShells). */
   shells: readonly LiveBackgroundTask[];
@@ -166,7 +166,7 @@ function subagentOf(src: MonitorSource, calls: readonly ChatToolCallMessage[], c
   if (!call.pending && !taskRunning) return null;
   const own = calls.filter((c) => c.parentToolUseId === call.toolUseId);
   const current = own.findLast((c) => c.pending);
-  const seconds = current ? src.progress[current.toolUseId]?.elapsedSeconds : undefined;
+  const seconds = current ? src.toolSeconds(current.toolUseId) : 0;
   const { agentType, prompt } = agentCallInput(call);
   const background = !call.pending && taskRunning;
   return {

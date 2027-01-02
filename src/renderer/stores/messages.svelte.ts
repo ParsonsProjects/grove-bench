@@ -71,7 +71,6 @@ export interface PendingTool {
   toolName: string;
   toolUseId: string;
   summary: string;
-  elapsedSeconds?: number;
   /** The Agent call whose subagent's thread shows this call: the subagent it
    *  runs in, or the one it starts. */
   subagentCall?: string;
@@ -620,10 +619,11 @@ class MessageStore {
   /** Current activity per session (what the LLM is doing right now).
    *  `toolUseId`: the call it describes, so a later tool_update to that call
    *  (ACP agents fill a call in as it runs) can refresh the name and summary. */
-  activityBySession = $state<Record<string, { activity: 'thinking' | 'tool_starting' | 'generating' | 'idle'; toolName?: string; elapsedSeconds?: number; toolSummary?: string; toolUseId?: string }>>({});
+  activityBySession = $state<Record<string, { activity: 'thinking' | 'tool_starting' | 'generating' | 'idle'; toolName?: string; toolSummary?: string; toolUseId?: string }>>({});
 
-  /** Per-tool progress tracking — maps toolUseId to progress info */
-  toolProgressBySession = $state<Record<string, Record<string, { toolName: string; elapsedSeconds: number }>>>({});
+  /** When each running tool call started, by toolUseId, once known (see
+   *  getToolSeconds). */
+  toolProgressBySession = $state<Record<string, Record<string, { since: number }>>>({});
 
   /** Whether the session has initialized (received system_init) and can accept messages */
   isReady = $state<Record<string, boolean>>({});
@@ -1433,6 +1433,33 @@ class MessageStore {
   reportedWindow(sessionId: string): { size: number; model?: string } | undefined {
     const size = this.contextWindowBySession[sessionId];
     return size ? { size, model: this.windowModelBySession[sessionId] } : undefined;
+  }
+
+  /** How long a tool call has run, in whole seconds: 0 when it isn't known.
+   *  The agent says so only now and then (Claude Code after 30 seconds), so it
+   *  is counted here in between. */
+  getToolSeconds(sessionId: string, toolUseId: string | undefined, now = Date.now()): number {
+    const since = toolUseId ? this.toolProgressBySession[sessionId]?.[toolUseId]?.since : undefined;
+    return since === undefined ? 0 : Math.max(0, Math.round((now - since) / 1000));
+  }
+
+  private countToolFrom(sessionId: string, toolUseId: string, since: number) {
+    this.toolProgressBySession[sessionId] = { ...this.toolProgressBySession[sessionId], [toolUseId]: { since } };
+  }
+
+  /** A tool call came in live: it is running, unless it may have to wait for
+   *  another one. Call before it is in the list. */
+  private countNewCall(sessionId: string, toolUseId: string, parentToolUseId?: string) {
+    if (this._replayBuffer !== null) return;
+    const waits = this.getMessagesForMutation(sessionId).some((m) => m.kind === 'tool_call' && m.pending && m.parentToolUseId === parentToolUseId);
+    if (!waits) this.countToolFrom(sessionId, toolUseId, Date.now());
+  }
+
+  private stopCountingTool(sessionId: string, toolUseId: string) {
+    const counts = this.toolProgressBySession[sessionId];
+    if (!counts?.[toolUseId]) return;
+    const { [toolUseId]: _done, ...rest } = counts;
+    this.toolProgressBySession[sessionId] = rest;
   }
 
   getActivity(sessionId: string) {
@@ -2559,16 +2586,13 @@ class MessageStore {
   /** Get all currently pending tool calls with their progress info. */
   getPendingTools(sessionId: string): PendingTool[] {
     const msgs = this.messagesBySession[sessionId] ?? [];
-    const progress = this.toolProgressBySession[sessionId] ?? {};
     const pending: PendingTool[] = [];
     for (const m of msgs) {
       if (m.kind === 'tool_call' && m.pending) {
-        const p = progress[m.toolUseId];
         pending.push({
           toolName: m.toolName,
           toolUseId: m.toolUseId,
           summary: toolCallSummary(m),
-          elapsedSeconds: p?.elapsedSeconds,
           ...this.subagentOfPendingTool(msgs, m),
         });
       }
@@ -3251,6 +3275,7 @@ class MessageStore {
           toolSummary: toolCallSummary(event),
           toolUseId: event.toolUseId,
         };
+        this.countNewCall(sessionId, event.toolUseId);
         this.pushMessage(sessionId, {
           kind: 'tool_call',
           id: nextId(),
@@ -3432,17 +3457,15 @@ class MessageStore {
         // already shows, or another still running (parallel calls).
         const prev = this.activityBySession[sessionId];
         const call = prev?.toolUseId === event.toolUseId ? undefined : this.findToolCall(sessionId, event.toolUseId);
+        this.countToolFrom(sessionId, event.toolUseId, Date.now() - event.elapsedSeconds * 1000);
+        // What the thread itself is at stays: a subagent runs this one.
+        if (call?.parentToolUseId) break;
         this.activityBySession[sessionId] = {
           activity: 'tool_starting',
           toolName: event.toolName,
-          elapsedSeconds: event.elapsedSeconds,
           toolSummary: call ? toolCallSummary(call) : prev?.toolUseId === event.toolUseId ? prev.toolSummary : undefined,
           toolUseId: event.toolUseId,
         };
-        // Track per-tool progress
-        const prog = this.toolProgressBySession[sessionId] ?? {};
-        prog[event.toolUseId] = { toolName: event.toolName, elapsedSeconds: event.elapsedSeconds };
-        this.toolProgressBySession[sessionId] = { ...prog };
         break;
       }
 
@@ -3538,6 +3561,9 @@ class MessageStore {
 
       case 'task_started':
         if (this.sideEffects) backgroundTaskStore.start(sessionId, event);
+        // A call that waited for another one is running now.
+        if (event.toolUseId && this._replayBuffer === null && !this.toolProgressBySession[sessionId]?.[event.toolUseId]
+          && this.findToolCall(sessionId, event.toolUseId)?.pending) this.countToolFrom(sessionId, event.toolUseId, Date.now());
         this.pushMessage(sessionId, {
           kind: 'system',
           id: nextId(),
@@ -3806,6 +3832,7 @@ class MessageStore {
         this.pushMessage(sessionId, { kind: 'thinking', id: nextId(), thinking: event.thinking, ...(event.uuid ? { uuid: event.uuid } : {}), parentToolUseId });
         break;
       case 'assistant_tool_use':
+        this.countNewCall(sessionId, event.toolUseId, parentToolUseId);
         this.pushMessage(sessionId, {
           kind: 'tool_call',
           id: nextId(),
@@ -3855,12 +3882,8 @@ class MessageStore {
       this.setMessagesForMutation(sessionId, updated);
     }
     if (!matchedCall) this.noteOrphan(sessionId, event);
-    // Clear tool progress for this tool
-    const prog = this.toolProgressBySession[sessionId];
-    if (prog?.[event.toolUseId]) {
-      delete prog[event.toolUseId];
-      this.toolProgressBySession[sessionId] = { ...prog };
-    }
+    // It runs no more, so nothing is left to count.
+    this.stopCountingTool(sessionId, event.toolUseId);
     // Refresh git status after file-modifying tool calls
     if (this.sideEffects && matchedCall && changesFiles(toolViewOf(matchedCall), matchedCall.toolCategory)) {
       gitStatusStore.filesChanged(sessionId);
@@ -3884,6 +3907,7 @@ class MessageStore {
     }
 
     this.flushStreamingText(sessionId);
+    this.stopCountingTool(sessionId, event.toolUseId);
     // Mark the matching tool_call as awaiting permission so it doesn't
     // render before the user has approved/denied.
     const permMsgs = this.getMessagesForMutation(sessionId);
@@ -4035,6 +4059,7 @@ class MessageStore {
   private onPermissionResolved(sessionId: string, event: Extract<AgentEvent, { type: 'permission_resolved' }>) {
     this.dropHeldQuestion(sessionId, event.requestId);
     forgetTyped(sessionId, event.requestId);
+    if (event.decision === 'allow' && this._replayBuffer === null) this.countToolFrom(sessionId, event.toolUseId, Date.now());
     const msgs = this.getMessagesForMutation(sessionId);
     let changed = false;
     let asked = false;

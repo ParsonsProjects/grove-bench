@@ -863,7 +863,8 @@ export function transformMessage(
       events.push({
         type: 'tool_progress',
         toolName: m.tool_name ?? '',
-        toolUseId: m.tool_use_id ?? '',
+        // A heartbeat has an id of its own, and the call's as its parent.
+        toolUseId: (m.heartbeat ? m.parent_tool_use_id : undefined) ?? m.tool_use_id ?? '',
         elapsedSeconds: m.elapsed_time_seconds ?? 0,
       });
       break;

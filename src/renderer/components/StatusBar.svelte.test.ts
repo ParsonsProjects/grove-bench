@@ -303,7 +303,8 @@ describe('StatusBar activity', () => {
 
   it('names the running tool, with its command in the popup', async () => {
     messageStore.setIsRunning(ACTIVE, true);
-    vi.spyOn(messageStore, 'getActivity').mockReturnValue({ activity: 'tool_starting', toolName: 'Bash', elapsedSeconds: 12 });
+    vi.spyOn(messageStore, 'getActivity').mockReturnValue({ activity: 'tool_starting', toolName: 'Bash', toolUseId: 'tu1' });
+    messageStore.toolProgressBySession[ACTIVE] = { tu1: { since: Date.now() - 12_000 } };
     messageStore.messagesBySession[ACTIVE] = [
       { kind: 'tool_call', id: 't', toolName: 'Bash', toolUseId: 'tu1', toolInput: { command: 'npm test' }, pending: true } as any,
     ];
@@ -312,6 +313,8 @@ describe('StatusBar activity', () => {
 
     const popup = await openActivity();
     expect(within(popup).getByTestId('activity-now')).toHaveTextContent(/^Bash\s*12s$/);
+    // It counts on by itself: the agent says how long only now and then.
+    await vi.waitFor(() => expect(within(popup).getByTestId('activity-now')).toHaveTextContent(/^Bash\s*1[3-9]s$/), { timeout: 5000 });
     expect(within(popup).getByText('npm test')).toBeInTheDocument();
   });
 

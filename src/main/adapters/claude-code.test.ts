@@ -937,6 +937,18 @@ describe('transformMessage()', () => {
       expect(events).toEqual([{ type: 'background_tasks_changed', tasks: [] }]);
     });
 
+    it("gives a heartbeat's progress the call it is about", () => {
+      expect(transformMessage(
+        sdk({ type: 'tool_progress', tool_use_id: 'toolu_4-heartbeat-0', parent_tool_use_id: 'toolu_4', tool_name: 'Bash', elapsed_time_seconds: 30, heartbeat: true }),
+        makeCtx(),
+      )).toEqual([{ type: 'tool_progress', toolName: 'Bash', toolUseId: 'toolu_4', elapsedSeconds: 30 }]);
+      // Any other names it itself: its parent is the subagent's Agent call.
+      expect(transformMessage(
+        sdk({ type: 'tool_progress', tool_use_id: 'toolu_5', parent_tool_use_id: 'toolu_1', tool_name: 'Bash', elapsed_time_seconds: 2 }),
+        makeCtx(),
+      )).toEqual([{ type: 'tool_progress', toolName: 'Bash', toolUseId: 'toolu_5', elapsedSeconds: 2 }]);
+    });
+
     it('skips ambient task_started and task_notification messages', () => {
       expect(transformMessage(
         sdk({ type: 'system', subtype: 'task_started', task_id: 'w1', description: 'watcher', ambient: true }),

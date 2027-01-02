@@ -52,6 +52,16 @@ describe('readMonitorThreads', () => {
     expect(a.doing).toEqual({ kind: 'waiting', text: expect.stringMatching(/^Wants to run/) });
   });
 
+  it('says how long the tool has run', () => {
+    messageStore.setIsRunning('a', true);
+    messageStore.messagesBySession = { a: [
+      { kind: 'tool_call', id: 'm1', uuid: 'u1', toolName: 'Bash', toolUseId: 'tu1', toolInput: { command: 'npm test' }, pending: true },
+    ] };
+    messageStore.activityBySession = { a: { activity: 'tool_starting', toolName: 'Bash', toolSummary: 'npm test', toolUseId: 'tu1' } };
+    messageStore.toolProgressBySession = { a: { tu1: { since: Date.now() - 40_000 } } };
+    expect(readMonitorThreads()[0].doing).toMatchObject({ kind: 'tool', summary: 'npm test', seconds: 40 });
+  });
+
   it('reads the shells the agent says are running', () => {
     backgroundTaskStore.setLive('a', [{ taskId: 'sh1', taskType: 'local_bash', description: 'npm start' }]);
     expect(readMonitorThreads()[0].shells).toEqual([{ taskId: 'sh1', kind: 'shell', description: 'npm start', stopping: false }]);

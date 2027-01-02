@@ -21,7 +21,7 @@ function source(extra: Partial<MonitorSource> = {}): MonitorSource {
   return {
     id: 's1', title: 'Sidebar revamp', repoPath: 'C:/dev/grove-bench', project: 'grove-bench', branch: 'claude/sidebar', agent: 'Claude Agent',
     state: 'working', isRunning: true, activity: { activity: 'idle' }, waiting: null,
-    messages: [], progress: {}, tasks: [], shells: [],
+    messages: [], toolSeconds: () => 0, tasks: [], shells: [],
     ...extra,
   };
 }
@@ -61,7 +61,7 @@ describe('monitorThread: subagents', () => {
     const agent = agentCall('agent-1', true);
     const done = call('Glob', { pattern: '**/*.svelte' }, { parentToolUseId: 'agent-1' });
     const grep = call('Grep', { pattern: 'setActiveTab' }, { parentToolUseId: 'agent-1', pending: true });
-    const t = monitorThread(source({ messages: [agent, done, grep], progress: { [grep.toolUseId]: { elapsedSeconds: 3 } } }));
+    const t = monitorThread(source({ messages: [agent, done, grep], toolSeconds: (id) => (id === grep.toolUseId ? 3 : 0) }));
     expect(t.subagents).toHaveLength(1);
     const [a] = t.subagents;
     expect(a).toMatchObject({ toolUseId: 'agent-1', hasCall: true, type: 'Explore', description: 'Find the callers', background: false, toolUses: 2 });

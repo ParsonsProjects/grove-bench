@@ -1031,7 +1031,60 @@ describe('ingestEvent — tool_progress', () => {
     const activity = messageStore.getActivity(SID);
     expect(activity.activity).toBe('tool_starting');
     expect(activity.toolName).toBe('Bash');
-    expect(activity.elapsedSeconds).toBe(5);
+    expect(messageStore.getToolSeconds(SID, 'tu-p')).toBe(5);
+  });
+
+  describe('how long a tool has run', () => {
+    const call = (toolUseId: string, parentToolUseId?: string): AgentEvent =>
+      ({ type: 'assistant_tool_use', toolName: 'Bash', toolInput: { command: 'npm test' }, toolUseId, uuid: toolUseId, ...(parentToolUseId ? { parentToolUseId } : {}) });
+    const seconds = (...ids: string[]) => ids.map((id) => messageStore.getToolSeconds(SID, id));
+    beforeEach(() => { vi.useFakeTimers({ now: 1_000_000 }); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('counts from when it started, and goes by what the agent says', () => {
+      messageStore.ingestEvent(SID, call('a'));
+      vi.advanceTimersByTime(12_000);
+      expect(seconds('a')).toEqual([12]);
+      messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'a', elapsedSeconds: 30 });
+      vi.advanceTimersByTime(5_000);
+      expect(seconds('a')).toEqual([35]);
+      messageStore.ingestEvent(SID, { type: 'tool_result', toolUseId: 'a', content: 'ok', isError: false });
+      expect(seconds('a')).toEqual([0]);
+    });
+
+    it('leaves out the wait for a permission', () => {
+      messageStore.ingestEvent(SID, call('a'));
+      messageStore.ingestEvent(SID, { type: 'permission_request', requestId: 'r', toolUseId: 'a', toolName: 'Bash', toolInput: {} });
+      vi.advanceTimersByTime(60_000);
+      expect(seconds('a')).toEqual([0]);
+      messageStore.ingestEvent(SID, { type: 'permission_resolved', requestId: 'r', toolUseId: 'a', decision: 'allow' });
+      vi.advanceTimersByTime(4_000);
+      expect(seconds('a')).toEqual([4]);
+    });
+
+    it('waits for word of a call that may be behind another', () => {
+      messageStore.ingestEvent(SID, call('a'));
+      messageStore.ingestEvent(SID, call('b'));
+      vi.advanceTimersByTime(20_000);
+      expect(seconds('a', 'b')).toEqual([20, 0]);
+      messageStore.ingestEvent(SID, { type: 'task_started', taskId: 't', toolUseId: 'b', description: 'Run the tests', taskType: 'local_bash' });
+      vi.advanceTimersByTime(3_000);
+      expect(seconds('b')).toEqual([3]);
+    });
+
+    it("doesn't count from a replay, which doesn't say when it started", () => {
+      messageStore.replayEvents(SID, [call('a')]);
+      vi.advanceTimersByTime(3_000);
+      expect(seconds('a')).toEqual([0]);
+    });
+
+    it("counts a subagent's call without naming it as what the thread is at", () => {
+      messageStore.ingestEvent(SID, { type: 'activity', activity: 'generating' });
+      messageStore.ingestEvent(SID, call('sub', 'agent'));
+      messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'sub', elapsedSeconds: 30 });
+      expect(seconds('sub')).toEqual([30]);
+      expect(messageStore.getActivity(SID)).toMatchObject({ activity: 'generating' });
+    });
   });
 });
 
@@ -6619,7 +6672,8 @@ describe('ingestEvent — tool_progress summary', () => {
 
     messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'p1', elapsedSeconds: 3 });
 
-    expect(messageStore.getActivity(SID)).toMatchObject({ toolName: 'Bash', toolSummary: 'npm test', toolUseId: 'p1', elapsedSeconds: 3 });
+    expect(messageStore.getActivity(SID)).toMatchObject({ toolName: 'Bash', toolSummary: 'npm test', toolUseId: 'p1' });
+    expect(messageStore.getToolSeconds(SID, 'p1')).toBe(3);
   });
 
   it('keeps the summary across progress for the same call', () => {
@@ -6629,7 +6683,8 @@ describe('ingestEvent — tool_progress summary', () => {
     messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'p3', elapsedSeconds: 1 });
     messageStore.ingestEvent(SID, { type: 'tool_progress', toolName: 'Bash', toolUseId: 'p3', elapsedSeconds: 2 });
 
-    expect(messageStore.getActivity(SID)).toMatchObject({ toolSummary: 'npm run build', elapsedSeconds: 2 });
+    expect(messageStore.getActivity(SID)).toMatchObject({ toolSummary: 'npm run build' });
+    expect(messageStore.getToolSeconds(SID, 'p3')).toBe(2);
   });
 });
 
